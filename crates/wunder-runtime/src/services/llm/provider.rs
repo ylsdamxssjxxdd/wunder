@@ -197,9 +197,18 @@ fn should_default_to_responses_api(config: &LlmModelConfig) -> bool {
 pub(super) fn is_openai_responses_model(model: Option<&str>) -> bool {
     let lowered = model.unwrap_or_default().trim().to_ascii_lowercase();
     lowered.starts_with("gpt-5")
+        || is_gpt6_model(&lowered)
         || lowered.starts_with("o1")
         || lowered.starts_with("o3")
         || lowered.starts_with("o4")
+}
+
+pub(super) fn is_gpt6_model(model: &str) -> bool {
+    model
+        .strip_prefix("openai.")
+        .unwrap_or(model)
+        .strip_prefix("gpt-6")
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['-', '.']))
 }
 
 pub(super) fn build_openai_resource_endpoint(base_url: &str, resource: &str) -> Option<String> {

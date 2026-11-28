@@ -8,6 +8,7 @@ pub(super) struct PlannedToolCall {
     pub(super) call: ToolCall,
     pub(super) name: String,
     pub(super) function_name: String,
+    pub(super) argument_error: Option<String>,
 }
 
 pub(super) struct ToolPlanningResult {
@@ -163,6 +164,7 @@ const CANCELLED_GENERATION_CONTEXT_MARKER: &str =
 pub(super) fn build_planned_tool_calls(
     calls: Vec<ToolCall>,
     allowed_tool_names: &HashSet<String>,
+    tooling: Option<&super::prompt::FunctionTooling>,
 ) -> ToolPlanningResult {
     let mut planned = Vec::new();
     let mut rejected = Vec::new();
@@ -212,11 +214,15 @@ pub(super) fn build_planned_tool_calls(
             });
             continue;
         }
+        let argument_error = tooling
+            .and_then(|tooling| tooling.action_bindings.get(&function_name))
+            .and_then(|binding| binding.bind(&mut call.arguments).err());
         call.name = resolved.clone();
         planned.push(PlannedToolCall {
             call,
             name: resolved,
             function_name,
+            argument_error,
         });
     }
     ToolPlanningResult { planned, rejected }
@@ -308,9 +314,15 @@ fn is_known_builtin_tool(name: &str) -> bool {
 pub(super) fn build_invalid_tool_call_model_notice(
     rejected: &[RejectedToolCall],
     allowed_tool_names: &HashSet<String>,
+    native_tooling: Option<&super::prompt::FunctionTooling>,
 ) -> Value {
-    let mut allowed = allowed_tool_names.iter().cloned().collect::<Vec<_>>();
-    allowed.sort();
+    let mut allowed = if let Some(tooling) = native_tooling {
+        super::prompt::tool_function_names(&tooling.tools)
+    } else {
+        let mut names = allowed_tool_names.iter().cloned().collect::<Vec<_>>();
+        names.sort();
+        names
+    };
     allowed.truncate(64);
     let mut known_but_not_allowed = Vec::new();
     let mut unknown_tool_names = Vec::new();
@@ -409,6 +421,7 @@ pub(super) fn messages_omitted_inline_images(messages: &[Value]) -> bool {
 pub(super) fn build_assistant_history_snapshot(
     tool_calls_payload: Option<&Value>,
     allowed_tool_names: &HashSet<String>,
+    name_map: Option<&HashMap<String, String>>,
 ) -> AssistantHistorySnapshot {
     let Some(payload) = tool_calls_payload.cloned() else {
         return AssistantHistorySnapshot {
@@ -416,7 +429,7 @@ pub(super) fn build_assistant_history_snapshot(
             persisted_tool_calls: None,
         };
     };
-    let persisted = extract_replayable_tool_call_payloads(&payload, allowed_tool_names);
+    let persisted = extract_replayable_tool_call_payloads(&payload, allowed_tool_names, name_map);
     let persisted_tool_calls = (!persisted.is_empty()).then_some(Value::Array(persisted));
     // 模型看到的参数走历史投影（大块正文省略，见 history::project_tool_calls_for_history），
     // 落盘/重放用的 persisted_tool_calls 保留完整参数。
@@ -467,23 +480,28 @@ fn should_append_cancelled_generation_context_marker(messages: &[Value]) -> bool
 fn extract_replayable_tool_call_payloads(
     payload: &Value,
     allowed_tool_names: &HashSet<String>,
+    name_map: Option<&HashMap<String, String>>,
 ) -> Vec<Value> {
     let payload_items = match payload {
         Value::Array(items) => items.clone(),
         Value::Object(_) => vec![payload.clone()],
         Value::String(text) => serde_json::from_str::<Value>(text)
             .ok()
-            .map(|parsed| extract_replayable_tool_call_payloads(&parsed, allowed_tool_names))
+            .map(|parsed| extract_replayable_tool_call_payloads(&parsed, allowed_tool_names, name_map))
             .unwrap_or_default(),
         _ => Vec::new(),
     };
     payload_items
         .into_iter()
-        .filter(|item| should_replay_tool_call_payload(item, allowed_tool_names))
+        .filter(|item| should_replay_tool_call_payload(item, allowed_tool_names, name_map))
         .collect()
 }
 
-fn should_replay_tool_call_payload(payload: &Value, allowed_tool_names: &HashSet<String>) -> bool {
+fn should_replay_tool_call_payload(
+    payload: &Value,
+    allowed_tool_names: &HashSet<String>,
+    name_map: Option<&HashMap<String, String>>,
+) -> bool {
     let Some(name) = replay_tool_call_name(payload) else {
         return false;
     };
@@ -491,10 +509,13 @@ fn should_replay_tool_call_payload(payload: &Value, allowed_tool_names: &HashSet
     if name.is_empty() {
         return false;
     }
-    let resolved = resolve_tool_name(name);
+    let runtime_name = name_map
+        .and_then(|map| map.get(name))
+        .map_or(name, String::as_str);
+    let resolved = resolve_tool_name(runtime_name);
     !resolved.trim().is_empty()
         && !is_terminal_tool_name(resolved.as_str())
-        && (allowed_tool_names.contains(&resolved) || allowed_tool_names.contains(name))
+        && (allowed_tool_names.contains(&resolved) || allowed_tool_names.contains(runtime_name))
 }
 
 fn replay_tool_call_name(payload: &Value) -> Option<&str> {
@@ -763,7 +784,7 @@ pub(super) fn resolve_cached_memory_recall_result(
     recall_cache: &HashMap<String, CachedRecallResult>,
     revision: u64,
 ) -> Option<CachedToolResult> {
-    if !is_memory_recall_tool_call(
+    if planned.argument_error.is_some() || !is_memory_recall_tool_call(
         &planned.name,
         &planned.call.arguments,
         memory_manager_tool_name,

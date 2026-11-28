@@ -330,6 +330,7 @@ impl Orchestrator {
                     mut call,
                     name,
                     function_name,
+                    argument_error,
                 } = planned;
                 let event_tool_call_id = call
                     .id
@@ -405,7 +406,7 @@ impl Orchestrator {
                 let tool_timeout =
                     super::tool_exec::resolve_tool_timeout(scoped_tool_context.config, &name, &args);
                 let supports_parallel_execution = tool_call_supports_parallel(&name, &args);
-                let pre_tool_decision = if allowed_tool_names.contains(&name) {
+                let pre_tool_decision = if argument_error.is_none() && allowed_tool_names.contains(&name) {
                     orchestrator
                         .run_pre_tool_hooks(
                             &emitter,
@@ -424,6 +425,8 @@ impl Orchestrator {
                         i18n::t("error.tool_disabled_or_unavailable"),
                         json!({ "tool": name.clone() }),
                     )
+                } else if let Some(error) = argument_error {
+                    ToolResultPayload::error(error, json!({ "tool": function_name }))
                 } else if let PreToolDecision::Deny { reason } = &pre_tool_decision {
                     ToolResultPayload::error(
                         reason.clone(),

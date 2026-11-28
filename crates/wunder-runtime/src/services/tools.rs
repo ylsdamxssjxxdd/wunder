@@ -50,6 +50,7 @@ pub(crate) mod read_receipts;
 mod read_indentation;
 pub(crate) mod read_outline;
 pub(crate) mod registry;
+pub(crate) mod responses_actions;
 mod schedule_task_tool;
 mod schema;
 mod search_content_tool;

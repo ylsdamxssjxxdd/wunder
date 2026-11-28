@@ -38,6 +38,8 @@ wunder 是一个**泛用型人工智能操作系统**（wunder = 模型 + 拘束
 - 智能体线程首次解析出的 `tool_call_mode` 会随线程冻结，后续轮次不会因模型配置变更在 `function_call/tool_call/freeform_call` 之间静默切换；旧线程若已有冻结 system prompt，会先从该 prompt 推断原工具模式。`function_call` 仍尊重用户显式配置，但在本地 llama.cpp 类服务中，native `tools` 可能由服务端 chat template 注入到非消息前缀位置，调试事件的 `context_cache_probe.tool_transport= native_tools` 会标记这一缓存风险。
 - 当 `tool_call_mode=freeform_call` 且模型走 OpenAI Responses API 时，服务端会把 `apply_patch` 这类语法工具下发为原生 `type=custom` 工具（携带 `format={type:grammar,syntax:lark,definition}`），普通 JSON 工具继续走 `type=function`；工具结果会按 `custom_tool_call_output/function_call_output` 回填历史，避免仅靠 XML 提示词驱动。
 - Responses 普通函数默认发送 `strict: false`，保留可选参数；自定义语法工具不发送 `strict`。GPT 接入 Responses 兼容网关也保留线程级 `prompt_cache_key`，并请求加密推理项以便无状态续跑。同一端点和模型优先按原顺序回放输出项；网关是否实际命中缓存，以返回的 `usage.input_tokens_details.cached_tokens` 为准。
+- GPT 的原生工具清单将浏览器、记忆、定时任务、技能、子智能体和文本编辑的互斥动作拆为独立函数（如 `browser_tabs_list`、`memory_get`、`skill_read_next`）。拆分只影响模型 API；设置界面、运行时工具权限和审批规则不变。执行侧注入固定动作，历史保留模型调用名与调用 ID。已冻结的线程 system prompt 不改写；工具定义升级后会开启新的工具快照。
+- GPT Responses 的 `llm_output` 与线程导出的 `assistant_message.payload` 带 `responses_prefix`。它比较同一用户轮次内相邻完成请求的最终发包内容，仅记录 `input_items`、`previous_input_items`、`shared_input_items` 与 `comparison`，不输出请求正文或散列。`prefix_preserved` 表示先前 `input` 条目完整保留，`input_prefix_changed` 表示历史前缀变化，`tool_or_request_settings_changed` 表示工具或比较范围内的请求设置变化，`comparison_limit` 表示超出 4096 条的比较上限。每轮首个请求只有 `input_items`。这是本地诊断，不等同于供应商命中率；请与 `usage.cache_read_tokens` 对照。
 - 配置加载：运行时只读取单一配置文件 `config/wunder.yaml`（`WUNDER_CONFIG_PATH` 可覆盖）；若不存在则自动回退 `config/wunder-example.yaml`；管理端修改会直接写回当前生效的配置文件，不再额外维护独立覆盖层。
 - 环境变量：`.env` 为可选项；docker compose 通过 `${VAR:-default}` 提供默认值，未提供 `.env` 也可直接启动。
 - compose 镜像策略：`docker-compose-x86.yml` 的 `wunder-server` / `wunder-sandbox` / `extra-mcp` 仍使用本地镜像并保留 `pull_policy: never`，已存在镜像时优先复用，不存在时再自动构建，避免首次启动时 `extra-mcp` 先拉取失败。`docker-compose-arm.yml` 改为直接引用现成的 `wunder-arm` 镜像，不再声明 `build:` / `pull_policy:`，以兼容较老的 docker-compose 解析器和 ARM 服务器上的预置镜像启动方式。
@@ -1361,7 +1363,7 @@ wunder 是一个**泛用型人工智能操作系统**（wunder = 模型 + 拘束
   - 说明：带原生工具调用的请求默认仍走流式；工具参数会先归一化，再进入工具 schema/admission 校验。参数缺失或格式错误直接作为短工具错误回传模型，不切换非流式，也不触发 provider 重试；真实 provider/网络失败仍按 `llm_stream_retry` 恢复。
   - 说明：`history_compaction_ratio` 默认 `0.9`，达到 `max_context * ratio` 后会优先触发预压缩。
   - 说明：当前压缩策略已对齐 Codex，不再支持 `history_compaction_reset`。压缩后统一提交 `replacement_history`，其主体为首尾归一化交互窗口与一条 `[上下文摘要]` 消息，不再依赖前后锚点与 reset mode；运行中压缩还会为当前轮追加临时 `user` 续跑指令，但该指令不会写入 `replacement_history`。压缩摘要会输出 `resume_action=final|continue|retry|ask_user`，用于指导当前轮续跑。
-  - 说明：`api_mode` 可选 `chat_completions|responses`（默认 chat_completions；当 provider=openai 且模型为 GPT-5/O 系列时未配置会自动走 responses），`responses` 会改用 `/v1/responses` 协议与流式事件。
+  - 说明：`api_mode` 可选 `chat_completions|responses`（默认 chat_completions；当 `provider=openai` 且模型名匹配 GPT-5、GPT-6 或 o1/o3/o4 系列时，未配置会自动走 Responses），`responses` 会改用 `/v1/responses` 协议与流式事件。兼容网关可显式配置 `api_mode=responses`。
   - 说明：`max_output` 为单次请求的统一输出上限；未配置时服务端默认按 `8192` 下发，避免模型循环无限输出。
   - 说明：`thinking_token_budget` 为 reasoning/thinking 通道的单次思考 Token 上限；未配置时服务端默认按 `2048` 下发；若 `reasoning_effort=none` 则不下发该预算。
   - 说明：服务端当前会同时下发 `thinking_token_budget`（对齐 vLLM / OpenAI-compatible 扩展）与 `thinking_budget_tokens`（对齐 `llama.cpp` server 请求体）；Anthropic `messages` 协议不下发这两个非标准字段。

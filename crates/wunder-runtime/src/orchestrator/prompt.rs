@@ -1,5 +1,6 @@
 use super::*;
 use crate::tools::build_freeform_tool;
+use crate::tools::responses_actions::{self, ActionBinding};
 use serde::{Deserialize, Serialize};
 
 const MAX_FUNCTION_NAME_LEN: usize = 64;
@@ -60,7 +61,7 @@ pub(crate) fn build_prompt_tool_name_map(
 /// tool set when deciding whether a frozen schema snapshot still applies; the
 /// order is ignored so a catalog reshuffle alone cannot force a rebuild, while
 /// any added or removed tool still opens a new (necessarily uncached) series.
-fn tool_function_names(tools: &[Value]) -> Vec<String> {
+pub(super) fn tool_function_names(tools: &[Value]) -> Vec<String> {
     let mut names: Vec<String> = tools
         .iter()
         .filter_map(|tool| {
@@ -82,6 +83,7 @@ pub(crate) struct FunctionTooling {
     pub(crate) tools: Vec<Value>,
     pub(crate) name_map: HashMap<String, String>,
     pub(crate) display_map: HashMap<String, String>,
+    pub(super) action_bindings: HashMap<String, ActionBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +92,8 @@ struct FrozenFunctionTooling {
     tools: Vec<Value>,
     name_map: HashMap<String, String>,
     display_map: HashMap<String, String>,
+    #[serde(default)]
+    action_bindings: HashMap<String, ActionBinding>,
 }
 
 impl FrozenFunctionTooling {
@@ -99,6 +103,7 @@ impl FrozenFunctionTooling {
             tools: tooling.tools.clone(),
             name_map: tooling.name_map.clone(),
             display_map: tooling.display_map.clone(),
+            action_bindings: tooling.action_bindings.clone(),
         }
     }
 }
@@ -138,7 +143,9 @@ fn restore_tooling_snapshot(
     if let Some(tools) = frozen_tools.filter(|tools| {
         same_tool_definitions(tools, &current.tools)
             && frozen.as_ref().is_none_or(|snapshot| {
-                snapshot.name_map == current.name_map && snapshot.display_map == current.display_map
+                snapshot.name_map == current.name_map
+                    && snapshot.display_map == current.display_map
+                    && snapshot.action_bindings == current.action_bindings
             })
     }) {
         current.tools = tools;
@@ -215,14 +222,20 @@ impl Orchestrator {
         allowed_tool_names: &HashSet<String>,
         user_tool_bindings: Option<&UserToolBindings>,
         tool_call_mode: ToolCallMode,
-        _user_id: &str,
-        _current_agent_id: Option<&str>,
         workspace_id: &str,
-        responses_api: bool,
+        model: Option<&LlmModelConfig>,
     ) -> Option<FunctionTooling> {
         if allowed_tool_names.is_empty() {
             return None;
         }
+        let responses_api = model.is_some_and(|model| {
+            matches!(
+                crate::llm::resolve_openai_api_mode(model),
+                crate::llm::OpenAiApiMode::Responses
+            )
+        });
+        let split_actions = super::execute_support::uses_native_tool_api(tool_call_mode)
+            && model.is_some_and(crate::llm::uses_openai_action_tools);
         // Function-call and text protocols share the compact catalog surface.
         // Execution continues to validate against the full backend schemas.
         let specs = collect_prompt_tool_specs_with_language(
@@ -259,17 +272,18 @@ impl Orchestrator {
         let mut tools = Vec::new();
         let mut name_map = build_prompt_tool_name_map(config, allowed_tool_names);
         let mut display_map = HashMap::new();
+        let mut action_bindings = HashMap::new();
         let mut has_text_edit_spec = false;
         let text_edit_canonical = resolve_tool_name("文本编辑");
         // Replace the generic {user_id} placeholder in builtin tool descriptions
         // with the actual scoped workspace id so the model produces correct paths.
         let ws_placeholder = "/workspaces/{user_id}/";
         let ws_actual = format!("/workspaces/{workspace_id}/");
-        for spec in specs {
+        for full_spec in specs {
             // Function-call tools are billed as input tokens on every turn,
             // just like the XML tool block. Use the reduced model-facing
             // surface; execution keeps validating the authoritative schema.
-            let spec = crate::tools::prompt_tool_spec(&spec);
+            let spec = crate::tools::prompt_tool_spec(&full_spec);
             let runtime_name = name_map
                 .get(&spec.name)
                 .cloned()
@@ -280,6 +294,31 @@ impl Orchestrator {
                 &canonical_aliases,
                 &mut used_names,
             );
+            if resolve_tool_name(&spec.name) == text_edit_canonical {
+                has_text_edit_spec = true;
+            }
+            if split_actions {
+                if let Some(functions) =
+                    responses_actions::project(&spec, &full_spec, &resolve_tool_name(&runtime_name))
+                {
+                    used_names.remove(&function_name);
+                    for function in functions {
+                        let name = ensure_unique_function_name(
+                            &function.name,
+                            &runtime_name,
+                            &mut used_names,
+                        );
+                        name_map.insert(name.clone(), runtime_name.clone());
+                        display_map.insert(name.clone(), spec.name.clone());
+                        action_bindings.insert(name.clone(), function.binding);
+                        tools.push(json!({"type":"function", "function":{
+                            "name":name, "description":function.description,
+                            "parameters":function.parameters,
+                        }}));
+                    }
+                    continue;
+                }
+            }
             name_map.insert(function_name.clone(), runtime_name.clone());
             let display_name = if function_name == spec.name {
                 spec.title
@@ -298,9 +337,6 @@ impl Orchestrator {
             } else {
                 spec.description
             };
-            if resolve_tool_name(&spec.name) == text_edit_canonical {
-                has_text_edit_spec = true;
-            }
             // 语法工具（custom + grammar）只有 Responses API 认识；ChatCompletions
             // 里把它降级成带 `input` 字段的普通函数，缺了这一步 chat 端点上的
             // freeform 会把一个没有参数的工具发出去，模型根本调不动。
@@ -359,6 +395,7 @@ impl Orchestrator {
             tools,
             name_map,
             display_map,
+            action_bindings,
         })
     }
 
@@ -1321,6 +1358,7 @@ mod tests {
                 .map(|name| (name.clone(), format!("runtime_{name}")))
                 .collect(),
             display_map: names.into_iter().map(|name| (name.clone(), name)).collect(),
+            action_bindings: HashMap::new(),
         }
     }
 
@@ -1333,6 +1371,89 @@ mod tests {
                 "parameters": {"type": "object", "properties": {}}
             }
         })
+    }
+
+    #[tokio::test]
+    async fn responses_tooling_projects_only_enabled_runtime_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.storage.backend = "sqlite".into();
+        config.storage.data_root = root.path().join("data").to_string_lossy().into_owned();
+        config.workspace.root = root.path().join("workspace").to_string_lossy().into_owned();
+        let store = ConfigStore::new(root.path().join("config.yaml"));
+        store
+            .update(|current| *current = config.clone())
+            .await
+            .unwrap();
+        let state = crate::state::AppState::new_with_options(
+            store,
+            config.clone(),
+            crate::state::AppStateInitOptions::cli_default().with_start_thread_runtime(false),
+        )
+        .unwrap();
+        let skills = SkillRegistry::default();
+        let allowed = HashSet::from([
+            resolve_tool_name("browser"),
+            resolve_tool_name("memory_manager"),
+            resolve_tool_name("edit"),
+        ]);
+        let model = LlmModelConfig {
+            provider: Some("openai".into()),
+            model: Some("gpt-5.2".into()),
+            ..Default::default()
+        };
+        let build = |model: &LlmModelConfig| {
+            state
+                .kernel
+                .orchestrator
+                .build_function_tooling(
+                    &config,
+                    &skills,
+                    &allowed,
+                    None,
+                    ToolCallMode::FreeformCall,
+                    "fixture",
+                    Some(model),
+                )
+                .unwrap()
+        };
+        let tooling = build(&model);
+        let names = tool_function_names(&tooling.tools);
+        assert_eq!(names.len(), tooling.tools.len());
+        assert!(names.windows(2).all(|pair| pair[0] != pair[1]));
+        for (name, runtime) in [
+            ("browser_tabs_list", "browser"),
+            ("memory_search", "memory_manager"),
+            ("edit_batch", "edit"),
+        ] {
+            assert_eq!(tooling.name_map[name], resolve_tool_name(runtime));
+            assert!(tooling.action_bindings.contains_key(name));
+            assert!(names.iter().any(|entry| entry == name));
+        }
+        assert!(!names.iter().any(|name| name.starts_with("schedule_")));
+        let patch = tooling
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == "apply_patch")
+            .unwrap();
+        assert_eq!(patch["type"], "custom");
+        assert_eq!(patch["format"]["type"], "grammar");
+        assert!(!tooling.action_bindings.contains_key("apply_patch"));
+
+        let ordinary = build(&LlmModelConfig {
+            provider: Some("openai_compatible".into()),
+            model: Some("fixture-model".into()),
+            ..Default::default()
+        });
+        assert!(ordinary.action_bindings.is_empty());
+        let memory = ordinary.tools.iter().find(|tool| {
+            tool["function"]["name"]
+                .as_str()
+                .and_then(|name| ordinary.name_map.get(name))
+                .is_some_and(|name| resolve_tool_name(name) == resolve_tool_name("memory_manager"))
+        });
+        assert!(memory.unwrap()["function"]["parameters"]["properties"]["action"]["enum"]
+            .is_array());
     }
 
     #[test]

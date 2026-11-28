@@ -75,6 +75,7 @@ pub(super) struct EventEmitter {
     committer: Option<Arc<super::thread_log_committer::ThreadLogCommitter>>,
     usage: Arc<ParkingMutex<TokenUsage>>,
     model_requests: Arc<ParkingMutex<i64>>,
+    responses_prefix: Arc<ParkingMutex<Option<crate::llm::ResponsesPrefix>>>,
     account_credits_consumed: Arc<ParkingMutex<i64>>,
     /// Actual invocation starts in this execution; provider proposals and
     /// result/replay events must never increment this counter.
@@ -158,6 +159,7 @@ impl EventEmitter {
                 ..Default::default()
             })),
             model_requests: Arc::new(ParkingMutex::new(0)),
+            responses_prefix: Arc::new(ParkingMutex::new(None)),
             account_credits_consumed: Arc::new(ParkingMutex::new(0)),
             tool_calls: Arc::new(AtomicI64::new(0)),
             tail_offsets: Arc::new(ParkingMutex::new(HashMap::new())),
@@ -194,6 +196,13 @@ impl EventEmitter {
 
     pub(super) fn accumulated_model_requests(&self) -> i64 {
         *self.model_requests.lock()
+    }
+
+    pub(super) fn compare_responses_prefix(&self, current: crate::llm::ResponsesPrefix) -> Value {
+        let mut previous = self.responses_prefix.lock();
+        let comparison = current.compare(previous.as_ref());
+        *previous = Some(current);
+        comparison
     }
 
     pub(super) fn record_tool_call_started(&self) {

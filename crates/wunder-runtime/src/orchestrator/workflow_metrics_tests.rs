@@ -69,6 +69,7 @@ async fn workflow_metrics_preserve_parallel_success_failure_and_cancellation() {
         },
         name: name.clone(),
         function_name: "execute_command".into(),
+        argument_error: None,
     };
     state
         .monitor

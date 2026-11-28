@@ -60,7 +60,18 @@ fn validate_schedule_tool_args(args: &Value) -> Result<()> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| anyhow!("schedule_task action is required"))?;
-    let allowed = match action {
+    let allowed =
+        action_fields(action).ok_or_else(|| anyhow!("unsupported schedule action: {action}"))?;
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(anyhow!(
+            "schedule_task field '{key}' is not valid for action '{action}'"
+        ));
+    }
+    validate_schedule_tool_fields(object, action)
+}
+
+pub(super) fn action_fields(action: &str) -> Option<&'static [&'static str]> {
+    Some(match action {
         "add" => &[
             "action",
             "job",
@@ -97,13 +108,11 @@ fn validate_schedule_tool_args(args: &Value) -> Result<()> {
         ][..],
         "get" | "remove" | "enable" | "disable" | "run" => &["action", "job", "job_id"][..],
         "list" | "status" => &["action"][..],
-        _ => return Err(anyhow!("unsupported schedule action: {action}")),
-    };
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(anyhow!(
-            "schedule_task field '{key}' is not valid for action '{action}'"
-        ));
-    }
+        _ => return None,
+    })
+}
+
+fn validate_schedule_tool_fields(object: &serde_json::Map<String, Value>, action: &str) -> Result<()> {
     if matches!(action, "get" | "remove" | "enable" | "disable" | "run")
         && !object
             .get("job_id")

@@ -3,7 +3,6 @@ use super::*;
 use anyhow::{anyhow, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use uuid::Uuid;
 
 mod flow;
@@ -254,7 +253,17 @@ fn validate_action_fields(args: &Value, action: &str) -> Result<()> {
     let object = args
         .as_object()
         .ok_or_else(|| anyhow!("subagent_control arguments must be an object"))?;
-    let allowed: &[&str] = match action {
+    let allowed = action_fields(action);
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(anyhow!(
+            "subagent_control action={action} does not accept field `{key}`"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn action_fields(action: &str) -> &'static [&'static str] {
+    match action {
         "list" => &[
             "action",
             "parent_id",
@@ -452,14 +461,7 @@ fn validate_action_fields(args: &Value, action: &str) -> Result<()> {
             "timeoutSeconds",
         ],
         _ => &[],
-    };
-    let allowed: HashSet<&str> = allowed.iter().copied().collect();
-    if let Some(key) = object.keys().find(|key| !allowed.contains(key.as_str())) {
-        return Err(anyhow!(
-            "subagent_control action={action} does not accept field `{key}`"
-        ));
     }
-    Ok(())
 }
 
 #[cfg(test)]

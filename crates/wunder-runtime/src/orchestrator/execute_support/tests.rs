@@ -449,7 +449,7 @@ fn build_planned_tool_calls_filters_disallowed_name() {
             arguments: json!({ "timestamp": "..." }),
         },
     ];
-    let result = build_planned_tool_calls(calls, &allowed);
+    let result = build_planned_tool_calls(calls, &allowed, None);
     assert_eq!(result.planned.len(), 1);
     assert_eq!(result.planned[0].name, resolve_tool_name("read_file"));
     assert_eq!(result.rejected.len(), 1);
@@ -467,6 +467,7 @@ fn build_planned_tool_calls_rejects_incomplete_arguments_before_execution() {
             arguments: json!({"raw":"{\"path\":\""}),
         }],
         &allowed,
+        None,
     );
     assert!(result.planned.is_empty());
     assert_eq!(
@@ -488,7 +489,7 @@ fn build_planned_tool_calls_accepts_allowed_alias() {
         function_name: None,
         arguments: json!({ "content": "ok" }),
     }];
-    let result = build_planned_tool_calls(calls, &allowed);
+    let result = build_planned_tool_calls(calls, &allowed, None);
     assert_eq!(result.planned.len(), 1);
     assert_eq!(result.planned[0].name, resolve_tool_name("final_response"));
     assert!(result.rejected.is_empty());
@@ -546,7 +547,7 @@ fn build_planned_tool_calls_reports_unknown_tool_call() {
         arguments: json!({ "raw": "{\"calls\":[name\":\"sample_tool\"}" }),
     }];
 
-    let result = build_planned_tool_calls(calls, &allowed);
+    let result = build_planned_tool_calls(calls, &allowed, None);
 
     assert!(result.planned.is_empty());
     assert_eq!(result.rejected.len(), 1);
@@ -568,7 +569,7 @@ fn invalid_tool_call_notice_instructs_repair_or_final_response() {
         arguments_preview: "{\"raw\":\"bad\"}".to_string(),
     }];
 
-    let notice = build_invalid_tool_call_model_notice(&rejected, &allowed);
+    let notice = build_invalid_tool_call_model_notice(&rejected, &allowed, None);
 
     assert_eq!(notice.get("type"), Some(&json!("invalid_tool_call_notice")));
     let instruction = notice
@@ -597,7 +598,7 @@ fn invalid_tool_call_notice_separates_blocked_known_tool_from_unknown_name() {
         },
     ];
 
-    let notice = build_invalid_tool_call_model_notice(&rejected, &allowed);
+    let notice = build_invalid_tool_call_model_notice(&rejected, &allowed, None);
 
     assert_eq!(
         notice.get("known_but_not_allowed"),
@@ -613,6 +614,54 @@ fn invalid_tool_call_notice_separates_blocked_known_tool_from_unknown_name() {
         .unwrap_or("");
     assert!(instruction.contains("not enabled for this thread"));
     assert!(instruction.contains("do not exist"));
+}
+
+#[test]
+fn responses_action_routes_to_existing_permission_and_replays_original_call() {
+    let runtime = resolve_tool_name("memory_manager");
+    let allowed = HashSet::from([runtime.clone()]);
+    let tooling = super::super::prompt::FunctionTooling {
+        tools: vec![json!({"type":"function", "function":{"name":"memory_list"}})],
+        name_map: HashMap::from([("memory_list".into(), runtime.clone())]),
+        display_map: HashMap::new(),
+        action_bindings: HashMap::from([(
+            "memory_list".into(),
+            crate::tools::responses_actions::ActionBinding {
+                fixed: Some(("action".into(), "list".into())),
+                fields: vec!["limit".into()],
+                required: Vec::new(),
+            },
+        )]),
+    };
+    let payload = json!([{"id":"call_list", "type":"function", "function":{
+        "name":"memory_list", "arguments":"{\"limit\":1}"
+    }}]);
+    let parse = || {
+        super::super::apply_tool_name_map(
+            super::super::tool_calls::collect_tool_calls_from_payload(&payload),
+            &tooling.name_map,
+        )
+    };
+    let plan = build_planned_tool_calls(parse(), &allowed, Some(&tooling));
+    assert!(plan.rejected.is_empty());
+    assert_eq!(plan.planned[0].name, runtime);
+    assert_eq!(plan.planned[0].function_name, "memory_list");
+    assert!(plan.planned[0].argument_error.is_none());
+    assert_eq!(plan.planned[0].call.arguments, json!({"action":"list", "limit":1}));
+    assert!(build_planned_tool_calls(parse(), &HashSet::new(), Some(&tooling))
+        .planned
+        .is_empty());
+
+    let mut calls = parse();
+    calls[0].arguments["content"] = json!("");
+    let invalid = build_planned_tool_calls(calls, &allowed, Some(&tooling));
+    assert!(invalid.planned[0].argument_error.as_deref().unwrap().contains("content"));
+    let notice = build_invalid_tool_call_model_notice(&[], &allowed, Some(&tooling));
+    assert_eq!(notice["allowed_tool_names_sample"], json!(["memory_list"]));
+    let history =
+        build_assistant_history_snapshot(Some(&payload), &allowed, Some(&tooling.name_map));
+    assert_eq!(history.persisted_tool_calls, Some(payload.clone()));
+    assert_eq!(history.tool_calls, Some(payload));
 }
 
 #[test]
@@ -639,7 +688,7 @@ fn assistant_history_snapshot_drops_terminal_tool_calls() {
             }
         }
     ]);
-    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed);
+    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed, None);
     let persisted = snapshot
         .persisted_tool_calls
         .expect("persisted tool calls should remain");
@@ -659,7 +708,7 @@ fn assistant_history_snapshot_omits_pure_terminal_payload() {
             "arguments": "{\"content\":\"ok\"}"
         }
     });
-    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed);
+    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed, None);
     assert!(snapshot.tool_calls.is_none());
     assert!(snapshot.persisted_tool_calls.is_none());
 }
@@ -675,7 +724,7 @@ fn assistant_history_snapshot_keeps_single_tool_call_as_array() {
             "arguments": "{\"name\":\"generic_skill\"}"
         }
     }]);
-    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed);
+    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed, None);
     let persisted = snapshot
         .persisted_tool_calls
         .expect("persisted tool calls should remain");
@@ -695,7 +744,7 @@ fn assistant_history_snapshot_preserves_original_tool_arguments_order() {
             "arguments": "{\"url\":\"https://example.invalid/item\",\"extract_mode\":\"markdown\"}"
         }
     }]);
-    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed);
+    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed, None);
     let persisted = snapshot
         .persisted_tool_calls
         .expect("persisted tool calls should remain");
@@ -955,6 +1004,7 @@ fn resolve_cached_memory_recall_result_respects_revision() {
         },
         name: tool_name.clone(),
         function_name: tool_name.clone(),
+        argument_error: None,
     };
     let cache_key = normalize_memory_recall_query(Some("generic query")).expect("query key");
     let mut cache = HashMap::new();
@@ -1306,7 +1356,7 @@ fn assistant_history_snapshot_projects_model_copy_but_keeps_full_arguments() {
             "arguments": json!({ "path": "film.js", "content": body }).to_string()
         }
     }]);
-    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed);
+    let snapshot = build_assistant_history_snapshot(Some(&payload), &allowed, None);
     let persisted = snapshot
         .persisted_tool_calls
         .expect("persisted tool calls should remain");

@@ -501,7 +501,7 @@ fn collect_refs(value: &Value, out: &mut BTreeSet<String>) {
 
 /// Remove definitions that are no longer reachable, then repair every
 /// `required` list that points at a property removed above.
-fn tidy_schema(schema: &mut Value) {
+pub(super) fn tidy_schema(schema: &mut Value) {
     // `collect_refs` walks the whole schema, including definitions themselves,
     // so the returned set is already the transitive closure of reachable refs.
     let mut used = BTreeSet::new();

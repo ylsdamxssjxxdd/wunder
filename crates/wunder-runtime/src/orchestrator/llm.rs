@@ -687,6 +687,14 @@ impl Orchestrator {
         } else {
             self.with_quota_tracking_admission(client, user_id, is_admin, emitter, round_info)
         };
+        let responses_prefix_sink =
+            if emit_events && crate::llm::uses_openai_responses(&effective_config) {
+                let sink = Arc::new(ParkingMutex::new(None));
+                client = client.with_responses_prefix_sink(Arc::clone(&sink));
+                Some(sink)
+            } else {
+                None
+            };
         let mut anthropic_cache_sink = None;
         if user_question.is_some()
             && crate::llm::normalize_provider(effective_config.provider.as_deref()) == "anthropic"
@@ -1405,6 +1413,13 @@ impl Orchestrator {
                         if let Value::Object(ref mut map) = output_payload {
                             round_info.insert_into(map);
                             round_speed.insert_into_map(map);
+                        }
+                        if let Some(prefix) = responses_prefix_sink
+                            .as_ref()
+                            .and_then(|sink| sink.lock().take())
+                        {
+                            output_payload["responses_prefix"] =
+                                emitter.compare_responses_prefix(prefix);
                         }
                         output.insert_into(&mut output_payload);
                         emitter.emit("llm_output", output_payload).await;

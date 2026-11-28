@@ -660,13 +660,8 @@ impl Orchestrator {
                     &allowed_tool_names,
                     Some(&user_tool_bindings),
                     tool_call_mode,
-                    &user_id,
-                    prepared.agent_id.as_deref(),
                     &prepared.workspace_id,
-                    matches!(
-                        crate::llm::resolve_openai_api_mode(&llm_config),
-                        crate::llm::OpenAiApiMode::Responses
-                    ),
+                    Some(&llm_config),
                 )
             } else {
                 None
@@ -1450,7 +1445,11 @@ impl Orchestrator {
                         tool_calls_payload = None;
                     }
                 }
-                let planning_result = build_planned_tool_calls(tool_calls, &allowed_tool_names);
+                let planning_result = build_planned_tool_calls(
+                    tool_calls,
+                    &allowed_tool_names,
+                    function_tooling.as_ref(),
+                );
                 let planned_calls = planning_result.planned;
                 if !planned_calls.is_empty() {
                     self.yield_queue_slot(&session_id, &emitter, round_info).await?;
@@ -1472,6 +1471,7 @@ impl Orchestrator {
                     let model_notice = build_invalid_tool_call_model_notice(
                         &planning_result.rejected,
                         &allowed_tool_names,
+                        function_tooling.as_ref(),
                     );
                     let mut reroute_payload = json!({
                         "stage": "invalid_tool_call_reroute",
@@ -1591,8 +1591,11 @@ impl Orchestrator {
 
                 let assistant_content = content.clone();
                 let assistant_reasoning = reasoning.clone();
-                let assistant_history =
-                    build_assistant_history_snapshot(tool_calls_payload.as_ref(), &allowed_tool_names);
+                let assistant_history = build_assistant_history_snapshot(
+                    tool_calls_payload.as_ref(),
+                    &allowed_tool_names,
+                    function_tooling.as_ref().map(|tooling| &tooling.name_map),
+                );
                 let has_tool_calls_payload = assistant_history
                     .tool_calls
                     .as_ref()

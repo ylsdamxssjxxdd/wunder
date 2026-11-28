@@ -94,6 +94,34 @@ fn responses_gpt_gateway_keeps_optional_arguments_and_cache_options() {
 }
 
 #[test]
+fn responses_gpt6_model_selection_and_disabled_reasoning() {
+    let mut model = config();
+    model.api_mode = None;
+    model.model = Some("openai.gpt-6.1-sol".into());
+    assert!(uses_openai_responses(&model));
+
+    model.provider = Some("openai_compatible".into());
+    model.base_url = Some("https://gateway.example.invalid/v1".into());
+    model.reasoning_effort = Some("disabled".into());
+    assert!(!uses_openai_responses(&model));
+    let chat = LlmClient::new(Client::new(), model.clone())
+        .with_prompt_cache_key("thread-cache-key".into())
+        .build_request_payload(&[], false);
+    assert_eq!(chat["prompt_cache_key"], "thread-cache-key");
+    assert!(chat.get("messages").is_some());
+
+    model.api_mode = Some("responses".into());
+    let payload = LlmClient::new(Client::new(), model)
+        .with_prompt_cache_key("thread-cache-key".into())
+        .build_request_payload(&[], false);
+    assert_eq!(payload["reasoning"], json!({"effort":"none"}));
+    assert_eq!(payload["prompt_cache_key"], "thread-cache-key");
+    for field in ["enable_thinking", "chat_template_kwargs", "temperature"] {
+        assert!(payload.get(field).is_none(), "unexpected {field}");
+    }
+}
+
+#[test]
 fn responses_replay_does_not_duplicate_large_tool_arguments_in_model_history() {
     let body = json!({"output":[
         {"type":"reasoning","id":"rs_test","summary":[],"encrypted_content":"opaque-test-data"},
@@ -169,8 +197,10 @@ async fn responses_round_trip_replays_native_items_in_order_after_history_reload
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut model = config();
     model.base_url = Some(format!("http://{addr}/v1"));
+    let prefix_sink = Arc::new(parking_lot::Mutex::new(None));
     let client = LlmClient::new(Client::new(), model.clone())
-        .with_prompt_cache_key("thread-cache-key".into());
+        .with_prompt_cache_key("thread-cache-key".into())
+        .with_responses_prefix_sink(prefix_sink.clone());
     let tools = [
         json!({"type":"function","name":"lookup","parameters":{"type":"object"}}),
         json!({"type":"custom","name":"raw_tool","format":{"type":"text"}}),
@@ -188,6 +218,7 @@ async fn responses_round_trip_replays_native_items_in_order_after_history_reload
         .stream_complete_with_callback_with_tools(&messages, Some(&tools), |_, _| async { Ok(()) })
         .await
         .unwrap();
+    let first_prefix = prefix_sink.lock().take().unwrap();
     assert_eq!(response.usage.unwrap().input, 20);
     let replay = response.responses_reasoning.unwrap();
     let calls = response.tool_calls.unwrap();
@@ -232,6 +263,11 @@ async fn responses_round_trip_replays_native_items_in_order_after_history_reload
         .await
         .unwrap();
     assert_eq!(answer.content, "done");
+    let next_prefix = prefix_sink.lock().take().unwrap();
+    assert_eq!(
+        next_prefix.compare(Some(&first_prefix)),
+        json!({"input_items":7,"previous_input_items":1,"shared_input_items":1,"comparison":"prefix_preserved"})
+    );
     let requests = captured.lock().unwrap();
     assert!(requests[0].get("stream_options").is_none());
     assert_eq!(

@@ -1,5 +1,8 @@
-use super::provider::is_openai_responses_model;
-use super::{extract_stream_text, normalize_provider, resolve_base_url, DEFAULT_OPENAI_BASE_URL};
+use super::provider::{is_gpt6_model, is_openai_responses_model};
+use super::{
+    extract_stream_text, normalize_provider, resolve_base_url, resolve_openai_api_mode,
+    OpenAiApiMode,
+};
 use crate::config::LlmModelConfig;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -23,13 +26,26 @@ pub(super) fn uses_openai_options(config: &LlmModelConfig) -> bool {
     {
         return true;
     }
-    let base = resolve_base_url(config).unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
-    reqwest::Url::parse(&base)
-        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.openai.com"))
+    resolve_base_url(config).is_some_and(|base| {
+        reqwest::Url::parse(&base)
+            .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.openai.com"))
+    })
+}
+
+pub(crate) fn uses_openai_action_tools(config: &LlmModelConfig) -> bool {
+    normalize_provider(config.provider.as_deref()) != "anthropic" && uses_openai_options(config)
+}
+
+pub(crate) fn uses_openai_responses(config: &LlmModelConfig) -> bool {
+    matches!(resolve_openai_api_mode(config), OpenAiApiMode::Responses)
+        && uses_openai_action_tools(config)
 }
 
 pub(super) fn supports_temperature(model: Option<&str>, effort: Option<&str>) -> bool {
     let model = model.unwrap_or_default().trim().to_ascii_lowercase();
+    if is_gpt6_model(&model) {
+        return false;
+    }
     if ["o1", "o3", "o4"].iter().any(|family| {
         model
             .strip_prefix(family)

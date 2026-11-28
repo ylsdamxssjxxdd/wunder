@@ -789,7 +789,36 @@ fn validate_memory_manager_args(args: &Value) -> Result<()> {
             "tool.memory_manager.invalid_action"
         )));
     }
-    let allowed = match action.as_str() {
+    let allowed = action_fields(&action);
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(anyhow!(
+            "memory_manager field '{key}' is not valid for action '{raw_action}'"
+        ));
+    }
+    let has_id = ["memory_id", "id", "session_id"].iter().any(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    });
+    if matches!(action.as_str(), "get" | "update" | "remove") && !has_id {
+        return Err(anyhow!(i18n::prompt_t(
+            "tool.memory_manager.memory_id_required"
+        )));
+    }
+    if matches!(action.as_str(), "add" | "update")
+        && !object
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Err(anyhow!(i18n::prompt_t("error.content_required")));
+    }
+    Ok(())
+}
+
+pub(super) fn action_fields(action: &str) -> &'static [&'static str] {
+    match action {
         "list" => &["action", "query", "limit", "order"][..],
         "search" => &["action", "query", "content", "limit"][..],
         "get" | "remove" => &["action", "memory_id", "id", "session_id"][..],
@@ -819,32 +848,7 @@ fn validate_memory_manager_args(args: &Value) -> Result<()> {
         ][..],
         "clear" => &["action"][..],
         _ => &[][..],
-    };
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(anyhow!(
-            "memory_manager field '{key}' is not valid for action '{raw_action}'"
-        ));
     }
-    let has_id = ["memory_id", "id", "session_id"].iter().any(|key| {
-        object
-            .get(*key)
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty())
-    });
-    if matches!(action.as_str(), "get" | "update" | "remove") && !has_id {
-        return Err(anyhow!(i18n::prompt_t(
-            "tool.memory_manager.memory_id_required"
-        )));
-    }
-    if matches!(action.as_str(), "add" | "update")
-        && !object
-            .get("content")
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty())
-    {
-        return Err(anyhow!(i18n::prompt_t("error.content_required")));
-    }
-    Ok(())
 }
 
 fn cleanup_legacy_memory_record(

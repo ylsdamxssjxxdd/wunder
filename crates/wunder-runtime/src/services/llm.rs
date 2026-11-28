@@ -32,7 +32,10 @@ mod prompt_cache;
 mod provider;
 mod response;
 mod responses;
+mod responses_prefix;
 pub(crate) use responses::REPLAY_FIELD as RESPONSES_REASONING_FIELD;
+pub(crate) use responses::{uses_openai_action_tools, uses_openai_responses};
+pub(crate) use responses_prefix::ResponsesPrefix;
 #[cfg(test)]
 mod responses_tests;
 mod usage;
@@ -1069,6 +1072,7 @@ pub struct LlmClient {
     /// Optional per-call observer for cloud queue positions (§4.4.4).
     cloud_queue_hook: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     prompt_cache_key: Option<String>,
+    responses_prefix_sink: Option<Arc<parking_lot::Mutex<Option<ResponsesPrefix>>>>,
     previous_anthropic_cache_tail: Option<Value>,
     anthropic_cache_tail_sink: Option<AnthropicCacheTailSink>,
     anthropic_static_ttl_1h: bool,
@@ -1082,6 +1086,7 @@ impl LlmClient {
             request_admission: None,
             cloud_queue_hook: None,
             prompt_cache_key: None,
+            responses_prefix_sink: None,
             previous_anthropic_cache_tail: None,
             anthropic_cache_tail_sink: None,
             anthropic_static_ttl_1h: false,
@@ -1097,6 +1102,14 @@ impl LlmClient {
 
     pub(crate) fn with_prompt_cache_key(mut self, key: String) -> Self {
         self.prompt_cache_key = Some(key);
+        self
+    }
+
+    pub(crate) fn with_responses_prefix_sink(
+        mut self,
+        sink: Arc<parking_lot::Mutex<Option<ResponsesPrefix>>>,
+    ) -> Self {
+        self.responses_prefix_sink = Some(sink);
         self
     }
 
@@ -1143,6 +1156,10 @@ impl LlmClient {
     /// and the 429 queue retry loop (same queue id, bounded total wait);
     /// stream starts are never retried once the 200 headers arrived.
     async fn send_request_aware(&self, payload: &Value) -> Result<reqwest::Response> {
+        if let Some(sink) = &self.responses_prefix_sink {
+            let prefix = ResponsesPrefix::capture(payload);
+            *sink.lock() = Some(prefix);
+        }
         if !self.is_cloud_channel() {
             return self
                 .http
@@ -1949,7 +1966,7 @@ impl LlmClient {
                 payload["tool_choice"] = json!("auto");
             }
         }
-        if openai_top_level_schema_guard {
+        if uses_openai_action_tools(&self.config) {
             self.apply_openai_prompt_cache_key(&mut payload);
         }
         payload
@@ -1990,9 +2007,9 @@ impl LlmClient {
         if let Some(reasoning_effort) = effort {
             payload["reasoning"] = json!({ "effort": reasoning_effort });
         }
-        apply_disable_thinking_controls(&mut payload, &self.config);
         payload["max_output_tokens"] = json!(resolved_max_output(&self.config));
         if !openai_options {
+            apply_disable_thinking_controls(&mut payload, &self.config);
             apply_thinking_budget(&mut payload, &self.config);
             if let Some(stop) = self.config.stop.as_ref().filter(|stop| !stop.is_empty()) {
                 payload["stop"] = json!(stop);

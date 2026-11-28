@@ -3,8 +3,8 @@
 - If the user names or requests a mounted skill, or the task intent matches a skill's `frontmatter`, the first tool call must be `skill_call` with that skill's name.
 - Before its `SKILL.md` is loaded, do not call `list_files`, `search_content`, file read/write, command execution, or any other tool; do not plan or start the skill workflow first.
 - Follow the loaded `SKILL.md`. Inspect available skills only when neither the user nor the task intent identifies one. Prefer `skill_call` or the exact `SKILL.md` paths below; do not scan skill directories just to confirm a path.
-- The default call returns `SKILL.md` and its resource index. Do not call `action=manifest` first or reload the same skill.
-- If the `SKILL.md` body is truncated, the result includes `truncated=true`; continue with `next_cursor`. If the resource index is truncated, the result includes `index_scan_limited=true`; continue with `index_next_cursor`.
+- The initial load returns `SKILL.md` and its resource index. Do not fetch the index first or reload the same skill.
+- Continue a truncated body with `next_cursor` (`skill_read_next` if available), or a truncated index with `index_next_cursor` (`skill_index_next` if available). Do not swap the cursors.
 
 [Mounted Built-in Skills]
 {BUILTIN_SKILLS_LIST}
