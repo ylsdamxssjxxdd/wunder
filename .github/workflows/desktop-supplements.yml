@@ -256,8 +256,8 @@ jobs:
           arch='${{ matrix.arch }}'
           # 打包机是 x86_64，arm64 包里的二进制不能在本机执行，架构只能按 ELF 头校验。
           case "$arch" in
-            amd64) elf_expect='x86-64';  host_expect='x86_64';  browser_rel='chrome-linux64/chrome' ;;
-            arm64) elf_expect='aarch64'; host_expect='aarch64'; browser_rel='chrome-linux/chrome' ;;
+            amd64) elf_expect='x86-64';  host_expect='x86_64' ;;
+            arm64) elf_expect='aarch64'; host_expect='aarch64' ;;
             *) echo "unsupported arch: $arch" >&2; exit 1 ;;
           esac
           check_elf() {
@@ -274,7 +274,27 @@ jobs:
           rm -rf "$work"
           mkdir -p "$work"
           tar -xzf "$pack" -C "$work"
-          test -x "$work/opt/browser/$browser_rel"
+          # The browser has to sit where Playwright's driver looks it up:
+          # <root>/chromium-<revision>/chrome-linux/chrome, with the revision
+          # the packed driver names in its browsers.json. Pack metadata is the
+          # source of truth so a layout change cannot pass review silently.
+          browser_exec="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["browser"]["executable"] or "")' "$work/wunder-linux-supplement.json")"
+          case "$browser_exec" in
+            opt/browser/chromium-*/chrome-linux/chrome) ;;
+            *) echo "browser is not staged in Playwright's registry layout: '$browser_exec'" >&2; exit 1 ;;
+          esac
+          playwright_revision="$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1], encoding="utf-8"))["browser"].get("playwrightRevision") or ""))' "$work/wunder-linux-supplement.json")"
+          driver_revision="$(python3 -c 'import json,sys; data=json.load(open(sys.argv[1], encoding="utf-8"))["browsers"]; print(next(entry["revision"] for entry in data if entry.get("name") == "chromium"))' "$work"/opt/python/lib/python3.*/site-packages/playwright/driver/package/browsers.json)"
+          test -n "$playwright_revision"
+          test "$playwright_revision" = "$driver_revision" || {
+            echo "browser registry revision $playwright_revision does not match the packed driver ($driver_revision)" >&2
+            exit 1
+          }
+          case "$browser_exec" in
+            *"/chromium-$driver_revision/"*) ;;
+            *) echo "browser path does not use the driver's chromium revision: $browser_exec" >&2; exit 1 ;;
+          esac
+          test -x "$work/$browser_exec"
           test -x "$work/opt/7zip/bin/7zz"
           # bin/7z 是指向 7zz 的符号链接；test -x 跟随链接验证目标可执行。
           test -x "$work/opt/7zip/bin/7z"
@@ -282,7 +302,7 @@ jobs:
           check_elf "$work/opt/rg/bin/rg"
           check_elf "$work/opt/ffmpeg/bin/ffmpeg"
           check_elf "$work/opt/7zip/bin/7zz"
-          check_elf "$work/opt/browser/$browser_rel"
+          check_elf "$work/$browser_exec"
           python3 - "$work/wunder-linux-supplement.json" "$arch" <<'PY'
           import json, sys
           meta = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -300,13 +320,48 @@ jobs:
             # Chrome 的 libc 依赖面来自目标机（Ubuntu 18.04），在打包机上跑通与否
             # 不能代表目标机，因此版本只做比对、不作为失败条件。
             browser_pin="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["browser"]["version"])' "$work/wunder-linux-supplement.json")"
-            browser_version="$("$work/opt/browser/$browser_rel" --version 2>/dev/null || true)"
+            browser_version="$("$work/$browser_exec" --version 2>/dev/null || true)"
             echo "browser: ${browser_version:-<not runnable on this host>} (pin $browser_pin)"
             if [ -n "$browser_version" ]; then
               echo "$browser_version" | grep -qF "$browser_pin" || {
                 echo "browser version $browser_version does not match pin $browser_pin" >&2
                 exit 1
               }
+              # Regression for the bundled-browser wiring: chromium.launch()
+              # must resolve the staged registry entry with an empty user cache.
+              # The preflight only gates hosts that cannot start the target
+              # browser at all; when it can start, Playwright must resolve it.
+              if "$work/$browser_exec" --headless=new --no-sandbox --disable-gpu \
+                   --disable-dev-shm-usage --dump-dom about:blank >/dev/null 2>&1; then
+                mkdir -p "$work/home"
+                python_site="$(echo "$work"/opt/python/lib/python3.*/site-packages)"
+                if ! HOME="$work/home" \
+                     PYTHONHOME="$work/opt/python" \
+                     PYTHONPATH="$python_site" \
+                     LD_LIBRARY_PATH="$work/opt/python/lib" \
+                     PLAYWRIGHT_BROWSERS_PATH="$work/opt/browser" \
+                     "$work/opt/python/bin/python3" - > "$work/registry-launch.log" 2>&1 <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          # Container runners need the sandbox off; every other launch default
+          # stays untouched so registry resolution is what this exercises.
+          with sync_playwright() as p:
+              browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+              page = browser.new_page()
+              page.set_content("<h1 id='ok'>registry</h1>")
+              assert page.inner_text("#ok") == "registry"
+              print("chromium.launch() resolved the bundled browser:", browser.version)
+              browser.close()
+          PY
+                then
+                  cat "$work/registry-launch.log" >&2
+                  echo "chromium.launch() did not resolve the bundled registry browser" >&2
+                  exit 1
+                fi
+                tail -n 1 "$work/registry-launch.log"
+              else
+                echo "registry launch smoke skipped: this host cannot start the bundled browser headlessly"
+              fi
             fi
           fi
           ls -la "$pack"

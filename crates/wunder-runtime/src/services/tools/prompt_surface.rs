@@ -152,7 +152,7 @@ const SURFACE_RULES: &[SurfaceRule] = &[
     },
     SurfaceRule {
         tool: "定时任务",
-        brief_en: "Manage scheduled jobs. add needs message + schedule_text (natural language or cron); others use job_id. session=main injects into the bound thread, isolated starts a child thread; enabled toggles a job; run is async (queued = accepted, not finished).",
+        brief_en: "Manage scheduled jobs. add needs message + schedule_text (natural language or cron); omit job_id on add and reuse the returned job.job_id for updates or control. session=main injects into the bound thread, isolated starts a child thread; enabled toggles a job; run is async (queued = accepted, not finished).",
         drop_actions: &["get", "status"],
         drop_fields: &["schedule"],
     },

@@ -44,6 +44,9 @@ use self::policy::{compute_error_backoff_ms, compute_scheduler_sleep_ms};
 /// `spawned_by` marker on the private thread of an isolated scheduled run.
 const CRON_SPAWNED_BY: &str = "cron";
 
+pub(crate) const ADD_JOB_ID_HINT: &str =
+    "Omit job_id when creating a schedule. Use the returned job.job_id to manage it.";
+
 /// Config-override key carrying the job id of a scheduled delivery.
 pub(crate) const CRON_JOB_ID_OVERRIDE: &str = "__cron_job_id";
 
@@ -265,6 +268,9 @@ pub async fn handle_cron_action(
         }
         "add" => {
             let mut input = payload.job.ok_or_else(|| anyhow!("job required"))?;
+            if input.job_id.is_some() {
+                return Err(anyhow!(ADD_JOB_ID_HINT));
+            }
             let dedupe_key = input
                 .dedupe_key
                 .as_deref()
@@ -3614,7 +3620,7 @@ mod tests {
             super::CronActionRequest {
                 action: "add".into(),
                 job: Some(super::CronJobInput {
-                    job_id: Some("disabled_job".into()),
+                    job_id: None,
                     name: None,
                     schedule: None,
                     schedule_text: Some("every 5 minutes".into()),

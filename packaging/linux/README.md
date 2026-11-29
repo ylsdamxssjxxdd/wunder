@@ -7,7 +7,7 @@
 - `opt/rg`：给 `search_content` 与命令行检索使用的内置 ripgrep
 - `opt/ffmpeg`：给音视频抽帧、抽音轨与转码使用的内置静态 ffmpeg
 - `opt/7zip`：随包附带的 7-Zip 25.01 官方静态命令行版（`bin/7zz`，`bin/7z` 为其符号链接），压缩包归档工具（含 `.7z`/`.rar` 解压）由它提供
-- `opt/browser`：Linux amd64 内置 Google Chrome for Testing 122.0.6261.111；Linux arm64 内置 Playwright Chromium 120.0.6099.28，供 `browser_*` 工具离线使用
+- `opt/browser`：Linux amd64 内置 Google Chrome for Testing 122.0.6261.111；Linux arm64 内置 Playwright Chromium 120.0.6099.28。按 Playwright 的浏览器注册表布局落盘（`chromium-<revision>/chrome-linux/chrome`），运行时导出 `PLAYWRIGHT_BROWSERS_PATH` 指向它，因此 `browser_*` 工具和直接 `playwright.chromium.launch()` 的脚本都离线可用，不会去用户缓存下载
 
 补充包设计目标与 Win7 版一致：**统一安装到 `WUNDER_HOME/opt`，桌面版与命令行共用一份运行环境**。
 
@@ -119,10 +119,15 @@ opt/
   rg/
   ffmpeg/
   7zip/                    # bin/7zz（官方静态 7zzs）+ bin/7z 符号链接
-  browser/                 # amd64: chrome-linux64/chrome；arm64: chrome-linux/chrome
+  browser/                 # chromium-<revision>/chrome-linux/chrome（Playwright 注册表布局）
 README-linux-supplement.txt
 wunder-linux-supplement.json
 ```
+
+`<revision>` 取自包内 Playwright 驱动的 `browsers.json`（当前 1.40 → 1091），
+构建脚本在暂存后立即校验该路径存在，免得等到用户机器上才发现布局对不上。
+旧版补充包若还是平铺的 `chrome-linux64/chrome`，运行时会在
+`opt/python/ms-playwright/` 下补一条指向它的注册表链接，同样不需要下载。
 
 ## CI 发布
 

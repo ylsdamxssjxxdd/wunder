@@ -133,10 +133,12 @@ fi
 browser_archive_url="$(json_field "browser.archives.$arch.url")"
 browser_archive_file="$(json_field "browser.archives.$arch.fileName")"
 browser_archive_sha256="$(json_field "browser.archives.$arch.sha256")"
-browser_executable_rel="$(json_field "browser.archives.$arch.executable")"
-if [[ -z "$browser_executable_rel" || "$browser_executable_rel" = "null" ]]; then
-  browser_executable_rel="$(json_field browser.executable)"
+browser_archive_rel="$(json_field "browser.archives.$arch.executable")"
+if [[ -z "$browser_archive_rel" || "$browser_archive_rel" = "null" ]]; then
+  browser_archive_rel="$(json_field browser.archiveExecutable)"
 fi
+browser_staged_rel=""
+playwright_chromium_revision=""
 
 [[ -n "$python_archive_url" && "$python_archive_url" != "null" ]] || fail "no python archive for $arch"
 [[ -n "$rg_archive_url" && "$rg_archive_url" != "null" ]] || fail "no ripgrep archive for $arch"
@@ -349,21 +351,58 @@ rm -rf "$sevenzip_extract"
 sevenzip_bin="$sevenzip_root/bin/7zz"
 
 # A pinned Chromium-family archive is bundled for every Linux architecture so
-# the browser tools have a deterministic offline browser.
+# the browser tools have a deterministic offline browser. Playwright never
+# looks at a flat `opt/browser/<platform>` tree: the driver resolves
+# `<PLAYWRIGHT_BROWSERS_PATH>/chromium-<revision>/chrome-<platform>/<executable>`
+# and defaults to the per-user cache (`~/.cache/ms-playwright`). Stage the
+# archive under exactly that revision so a plain playwright.chromium.launch()
+# finds the bundled browser offline — no executable_path and no download into
+# the user's home. The revision comes from the pinned driver's browsers.json,
+# so a Playwright bump is reviewed together with the browser pairing instead
+# of silently drifting.
 browser_bundled=false
 if [[ "$browser_enabled" = "True" || "$browser_enabled" = "true" ]] && [[ -n "$browser_archive_url" && "$browser_archive_url" != "null" ]]; then
+  playwright_browsers_json=""
+  for candidate in "$python_root"/lib/python*/site-packages/playwright/driver/package/browsers.json; do
+    if [[ -f "$candidate" ]]; then
+      playwright_browsers_json="$candidate"
+      break
+    fi
+  done
+  [[ -n "$playwright_browsers_json" ]] || fail "Playwright browsers.json missing under $python_root; cannot name the browser registry entry"
+  playwright_chromium_revision="$("$python_bin" - "$playwright_browsers_json" <<'PYEOF'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    browsers = json.load(handle).get("browsers", [])
+for entry in browsers:
+    if entry.get("name") == "chromium" and entry.get("revision"):
+        print(entry["revision"])
+        break
+PYEOF
+)"
+  [[ -n "$playwright_chromium_revision" ]] || fail "Playwright browsers.json has no chromium revision: $playwright_browsers_json"
+  browser_staged_rel="chromium-$playwright_chromium_revision/chrome-linux/$(basename "$browser_archive_rel")"
   log "staging Chrome $browser_version"
   obtain_file "$browser_archive_url" "$downloads_dir/$browser_archive_file" "$browser_archive_sha256"
   browser_extract="$stage_dir/browser-extract"
   mkdir -p "$browser_extract"
   unzip -q "$downloads_dir/$browser_archive_file" -d "$browser_extract"
-  browser_source="$browser_extract/$browser_executable_rel"
+  browser_source="$browser_extract/$browser_archive_rel"
   [[ -f "$browser_source" ]] || fail "Chrome executable missing after extraction: $browser_source"
   browser_machine="$(file -bL "$browser_source")"
   echo "$browser_machine" | grep -qi "$elf_machine" || fail "Chrome has wrong architecture (expected $elf_machine): $browser_machine"
+  browser_platform_dir="$(dirname "$browser_archive_rel")"
+  [[ -d "$browser_extract/$browser_platform_dir" ]] || fail "Chrome archive has no $browser_platform_dir directory"
   mkdir -p "$browser_root"
-  cp -a "$browser_extract/." "$browser_root/"
-  chmod 0755 "$browser_root/$browser_executable_rel"
+  rm -rf "$browser_root/chromium-$playwright_chromium_revision"
+  mkdir -p "$browser_root/chromium-$playwright_chromium_revision"
+  cp -a "$browser_extract/$browser_platform_dir" "$browser_root/chromium-$playwright_chromium_revision/chrome-linux"
+  chmod 0755 "$browser_root/$browser_staged_rel"
+  # The staged path is the contract with Playwright's registry: verify it here
+  # instead of discovering a missing browser on a user machine.
+  [[ -x "$browser_root/$browser_staged_rel" ]] || fail "browser registry entry missing: opt/browser/$browser_staged_rel"
   browser_bundled=true
   rm -rf "$browser_extract"
 else
@@ -393,8 +432,12 @@ Git: $git_flavor $git_version
 Ripgrep: $rg_flavor $rg_version
 FFmpeg: $ffmpeg_flavor $ffmpeg_version (opt/ffmpeg/bin/ffmpeg)
 7-Zip: $sevenzip_flavor $sevenzip_version (opt/7zip/bin/7zz, 7z symlink)
-Browser: $browser_version at opt/browser/$browser_executable_rel (when bundled)
+Browser: $browser_version at opt/browser/${browser_staged_rel:-<none>} (when bundled)
 Browsers: Playwright Chromium in opt/python/ms-playwright (when bundled)
+Launch: the runtime exports PLAYWRIGHT_BROWSERS_PATH, so a plain
+  playwright.chromium.launch() resolves the bundled browser instead of the
+  per-user cache. Nothing is downloaded and ~/.cache/ms-playwright stays
+  untouched; an explicit PLAYWRIGHT_BROWSERS_PATH still wins.
 
 Usage:
 1. Use Import supplement in the wunder Desktop settings, or close processes using this runtime.
@@ -413,11 +456,11 @@ found in PATH or under opt/powershell. Missing interpreters only downgrade the
 check to "skipped", files are still written.
 EOF
 
-python3 - "$manifest_json" "$arch" "$build_root" "$python_archive_url" "$git_tarball_url" "$rg_archive_url" "$ffmpeg_archive_url" "$requirements_path" "$package_root/wunder-linux-supplement.json" <<'PYEOF'
-import json, os, sys
+python3 - "$manifest_json" "$arch" "$build_root" "$python_archive_url" "$git_tarball_url" "$rg_archive_url" "$ffmpeg_archive_url" "$requirements_path" "$browser_staged_rel" "$playwright_chromium_revision" "$package_root/wunder-linux-supplement.json" <<'PYEOF'
+import json, sys
 from datetime import datetime, timezone
 
-payload, arch, build_root, python_url, git_url, rg_url, ffmpeg_url, requirements_path, destination = sys.argv[1:10]
+payload, arch, build_root, python_url, git_url, rg_url, ffmpeg_url, requirements_path, browser_staged_rel, playwright_revision, destination = sys.argv[1:12]
 manifest = json.loads(payload)
 requirements = []
 with open(requirements_path, encoding="utf-8") as handle:
@@ -470,9 +513,14 @@ output = {
     "browser": {
         "name": manifest.get("browser", {}).get("name", ""),
         "version": (manifest.get("browser", {}).get("archives", {}).get(arch, {}).get("browserVersion") or manifest.get("browser", {}).get("version", "")) if isinstance(manifest.get("browser", {}).get("archives", {}).get(arch), dict) else manifest.get("browser", {}).get("version", ""),
-        "bundled": os.path.isdir(os.path.join(os.path.dirname(destination), manifest["install"].get("browserRoot", "opt/browser"))),
+        "bundled": bool(browser_staged_rel),
         "root": manifest["install"].get("browserRoot", "opt/browser"),
-        "executable": (manifest["install"].get("browserRoot", "opt/browser") + "/" + ((manifest.get("browser", {}).get("archives", {}).get(arch, {}).get("executable") or manifest.get("browser", {}).get("executable", "")))) if os.path.isdir(os.path.join(os.path.dirname(destination), manifest["install"].get("browserRoot", "opt/browser"))) else None,
+        # Staged inside Playwright's browser registry: the driver resolves
+        # <root>/<executable> under PLAYWRIGHT_BROWSERS_PATH, so this is the
+        # path a plain chromium.launch() uses, not the archive's internal one.
+        "executable": (manifest["install"].get("browserRoot", "opt/browser") + "/" + browser_staged_rel) if browser_staged_rel else None,
+        "playwrightRevision": playwright_revision or None,
+        "archiveExecutable": manifest.get("browser", {}).get("archives", {}).get(arch, {}).get("executable") if isinstance(manifest.get("browser", {}).get("archives", {}).get(arch), dict) else None,
         "url": manifest.get("browser", {}).get("archives", {}).get(arch, {}).get("url") if isinstance(manifest.get("browser", {}).get("archives", {}).get(arch), dict) else None,
     },
     "install": manifest["install"],

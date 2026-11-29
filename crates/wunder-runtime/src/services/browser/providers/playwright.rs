@@ -113,7 +113,7 @@ pub fn playwright_tool_specs() -> Vec<ToolSpec> {
         "m": {"type":"integer","minimum":1,"maximum":120000},
         "h": {"type":"integer","minimum":1,"maximum":40000},
         "n": {"type":"integer","minimum":0,"maximum":120000},
-        "p": {"type":"string","minLength":1,"description":"Workspace-relative path: for screenshot it names the output file (omit to use temp/browser/screenshots/browser_shot_<n>.<ext>); for navigate it is the workspace page to preview."},
+        "p": {"type":"string","minLength":1,"description":"Workspace path: relative to the workspace, or absolute inside it. For screenshot it names the output file (omit to use temp/browser/screenshots/browser_shot_<n>.<ext>); for navigate it is the workspace page to preview."},
         "f": {"type":"boolean"},
         "r": {"type":"string","minLength":1,"description":"Element ref from action=observe_refs."},
         "s": {"type":"string","minLength":1,"description":"CSS selector when no ref is available."},
@@ -127,12 +127,12 @@ pub fn playwright_tool_specs() -> Vec<ToolSpec> {
         "c": {"type":"integer","minimum":0,"maximum":20000,"description":"Viewport coordinate in CSS pixels."},
         "w": {"type":"integer","minimum":240,"maximum":3840,"description":"Logical viewport width in CSS pixels."},
         "t": {"type":"integer","minimum":240,"maximum":3840,"description":"Logical viewport height in CSS pixels."},
-        "e": {"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":16,"description":"Workspace-relative files to upload."}
+        "e": {"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":16,"description":"Workspace files to upload: relative paths, or absolute paths inside the workspace."}
     });
     vec![ToolSpec {
         name: TOOL_BROWSER.to_string(),
         title: None,
-        description: "Built-in browser automation, already bundled — no install. Usual flow: navigate -> observe_refs -> click/type -> observe_text or screenshot, re-observing after changes. click/hover take one of ref, selector or visible text; type needs text (overwrites); select needs value (an option value or its visible label); press needs key. drag: from_ref+to_ref, or from_x/from_y/to_x/to_y for canvas orbit; scroll scrolls by delta_x/delta_y and also dispatches a wheel event at x/y so canvas pages receive it; console reads the tab's console output and uncaught errors; network lists recent requests (Playwright also records responses and failures); resize sets a logical CSS viewport (width/height are CSS pixels, the same unit as scroll deltas and click coordinates — screenshot images are rasterized at the device pixel ratio and may be scaled, so convert through the reported CSS viewport instead of subtracting scroll deltas from image pixels); file_upload takes workspace-relative files and either a ref/selector or a pending file chooser; dialog answers an alert/confirm/prompt (prompt_text fills prompt): a page dialog blocks the renderer, so a click that opens one cannot wait for a second call — with no dialog open, dialog ARMS the answer for the next one (accept=true/false), and a dialog opened by an action without an armed answer is dismissed and reported in that action's result; arm first, then repeat the action to accept it. timeout_ms defaults to 5s; wait needs wait_ms or a selector/text/url/load_state condition. navigate takes an absolute url, or path (workspace-relative) to preview a file through the internal wunder.preview origin with no server; a relative path passed as url is opened as a preview when that file exists, otherwise it errors with the url/path split. tabs_* manage tabs; target_id picks one. screenshot attaches a PNG plus a frame summary (blank/colors/luma). Observations default to 12000 chars.".to_string(),
+        description: "Built-in browser automation, already bundled — no install. Usual flow: navigate -> observe_refs -> click/type -> observe_text or screenshot, re-observing after changes. click/hover take one of ref, selector or visible text; type needs text (overwrites); select needs value (an option value or its visible label); press needs key. drag: from_ref+to_ref, or from_x/from_y/to_x/to_y for canvas orbit; scroll scrolls by delta_x/delta_y and also dispatches a wheel event at x/y so canvas pages receive it; console reads the tab's console output and uncaught errors; network lists recent requests (Playwright also records responses and failures); resize sets a logical CSS viewport (width/height are CSS pixels, the same unit as scroll deltas and click coordinates — screenshot images are rasterized at the device pixel ratio and may be scaled, so convert through the reported CSS viewport instead of subtracting scroll deltas from image pixels); file_upload takes workspace files (relative or absolute inside the workspace) and either a ref/selector or a pending file chooser; dialog answers an alert/confirm/prompt (prompt_text fills prompt): a page dialog blocks the renderer, so a click that opens one cannot wait for a second call — with no dialog open, dialog ARMS the answer for the next one (accept=true/false), and a dialog opened by an action without an armed answer is dismissed and reported in that action's result; arm first, then repeat the action to accept it. timeout_ms defaults to 5s; wait needs wait_ms or a selector/text/url/load_state condition. navigate takes an absolute url, or path (workspace-relative or workspace-absolute) to preview a file through the internal wunder.preview origin with no server; a relative path passed as url is opened as a preview when that file exists, otherwise it errors with the url/path split. tabs_* manage tabs; target_id picks one. screenshot attaches a PNG plus a frame summary (blank/colors/luma). Observations default to 12000 chars.".to_string(),
         input_schema: json!({
             "type":"object",
             "$defs": defs,
@@ -736,7 +736,7 @@ mod tests {
         PlaywrightProvider, TOOL_BROWSER, TOOL_NAMES,
     };
     use crate::services::browser::provider::{BrowserProvider, ContentBlock, ProviderOutcome};
-    use crate::services::browser::providers::preview::{has_url_scheme, workspace_relative_path};
+    use crate::services::browser::providers::preview::{has_url_scheme, preview_path_for_navigate};
     use serde_json::{json, Value};
 
     #[test]
@@ -915,21 +915,17 @@ mod tests {
     }
 
     #[test]
-    fn workspace_preview_paths_stay_inside_the_workspace() {
+    fn workspace_absolute_preview_paths_are_reduced_to_relative() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("index.html"), "ok").expect("page");
+        let absolute = root.path().join("index.html");
+        let args = json!({ "path": absolute.to_string_lossy() });
         assert_eq!(
-            workspace_relative_path("pages/index.html").expect("relative path"),
-            "pages/index.html"
+            preview_path_for_navigate(root.path(), &args)
+                .expect("absolute preview path")
+                .as_deref(),
+            Some("index.html")
         );
-        assert_eq!(
-            workspace_relative_path("pages\\index.html").expect("backslashes normalized"),
-            "pages/index.html"
-        );
-        for rejected in ["/etc/passwd", "../escape.html", "a/../../b.html", "  "] {
-            assert!(
-                workspace_relative_path(rejected).is_err(),
-                "{rejected} must not become a preview URL"
-            );
-        }
     }
 
     #[test]

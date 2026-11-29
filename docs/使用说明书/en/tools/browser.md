@@ -1,7 +1,7 @@
 ---
 title: Browser Tool
 summary: Enablement, strict actions, viewport, file upload, dialogs, network and console observation, batching, ref recovery across refreshes, denoised observations, screenshot delivery, and limits for the single `browser` tool.
-updated_at: 2026-11-24
+updated_at: 2026-11-29
 ---
 
 # Browser Tool
@@ -18,7 +18,7 @@ Enable both the browser-tool switch and the browser runtime. `browser` registers
 
 | action | Purpose | Key rule |
 | --- | --- | --- |
-| `navigate` / `back` | Open a URL or go back | `navigate` requires an http(s) URL and does not include page text by default |
+| `navigate` / `back` | Open a URL or go back | `navigate` takes an http(s) `url`, or a workspace `path` (relative, or absolute inside the workspace) to preview; page text is not included by default |
 | `tabs_list` / `tabs_new` / `tabs_select` / `tabs_close` | List, create, select, or close tabs | select/close requires `target_id` or `index` |
 | `observe_refs` | Read the accessibility snapshot | Returns element refs for later interaction; refs are re-resolved by selector across same-page re-renders and refreshes |
 | `observe_text` | Read current-page text by page | Reuse `next_cursor` only on the unchanged page |
@@ -26,17 +26,19 @@ Enable both the browser-tool switch and the browser runtime. `browser` registers
 | `click` / `type` / `hover` / `select` / `drag` / `press` | Interact with the page | Element actions provide exactly one of `ref` or `selector`; drag provides complete source and target pairs |
 | `wait` | Wait for load, selector, text, URL, or bounded time | Prefer a known success condition to a fixed delay |
 | `resize` | Set the logical viewport in CSS pixels | Requires `width` and `height` within 240–3840; returns the effective viewport so responsive layouts can be checked at desktop sizes |
-| `file_upload` | Submit uploaded files | Click the upload control and answer its `filechooser`, or point `ref`/`selector` at an `input[type=file]`; `files` holds 1–16 workspace-relative paths |
-| `dialog` | Answer an alert/confirm/prompt | The page dialog stays pending; `accept` accepts or dismisses it and `prompt_text` fills a prompt |
+| `file_upload` | Submit uploaded files | Click the upload control and answer its `filechooser`, or point `ref`/`selector` at an `input[type=file]`; `files` holds 1–16 workspace file paths (relative, or absolute inside the workspace) |
+| `dialog` | Answer an alert/confirm/prompt | With Playwright, arm one answer before triggering the dialog; unarmed dialogs are dismissed. On Android WebView, answer after the dialog opens. Use `prompt_text` for a prompt value |
 | `console` | Read console output and page errors | Bounded buffer; `clear` empties it after reading |
 | `network` | Read request, response and failure events | Bounded buffer; `clear` empties it after reading; response bodies are not included |
 | `batch` | Run 1–10 dependent steps in order | Steps use strict kind schemas and cannot nest batch |
 
 A common flow is `navigate` → `observe_refs` → interaction or `batch` → `wait` → `observe_text`. Ordinary DOM updates, SPA re-renders and same-URL refreshes do not kill a ref: the action re-resolves it from the recorded selector and waits up to about 0.8 s for a refreshed page to render it again. Re-observe only after a real navigation to another document where the selector is also gone.
 
+`navigate`'s `path` and `file_upload`'s `files` follow one rule: a workspace-relative path or an absolute path inside the workspace is accepted and validated against the workspace root first (preview receives a relative path, upload receives an absolute path inside the workspace). Paths outside the workspace are rejected, including `..` segments, sibling directories that only share a string prefix, and symlinks that point outside; preview and upload errors start with `browser navigate path` and `browser file_upload file` respectively so the failing action is unambiguous.
+
 The observation text skips links and icon buttons with no accessible name and merges repeated controls with the same role, name and state (for example the same navigation link twenty times). The omitted count is reported as `stats.duplicates` instead of listing every copy.
 
-`resize` changes the page's logical viewport independently of the device screen. The Android system WebView lays out that viewport off-screen without showing a floating window, so `window.innerWidth/innerHeight` match the tool viewport. On Android, `network` records request-level events only (no response status or body); `console`, `dialog` and `file_upload` behave like desktop and cloud.
+`resize` changes the page's logical viewport independently of the device screen. The Android system WebView lays out that viewport off-screen without showing a floating window, so `window.innerWidth/innerHeight` match the tool viewport. On Android, `network` records request-level events only (no response status or body); `console` and `file_upload` behave like desktop and cloud.
 
 ## Batch
 

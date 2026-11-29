@@ -125,7 +125,7 @@ fn supplement_browser_candidates(root: &Path) -> Vec<PathBuf> {
     ];
     let browser_root = root.join("opt/browser");
     let mut candidates = Vec::new();
-    // A Win7 pack stages Chrome 109 at the Playwright revision path so plain
+    // Packs stage the browser at the Playwright revision path so plain
     // chromium.launch() resolves it without an explicit executable_path.
     if let Ok(entries) = std::fs::read_dir(&browser_root) {
         let mut dirs: Vec<PathBuf> = entries

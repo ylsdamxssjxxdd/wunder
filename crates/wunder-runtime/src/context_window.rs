@@ -265,7 +265,16 @@ impl ContextWindowSnapshot {
             if carried > 0 {
                 tokens = (tokens - carried * IMAGE_TOKEN_ESTIMATE).max(0);
             }
-            let body = message_content_text(&message.content).unwrap_or_default();
+            // Anthropic replays its thinking as a block array, which
+            // `estimate_message_tokens` does not read: count it here so the
+            // row's size matches the text the detail view shows.
+            if let Some(blocks) = message.anthropic_thinking_blocks.as_ref() {
+                tokens += approx_token_count(&blocks.to_string());
+            }
+            // The message's own text plus the thinking and tool calls it
+            // carries: a row must be able to explain the tokens it is charged
+            // for, not only its visible answer.
+            let body = message_body_text(message);
             match role {
                 "system" => {
                     // A single leading system message is the agent's own prompt;
@@ -783,6 +792,136 @@ fn append_text(item: &mut ContextItem, text: &str) {
     item.text.push_str(text);
 }
 
+/// Everything one message adds to the request, as text: its content, the
+/// thinking it carries and the tool calls it asks for. The card's detail view
+/// is the only place a reader can see why a row is as large as it is, so it
+/// must not stop at the visible answer.
+fn message_body_text(message: &ChatMessage) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    if let Some(thinking) = reasoning_text(message) {
+        sections.push(section(
+            &crate::i18n::t("context_window.text.thinking"),
+            &thinking,
+        ));
+    }
+    if let Some(content) =
+        message_content_text(&message.content).filter(|text| !text.trim().is_empty())
+    {
+        sections.push(content);
+    }
+    if let Some(calls) = message.tool_calls.as_ref().and_then(tool_calls_text) {
+        sections.push(section(
+            &crate::i18n::t("context_window.text.tool_calls"),
+            &calls,
+        ));
+    }
+    sections.join("\n\n")
+}
+
+fn section(label: &str, text: &str) -> String {
+    format!("[{label}]\n{}", text.trim_end())
+}
+
+/// A message's thinking, whichever shape the provider replays: an OpenAI-style
+/// reasoning string, Anthropic thinking blocks, or Responses reasoning items.
+/// Redacted/encrypted thinking keeps a placeholder so its absence is not
+/// mistaken for a missing row.
+fn reasoning_text(message: &ChatMessage) -> Option<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    if let Some(text) = message
+        .reasoning_content
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        blocks.push(text.to_string());
+    }
+    if let Some(items) = message
+        .anthropic_thinking_blocks
+        .as_ref()
+        .and_then(Value::as_array)
+    {
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("thinking") => {
+                    if let Some(text) = item
+                        .get("thinking")
+                        .or_else(|| item.get("text"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        blocks.push(text.to_string());
+                    }
+                }
+                Some("redacted_thinking") => {
+                    blocks.push(crate::i18n::t("context_window.text.redacted_thinking"));
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(items) = message
+        .responses_reasoning
+        .as_ref()
+        .and_then(|replay| replay.get("items"))
+        .and_then(Value::as_array)
+    {
+        for item in items {
+            if item.get("type").and_then(Value::as_str) != Some("reasoning") {
+                continue;
+            }
+            for key in ["summary", "content"] {
+                let Some(parts) = item.get(key).and_then(Value::as_array) else {
+                    continue;
+                };
+                for part in parts {
+                    if let Some(text) = part
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        blocks.push(text.to_string());
+                    }
+                }
+            }
+        }
+    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+/// The calls a message asks for, one per block: name plus its arguments. They
+/// are serialized into the request and charged like any other text.
+fn tool_calls_text(calls: &Value) -> Option<String> {
+    let items = calls.as_array()?;
+    let mut out: Vec<String> = Vec::new();
+    for call in items {
+        let name = call
+            .pointer("/function/name")
+            .or_else(|| call.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool");
+        let args = call
+            .pointer("/function/arguments")
+            .or_else(|| call.get("arguments"))
+            .or_else(|| call.get("input"));
+        let args = match args {
+            Some(Value::String(text)) => text.trim().to_string(),
+            Some(value) => {
+                serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+            }
+            None => String::new(),
+        };
+        if args.is_empty() {
+            out.push(name.to_string());
+        } else {
+            out.push(format!("{name}\n{args}"));
+        }
+    }
+    (!out.is_empty()).then(|| out.join("\n\n"))
+}
+
 fn json_tokens(value: &Value) -> i64 {
     approx_token_count(&value.to_string())
 }
@@ -974,6 +1113,45 @@ mod tests {
         assert!(first.starts_with("first question"), "{first}");
         assert!(second.starts_with("second question"), "{second}");
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn turn_text_carries_thinking_and_tool_calls() {
+        let mut assistant = text("assistant", "final answer");
+        assistant.reasoning_content = Some("weighed the options".into());
+        assistant.anthropic_thinking_blocks = Some(json!([
+            {"type": "thinking", "thinking": "checked the files", "signature": "s"},
+            {"type": "redacted_thinking", "data": "opaque"}
+        ]));
+        assistant.tool_calls = Some(json!([
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"a.txt\"}"}
+            }
+        ]));
+        let messages = vec![text("user", "question"), assistant];
+        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
+        let text = snapshot.item_text(5, "turn", "", 1).expect("turn text");
+        assert!(text.starts_with("question"), "{text}");
+        assert!(text.contains("weighed the options"), "{text}");
+        assert!(text.contains("checked the files"), "{text}");
+        assert!(text.contains("read_file"), "{text}");
+        assert!(text.contains("a.txt"), "{text}");
+        assert!(text.contains("final answer"), "{text}");
+    }
+
+    #[test]
+    fn anthropic_thinking_counts_toward_the_turn_size() {
+        let mut assistant = text("assistant", "answer");
+        assistant.anthropic_thinking_blocks = Some(json!([
+            {"type": "thinking", "thinking": "x".repeat(4_000), "signature": "s"}
+        ]));
+        let messages = vec![text("user", "question"), assistant];
+        let snapshot =
+            ContextWindowSnapshot::build("anthropic", "m", 128_000, &messages, None, None);
+        let chat = snapshot.part("chat").expect("chat part");
+        assert!(chat.items[0].tokens > 1_000, "{}", chat.items[0].tokens);
     }
 
     #[test]

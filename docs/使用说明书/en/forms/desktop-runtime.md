@@ -30,7 +30,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 | `opt/rg` | 14.1.0 (Windows); 14.1.1 (Linux) | Content search and terminal search |
 | `opt/ffmpeg` | static 4.4.1 | Frame and audio extraction, transcoding (no `ffprobe`) |
 | `opt/7zip` | 25.01 | Archive packing and unpacking |
-| `opt/browser` | bundled Chrome 109 (win32) on Windows; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool |
+| `opt/browser` | bundled Chrome 109 (win32) on Windows; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool; it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
 | `opt/powershell` | PowerShell 7 (Windows only) | Command execution |
 
 Components follow the supplement, not the app version. Moving machines means copying the whole install root; `opt/` travels with it.

@@ -59,7 +59,7 @@ async fn cron_action_add_update_remove() {
     assert_eq!(empty_status_resp["user_jobs"]["total"], 0);
     assert!(empty_status_resp["user_jobs"]["next_run_at"].is_null());
 
-    let add_payload = CronActionRequest {
+    let mut add_payload = CronActionRequest {
         action: "add".to_string(),
         job: Some(CronJobInput {
             job_id: Some("caller_supplied_job_id".to_string()),
@@ -83,6 +83,23 @@ async fn cron_action_add_update_remove() {
             workspace_id: None,
         }),
     };
+    let error = handle_cron_action(
+        config.clone(),
+        storage.clone(),
+        None,
+        None,
+        user_store.clone(),
+        user_tool_manager.clone(),
+        skills.clone(),
+        "cron_user",
+        Some("session_a"),
+        Some("agent_a"),
+        add_payload.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("returned job.job_id"));
+    add_payload.job.as_mut().unwrap().job_id = None;
     let add_resp = handle_cron_action(
         config.clone(),
         storage.clone(),
@@ -100,7 +117,7 @@ async fn cron_action_add_update_remove() {
     .unwrap();
     let job_id = add_resp["job"]["job_id"].as_str().unwrap().to_string();
     assert_eq!(add_resp["action"], "add");
-    assert_ne!(add_resp["job"]["job_id"], "caller_supplied_job_id");
+    assert!(!job_id.is_empty());
     assert_eq!(add_resp["job"]["session_id"], "session_a");
     assert!(add_resp["job"]["next_run_at"].is_number());
 

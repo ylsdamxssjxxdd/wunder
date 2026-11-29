@@ -17,7 +17,7 @@
     "version": "122.0.6261.111 / 120.0.6099.28",
     "source": "Chrome for Testing and Playwright official archives",
     "install": true,
-    "executable": "chrome-linux64/chrome",
+    "archiveExecutable": "chrome-linux64/chrome",
     "archives": {
       "amd64": {
         "fileName": "chrome-122.0.6261.111-linux64.zip",
@@ -38,8 +38,9 @@
       }
     },
     "notes": [
-      "amd64 includes the official Chrome for Testing 122 Linux archive under opt/browser.",
-      "arm64 uses the Playwright Chromium revision 1091 linux-arm64 archive, staged under opt/browser and usable offline."
+      "amd64 includes the official Chrome for Testing 122 Linux archive; arm64 uses the Playwright Chromium revision 1091 archive.",
+      "Archives are staged as opt/browser/chromium-<revision>/chrome-linux/chrome, the layout Playwright's driver resolves under PLAYWRIGHT_BROWSERS_PATH; <revision> is read from the pinned driver's browsers.json at build time.",
+      "The runtime exports PLAYWRIGHT_BROWSERS_PATH to the supplement, so a plain playwright.chromium.launch() finds the bundled browser offline instead of looking in the per-user cache."
     ]
   },
   "runtime": {

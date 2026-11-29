@@ -1,5 +1,9 @@
 //! Shared discovery for optional native runtimes installed under WUNDER_HOME/opt.
 
+mod browser;
+
+use browser::bundled_playwright_browsers_path;
+pub use browser::{bundled_browser_bin, playwright_browsers_root};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
@@ -168,7 +172,10 @@ pub fn node_bin(root: &Path) -> Option<PathBuf> {
         "dist-packages/playwright/driver/node.exe",
     ];
     // Bounded: one directory level under opt/python/lib, no recursive walk.
-    for entry in std::fs::read_dir(root.join("opt/python/lib")).ok()?.flatten() {
+    for entry in std::fs::read_dir(root.join("opt/python/lib"))
+        .ok()?
+        .flatten()
+    {
         let name = entry.file_name();
         if !name.to_string_lossy().starts_with("python") {
             continue;
@@ -198,77 +205,6 @@ pub fn local_roots() -> Vec<PathBuf> {
         .filter(|path| path.is_absolute())
         .and_then(|path| path.parent().map(Path::to_path_buf));
     roots(&home, &app_dir, appimage)
-}
-
-/// Browser executable shipped in a supplement.
-///
-/// Win7 stages Chrome 109 inside the Playwright browser-registry layout
-/// (`opt/browser/chromium-<revision>/chrome-win/chrome.exe`) so a plain
-/// `playwright.chromium.launch()` resolves it; older packs keep the bare
-/// `opt/browser/chrome-win/chrome.exe` layout, which stays a fallback.
-pub fn bundled_browser_bin(roots: &[PathBuf]) -> Option<PathBuf> {
-    let layouts: &[&str] = if cfg!(windows) {
-        &[
-            "chrome-win/chrome.exe",
-            "chrome-win64/chrome.exe",
-            "chrome.exe",
-        ]
-    } else {
-        &[
-            "chrome-linux64/chrome",
-            "chrome-linux-arm64/chrome",
-            "chrome-linux/chrome",
-            "chrome",
-        ]
-    };
-    roots.iter().find_map(|root| {
-        let browser_root = root.join("opt/browser");
-        if let Some(path) = layouts
-            .iter()
-            .map(|layout| browser_root.join(layout))
-            .find(|path| path.is_file())
-        {
-            return Some(path);
-        }
-        registry_browser_dirs(&browser_root)
-            .into_iter()
-            .find_map(|dir| {
-                layouts
-                    .iter()
-                    .map(|layout| dir.join(layout))
-                    .find(|path| path.is_file())
-            })
-    })
-}
-
-/// Root directory Playwright's browser registry should resolve against: the
-/// Playwright install shipped with the supplement first, then an `opt/browser`
-/// tree that already uses the `chromium-<revision>` registry layout.
-pub fn playwright_browsers_root(roots: &[PathBuf]) -> Option<PathBuf> {
-    roots.iter().find_map(|root| {
-        let standard = root.join("opt/python/ms-playwright");
-        if standard.is_dir() {
-            return Some(standard);
-        }
-        let browser_root = root.join("opt/browser");
-        if registry_browser_dirs(&browser_root).is_empty() {
-            return None;
-        }
-        Some(browser_root)
-    })
-}
-
-fn registry_browser_dirs(browser_root: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(browser_root) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("chromium-"))
-        .map(|entry| entry.path())
-        .collect();
-    dirs.sort();
-    dirs
 }
 
 fn first_file(roots: &[PathBuf], candidates: &[&str]) -> Option<PathBuf> {
@@ -378,11 +314,13 @@ pub fn configure_runtime_env(roots: &[PathBuf]) {
     }
     // Skills and ad-hoc Python scripts launch Playwright directly, and without
     // this the driver only looks in its per-user cache, never at the browser
-    // shipped with the supplement. An explicit caller value always wins.
-    if let Some(browsers_root) = playwright_browsers_root(roots) {
-        if std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
-            std::env::set_var("PLAYWRIGHT_BROWSERS_PATH", &browsers_root);
-        }
+    // shipped with the supplement.
+    if let Some(browsers_root) =
+        bundled_playwright_browsers_path(std::env::var_os("PLAYWRIGHT_BROWSERS_PATH"), roots)
+    {
+        std::env::set_var("PLAYWRIGHT_BROWSERS_PATH", &browsers_root);
+    }
+    if let Some(browser) = bundled_browser_bin(roots) {
         if cfg!(windows) && std::env::var_os("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS").is_none()
         {
             // The Win7 pack registers Chrome 109 under a Playwright revision
@@ -390,8 +328,6 @@ pub fn configure_runtime_env(roots: &[PathBuf]) {
             // x64 Windows, so skip it; a missing DLL still fails at launch.
             std::env::set_var("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS", "1");
         }
-    }
-    if let Some(browser) = bundled_browser_bin(roots) {
         if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
             std::env::set_var("WUNDER_BROWSER_BIN", &browser);
         }
@@ -645,7 +581,7 @@ mod tests {
         let exe = if cfg!(windows) {
             "opt/browser/chromium-1091/chrome-win/chrome.exe"
         } else {
-            "opt/browser/chromium-1091/chrome-linux64/chrome"
+            "opt/browser/chromium-1091/chrome-linux/chrome"
         };
         std::fs::create_dir_all(home.join(exe).parent().unwrap()).unwrap();
         std::fs::write(home.join(exe), b"fixture").unwrap();
@@ -657,20 +593,141 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bare_supplement_browser_keeps_working_without_a_registry_dir() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().join("profile");
+    /// Write a Playwright driver `browsers.json` the way the supplement is
+    /// unpacked, so revision lookups run against the real layout.
+    fn write_playwright_browsers_json(home: &Path, revision: &str) {
+        let path = if cfg!(windows) {
+            home.join("opt/python/Lib/site-packages/playwright/driver/package/browsers.json")
+        } else {
+            home.join(
+                "opt/python/lib/python3.8/site-packages/playwright/driver/package/browsers.json",
+            )
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            format!(
+                r#"{{"browsers":[{{"name":"firefox","revision":"1429"}},{{"name":"chromium","revision":"{revision}"}}]}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    fn write_flat_browser(home: &Path) -> &'static str {
         let exe = if cfg!(windows) {
-            "opt/browser/chrome-win/chrome.exe"
+            "opt/browser/chrome-win64/chrome.exe"
         } else {
             "opt/browser/chrome-linux64/chrome"
         };
         std::fs::create_dir_all(home.join(exe).parent().unwrap()).unwrap();
         std::fs::write(home.join(exe), b"fixture").unwrap();
+        exe
+    }
+
+    #[test]
+    fn bare_supplement_browser_keeps_working_without_a_registry_dir() {
+        // No bundled Playwright driver means no revision to name a registry
+        // entry with. The browser still reaches browser_* through
+        // WUNDER_BROWSER_BIN, so the previous behaviour is preserved.
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("profile");
+        let exe = write_flat_browser(&home);
         let roots = roots(&home, &home, None);
         assert_eq!(bundled_browser_bin(&roots), Some(home.join(exe)));
         assert_eq!(playwright_browsers_root(&roots), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn flat_pack_is_linked_into_a_playwright_registry_entry() {
+        // Packs staged before the registry layout (flat chrome-linux64) still
+        // have to satisfy a plain chromium.launch(): the bundled tree becomes
+        // the registry entry instead of being copied or downloaded into the
+        // user's cache.
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("profile");
+        write_flat_browser(&home);
+        write_playwright_browsers_json(&home, "1091");
+        let roots = roots(&home, &home, None);
+        let registry = home.join("opt/python/ms-playwright");
+        assert_eq!(
+            bundled_playwright_browsers_path(None, &roots),
+            Some(registry.clone())
+        );
+        let entry = registry.join("chromium-1091/chrome-linux");
+        assert_eq!(
+            std::fs::read_link(&entry).unwrap(),
+            home.join("opt/browser/chrome-linux64"),
+            "the registry entry must point at the bundled tree"
+        );
+        assert!(entry.join("chrome").is_file());
+        // Every later boot re-resolves the same entry without breaking it.
+        assert_eq!(playwright_browsers_root(&roots), Some(registry));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_registry_is_preserved_and_uses_alternate_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        write_flat_browser(home);
+        write_playwright_browsers_json(home, "1091");
+        let conflict = home.join("opt/python/ms-playwright/chromium-1091/chrome-linux");
+        std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+        std::fs::write(&conflict, b"keep").unwrap();
+        let view = playwright_browsers_root(&[home.to_path_buf()]).unwrap();
+        assert_eq!(view, home.join("temp/playwright-browsers"));
+        assert!(view.join("chromium-1091/chrome-linux/chrome").is_file());
+        assert_eq!(std::fs::read(conflict).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mismatched_registry_does_not_shadow_the_bundled_flat_tree() {
+        // A leftover `chromium-1217` from another Playwright version must not
+        // hide the browser this pack ships: the driver asks for chromium-1091,
+        // so the flat tree is linked next to the stale entry.
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("profile");
+        write_flat_browser(&home);
+        write_playwright_browsers_json(&home, "1091");
+        let stale = home.join("opt/python/ms-playwright/chromium-1217/chrome-linux");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("chrome"), b"fixture").unwrap();
+        let roots = roots(&home, &home, None);
+        let registry = home.join("opt/python/ms-playwright");
+        assert_eq!(
+            playwright_browsers_root(&roots),
+            Some(registry.clone()),
+            "the registry root must resolve the bundled driver's revision"
+        );
+        assert!(registry.join("chromium-1091/chrome-linux/chrome").is_file());
+        assert!(
+            stale.join("chrome").is_file(),
+            "the stale entry stays untouched"
+        );
+    }
+
+    #[test]
+    fn explicit_playwright_browsers_path_is_never_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("profile");
+        write_flat_browser(&home);
+        write_playwright_browsers_json(&home, "1091");
+        let roots = roots(&home, &home, None);
+        let configured = Some(std::ffi::OsString::from("/custom/ms-playwright"));
+        assert_eq!(bundled_playwright_browsers_path(configured, &roots), None);
+        assert!(!home.join("opt/python/ms-playwright").exists());
+        // An empty value is not a pin: Playwright reads it as "default root".
+        assert_eq!(
+            bundled_playwright_browsers_path(Some(std::ffi::OsString::new()), &roots),
+            playwright_browsers_root(&roots)
+        );
+        let custom = home.join("opt/custom-browsers");
+        assert_eq!(
+            bundled_playwright_browsers_path(Some(custom.into_os_string()), &roots),
+            None
+        );
     }
 
     #[test]

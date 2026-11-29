@@ -510,25 +510,29 @@ class BrowserBridgeTests(unittest.TestCase):
             "action": "resize", "target_id": self.target, "width": 100, "height": 480,
         })["success"])
 
-    def test_dialog_action_answers_a_pending_prompt(self):
+    def test_prompt_is_dismissed_unless_a_one_time_answer_is_armed(self):
         self.page.set_content(
             "<button id='ask' onclick=\"window.answer = prompt('Sample prompt')\">Ask</button>"
         )
-        # Playwright holds the action open while the dialog is unanswered; the
-        # bounded timeout returns control so the dialog action can answer it.
-        blocked = self.act({"kind": "click", "selector": "#ask", "timeout_ms": 120})
-        self.assertFalse(blocked["success"])
-        self.assertIsNotNone(self.session.dialogs.get(self.target))
-        result = self.session.handle({
+        def click_and_check(armed, handled):
+            result = self.act({"kind": "click", "selector": "#ask"})
+            self.assertTrue(result["success"], result)
+            event, = result["data"]["dialogs"]
+            self.assertEqual((event["type"], event["armed"], event["handled"]),
+                             ("prompt", armed, handled))
+
+        click_and_check(False, "dismissed")
+        self.assertIsNone(self.page.evaluate("window.answer"))
+        arm = self.session.handle({
             "action": "dialog", "target_id": self.target,
             "accept": True, "prompt_text": "sample answer",
         })
-        self.assertTrue(result["success"], result)
-        self.assertTrue(result["data"]["accepted"])
+        self.assertTrue(arm["success"], arm)
+        self.assertTrue(arm["data"]["armed"])
+        click_and_check(True, "accepted")
         self.assertEqual(self.page.evaluate("window.answer"), "sample answer")
-        self.assertFalse(self.session.handle({
-            "action": "dialog", "target_id": self.target,
-        })["success"])
+        click_and_check(False, "dismissed")
+        self.assertIsNone(self.page.evaluate("window.answer"))
 
     def test_file_upload_fills_a_file_input(self):
         self.page.set_content("<input id='upload' type='file'>")

@@ -320,7 +320,7 @@ pub(crate) fn builtin_tool_specs_with_language(language: &str) -> Vec<ToolSpec> 
                 "action": {
                     "type":"string",
                     "enum":["add","update","get","remove","enable","disable","run","list","status"],
-                    "description":"add needs message plus schedule_text or schedule; update/get/remove/enable/disable/run need job_id."
+                    "description":"add takes message plus schedule_text or schedule, not job_id. For update/get/remove/enable/disable/run, use the returned job.job_id."
                 },
                 "job_id": reference("s"),
                 "name": reference("s"),

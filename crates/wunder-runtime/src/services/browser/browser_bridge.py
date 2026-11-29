@@ -3281,8 +3281,8 @@ def main():
         for root in supplement_roots:
             playwright_dirs.extend((root / "browser", root / "opt" / "browser"))
         for bundled in playwright_dirs:
-            # The Win7 pack stages Chrome 109 as chromium-<revision>/ so the
-            # registry resolves it; a bare opt/browser tree is not a registry.
+            # Packs stage the browser as chromium-<revision>/ so the registry
+            # resolves it; a bare opt/browser tree is not a registry.
             if bundled.is_dir() and any(bundled.glob("chromium-*")):
                 os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled)
                 break

@@ -62,6 +62,15 @@ fn validate_schedule_tool_args(args: &Value) -> Result<()> {
         .ok_or_else(|| anyhow!("schedule_task action is required"))?;
     let allowed =
         action_fields(action).ok_or_else(|| anyhow!("unsupported schedule action: {action}"))?;
+    if action == "add"
+        && (object.contains_key("job_id")
+            || object
+                .get("job")
+                .and_then(|job| job.get("job_id"))
+                .is_some())
+    {
+        return Err(anyhow!(crate::cron::ADD_JOB_ID_HINT));
+    }
     if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(anyhow!(
             "schedule_task field '{key}' is not valid for action '{action}'"
@@ -75,7 +84,6 @@ pub(super) fn action_fields(action: &str) -> Option<&'static [&'static str]> {
         "add" => &[
             "action",
             "job",
-            "job_id",
             "name",
             "schedule",
             "schedule_text",
@@ -112,12 +120,17 @@ pub(super) fn action_fields(action: &str) -> Option<&'static [&'static str]> {
     })
 }
 
-fn validate_schedule_tool_fields(object: &serde_json::Map<String, Value>, action: &str) -> Result<()> {
-    if matches!(action, "get" | "remove" | "enable" | "disable" | "run")
-        && !object
-            .get("job_id")
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty())
+fn validate_schedule_tool_fields(
+    object: &serde_json::Map<String, Value>,
+    action: &str,
+) -> Result<()> {
+    if matches!(
+        action,
+        "update" | "get" | "remove" | "enable" | "disable" | "run"
+    ) && !object
+        .get("job_id")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
         && !object
             .get("job")
             .and_then(|job| job.get("job_id"))
@@ -384,13 +397,13 @@ mod tests {
     #[test]
     fn normalize_cron_action_args_flattens_message_into_job_payload() {
         let normalized = normalize_cron_action_args(&json!({
-            "action": "add",
+            "action": "update",
             "job_id": "job_demo",
             "schedule_text": "every 5 minutes",
             "message": "hello",
             "enabled": true
         }));
-        assert_eq!(normalized["action"], json!("add"));
+        assert_eq!(normalized["action"], json!("update"));
         assert_eq!(normalized["job"]["job_id"], json!("job_demo"));
         assert_eq!(normalized["job"]["schedule_text"], json!("every 5 minutes"));
         assert_eq!(normalized["job"]["payload"]["message"], json!("hello"));
@@ -414,7 +427,7 @@ mod tests {
     #[test]
     fn normalize_cron_action_args_preserves_existing_job_object() {
         let original = json!({
-            "action": "add",
+            "action": "update",
             "job": {
                 "job_id": "job_demo",
                 "payload": { "message": "hello" }
@@ -430,6 +443,14 @@ mod tests {
             super::validate_schedule_tool_args(&json!({"action":"list","job_id":"x"})).is_err()
         );
         assert!(super::validate_schedule_tool_args(&json!({"action":"get"})).is_err());
+        assert!(super::validate_schedule_tool_args(&json!({"action":"update"})).is_err());
+        for args in [
+            json!({"action":"add","job_id":"fixture","schedule_text":"every 5 minutes","message":"fixture"}),
+            json!({"action":"add","job":{"job_id":"fixture","schedule_text":"every 5 minutes","payload":{"message":"fixture"}}}),
+        ] {
+            let error = super::validate_schedule_tool_args(&args).unwrap_err();
+            assert_eq!(error.to_string(), crate::cron::ADD_JOB_ID_HINT);
+        }
         assert!(super::validate_schedule_tool_args(
             &json!({"action":"add","message":"m","schedule_text":"every 1 minute"})
         )

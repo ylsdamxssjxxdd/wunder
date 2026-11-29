@@ -15,7 +15,6 @@ updated_at: 2026-10-16
 ```json
 {
   "action": "add",
-  "job_id": "job_daily_report",
   "name": "日报提醒",
   "schedule_text": "every 5 minutes",
   "message": "请生成日报",
@@ -29,7 +28,6 @@ updated_at: 2026-10-16
 ```json
 {
   "action": "add",
-  "job_id": "job_cron_demo",
   "schedule": { "kind": "cron", "cron": "*/5 * * * *", "tz": "Asia/Shanghai" },
   "message": "执行巡检",
   "session": "isolated"
@@ -41,7 +39,7 @@ updated_at: 2026-10-16
 常用字段：
 
 - `action`：要做的动作。
-- `job_id`：任务标识，修改、删除、启停、立即执行、查询时都用它。
+- `job_id`：创建时不传，由调度器分配。修改、删除、启停、立即执行或查询时，使用创建结果中的 `job.job_id`。
 - `name`：任务的展示名称。
 - `schedule_text`：时间规则，写自然语言或 cron 文本都行。
 - `schedule`：只在需要精确表达「某时刻 / 每隔多久 / cron」时用。

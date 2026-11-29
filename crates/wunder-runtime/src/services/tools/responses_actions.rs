@@ -118,7 +118,7 @@ fn make_function(
 
 fn action_help(prefix: &str, action: &str) -> Option<(&'static str, &'static [&'static str])> {
     Some(match (prefix, action) {
-        ("browser", "navigate") => ("Navigate to a URL or preview a workspace file using path. Inspect next with browser_observe_refs.", &[]),
+        ("browser", "navigate") => ("Navigate to a URL or preview a workspace file using path (relative or absolute inside the workspace). Inspect next with browser_observe_refs.", &[]),
         ("browser", "back") => ("Go back in the current browser tab.", &[]),
         ("browser", "tabs_list") => ("List browser tabs and their target IDs.", &[]),
         ("browser", "tabs_new") => ("Open a browser tab, optionally at a URL.", &[]),
@@ -137,7 +137,7 @@ fn action_help(prefix: &str, action: &str) -> Option<(&'static str, &'static [&'
         ("browser", "wait") => ("Wait for a browser condition or a bounded duration.", &[]),
         ("browser", "console") => ("Read browser console messages.", &[]),
         ("browser", "resize") => ("Set the browser viewport size in pixels.", &["width", "height"]),
-        ("browser", "file_upload") => ("Provide workspace files to a browser file input.", &["files"]),
+        ("browser", "file_upload") => ("Provide workspace files (relative or absolute inside the workspace) to a browser file input.", &["files"]),
         ("browser", "dialog") => ("Answer a page dialog: accept=true confirms it, false dismisses it. With no dialog open the answer is armed for the next one (a dialog blocks the renderer, so arm before the action that opens it).", &["accept"]),
         ("browser", "network") => ("Inspect recent browser network activity.", &[]),
         ("memory", "list") => ("List long-term memory indexes without loading their full content.", &[]),
@@ -147,7 +147,7 @@ fn action_help(prefix: &str, action: &str) -> Option<(&'static str, &'static [&'
         ("memory", "update") => ("Replace the content of a saved memory.", &["memory_id", "content"]),
         ("memory", "remove") => ("Remove one saved memory by ID.", &["memory_id"]),
         ("schedule", "list") => ("List scheduled jobs.", &[]),
-        ("schedule", "add") => ("Schedule a message using natural-language or cron schedule_text. session=main uses the bound thread; isolated uses a child thread.", &["message", "schedule_text"]),
+        ("schedule", "add") => ("Schedule a message using natural-language or cron schedule_text. Use the returned job.job_id for later actions. session=main uses the bound thread; isolated uses a child thread.", &["message", "schedule_text"]),
         ("schedule", "update") => ("Update only the supplied fields of an existing job.", &["job_id"]),
         ("schedule", "remove") => ("Remove a scheduled job.", &["job_id"]),
         ("schedule", "enable") => ("Enable a scheduled job.", &["job_id"]),
@@ -205,6 +205,13 @@ mod tests {
                 json!({}),
                 json!({"action":"list"}),
                 "enabled",
+            ),
+            (
+                "schedule_task",
+                "schedule_add",
+                json!({"message":"fixture","schedule_text":"every 5 minutes"}),
+                json!({"action":"add","message":"fixture","schedule_text":"every 5 minutes"}),
+                "job_id",
             ),
             (
                 "subagent_control",

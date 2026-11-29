@@ -311,6 +311,18 @@
     "en-US": "Cause: the provider truncated the prompt or changed usage accounting; the local message history did not shrink.",
     "zh-CN": "成因：模型服务端截断提示词或用量口径变化，本地消息历史并未缩短。"
   },
+  "context_window.text.thinking": {
+    "en-US": "Thinking",
+    "zh-CN": "思考"
+  },
+  "context_window.text.tool_calls": {
+    "en-US": "Tool calls",
+    "zh-CN": "工具调用"
+  },
+  "context_window.text.redacted_thinking": {
+    "en-US": "(encrypted thinking, not readable)",
+    "zh-CN": "（已加密的思考，无法读取）"
+  },
   "virtual_llm.random.reasoning": {
     "zh-CN": "这是模拟思考阶段：检查输入结构，整理回复要点，然后生成正文。此内容仅用于验证流式显示与计时，不代表真实模型推理。",
     "en-US": "This is a simulated reasoning phase: check the input structure, organize response points, then generate the answer. It validates streaming and timing, not actual model reasoning."
@@ -2688,8 +2700,8 @@
     "zh-CN": "任务数据。"
   },
   "tool.spec.schedule_task.args.job.job_id": {
-    "en-US": "Job id. Reuse it for update/get/remove/enable/disable/run.",
-    "zh-CN": "任务 ID。更新、查询、删除、启停、立即执行时复用它。"
+    "en-US": "Omit on add. Use the returned job.job_id for update/get/remove/enable/disable/run.",
+    "zh-CN": "创建时不传；更新、查询、删除、启停或立即执行时使用创建结果的 job.job_id。"
   },
   "tool.spec.schedule_task.args.job.name": {
     "en-US": "Short human-readable name for the scheduled job.",
@@ -2752,8 +2764,8 @@
     "zh-CN": "去重key。"
   },
   "tool.spec.schedule_task.description": {
-    "en-US": "Create and manage scheduled jobs for explicit user requests (reminders, recurring jobs, actions at a specific time). Prefer flat fields (action, job_id, schedule_text, message, session, enabled). Never use it to poll or wait for a background command: command completion wakes the agent automatically. session=main interrupts the bound thread and runs there; session=isolated runs in its own child thread and posts the completed result turn back. run is asynchronous: queued means accepted, not finished, so end the reply instead of polling. One-shot delays such as '3 分钟后' are supported and self-delete by default; schedule.at must be ISO 8601.",
-    "zh-CN": "创建和管理定时任务，只用于用户明确要求的提醒、周期任务或到点动作。优先使用扁平字段（action、job_id、schedule_text、message、session、enabled）。不要用它轮询或等待后台命令：命令完成会自动唤醒智能体。session=main 触发时打断绑定线程并在其中执行；session=isolated 在独立子线程执行，完成后把结果轮次发回绑定线程。run 是异步触发，queued 仅代表受理，应结束当前回复而不要轮询。支持“3 分钟后”这类一次性调度并默认执行后自删；schedule.at 必须是 ISO 8601。"
+    "en-US": "Create and manage scheduled jobs for explicit user requests (reminders, recurring jobs, actions at a specific time). Use flat fields. Omit job_id on add; use the returned job.job_id for later actions. Never use it to poll or wait for a background command: command completion wakes the agent automatically. session=main interrupts the bound thread and runs there; session=isolated runs in its own child thread and posts the completed result turn back. run is asynchronous: queued means accepted, not finished, so end the reply instead of polling. One-shot delays such as '3 分钟后' are supported and self-delete by default; schedule.at must be ISO 8601.",
+    "zh-CN": "创建和管理定时任务，只用于用户明确要求的提醒、周期任务或到点动作。优先使用扁平字段。创建时不传 job_id，后续操作使用返回的 job.job_id。不要用它轮询或等待后台命令：命令完成会自动唤醒智能体。session=main 触发时打断绑定线程并在其中执行；session=isolated 在独立子线程执行，完成后把结果轮次发回绑定线程。run 是异步触发，queued 仅代表受理，应结束当前回复而不要轮询。支持“3 分钟后”这类一次性调度并默认执行后自删；schedule.at 必须是 ISO 8601。"
   },
   "tool.spec.user_world.args.action": {
     "en-US": "Action: list_users/send_message.",

@@ -30,7 +30,7 @@ updated_at: 2026-11-14
 | `opt/rg` | Windows 14.1.0；Linux 14.1.1 | 搜索内容与命令行检索 |
 | `opt/ffmpeg` | 静态 4.4.1 | 抽帧、抽音轨、转码（不含 `ffprobe`） |
 | `opt/7zip` | 25.01 | 压缩包打包与解压 |
-| `opt/browser` | Windows 内置 Chrome 109（win32）；Linux amd64 为 Chrome for Testing 122，arm64 为 Chromium 120 | 浏览器工具的离线内核 |
+| `opt/browser` | Windows 内置 Chrome 109（win32）；Linux amd64 为 Chrome for Testing 122，arm64 为 Chromium 120 | 浏览器工具的离线内核；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向，`chromium.launch()` 无需指定路径也不会下载 |
 | `opt/powershell` | PowerShell 7（仅 Windows） | 命令执行 |
 
 组件版本跟随补充包走，不随程序本体升级；换机器时整个安装根一起复制即可，`opt/` 会跟过去。

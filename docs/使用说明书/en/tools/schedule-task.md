@@ -13,7 +13,6 @@ A call specifies the action and the job's content. The model schema is action-sp
 ```json
 {
   "action": "add",
-  "job_id": "job_daily_report",
   "name": "Daily report reminder",
   "schedule_text": "every 5 minutes",
   "message": "Please generate the daily report",
@@ -27,7 +26,6 @@ For precise control over timing, use a nested time rule, which takes a cron expr
 ```json
 {
   "action": "add",
-  "job_id": "job_cron_demo",
   "schedule": { "kind": "cron", "cron": "*/5 * * * *", "tz": "Asia/Shanghai" },
   "message": "Run the inspection",
   "session": "isolated"
@@ -39,7 +37,7 @@ Supported actions: `add` (create), `update` (change), `remove` (delete), `enable
 Common fields:
 
 - `action`: the action to perform.
-- `job_id`: the job's identifier, used for changing, deleting, enabling or disabling, running right away, and querying.
+- `job_id`: omit it on creation. Use `job.job_id` from the result for changing, deleting, enabling or disabling, running right away, and querying.
 - `name`: the job's display name.
 - `schedule_text`: the time rule, written in natural language or cron text.
 - `schedule`: used only when you need to express precisely "at a moment / every so often / cron".

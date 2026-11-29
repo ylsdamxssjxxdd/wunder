@@ -1,7 +1,7 @@
 ---
 title: 浏览器工具
 summary: 单一 `browser` action 工具的启用条件、严格动作 schema、视口、文件上传、对话框、网络与控制台观测、批处理、跨刷新 ref 恢复、降噪后的观察输出、截图回传与限额。
-updated_at: 2026-11-24
+updated_at: 2026-11-29
 ---
 
 # 浏览器工具
@@ -18,7 +18,7 @@ updated_at: 2026-11-24
 
 | action | 用途 | 要点 |
 | --- | --- | --- |
-| `navigate` / `back` | 打开 URL 或后退 | `navigate` 需要 http(s) URL；默认不附页面正文 |
+| `navigate` / `back` | 打开 URL 或后退 | `navigate` 用 http(s) `url`，或用工作区 `path`（相对路径，或工作区内绝对路径）预览；默认不附页面正文 |
 | `tabs_list` / `tabs_new` / `tabs_select` / `tabs_close` | 列出、创建、选择或关闭标签页 | select/close 需要 `target_id` 或 `index` |
 | `observe_refs` | 读取可访问性快照 | 返回后续点击和输入使用的 element ref；同页重渲染或刷新后仍会按 selector 自动恢复 |
 | `observe_text` | 分页读取当前页正文 | 可使用同一未变化页面返回的 `next_cursor` |
@@ -26,17 +26,19 @@ updated_at: 2026-11-24
 | `click` / `type` / `hover` / `select` / `drag` / `press` | 页面交互 | 元素动作提供且只提供一种 `ref` 或 `selector`；`drag` 提供完整来源和目标；type/select/press 有专属必填字段 |
 | `wait` | 等加载、选择器、文本、URL 或有界时间 | 已知成功条件优先于固定等待 |
 | `resize` | 设置逻辑视口（CSS 像素） | 需要 240–3840 的 `width` 与 `height`；返回实际视口，便于按桌面尺寸验证响应式页面 |
-| `file_upload` | 提交文件上传 | 先点击上传控件并处理 `filechooser`，或提供 `ref`/`selector` 指向 `input[type=file]`；`files` 为 1–16 个工作区相对路径 |
-| `dialog` | 处理页面 alert/confirm/prompt | 页面弹窗会保持待处理；`accept` 决定接受或取消，`prompt_text` 作为 prompt 的输入 |
+| `file_upload` | 提交文件上传 | 先点击上传控件并处理 `filechooser`，或提供 `ref`/`selector` 指向 `input[type=file]`；`files` 为 1–16 个工作区文件路径（相对路径，或工作区内绝对路径） |
+| `dialog` | 处理页面 alert/confirm/prompt | Playwright 在触发前用 `dialog` 预设一次应答；未预设会自动取消。安卓系统 WebView 在弹窗出现后应答。`prompt_text` 可填写输入值 |
 | `console` | 读取控制台与页面错误 | 有界缓存，`clear` 可在读取后清空 |
 | `network` | 读取请求、响应与失败事件 | 有界缓存，`clear` 可在读取后清空；不含响应体 |
 | `batch` | 顺序执行 1–10 个依赖步骤 | 每步使用严格 kind schema，不能嵌套 batch；步骤末尾可用 `back` / `observe_text` 直接取证 |
 
 典型流程：`navigate` → `observe_refs` → 交互或 `batch` → `wait` → `observe_text` 验证。普通 DOM 更新、SPA 重渲染或同 URL 自刷新不会让 ref 直接失效：动作会按 ref 记录的 selector 重新定位，页面短暂刷新时最多等待约 0.8 秒。只有真正导航到另一个文档、且 selector 也找不到时，才需要重新观察。
 
+`navigate` 的 `path` 与 `file_upload` 的 `files` 使用同一套规则：接受工作区相对路径，也接受工作区内绝对路径，先按工作区根做路径级校验与归一（预览交给浏览器相对路径，上传交给浏览器工作区内绝对路径）。工作区外路径（包括 `..` 片段、仅字符串前缀相同的相邻目录，以及指向工作区外的符号链接）会被拒绝；预览与上传的错误文案分别以 `browser navigate path` 和 `browser file_upload file` 开头，便于按动作修正。
+
 `observe_refs` 的文本会跳过没有可访问名称的链接/图标按钮，并合并同角色、同名称、同状态的重复控件（如导航栏里重复 20 次的同一个链接），重复数量只记在 `stats.duplicates`，不再逐条输出。
 
-`resize` 改变的是页面逻辑视口，与设备屏幕尺寸解耦；安卓系统 WebView 在后台按逻辑视口离屏布局，不显示悬浮窗口，页面 `window.innerWidth/innerHeight` 与工具视口一致。安卓端 `network` 只能记录请求级事件（无响应状态与响应体），`console`、`dialog`、`file_upload` 与桌面/云端语义一致。
+`resize` 改变的是页面逻辑视口，与设备屏幕尺寸解耦；安卓系统 WebView 在后台按逻辑视口离屏布局，不显示悬浮窗口，页面 `window.innerWidth/innerHeight` 与工具视口一致。安卓端 `network` 只能记录请求级事件（无响应状态与响应体），`console`、`file_upload` 与桌面/云端语义一致。
 
 ## 批处理
 
