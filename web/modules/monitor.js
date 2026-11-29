@@ -14,7 +14,7 @@ import {
 import { getWunderBase } from "./api.js";
 import { notify } from "./notify.js";
 import { appendQueuePriorityAction } from "./monitor-queue.js";
-import { getCurrentLanguage, t } from "./i18n.js?v=20261127-01";
+import { getCurrentLanguage, t } from "./i18n.js?v=20261129-01";
 import { openTrajectoryPage } from "./trajectory-view.js?v=20261118-01";
 import { filterRemovedSwarmTools } from "../shared/deprecated-tools.js";
 
@@ -1290,7 +1290,8 @@ const renderContainerMemory = (cgroup) => {
     monitorMemoryDom.detail.textContent = t("monitor.metric.cgroup.detail", {
       anon: formatBytes(Number(cgroup.anon_bytes) || 0),
       cache: formatBytes(Number(cgroup.file_bytes) || 0),
-      reclaimable: formatBytes(Number(cgroup.inactive_file_bytes) || 0),
+      inactive: formatBytes(Number(cgroup.inactive_file_bytes) || 0),
+      docker: cgroup.docker_stats_bytes == null ? "—" : formatBytes(cgroup.docker_stats_bytes),
     });
   }
 };

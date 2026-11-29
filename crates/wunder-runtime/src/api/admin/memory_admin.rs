@@ -5,6 +5,7 @@
 use crate::api::admin::now_ts;
 use crate::core::memory::cgroup_memory;
 use crate::core::runtime_metrics;
+use crate::services::tools::web_result_cache;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -31,7 +32,7 @@ async fn admin_memory(State(state): State<Arc<AppState>>) -> Json<Value> {
             "notes".into(),
             json!({
                 "process": "VmRSS/VmHWM 来自 /proc/self/status；RssAnon/RssFile 拆出匿名堆与文件页。",
-                "cgroup": "memory.current 是 cgroup 记账值，含 page cache，不等于进程 RSS。",
+                "cgroup": "current_bytes 含文件页与内核内存。docker_stats_bytes 按 Linux Docker CLI 口径扣除非活跃文件页，仍含活跃文件页。",
                 "cache_bytes_estimate": "各项为字符串字节估算；monitor 事件用每事件上限×条数，是上界而非实测。",
             }),
         );
@@ -45,6 +46,7 @@ async fn admin_release_memory(State(state): State<Arc<AppState>>) -> Json<Value>
     let workspace = state.workspace.release_memory_caches();
     let user_tools = state.user_tool_manager.release_memory_caches();
     let monitor = state.monitor.release_memory_caches();
+    let web_results = web_result_cache::clear();
     let thread_meta_entries = super::monitor_admin::clear_thread_meta_cache();
     let knowledge_bases = crate::services::knowledge::clear_cache().await;
     crate::core::runtime_tuning::release_free_memory();
@@ -59,6 +61,7 @@ async fn admin_release_memory(State(state): State<Arc<AppState>>) -> Json<Value>
         "after": after,
         "cleared": {
             "workspace": workspace,
+            "web_result_entries": web_results,
             "user_tools": user_tools,
             "monitor": monitor,
             "thread_meta_entries": thread_meta_entries,
@@ -66,6 +69,7 @@ async fn admin_release_memory(State(state): State<Arc<AppState>>) -> Json<Value>
         },
         "actions": [
             "workspace_caches",
+            "web_result_caches",
             "user_tool_caches",
             "monitor_terminal_events",
             "thread_meta_cache",
@@ -85,6 +89,7 @@ async fn memory_snapshot(state: &AppState) -> Value {
         "process": process_memory(),
         "cgroup": serde_json::to_value(cgroup_memory()).unwrap_or(Value::Null),
         "monitor": state.monitor.memory_stats(),
+        "web_results": web_result_cache::memory_stats(),
         "workspace": state.workspace.memory_stats(),
         "knowledge": crate::services::knowledge::memory_stats().await,
         "user_tools": state.user_tool_manager.memory_stats(),
@@ -103,6 +108,7 @@ fn cache_bytes(map: &serde_json::Map<String, Value>) -> u64 {
     let knowledge = map.get("knowledge").cloned().unwrap_or(Value::Null);
     let user_tools = map.get("user_tools").cloned().unwrap_or(Value::Null);
     let thread_meta = map.get("thread_meta_cache").cloned().unwrap_or(Value::Null);
+    let web_results = map.get("web_results").unwrap_or(&Value::Null);
     json_value_bytes(&monitor, "event_bytes_upper_bound")
         + json_value_bytes(&monitor, "summary_cache_bytes")
         + json_nested_bytes(&workspace, "search_cache", "bytes_estimate")
@@ -110,6 +116,7 @@ fn cache_bytes(map: &serde_json::Map<String, Value>) -> u64 {
         + json_nested_bytes(&workspace, "context_text_cache", "bytes")
         + json_value_bytes(&knowledge, "content_bytes")
         + json_nested_bytes(&user_tools, "skill_cache", "spec_bytes_estimate")
+        + json_value_bytes(web_results, "bytes_estimate")
         + json_value_bytes(&thread_meta, "bytes_estimate")
 }
 

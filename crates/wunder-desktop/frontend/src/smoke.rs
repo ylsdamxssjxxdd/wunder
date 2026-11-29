@@ -803,7 +803,7 @@ fn run_scroll_follow_probe(
                 report_cb.borrow_mut().push(format!(
                     "after selection drag y={y:.1} follow={follow} button={button}"
                 ));
-                if y - start > -8.0 {
+                if y - start < 8.0 {
                     *failure_cb.borrow_mut() = Some(format!(
                         "selection drag did not scroll the transcript ({start:.1} -> {y:.1})"
                     ));

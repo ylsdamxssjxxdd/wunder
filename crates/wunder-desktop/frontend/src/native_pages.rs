@@ -47,7 +47,6 @@ fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {
         let token = (!token.is_empty()).then_some(token);
         let weak = app.as_weak();
         app.set_status("正在获取模型候选…".into());
-        let api = api.clone();
         run_background(move || {
             let result = api.probe_model_candidates_for_model(
                 Some(&model_key),

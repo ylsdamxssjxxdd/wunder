@@ -1,10 +1,10 @@
 use super::web_fetch_provider;
+use super::web_result_cache::WebResultCache;
 use super::{tool_error::build_failed_tool_result, tool_error::ToolErrorMeta, ToolContext};
 use crate::config::{Config, WebFetchToolConfig};
 use crate::i18n;
 use crate::services::browser::{browser_service, browser_tools_enabled, BrowserSessionScope};
 use anyhow::{anyhow, Result};
-use dashmap::DashMap;
 use encoding_rs::{Encoding, GBK};
 use hickory_resolver::TokioAsyncResolver;
 use kuchiki::traits::TendrilSink;
@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::time::timeout;
 use url::Url;
 
@@ -204,7 +204,7 @@ struct FetchedResponse {
 }
 
 #[derive(Debug, Clone)]
-struct CachedPayload {
+pub(super) struct CachedPayload {
     final_url: String,
     status: u16,
     content_type: String,
@@ -217,10 +217,20 @@ struct CachedPayload {
     fetched_at: String,
 }
 
-#[derive(Debug, Clone)]
-struct CacheEntry {
-    expires_at: Instant,
-    payload: CachedPayload,
+pub(super) static FETCH_CACHE: WebResultCache<CachedPayload> = WebResultCache::new();
+
+impl CachedPayload {
+    fn heap_bytes(&self) -> usize {
+        self.final_url.len()
+            + self.content_type.len()
+            + self.extractor.len()
+            + self.content_kind.len()
+            + self.fetch_strategy.len()
+            + self.content.len()
+            + self.fetched_at.len()
+            + self.title.as_ref().map_or(0, String::len)
+            + self.warning.as_ref().map_or(0, String::len)
+    }
 }
 
 #[derive(Debug)]
@@ -388,7 +398,7 @@ async fn direct_web_fetch(
     config: &WebFetchToolConfig,
 ) -> Result<Value> {
     let cache_key = format!("direct|{request_url}|{}", extract_mode.as_str());
-    if let Some(entry) = read_cache_entry(&cache_key) {
+    if let Some(entry) = FETCH_CACHE.get(&cache_key) {
         return Ok(build_tool_result(
             raw_url,
             &entry,
@@ -649,7 +659,12 @@ async fn direct_web_fetch(
         );
     }
 
-    write_cache_entry(&cache_key, payload.clone(), config.cache_ttl_secs);
+    FETCH_CACHE.insert(
+        cache_key,
+        &payload,
+        payload.heap_bytes(),
+        config.cache_ttl_secs,
+    );
     Ok(build_tool_result(
         raw_url,
         &payload,
@@ -1658,36 +1673,6 @@ fn browser_fallback_failure(
             "browser_error": detail,
         }),
     )
-}
-
-fn read_cache_entry(key: &str) -> Option<CachedPayload> {
-    let cache = web_fetch_cache();
-    if let Some(entry) = cache.get(key) {
-        if Instant::now() <= entry.expires_at {
-            return Some(entry.payload.clone());
-        }
-    }
-    cache.remove(key);
-    None
-}
-
-fn write_cache_entry(key: &str, payload: CachedPayload, ttl_secs: u64) {
-    if ttl_secs == 0 {
-        return;
-    }
-    let expires_at = Instant::now() + Duration::from_secs(ttl_secs);
-    web_fetch_cache().insert(
-        key.to_string(),
-        CacheEntry {
-            expires_at,
-            payload,
-        },
-    );
-}
-
-fn web_fetch_cache() -> &'static DashMap<String, CacheEntry> {
-    static CACHE: OnceLock<DashMap<String, CacheEntry>> = OnceLock::new();
-    CACHE.get_or_init(DashMap::new)
 }
 
 fn build_tool_result(

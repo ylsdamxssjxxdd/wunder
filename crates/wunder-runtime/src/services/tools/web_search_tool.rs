@@ -1,3 +1,4 @@
+use super::web_result_cache::WebResultCache;
 use super::{
     build_model_tool_success, tool_error::build_failed_tool_result, tool_error::ToolErrorMeta,
     ToolContext,
@@ -5,7 +6,6 @@ use super::{
 use crate::config::{Config, WebSearchFirecrawlConfig, WebSearchToolConfig};
 use crate::i18n;
 use anyhow::{anyhow, Result};
-use dashmap::DashMap;
 use futures::future::join_all;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde::Deserialize;
@@ -64,7 +64,7 @@ struct SearchResultItem {
 }
 
 #[derive(Debug, Clone)]
-struct SearchPayload {
+pub(super) struct SearchPayload {
     query: String,
     effective_query: String,
     provider: String,
@@ -207,7 +207,8 @@ async fn search_with_firecrawl(
         &categories,
         &config.firecrawl,
     );
-    if let Some(mut cached) = read_search_cache(&cache_key) {
+    if let Some(hit) = SEARCH_CACHE.get(&cache_key) {
+        let mut cached = (*hit).clone();
         cached.cached = true;
         return Ok(cached);
     }
@@ -366,7 +367,12 @@ async fn search_with_firecrawl(
         site_filters,
         results,
     };
-    write_search_cache(&cache_key, payload.clone(), config.cache_ttl_secs);
+    SEARCH_CACHE.insert(
+        cache_key,
+        &payload,
+        payload.heap_bytes(),
+        config.cache_ttl_secs,
+    );
     Ok(payload)
 }
 
@@ -853,40 +859,41 @@ fn search_cache_key(
     )
 }
 
-fn read_search_cache(key: &str) -> Option<SearchPayload> {
-    let cache = search_cache();
-    if let Some(entry) = cache.get(key) {
-        if Instant::now() <= entry.expires_at {
-            return Some(entry.payload.clone());
-        }
+pub(super) static SEARCH_CACHE: WebResultCache<SearchPayload> = WebResultCache::new();
+
+impl SearchPayload {
+    fn heap_bytes(&self) -> usize {
+        let filters = self
+            .site_filters
+            .iter()
+            .map(|v| size_of::<String>() + v.len())
+            .sum::<usize>();
+        let results = self
+            .results
+            .iter()
+            .map(|item| {
+                size_of::<SearchResultItem>()
+                    + item.title.len()
+                    + item.url.len()
+                    + [
+                        &item.description,
+                        &item.content,
+                        &item.published,
+                        &item.site_name,
+                    ]
+                    .into_iter()
+                    .filter_map(|field| field.as_ref())
+                    .map(String::len)
+                    .sum::<usize>()
+            })
+            .sum::<usize>();
+        self.query.len()
+            + self.effective_query.len()
+            + self.provider.len()
+            + self.searched_at.len()
+            + filters
+            + results
     }
-    cache.remove(key);
-    None
-}
-
-fn write_search_cache(key: &str, payload: SearchPayload, ttl_secs: u64) {
-    if ttl_secs == 0 {
-        return;
-    }
-    search_cache().insert(
-        key.to_string(),
-        SearchCacheEntry {
-            expires_at: Instant::now() + Duration::from_secs(ttl_secs),
-            payload,
-        },
-    );
-}
-
-#[derive(Debug, Clone)]
-struct SearchCacheEntry {
-    expires_at: Instant,
-    payload: SearchPayload,
-}
-
-fn search_cache() -> &'static DashMap<String, SearchCacheEntry> {
-    static CACHE: std::sync::OnceLock<DashMap<String, SearchCacheEntry>> =
-        std::sync::OnceLock::new();
-    CACHE.get_or_init(DashMap::new)
 }
 
 fn firecrawl_client() -> Result<&'static reqwest::Client> {

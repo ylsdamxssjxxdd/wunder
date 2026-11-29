@@ -334,7 +334,7 @@ impl SessionRecord {
         // 队列只会让每个已完成会话继续占住最多 500×8KB。清空后 mark_status
         // 追加的终态事件仍保留一条，足够列表/排障查看最后状态。
         if !MonitorState::is_active_status(status) {
-            self.events.clear();
+            self.events = VecDeque::new();
             self.summary_cache = None;
         }
     }
@@ -1959,7 +1959,7 @@ impl MonitorState {
             }
             terminal_sessions += 1;
             cleared_events += record.events.len();
-            record.events.clear();
+            record.events = VecDeque::new();
             if record.summary_cache.take().is_some() {
                 cleared_summary_caches += 1;
             }
@@ -4155,7 +4155,7 @@ mod tests {
         }
         assert_eq!(record.events.len(), 10);
         record.set_status_at(MonitorState::STATUS_FINISHED, 200.0);
-        assert!(record.events.is_empty());
+        assert_eq!(record.events.capacity(), 0);
     }
 
     #[test]

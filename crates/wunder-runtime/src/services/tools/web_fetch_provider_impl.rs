@@ -1,10 +1,10 @@
+use super::web_result_cache::WebResultCache;
 use crate::config::{WebFetchFirecrawlConfig, WebFetchToolConfig};
 use anyhow::{anyhow, Result};
-use dashmap::DashMap;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::time::timeout;
 use url::Url;
 
@@ -81,10 +81,10 @@ pub async fn fetch_with_firecrawl(
     let timeout_secs = config.firecrawl.timeout_secs.clamp(1, 180);
     let cache_key = firecrawl_cache_key(raw_url, max_chars, extract_mode, &config.firecrawl);
 
-    if let Some(cached) = read_firecrawl_cache(&cache_key) {
+    if let Some(cached) = PROVIDER_CACHE.get(&cache_key) {
         return Ok(FirecrawlFetchPayload {
             cached: true,
-            ..cached
+            ..(*cached).clone()
         });
     }
 
@@ -129,7 +129,12 @@ pub async fn fetch_with_firecrawl(
     }
 
     let result = parse_firecrawl_payload(raw_url, max_chars, extract_mode, payload)?;
-    write_firecrawl_cache(&cache_key, result.clone(), config.cache_ttl_secs);
+    let bytes = result.final_url.len()
+        + result.content.len()
+        + result.fetched_at.len()
+        + result.title.as_ref().map_or(0, String::len)
+        + result.warning.as_ref().map_or(0, String::len);
+    PROVIDER_CACHE.insert(cache_key, &result, bytes, config.cache_ttl_secs);
     Ok(result)
 }
 
@@ -309,40 +314,7 @@ fn firecrawl_cache_key(
     )
 }
 
-#[derive(Debug, Clone)]
-struct FirecrawlCacheEntry {
-    expires_at: Instant,
-    payload: FirecrawlFetchPayload,
-}
-
-fn read_firecrawl_cache(key: &str) -> Option<FirecrawlFetchPayload> {
-    let cache = firecrawl_cache();
-    if let Some(entry) = cache.get(key) {
-        if Instant::now() <= entry.expires_at {
-            return Some(entry.payload.clone());
-        }
-    }
-    cache.remove(key);
-    None
-}
-
-fn write_firecrawl_cache(key: &str, payload: FirecrawlFetchPayload, ttl_secs: u64) {
-    if ttl_secs == 0 {
-        return;
-    }
-    firecrawl_cache().insert(
-        key.to_string(),
-        FirecrawlCacheEntry {
-            expires_at: Instant::now() + Duration::from_secs(ttl_secs),
-            payload,
-        },
-    );
-}
-
-fn firecrawl_cache() -> &'static DashMap<String, FirecrawlCacheEntry> {
-    static CACHE: OnceLock<DashMap<String, FirecrawlCacheEntry>> = OnceLock::new();
-    CACHE.get_or_init(DashMap::new)
-}
+pub(super) static PROVIDER_CACHE: WebResultCache<FirecrawlFetchPayload> = WebResultCache::new();
 
 fn firecrawl_client() -> Result<&'static reqwest::Client> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();

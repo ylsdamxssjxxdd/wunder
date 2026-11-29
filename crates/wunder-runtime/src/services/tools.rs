@@ -76,6 +76,7 @@ mod web_fetch_provider_impl;
 mod web_fetch_tool;
 #[cfg(feature = "web-fetch")]
 mod web_fetch_tool_impl;
+pub(crate) mod web_result_cache;
 mod web_search_tool;
 mod write_guard;
 mod write_receipt;

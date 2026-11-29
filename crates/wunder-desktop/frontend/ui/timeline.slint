@@ -1196,20 +1196,13 @@ export component TimelineView inherits Rectangle {
             }
         }
     }
-    // Slint answers a wheel event with a short viewport animation, and when
-    // `scrolled` fires relative to that animation is not fixed: a phaseless
-    // mouse wheel reports before content-y moves, while a fine-grained
-    // (high-resolution) wheel can deliver the callback after a step already
-    // landed. Sampling content-y from `scrolled` therefore cannot be trusted as
-    // the gesture start — a late sample makes the gesture look like it never
-    // moved, follow-output stays on, and the jump-to-bottom button never
-    // appears until the jump-to-top button clears the flag.
-    //
-    // The tail at the gesture start is stable under both shapes: it depends
-    // only on the content and viewport heights, so content growth during a
-    // live turn never moves it retroactively. Settle a few frames after the last
-    // gesture and compare the settled offset with that anchor.
-    private property <length> gesture-tail: 0px;
+    // Slint answers a wheel event with a short viewport animation, so a wheel
+    // gesture keeps writing content-y for a few frames after `scrolled` fired
+    // (or, with a fine-grained wheel, fires `scrolled` only once the first step
+    // has already landed). A queued stream follow must not run while that
+    // animation is in flight, or it drags the reader back to the tail between
+    // two wheel steps. The follow decision itself lives in the `changed
+    // viewport-y` handler below, which sees every source of movement.
     private property <int> gesture-frames: 0;
     // Leaving the tail and offering the return button share one threshold. Two
     // windows (24px to drop the follow, 40px to show the button) left a dead
@@ -1219,17 +1212,7 @@ export component TimelineView inherits Rectangle {
     gesture-timer := Timer {
         interval: 16ms;
         running: root.gesture-frames > 0;
-        triggered => {
-            root.gesture-frames -= 1;
-            if !root.restore-pending {
-                if rows-scroll.content-y - root.gesture-tail > root.follow-slack {
-                    root.follow-output = false;
-                } else if rows-scroll.visible-height - rows-scroll.content-height
-                    - rows-scroll.content-y >= -root.follow-slack {
-                    root.follow-output = true;
-                }
-            }
-        }
+        triggered => { root.gesture-frames -= 1; }
     }
     changed follow-output => {
         if root.follow-output {
@@ -1402,14 +1385,9 @@ export component TimelineView inherits Rectangle {
             // scrolling. Treating them as scrolling would flip follow on (and
             // snap to the tail) or page older history in on its own.
             if !root.restore-pending {
-                // A reader gesture owns the viewport for the next few frames.
-                // Anchor the gesture on the tail as it stands now (stable under
-                // the wheel animation, whatever order `scrolled` arrives in)
-                // and stop any queued stream follow from pulling the transcript
-                // back while that animation runs.
-                if root.gesture-frames == 0 {
-                    root.gesture-tail = root.tail-y();
-                }
+                // A reader gesture owns the viewport for the next few frames:
+                // keep the stream follow from pulling the transcript back while
+                // the wheel animation still has to write its steps.
                 root.gesture-frames = 16;
                 root.follow-pending = false;
                 if self.content-y >= -8px && !root.loading && root.rows.length > 0 && !root.older-requested {

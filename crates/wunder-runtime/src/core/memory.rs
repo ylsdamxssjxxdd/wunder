@@ -9,6 +9,7 @@ pub struct CgroupMemory {
     pub available: bool,
     pub version: u8,
     pub current_bytes: u64,
+    pub docker_stats_bytes: u64,
     pub limit_bytes: Option<u64>,
     pub anon_bytes: u64,
     pub file_bytes: u64,
@@ -58,6 +59,16 @@ fn parse_space_kv(text: &str) -> BTreeMap<String, u64> {
     output
 }
 
+// Linux Docker CLI subtracts inactive file pages only when the counter is
+// smaller than usage. The two kernel counters can change between reads.
+fn docker_stats_bytes(current: u64, inactive_file: u64) -> u64 {
+    if inactive_file < current {
+        current - inactive_file
+    } else {
+        current
+    }
+}
+
 fn cgroup_v2() -> CgroupMemory {
     let current = read_trim("/sys/fs/cgroup/memory.current")
         .and_then(|value| value.parse::<u64>().ok())
@@ -69,6 +80,7 @@ fn cgroup_v2() -> CgroupMemory {
         available: true,
         version: 2,
         current_bytes: current,
+        docker_stats_bytes: docker_stats_bytes(current, pick("inactive_file")),
         limit_bytes: if max == "max" {
             None
         } else {
@@ -104,12 +116,13 @@ fn cgroup_v1() -> CgroupMemory {
         available: true,
         version: 1,
         current_bytes: current,
+        docker_stats_bytes: docker_stats_bytes(current, pick("total_inactive_file")),
         limit_bytes: limit,
         anon_bytes: pick("total_rss"),
         file_bytes: pick("total_cache"),
         file_mapped_bytes: pick("total_mapped_file"),
-        active_file_bytes: pick("active_file"),
-        inactive_file_bytes: pick("inactive_file"),
+        active_file_bytes: pick("total_active_file"),
+        inactive_file_bytes: pick("total_inactive_file"),
         shmem_bytes: pick("total_shmem"),
         kernel_bytes: pick("kernel"),
         kernel_stack_bytes: pick("kernel_stack"),
@@ -118,5 +131,18 @@ fn cgroup_v1() -> CgroupMemory {
         sock_bytes: pick("sock"),
         pgfault: 0,
         pgmajfault: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::docker_stats_bytes;
+
+    #[test]
+    fn docker_usage_subtracts_only_inactive_file_pages() {
+        assert_eq!(docker_stats_bytes(100, 40), 60);
+        assert_eq!(docker_stats_bytes(100, 0), 100);
+        assert_eq!(docker_stats_bytes(100, 100), 100);
+        assert_eq!(docker_stats_bytes(100, 101), 100);
     }
 }
