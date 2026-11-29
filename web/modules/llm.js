@@ -2204,7 +2204,7 @@ const handleAddConfig = () => {
   appendLog(t("llm.added", { name }));
 };
 
-const handleDeleteConfig = () => {
+const handleDeleteConfig = async () => {
   const activeName = state.llm.activeName;
   if (!activeName) {
     return;
@@ -2271,7 +2271,24 @@ const handleDeleteConfig = () => {
     clearLlmForm();
   }
   updateDetailHeader();
-  appendLog(t("llm.removed", { name: activeName }));
+  try {
+    const wunderBase = getWunderBase();
+    const response = await fetch(`${wunderBase}/admin/llm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ llm: buildLlmPayload() }),
+    });
+    if (!response.ok) {
+      throw new Error(t("common.requestFailed", { status: response.status }));
+    }
+    const result = await response.json();
+    applyLlmSet(result.llm || {}, { syncDebug: true });
+    appendLog(t("llm.removed", { name: activeName }));
+    notify(t("llm.removed", { name: activeName }), "success");
+  } catch (error) {
+    await loadLlmConfig({ force: true });
+    notify(t("llm.saveFailed", { message: error.message }), "error");
+  }
 };
 
 const handleSetDefault = () => {
