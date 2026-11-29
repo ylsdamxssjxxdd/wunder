@@ -305,7 +305,7 @@ pub fn model_candidate_for(provider: &str, model: &str, source: &str) -> ModelCa
             "function_call"
         }
         .to_string(),
-        reasoning_effort: (api_mode == "responses").then(|| "default".to_string()),
+        reasoning_effort: None,
         support_vision: true,
     }
 }

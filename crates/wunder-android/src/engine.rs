@@ -18,6 +18,7 @@ use std::sync::atomic::AtomicI32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashMap;
 use std::thread;
 use std::time::{Duration, Instant};
 use wunder_desktop::native::{
@@ -211,6 +212,7 @@ pub enum Command {
         base_url: String,
         secret: String,
     },
+    ChangeModelProvider(String),
     DeleteModel(String),
     RefreshUbuntu,
     InstallUbuntu,
@@ -780,6 +782,7 @@ pub struct ModelEditor {
     pub probing: bool,
     pub saving: bool,
     pub candidate_options: Vec<String>,
+    pub provider_base_urls: HashMap<String, String>,
 }
 
 /// Phone projection of the tool manager. `browse_*` only describes the
@@ -2745,6 +2748,9 @@ fn run(
                 probe_model_candidates(
                     desktop.clone(), shared.clone(), model_key, provider, base_url, secret,
                 );
+            }
+            Command::ChangeModelProvider(provider) => {
+                change_model_provider(shared.clone(), provider);
             }
             Command::DeleteModel(key) => match desktop.delete_model(&key) {
                 Ok(settings) => {
@@ -8463,6 +8469,7 @@ fn open_model_editor(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, key: 
                 probing: false,
                 saving: false,
                 candidate_options: Vec::new(),
+                provider_base_urls: HashMap::from([(record.provider.clone(), record.base_url.clone())]),
             }
         }
         None => ModelEditor {
@@ -8474,6 +8481,7 @@ fn open_model_editor(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, key: 
             probing: false,
             saving: false,
             candidate_options: Vec::new(),
+            provider_base_urls: HashMap::new(),
         },
     };
     if let Ok(mut state) = shared.lock() {
@@ -8534,6 +8542,49 @@ fn probe_model(
             }
         })
         .ok();
+}
+
+fn change_model_provider(shared: Arc<Mutex<Shared>>, provider: String) {
+    let Ok(mut state) = shared.lock() else { return };
+    let Some(editor) = state.editor.as_mut() else { return };
+    let previous = editor.card.provider.to_string();
+    let current_url = editor.card.base_url.to_string();
+    editor.provider_base_urls.insert(previous, current_url);
+    editor.card.provider = provider.clone().into();
+    editor.card.base_url = editor
+        .provider_base_urls
+        .get(&provider)
+        .cloned()
+        .unwrap_or_else(|| model_preset_base_url(&provider).to_string())
+        .into();
+    state.editor_rev = state.editor_rev.wrapping_add(1);
+    state.touch();
+}
+
+fn model_preset_base_url(provider: &str) -> &'static str {
+    match provider {
+        "openai" => "https://api.openai.com/v1",
+        "anthropic" => "https://api.anthropic.com/v1",
+        "google" => "https://generativelanguage.googleapis.com/v1beta/openai",
+        "openrouter" => "https://openrouter.ai/api/v1",
+        "deepseek" => "https://api.deepseek.com",
+        "qwen" => "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "moonshot" => "https://api.moonshot.ai/v1",
+        "groq" => "https://api.groq.com/openai/v1",
+        "mistral" => "https://api.mistral.ai/v1",
+        "together" => "https://api.together.xyz/v1",
+        "zai" => "https://api.z.ai/api/paas/v4",
+        "minimax" => "https://api.minimax.io/v1",
+        "xai" => "https://api.x.ai/v1",
+        "cerebras" => "https://api.cerebras.ai/v1",
+        "deepinfra" => "https://api.deepinfra.com/v1/openai",
+        "fireworks" => "https://api.fireworks.ai/inference/v1",
+        "nvidia" => "https://integrate.api.nvidia.com/v1",
+        "perplexity" => "https://api.perplexity.ai",
+        "ollama" => "http://127.0.0.1:11434/v1",
+        "lmstudio" => "http://127.0.0.1:1234/v1",
+        _ => "",
+    }
 }
 
 fn probe_model_candidates(

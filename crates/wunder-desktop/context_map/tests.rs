@@ -355,6 +355,110 @@ fn portrait_and_landscape_keep_drillable_tiles_for_the_same_snapshot() {
 }
 
 #[test]
+fn a_trailing_tiny_turn_keeps_the_part_split() {
+    let turns = [51_731, 10_476, 9_913, 7_282, 4_959, 2_345, 1_699, 402];
+    let record = Record {
+        window: 400_000,
+        tokens: turns.iter().sum(),
+        parts: vec![PartRecord {
+            slot: 5,
+            tokens: turns.iter().sum(),
+            items: turns
+                .iter()
+                .enumerate()
+                .map(|(index, tokens)| ItemRecord {
+                    tag: "turn".into(),
+                    count: index as i64 + 1,
+                    tokens: *tokens,
+                    ..Default::default()
+                })
+                .collect(),
+        }],
+        ..Default::default()
+    };
+    let laid = layout(&record, 260.0, 505.0, true);
+    let chat: Vec<_> = laid.tiles.iter().filter(|tile| tile.slot == 5).collect();
+    assert!(
+        chat.len() >= 6,
+        "the part splits instead of staying one block: {chat:?}"
+    );
+    assert!(
+        chat.iter().all(|tile| tile.kind != TileKind::Part),
+        "no part-level block remains: {chat:?}"
+    );
+    for tile in &chat {
+        assert!(
+            tile.w * 260.0 >= 15.0 && tile.h * 505.0 >= 15.0,
+            "every turn stays pointable: {tile:?}"
+        );
+    }
+    assert_eq!(chat.iter().map(|tile| tile.tokens).sum::<i64>(), 88_807);
+}
+
+#[test]
+fn a_long_tail_never_covers_more_than_the_named_rows() {
+    let head = [
+        5_268, 4_731, 4_238, 3_437, 2_999, 2_585, 2_542, 2_396, 2_265, 2_173, 2_042, 1_916,
+    ];
+    let mut items: Vec<ItemRecord> = head
+        .iter()
+        .enumerate()
+        .map(|(index, tokens)| ItemRecord {
+            tag: "result".into(),
+            name: "read_file".into(),
+            count: index as i64 + 1,
+            tokens: *tokens,
+        })
+        .collect();
+    for index in 0..269 {
+        items.push(ItemRecord {
+            tag: "result".into(),
+            name: "execute_command".into(),
+            count: index + 13,
+            tokens: 400,
+        });
+    }
+    let tokens: i64 = items.iter().map(|item| item.tokens).sum();
+    let record = Record {
+        window: 400_000,
+        tokens,
+        parts: vec![PartRecord {
+            slot: 4,
+            tokens,
+            items,
+        }],
+        ..Default::default()
+    };
+    let laid = layout(&record, 388.0, 505.0, true);
+    assert!(laid.tiles.iter().any(|tile| tile.kind == TileKind::More));
+    assert!(laid.tiles.iter().any(|tile| tile.kind == TileKind::Item));
+    let area: f64 = laid
+        .tiles
+        .iter()
+        .map(|tile| (tile.w * 388.0) as f64 * (tile.h * 505.0) as f64)
+        .sum();
+    for tile in &laid.tiles {
+        let share = (tile.w * 388.0) as f64 * (tile.h * 505.0) as f64 / area;
+        assert!(
+            tile.kind != TileKind::More || share <= 0.56,
+            "the tail is bounded, share={share} {tile:?}"
+        );
+        assert!(
+            (tile.w * 388.0 >= 15.0 && tile.h * 505.0 >= 15.0) || tile.kind == TileKind::More,
+            "named rows stay pointable: {tile:?}"
+        );
+    }
+    assert_eq!(
+        laid.tiles
+            .iter()
+            .filter(|tile| tile.kind != TileKind::Free)
+            .map(|tile| tile.tokens)
+            .sum::<i64>(),
+        tokens
+    );
+}
+
+#[test]
 fn only_a_known_positive_remainder_gets_a_free_tile() {
     let mut record = Record {
         window: 128_000,

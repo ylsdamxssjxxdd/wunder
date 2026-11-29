@@ -4540,6 +4540,7 @@ component ModelEditorPage inherits Rectangle {
     callback probe-model(ModelCard, string);
     callback probe-model-candidates();
     callback select-model-candidate(string);
+    callback change-model-provider(string);
     callback remove(string);
     callback ask-delete();
     callback open-picker(int, string, string);
@@ -5725,8 +5726,7 @@ export component MobileSettings inherits Rectangle {
             }
         }
         else if (id == 5) {
-            root.draft.provider = value;
-            root.draft.base-url = value == "virtual_replay" ? "" : ModelPresets.base-url(value);
+            root.change-model-provider(value);
         }
         else if (id == 6) { root.draft.reasoning-effort = value; }
         else if (id == 7) { root.draft.simulation-speed = value; }
@@ -6172,6 +6172,7 @@ export component MobileSettings inherits Rectangle {
             probe-model(card, token) => { root.probe-model(card, token); }
             probe-model-candidates => { root.probe-model-candidates(); }
             select-model-candidate(value) => { root.select-model-candidate(value); }
+            change-model-provider(value) => { root.change-model-provider(value); }
             remove(key) => { root.delete-model(key); }
             ask-delete() => { root.confirm-delete = true; }
             open-picker(id, title, value) => {

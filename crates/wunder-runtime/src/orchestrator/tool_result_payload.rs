@@ -1807,6 +1807,40 @@ fn project_browser_action(data: &Value) -> Option<Value> {
     }
 }
 
+/// 弹框信息必须穿过投影：交互类结果只保留白名单字段，丢在这里模型就只
+/// 看到"点击成功"，却不知道页面弹了确认框、更不知道它被接受还是丢弃。
+fn insert_browser_dialog_fields(projected: &mut Map<String, Value>, map: &Map<String, Value>) {
+    if let Some(notice) = map.get("notice").and_then(Value::as_str) {
+        let notice = notice.trim();
+        if !notice.is_empty() {
+            let (text, _) = truncate_text_head(notice, 600);
+            projected.insert("notice".to_string(), Value::String(text));
+        }
+    }
+    let Some(dialogs) = map.get("dialogs").and_then(Value::as_array) else {
+        return;
+    };
+    let items: Vec<Value> = dialogs
+        .iter()
+        .take(4)
+        .map(|dialog| {
+            json!({
+                "type": dialog.get("type").cloned().unwrap_or(Value::Null),
+                "message": dialog
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(|message| truncate_text_head(message, 200).0)
+                    .unwrap_or_default(),
+                "handled": dialog.get("handled").cloned().unwrap_or(Value::Null),
+                "armed": dialog.get("armed").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    if !items.is_empty() {
+        projected.insert("dialogs".to_string(), Value::Array(items));
+    }
+}
+
 fn project_browser_navigation(data: &Value) -> Option<Value> {
     let map = data.as_object()?;
     let mut projected = Map::new();
@@ -1824,6 +1858,7 @@ fn project_browser_navigation(data: &Value) -> Option<Value> {
             projected.insert(key.to_string(), value.clone());
         }
     }
+    insert_browser_dialog_fields(&mut projected, map);
     Some(Value::Object(projected))
 }
 
@@ -1948,6 +1983,7 @@ fn project_browser_interaction(data: &Value) -> Option<Value> {
             );
         }
     }
+    insert_browser_dialog_fields(&mut projected, map);
     Some(Value::Object(projected))
 }
 
@@ -1957,6 +1993,7 @@ fn project_browser_wait(data: &Value) -> Option<Value> {
     if projected.is_empty() {
         projected.insert("matched".to_string(), Value::Bool(true));
     }
+    insert_browser_dialog_fields(&mut projected, map);
     Some(Value::Object(projected))
 }
 
@@ -2009,6 +2046,7 @@ fn project_browser_batch(data: &Value) -> Option<Value> {
             projected.insert("snapshot_omitted_chars".to_string(), json!(omitted));
         }
     }
+    insert_browser_dialog_fields(&mut projected, map);
     Some(Value::Object(projected))
 }
 

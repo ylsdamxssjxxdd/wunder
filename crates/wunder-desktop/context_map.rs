@@ -472,7 +472,7 @@ pub fn layout(record: &Record, width: f64, height: f64, include_tips: bool) -> L
         }
         if !rest.is_empty() {
             // One leftover item stays its own tile; several become "more".
-            if kept.is_empty() && rest.len() == 1 {
+            if rest.len() == 1 {
                 let rank = rest[0];
                 let item = sorted[rank];
                 kept.push(Entry {
@@ -501,11 +501,47 @@ pub fn layout(record: &Record, width: f64, height: f64, include_tips: bool) -> L
                 });
             }
         }
+        // A long tail of small results can outweigh every named row put
+        // together: cap the aggregate at the named rows' own weight, so it
+        // never swallows the part. Its true tokens still ride on the tile and
+        // in the tip; only the rectangle share is bounded.
+        if kept.len() > 1 {
+            let others: f64 = kept
+                .iter()
+                .filter(|entry| entry.kind != TileKind::More)
+                .map(|entry| entry.value)
+                .sum();
+            for entry in kept.iter_mut().filter(|entry| entry.kind == TileKind::More) {
+                entry.value = entry.value.min(others);
+            }
+        }
         floor_areas(&mut kept, area, TILE_FLOOR);
-        let laid_items = squarify(&kept, rect);
-        if laid_items.iter().any(|(rect, _)| rect.w.min(rect.h) < 14.0) {
-            // Too thin to read as separate tiles: the part stays one tile.
-            continue;
+        let mut laid_items = squarify(&kept, rect);
+        // A trailing row can still land as a sliver (one tiny turn after a
+        // dominant one). Raise that row until it is pointable instead of
+        // throwing the whole breakdown away and leaving one giant block.
+        for _ in 0..8 {
+            let thin: Vec<usize> = laid_items
+                .iter()
+                .filter(|(rect, _)| rect.w.min(rect.h) < TILE_SIDE)
+                .map(|(_, index)| *index)
+                .collect();
+            if thin.is_empty() {
+                break;
+            }
+            for index in thin {
+                if kept[index].kind == TileKind::More {
+                    continue;
+                }
+                let side = laid_items
+                    .iter()
+                    .find(|(_, at)| *at == index)
+                    .map(|(rect, _)| rect.w.min(rect.h))
+                    .unwrap_or(1.0)
+                    .max(1.0);
+                kept[index].value *= (TILE_SIDE / side) * 1.05;
+            }
+            laid_items = squarify(&kept, rect);
         }
         // The part tile is replaced by its items.
         if !laid_items.is_empty() {

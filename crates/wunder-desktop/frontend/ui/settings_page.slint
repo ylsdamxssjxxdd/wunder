@@ -458,6 +458,91 @@ component FormCombo inherits VerticalLayout {
     Rectangle { height: 5px; }
 }
 
+component ModelNameCandidateField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> read-only: false;
+    in property <bool> enabled: true;
+    in property <[string]> options: [];
+    callback probe();
+    callback selected(string);
+    private property <bool> field-focused: false;
+    width: 240px;
+    height: field.height;
+
+    field := FormField {
+        width: parent.width;
+        label: I18n.model_name_label;
+        placeholder: root.placeholder;
+        read-only: root.read-only;
+        enabled: root.enabled;
+        text <=> root.text;
+        focus-changed(focused) => {
+            root.field-focused = focused;
+            if focused {
+                if root.options.length > 0 {
+                    popup.show();
+                } else {
+                    root.probe();
+                }
+            }
+        }
+    }
+
+    changed options => {
+        if root.field-focused && root.options.length > 0 {
+            popup.show();
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 1px;
+        width: root.width;
+        height: min(root.options.length, 8) * 30px + 4px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.surface;
+            border-color: Theme.border-strong;
+            border-width: 1px;
+            border-radius: Theme.radius-sm;
+            clip: true;
+            ScrollView {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                VerticalLayout {
+                    padding: 1px;
+                    for option in root.options : Rectangle {
+                        height: 30px;
+                        Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text: option;
+                            color: Theme.text;
+                            font-size: Theme.font-sm;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.text = option;
+                                root.selected(option);
+                                popup.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Web settings row: label (+ optional note) on the left, controls on the
 // right, 1px bottom divider unless `last`.
 component SettingRow inherits Rectangle {
@@ -798,6 +883,7 @@ export component SettingsPage inherits Rectangle {
     callback probe-model-context();
     callback probe-model-candidates();
     callback select-model-candidate(string);
+    callback provider-changed(string);
     callback probe-model-voices();
     callback refresh();
     callback save-runtime();
@@ -1919,24 +2005,18 @@ export component SettingsPage inherits Rectangle {
                                                     provider-badges: true;
                                                     value <=> root.model-provider-draft;
                                                     selected(provider) => {
-                                                        root.model-base-url-draft = provider == "virtual_replay" ? "" : ModelPresets.base-url(provider);
+                                                        root.provider-changed(provider);
                                                     }
                                                 }
-                                                FormField {
+                                                ModelNameCandidateField {
                                                     horizontal-stretch: 1;
-                                                    label: I18n.model_name_label;
                                                     placeholder: I18n.model_name_placeholder;
                                                     read-only: root.cloud-locked;
                                                     text <=> root.model-name-draft;
-                                                    focus-changed(focused) => { if focused { root.probe-model-candidates(); } }
+                                                    options: root.model-candidate-options;
+                                                    probe => { root.probe-model-candidates(); }
+                                                    selected(candidate) => { root.select-model-candidate(candidate); }
                                                 }
-                                            }
-                                            if root.model-candidate-options.length > 0 : FormCombo {
-                                                label: I18n.model_candidate_label;
-                                                enabled: !root.cloud-locked && !root.saving;
-                                                items: root.model-candidate-options;
-                                                value: "";
-                                                selected(candidate) => { root.select-model-candidate(candidate); }
                                             }
                                             FormField { label: I18n.model_base_url_label; placeholder: I18n.model_base_url_placeholder; read-only: root.cloud-locked; text <=> root.model-base-url-draft; }
                                             FormField { label: I18n.model_token_label; placeholder: I18n.model_token_placeholder; secret: true; read-only: root.cloud-locked; text <=> root.model-token-draft; }

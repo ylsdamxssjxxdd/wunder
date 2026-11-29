@@ -171,6 +171,30 @@ fn browser_canonical_actions_are_projected_to_next_step_fields() {
 }
 
 #[test]
+fn browser_dialog_notice_survives_interaction_projection() {
+    let result = ToolResultPayload::from_value(json!({
+        "ok": true,
+        "data": {
+            "action": "click",
+            "target_id": "tab-1",
+            "url": "https://example.invalid/x",
+            "dialogs": [
+                {"type": "confirm", "message": "continue?", "handled": "dismissed", "armed": false}
+            ],
+            "notice": "confirm dialog \"continue?\" was dismissed."
+        }
+    }));
+    let data = &result.to_compact_payload("browser")["data"];
+    assert_eq!(
+        data["notice"],
+        json!("confirm dialog \"continue?\" was dismissed.")
+    );
+    assert_eq!(data["dialogs"][0]["handled"], json!("dismissed"));
+    assert_eq!(data["dialogs"][0]["armed"], json!(false));
+    assert_eq!(data["dialogs"][0]["type"], json!("confirm"));
+}
+
+#[test]
 fn packaged_mcp_call_projects_remote_content_without_raw_blobs() {
     let oversized = "x".repeat(6_000);
     let result = ToolResultPayload::from_value(json!({

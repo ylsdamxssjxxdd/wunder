@@ -1,8 +1,13 @@
 //! Native entity-page callbacks. All storage and configuration work runs off the UI thread.
 use crate::{AgentCard, MainWindow};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, sync::Arc};
 use wunder_desktop::{AgentRecord, CloudStatusView, DesktopSettings, NativeDesktop, NativeProfile};
+
+thread_local! {
+    static MODEL_PROVIDER_BASE_URLS: RefCell<HashMap<(String, String), String>> =
+        const { RefCell::new(HashMap::new()) };
+}
 
 pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
     // The signed-in identity is the first thing the shell shows (sidebar
@@ -18,6 +23,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
     bind_agents(app, api.clone());
     bind_model_probes(app, api.clone());
     bind_model_candidates(app, api.clone());
+    bind_model_provider_cache(app);
     bind_preferences(app, api.clone());
     crate::tools_ui::install(app, api.clone());
     bind_settings(app, api.clone());
@@ -31,6 +37,48 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
     app.invoke_refresh_agents();
     app.invoke_refresh_tools();
     app.invoke_refresh_settings();
+}
+
+fn bind_model_provider_cache(app: &MainWindow) {
+    let weak = app.as_weak();
+    app.on_provider_changed(move |provider| {
+        let Some(app) = weak.upgrade() else { return };
+        let model_key = app.get_model_key_draft().trim().to_string();
+        let previous_provider = MODEL_PROVIDER_BASE_URLS.with(|cache| {
+            cache
+                .borrow()
+                .get(&(model_key.clone(), "__current__".to_string()))
+                .cloned()
+                .unwrap_or_else(|| app.get_settings_model_provider().trim().to_string())
+        });
+        let provider = provider.to_string();
+        if model_key.is_empty() || previous_provider == provider {
+            return;
+        }
+        let current_base_url = app.get_model_base_url_draft().to_string();
+        MODEL_PROVIDER_BASE_URLS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.insert(
+                (model_key.clone(), previous_provider.clone()),
+                current_base_url.clone(),
+            );
+            cache.insert(
+                (model_key.clone(), "__current__".to_string()),
+                provider.clone(),
+            );
+            if let Some(previous) = cache.get(&(model_key.clone(), provider.clone())) {
+                app.set_model_base_url_draft(previous.clone().into());
+                return;
+            }
+            let old_default = wunder_server::llm::provider_default_base_url(&previous_provider)
+                .unwrap_or("");
+            let next_default = wunder_server::llm::provider_default_base_url(&provider)
+                .unwrap_or("");
+            if current_base_url.trim().is_empty() || current_base_url.trim() == old_default {
+                app.set_model_base_url_draft(next_default.into());
+            }
+        });
+    });
 }
 
 fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {

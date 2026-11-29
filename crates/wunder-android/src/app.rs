@@ -1399,6 +1399,11 @@ fn wire_callbacks(
         });
     });
 
+    let sender = commands.clone();
+    ui.on_change_model_provider(move |provider| {
+        let _ = sender.send(Command::ChangeModelProvider(provider.to_string()));
+    });
+
     let weak = ui.as_weak();
     ui.on_select_model_candidate(move |model| {
         let Some(ui) = weak.upgrade() else { return };

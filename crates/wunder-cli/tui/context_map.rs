@@ -219,7 +219,10 @@ fn child_tiles(
         } else {
             format!("{} more", mine.len() - CHILD_KEEP)
         };
-        entries.push((label.clone(), label, fmt_k(rest), rest as f64));
+        // A long tail of small rows can outweigh every named row together:
+        // bound the aggregate's share so the named tiles stay distinguishable.
+        let head: f64 = entries.iter().map(|(_, _, _, value)| *value).sum();
+        entries.push((label.clone(), label, fmt_k(rest), (rest as f64).min(head)));
     }
 
     let sum: f64 = entries.iter().map(|(_, _, _, value)| *value).sum();

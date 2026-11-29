@@ -545,7 +545,7 @@ export function layoutTiles(
       }
     });
     if (rest.length > 0) {
-      if (kept.length === 0 && rest.length === 1) {
+      if (rest.length === 1) {
         const rank = rest[0];
         const item = sorted[rank];
         if (item) {
@@ -576,9 +576,42 @@ export function layoutTiles(
         });
       }
     }
+    // A long tail of small results can outweigh every named row put together:
+    // cap the aggregate at the named rows' own weight so it never swallows the
+    // part. Its true tokens still ride on the tile and in the tip; only the
+    // rectangle share is bounded.
+    if (kept.length > 1) {
+      const others = kept
+        .filter((entry) => entry.kind !== 'more')
+        .reduce((sum, entry) => sum + entry.value, 0);
+      for (const entry of kept) {
+        if (entry.kind === 'more') entry.value = Math.min(entry.value, others);
+      }
+    }
     floorAreas(kept, area, TILE_FLOOR);
-    const laidItems = squarify(kept, rect);
-    if (laidItems.some(([itemRect]) => Math.min(itemRect.w, itemRect.h) < 14)) continue;
+    let laidItems = squarify(kept, rect);
+    // A trailing row can still land as a sliver (one tiny turn after a
+    // dominant one). Raise that row until it is pointable instead of throwing
+    // the whole breakdown away and leaving one giant block.
+    for (let round = 0; round < 8; round += 1) {
+      const thin = laidItems
+        .filter(([itemRect]) => Math.min(itemRect.w, itemRect.h) < TILE_SIDE)
+        .map(([, itemIndex]) => itemIndex);
+      if (thin.length === 0) break;
+      for (const itemIndex of thin) {
+        const itemEntry = kept[itemIndex];
+        if (!itemEntry || itemEntry.kind === 'more') continue;
+        const side = Math.max(
+          1,
+          Math.min(
+            laidItems.find(([, at]) => at === itemIndex)?.[0].w ?? 1,
+            laidItems.find(([, at]) => at === itemIndex)?.[0].h ?? 1
+          )
+        );
+        itemEntry.value *= (TILE_SIDE / side) * 1.05;
+      }
+      laidItems = squarify(kept, rect);
+    }
     if (laidItems.length > 0) {
       laid.tiles.pop();
       laid.tips.pop();

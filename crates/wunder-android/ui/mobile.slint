@@ -823,6 +823,7 @@ export component MobileWindow inherits Window {
     callback probe-model(ModelCard, string);
     callback probe-model-candidates();
     callback select-model-candidate(string);
+    callback change-model-provider(string);
     callback delete-model(string);
     in property <[string]> settings-editor-candidate-options: [];
     // 工具管理
@@ -2236,6 +2237,7 @@ export component MobileWindow inherits Window {
             probe-model(card, secret) => { root.probe-model(card, secret); }
             probe-model-candidates() => { root.probe-model-candidates(); }
             select-model-candidate(value) => { root.select-model-candidate(value); }
+            change-model-provider(value) => { root.change-model-provider(value); }
             editor-candidate-options: root.settings-editor-candidate-options;
             delete-model(key) => { root.delete-model(key); }
             refresh-tools() => { root.refresh-tools(); }

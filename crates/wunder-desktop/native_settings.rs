@@ -1351,7 +1351,10 @@ fn project(
                     .history_compaction_ratio
                     .map(format_number)
                     .unwrap_or_default(),
-                reasoning_effort: value.reasoning_effort.clone().unwrap_or_default(),
+                reasoning_effort: wunder_server::llm::normalize_reasoning_effort(
+                    value.reasoning_effort.as_deref(),
+                )
+                .unwrap_or_default(),
                 simulation_speed: value
                     .simulation_speed
                     .map(|v| match v {
