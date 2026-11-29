@@ -45,6 +45,7 @@ fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {
         let model_key = app.get_model_key_draft().trim().to_string();
         let token = app.get_model_token_draft().trim().to_string();
         let token = (!token.is_empty()).then_some(token);
+        let api = api.clone();
         let weak = app.as_weak();
         app.set_status("正在获取模型候选…".into());
         run_background(move || {

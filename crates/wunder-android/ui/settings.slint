@@ -4667,20 +4667,6 @@ component ModelEditorPage inherits Rectangle {
                         text <=> root.draft.model;
                         focus-changed(focused) => { if focused { root.probe-model-candidates(); } }
                     }
-                    SettingRow {
-                        label: I18n.model_candidate_label;
-                        note: "预置模型与服务端自动检测结果去重合并";
-                        PickerField {
-                            text: root.draft.model == "" ? "选择模型候选" : root.draft.model;
-                            picked => {
-                                if root.candidate-options.length == 0 {
-                                    root.probe-model-candidates();
-                                } else {
-                                    root.open-picker(22, I18n.model_candidate_label, root.draft.model);
-                                }
-                            }
-                        }
-                    }
                     MobileFormField {
                         label: I18n.model_base_url_label;
                         placeholder: I18n.model_base_url_placeholder;

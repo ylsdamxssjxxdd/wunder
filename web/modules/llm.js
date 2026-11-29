@@ -2439,7 +2439,6 @@ export const initLlmPanel = () => {
     }
   });
   elements.llmApiMode?.addEventListener("change", syncToolCallModeForApiMode);
-  elements.llmModelOptionsBtn?.addEventListener("click", () => requestModelCandidates({ force: true }));
   elements.llmModel?.addEventListener("focus", () => { showModelCandidateMenu(); requestModelCandidates(); });
   elements.llmModel?.addEventListener("click", () => { showModelCandidateMenu(); requestModelCandidates(); });
   elements.llmModel?.addEventListener("change", handleModelCandidateInput);

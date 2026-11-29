@@ -1930,12 +1930,6 @@ export component SettingsPage inherits Rectangle {
                                                     text <=> root.model-name-draft;
                                                     focus-changed(focused) => { if focused { root.probe-model-candidates(); } }
                                                 }
-                                                Action {
-                                                    width: 76px; height: 36px; y: 26px;
-                                                    label: I18n.model_candidate_label; show-label: true;
-                                                    enabled: !root.saving && !root.cloud-locked;
-                                                    clicked => { root.probe-model-candidates(); }
-                                                }
                                             }
                                             if root.model-candidate-options.length > 0 : FormCombo {
                                                 label: I18n.model_candidate_label;

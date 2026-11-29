@@ -2832,7 +2832,7 @@
                         </select>
                       </div>
                     </div>
-                    <div class="form-row">
+                    <div class="form-row llm-model-form-row">
                       <label for="llmModel" data-i18n="llm.field.model">model</label>
                       <div class="form-row-inline llm-model-input-row">
                         <input
@@ -2841,9 +2841,6 @@
                           placeholder="例如：gpt-4.1"
                           data-i18n-placeholder="llm.placeholder.model"
                         />
-                        <button id="llmModelOptionsBtn" class="secondary btn-with-icon" type="button">
-                          <i class="fa-solid fa-list"></i><span data-i18n="llm.action.modelOptions">候选</span>
-                        </button>
                       </div>
                       <div id="llmModelCandidateMenu" class="llm-model-candidate-menu" role="listbox" hidden></div>
                       <datalist id="llmModelOptions" hidden></datalist>
