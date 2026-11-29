@@ -4,13 +4,18 @@
       <div>
         <div class="subagent-panel__title">子智能体</div>
         <div class="subagent-panel__meta">
-          <span>{{ items.length }} 个</span>
+          <span>{{ items.length }}{{ hasMore ? '+' : '' }} 个</span>
           <span v-if="runningTotal > 0">进行中 {{ runningTotal }}</span>
         </div>
       </div>
     </header>
 
-    <div class="subagent-panel__list">
+    <div
+      ref="listRef"
+      class="subagent-panel__list"
+      :aria-busy="loadingMore"
+      @scroll.passive="handleListScroll"
+    >
       <div
         v-for="item in items"
         :key="item.key"
@@ -23,12 +28,16 @@
       >
         <div class="subagent-panel__item-main">
           <div class="subagent-panel__item-top">
-            <span class="subagent-panel__item-title">{{ item.title || item.label || item.session_id }}</span>
+            <span class="subagent-panel__item-title" :title="item.title || item.user_message || item.session_id">
+              {{ item.title || item.user_message || item.label || item.session_id }}
+            </span>
             <span :class="['subagent-panel__status', statusClass(item.status, item)]">
               {{ statusText(item.status, item) }}
             </span>
           </div>
-          <div class="subagent-panel__summary">{{ latestPreview(item) || '等待消息…' }}</div>
+          <div class="subagent-panel__summary" :title="latestPreview(item)">
+            {{ latestPreview(item) || '等待消息…' }}
+          </div>
           <!-- 与气泡底部同一套统计图标：时长 / 额度 / 上下文，只留图标与数字，细节放 title。 -->
           <div class="subagent-panel__stats">
             <span class="subagent-panel__stat" :title="'运行时长 ' + durationText(item)">
@@ -67,20 +76,41 @@
     >
       <div v-if="activeItem" class="subagent-detail">
         <div class="subagent-detail__top">
-          <div class="subagent-detail__headline">{{ activeItem.title || activeItem.session_id }}</div>
+          <div class="subagent-detail__identity">
+            <div class="subagent-detail__headline" :title="detailTitle(activeItem)">
+              {{ detailTitle(activeItem) }}
+            </div>
+            <div class="subagent-detail__meta">
+              <!-- 顶部显示子智能体这次运行真正使用的模型，而不是父线程的默认模型。 -->
+              <span
+                class="subagent-detail__model"
+                :title="modelName(activeItem) ? '实际模型 ' + modelName(activeItem) : '运行记录未上报模型'"
+              >
+                <i class="fa-solid fa-microchip" aria-hidden="true"></i>
+                <span class="subagent-detail__model-label">模型</span>
+                <span>{{ modelName(activeItem) || '未上报' }}</span>
+              </span>
+              <span v-if="taskBrief(activeItem)" class="subagent-detail__task" :title="taskBrief(activeItem)">
+                {{ taskBrief(activeItem) }}
+              </span>
+            </div>
+          </div>
           <span :class="['subagent-panel__status', statusClass(activeItem.status, activeItem)]">
             {{ statusText(activeItem.status, activeItem) }}
           </span>
         </div>
-        <div class="subagent-panel__stats">
+        <div class="subagent-panel__stats subagent-detail__stats">
           <span class="subagent-panel__stat" :title="'运行时长 ' + durationText(activeItem)">
-            <i class="fa-solid fa-stopwatch" aria-hidden="true"></i><span>{{ durationText(activeItem) }}</span>
+            <i class="fa-solid fa-stopwatch" aria-hidden="true"></i>
+            <span class="subagent-detail__stat-label">运行</span><span>{{ durationText(activeItem) }}</span>
           </span>
           <span class="subagent-panel__stat" :title="creditsHint(activeItem)">
-            <i class="fa-solid fa-coins" aria-hidden="true"></i><span>{{ creditsText(activeItem) }}</span>
+            <i class="fa-solid fa-coins" aria-hidden="true"></i>
+            <span class="subagent-detail__stat-label">额度</span><span>{{ creditsText(activeItem) }}</span>
           </span>
           <span class="subagent-panel__stat" :title="contextHint(activeItem)">
-            <i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>{{ contextText(activeItem) }}</span>
+            <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+            <span class="subagent-detail__stat-label">上下文</span><span>{{ contextText(activeItem) }}</span>
           </span>
         </div>
         <div class="subagent-detail__timeline">
@@ -94,10 +124,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { formatCompactCount } from '@/utils/compactNumber';
 import { normalizeChatTimestampMs } from '@/utils/chatTiming';
 import { formatDurationSeconds } from '@/utils/messageStats';
+import { stripSubagentTaskWrapper } from '@/utils/subagentTitle';
 import { useChatStore } from '@/stores/chat';
 import SubagentRunDetail from './SubagentRunDetail.vue';
 import {
@@ -112,6 +143,8 @@ type SubagentPanelItem = Record<string, unknown> & {
   status?: string;
   title?: string;
   label?: string;
+  user_message?: string;
+  model_name?: string;
   summary?: string;
   run_id?: string;
   session_id?: string;
@@ -123,7 +156,10 @@ type SubagentPanelItem = Record<string, unknown> & {
 const props = defineProps<{
   sessionId?: string | null;
   items?: Array<Record<string, unknown>>;
+  hasMore?: boolean;
+  loadingMore?: boolean;
 }>();
+const emit = defineEmits<{ (event: 'loadMore'): void }>();
 
 const chatStore = useChatStore();
 const detailVisible = ref(false);
@@ -212,17 +248,49 @@ const pickSubagentText = (item: SubagentPanelItem, ...keys: string[]): string =>
 const latestPreview = (item: SubagentPanelItem) =>
   pickSubagentText(item, 'latest_message', 'assistant_message', 'summary', 'user_message');
 
+/** The row title must identify the task, never a bare runtime id. */
+const detailTitle = (item: SubagentPanelItem) =>
+  pickSubagentText(item, 'title', 'user_message', 'session_id', 'key') || '子智能体';
+
+/** The model the child run actually used; `model` is newer than `model_name`. */
+const modelName = (item: SubagentPanelItem) =>
+  pickSubagentText(item, 'model', 'model_name');
+
+/**
+ * The parent's brief makes a spawn-labelled row identifiable too. It is hidden
+ * when the title already came from the same text, so the header stays short.
+ */
+const taskBrief = (item: SubagentPanelItem): string => {
+  const task = stripSubagentTaskWrapper(pickSubagentText(item, 'user_message'))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!task) return '';
+  const title = pickSubagentText(item, 'title', 'label').replace(/\s+/g, ' ').trim();
+  return title && task !== title ? task : '';
+};
+
+/** A projected row may carry an empty top-level metrics map; use the detail copy then. */
+const itemMetrics = (item: SubagentPanelItem): Record<string, unknown> => {
+  const direct = item.metrics;
+  if (direct && typeof direct === 'object' && !Array.isArray(direct) && Object.keys(direct).length > 0) {
+    return direct as Record<string, unknown>;
+  }
+  const nested = resolveItemDetail(item).metrics;
+  return nested && typeof nested === 'object' && !Array.isArray(nested)
+    ? (nested as Record<string, unknown>)
+    : {};
+};
+
 const metric = (item: SubagentPanelItem, key: string): string => {
-  // Display quota as provider request count; account debit can be zero for exempt calls.
-  const metrics = (item.metrics ?? resolveItemDetail(item).metrics) as Record<string, unknown> | undefined;
-  const value = metrics?.[key];
+  const value = itemMetrics(item)[key];
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? value.toLocaleString() : '--';
 };
 
 const numericMetric = (item: SubagentPanelItem, key: string): number | null => {
-  const metrics = (item.metrics ?? resolveItemDetail(item).metrics) as Record<string, unknown> | undefined;
-  const value = Number(metrics?.[key]);
+  const raw = itemMetrics(item)[key];
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return null;
+  const value = Number(raw);
   return Number.isFinite(value) && value >= 0 ? value : null;
 };
 
@@ -265,11 +333,29 @@ const durationText = (item: SubagentPanelItem): string => {
   return seconds === null ? '--' : formatDurationSeconds(seconds);
 };
 
-const creditsText = (item: SubagentPanelItem): string =>
-  formatCompactCount(numericMetric(item, 'account_credits_consumed'));
+/**
+ * Displayed quota = `credits`. Old records lack it, so fall back to the larger
+ * of the real debit and the provider request count (matching the bubble).
+ */
+const quotaValue = (item: SubagentPanelItem): number | null => {
+  const credits = numericMetric(item, 'credits');
+  if (credits !== null) return credits;
+  const debit = numericMetric(item, 'account_credits_consumed');
+  const requests = numericMetric(item, 'model_request_count');
+  if (debit === null && requests === null) return null;
+  return Math.max(debit ?? 0, requests ?? 0);
+};
+
+const creditsText = (item: SubagentPanelItem): string => {
+  const credits = quotaValue(item);
+  // A missing counter must not read as a real zero debit.
+  return credits === null ? '--' : formatCompactCount(credits);
+};
 
 const creditsHint = (item: SubagentPanelItem): string =>
-  '额度消耗 ' + creditsText(item) + ' · 模型请求 ' + metric(item, 'model_request_count')
+  '额度 ' + creditsText(item)
+  + ' · 真实扣费 ' + metric(item, 'account_credits_consumed')
+  + ' · 模型请求 ' + metric(item, 'model_request_count')
   + ' 次 · 工具 ' + metric(item, 'tool_calls') + ' 次';
 
 const contextText = (item: SubagentPanelItem): string => {
@@ -291,6 +377,34 @@ const contextHint = (item: SubagentPanelItem): string => {
 
 const childTurnId = (item: SubagentPanelItem): string =>
   String((item.metrics as Record<string, unknown> | undefined)?.child_turn_id || '');
+
+/** The dock loads the next page only when the user reaches the end. */
+const handleListScroll = (event: Event) => {
+  if (!props.hasMore || props.loadingMore) return;
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el) return;
+  if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) emit('loadMore');
+};
+
+/*
+ * 一页里若被过滤得只剩几行，列表撑不出滚动条，滚动加载就永远没有入口。
+ * 此时主动补一页；预算只在 hasMore 归位时重置，避免后端异常时空转请求。
+ */
+const listRef = ref<HTMLElement | null>(null);
+const autoFillBudget = ref(2);
+watch(() => props.hasMore, more => { if (!more) autoFillBudget.value = 2; });
+watch(
+  () => [props.items?.length ?? 0, props.hasMore, props.loadingMore] as const,
+  async () => {
+    if (!props.hasMore || props.loadingMore || autoFillBudget.value <= 0) return;
+    await nextTick();
+    const el = listRef.value;
+    // 面板收起时 clientHeight 为 0，不能算作“没有滚动条”。
+    if (!el || el.clientHeight === 0 || el.scrollHeight > el.clientHeight + 24) return;
+    autoFillBudget.value -= 1;
+    emit('loadMore');
+  }
+);
 
 const openDetail = (item: SubagentPanelItem) => {
   activeKey.value = item.key;
@@ -342,8 +456,27 @@ const terminate = async (item: SubagentPanelItem) => {
 .subagent-panel__list {
   display: flex;
   flex-direction: column;
-  max-height: 280px;
+  max-height: min(46vh, 360px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The app hides native scrollbars globally; restore a thin one here so a
+     long dock reads as scrollable instead of clipped. */
+  scrollbar-width: thin !important;
+  scrollbar-color: rgba(120, 130, 150, 0.4) transparent !important;
+}
+
+.subagent-panel__list::-webkit-scrollbar {
+  width: 6px !important;
+  height: 6px !important;
+}
+
+.subagent-panel__list::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+
+.subagent-panel__list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(120, 130, 150, 0.4) !important;
 }
 
 .subagent-panel__item {
@@ -392,14 +525,15 @@ const terminate = async (item: SubagentPanelItem) => {
 
 .subagent-panel__summary {
   margin-top: 4px;
+  /* One fixed line: a progress update must not change the row height and
+     shift the list. The full text stays available as the row tooltip. */
+  min-height: 1.4em;
   font-size: 11px;
   line-height: 1.4;
   color: var(--chat-text-secondary, #6b7280);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-word;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .subagent-panel__role {
@@ -501,6 +635,9 @@ const terminate = async (item: SubagentPanelItem) => {
   --chat-text-muted: var(--el-text-color-secondary, #909399);
   --chat-panel: var(--el-bg-color, #ffffff);
   width: min(720px, calc(100vw - 24px)) !important;
+  /* A fixed frame keeps the dialog from growing on every streamed row; only
+     the timeline inside scrolls when the child keeps working. */
+  height: min(680px, calc(var(--app-viewport-height, 100vh) - 24px));
   max-height: calc(var(--app-viewport-height, 100vh) - 24px);
   margin: 12px auto !important;
   display: flex;
@@ -524,9 +661,14 @@ const terminate = async (item: SubagentPanelItem) => {
 
 .subagent-detail__top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+}
+
+.subagent-detail__identity {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .subagent-detail__headline {
@@ -534,6 +676,62 @@ const terminate = async (item: SubagentPanelItem) => {
   overflow-wrap: anywhere;
   font-size: 15px;
   font-weight: 700;
+}
+
+/* Model + task brief sit directly under the title: the first thing the user
+   reads when opening a child is which task it was and what model ran it. */
+.subagent-detail__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 5px;
+  min-width: 0;
+  color: var(--chat-text-secondary, #6b7280);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.subagent-detail__model,
+.subagent-detail__task {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.subagent-detail__model {
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(120, 130, 150, 0.1);
+  font-variant-numeric: tabular-nums;
+}
+
+.subagent-detail__model i {
+  flex: 0 0 auto;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.subagent-detail__model-label {
+  flex: 0 0 auto;
+  color: var(--chat-text-secondary, #6b7280);
+}
+
+.subagent-detail__model span,
+.subagent-detail__task {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-detail__task {
+  flex: 1 1 160px;
+}
+
+.subagent-detail__stat-label {
+  color: var(--chat-text-secondary, #6b7280);
 }
 
 .subagent-detail__summary {
@@ -545,13 +743,29 @@ const terminate = async (item: SubagentPanelItem) => {
 
 .subagent-detail__timeline {
   margin-top: 12px;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
-  max-height: 65vh;
   overflow: auto;
+  overscroll-behavior: contain;
   padding-top: 4px;
   border-top: 1px solid var(--el-border-color-lighter, #ebeef5);
   word-break: break-word;
+  scrollbar-width: thin !important;
+  scrollbar-color: rgba(120, 130, 150, 0.4) transparent !important;
+}
+
+.subagent-detail__timeline::-webkit-scrollbar {
+  width: 8px !important;
+  height: 8px !important;
+}
+
+.subagent-detail__timeline::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+
+.subagent-detail__timeline::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(120, 130, 150, 0.4) !important;
 }
 
 .subagent-panel__dialog .subagent-panel__stats {

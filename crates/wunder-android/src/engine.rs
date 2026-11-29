@@ -4501,6 +4501,36 @@ fn durable_turn_running(state: &Shared) -> bool {
     project::status_kind(&turn.assistant.state) == project::STATUS_RUNNING
 }
 
+/// Whether two projections would paint the same transcript.
+///
+/// `RowData::signature` covers every field the row renders (including fold
+/// state), so id + signature is the cheapest faithful identity for a row.
+fn same_rows(left: &[RowData], right: &[RowData]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| a.id == b.id && a.signature() == b.signature())
+}
+
+/// Publish a durable projection, and bump the transcript revisions only when
+/// the visible rows actually changed.
+///
+/// The thread watcher re-emits commit boundaries and the post-stream reload
+/// re-reads the same turns; publishing those identical batches used to bump
+/// `rows_rev`/`stream_revision`, which made the shell rebuild the whole Slint
+/// model and re-arm follow for no visible change. Once the transcript
+/// overflowed that surfaced as an up/down shake. Returns whether it changed.
+fn publish_durable_rows(state: &mut Shared, rows: Vec<RowData>) -> bool {
+    if same_rows(&state.durable_rows, &rows) {
+        return false;
+    }
+    state.durable_rows = rows;
+    state.rows_rev = state.rows_rev.wrapping_add(1);
+    state.stream_revision = state.stream_revision.wrapping_add(1);
+    true
+}
+
 fn publish_durable(
     desktop: &NativeDesktop,
     shared: &Arc<Mutex<Shared>>,
@@ -4542,15 +4572,15 @@ fn publish_durable(
                     .is_some_and(|turn| turn.rounds.is_empty())
             });
             let rows = project_turns_preserving(&state.durable_turns, &state.durable_rows);
-            state.durable_rows = rows;
+            let changed = publish_durable_rows(&mut state, rows);
             restore_pending_inquiry(&mut state, session);
             // 落库是权威时同步计划面板；实时流期间由 plan_update 事件接管。
             let (plan_explanation, plan_steps) = plan_from_turns(&state.durable_turns);
             let plan_running = state.generating && durable_turn_running(&state);
             set_plan(&mut state, plan_explanation, plan_steps, plan_running);
-            state.rows_rev = state.rows_rev.wrapping_add(1);
-            state.stream_revision = state.stream_revision.wrapping_add(1);
-            state.touch();
+            if changed {
+                state.touch();
+            }
             need_detail
         }
     };
@@ -4569,14 +4599,14 @@ fn publish_durable(
         }
         merge_turns(&mut state.durable_turns, detailed);
         let rows = project_turns_preserving(&state.durable_turns, &state.durable_rows);
-        state.durable_rows = rows;
+        let changed = publish_durable_rows(&mut state, rows);
         restore_pending_inquiry(&mut state, session);
         let (plan_explanation, plan_steps) = plan_from_turns(&state.durable_turns);
         let plan_running = state.generating && durable_turn_running(&state);
         set_plan(&mut state, plan_explanation, plan_steps, plan_running);
-        state.rows_rev = state.rows_rev.wrapping_add(1);
-        state.stream_revision = state.stream_revision.wrapping_add(1);
-        state.touch();
+        if changed {
+            state.touch();
+        }
     }
 }
 
@@ -4640,9 +4670,13 @@ fn apply_model_settings(
     let Ok(mut state) = shared.lock() else {
         return;
     };
-    reconcile_model_selection(&mut state, &models, renamed);
-    state.models = models;
-    state.models_rev = state.models_rev.wrapping_add(1);
+    // A save/delete that did not move the catalogue must not re-publish it:
+    // replacing the identical Slint list resets the model sheet for nothing.
+    if state.models != models {
+        reconcile_model_selection(&mut state, &models, renamed);
+        state.models = models;
+        state.models_rev = state.models_rev.wrapping_add(1);
+    }
     state.touch();
 }
 
@@ -4669,14 +4703,22 @@ fn refresh_sessions(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, active
         .as_ref()
         .map(|settings| settings.models.iter().map(model_card).collect::<Vec<_>>());
     if let Ok(mut state) = shared.lock() {
-        state.sessions = sessions;
-        state.sessions_rev = state.sessions_rev.wrapping_add(1);
+        // Refresh calls arrive on drawer open, thread switches, renames and
+        // after every turn. Replacing an identical list rebuilt the Slint
+        // ListView (and the model sheet) for no visible change, which reset
+        // their scroll position while the user was browsing.
+        if state.sessions != sessions {
+            state.sessions = sessions;
+            state.sessions_rev = state.sessions_rev.wrapping_add(1);
+        }
         if let Some(models) = models {
             // A failed settings read must keep the last known catalogue: an
             // empty replacement would blank the model chip and the list.
-            reconcile_model_selection(&mut state, &models, None);
-            state.models = models;
-            state.models_rev = state.models_rev.wrapping_add(1);
+            if state.models != models {
+                reconcile_model_selection(&mut state, &models, None);
+                state.models = models;
+                state.models_rev = state.models_rev.wrapping_add(1);
+            }
         }
         if let Some(settings) = &settings {
             state.send_key = settings.send_key.clone();
@@ -9311,9 +9353,10 @@ fn start_stream_with_id(
                         merge_turns(&mut state.durable_turns, turns);
                         let rows =
                             project_turns_preserving(&state.durable_turns, &state.durable_rows);
-                        state.durable_rows = rows;
+                        // 同一批回合可能已经由 watcher 发布过：只有真正换了
+                        // 行才推进修订号，免得收尾时白白重建一次时间线。
+                        publish_durable_rows(&mut state, rows);
                         restore_pending_inquiry(&mut state, &session);
-                        state.rows_rev = state.rows_rev.wrapping_add(1);
                         if let Some(title) = title {
                             state.title = title;
                         }
@@ -9499,16 +9542,23 @@ fn publish_live(shared: &Arc<Mutex<Shared>>, session: &str, stream_id: u64, live
                 }
             }
         }
+        // A frame that repeats the same rows (an event that only refreshes
+        // metadata, the same throttled tick twice) must not look like new
+        // output: bumping the revisions re-armed follow and replaced the live
+        // tail for no visible change.
+        let changed = state.live_root != live.root_id || !same_rows(&state.live_rows, &rows);
         state.live_session = session.to_owned();
         state.live_root = live.root_id.clone();
-        state.live_rows = rows;
         state.turn_phase = live.phase.clone();
         // Selecting a thread mid-run reads a snapshot that may still say
         // idle. A live frame proves the turn is running, so it re-asserts the
         // busy flag instead of leaving the status footer non-authoritative.
         state.generating = true;
-        state.live_rev = state.live_rev.wrapping_add(1);
-        state.stream_revision = state.stream_revision.wrapping_add(1);
+        if changed {
+            state.live_rows = rows;
+            state.live_rev = state.live_rev.wrapping_add(1);
+            state.stream_revision = state.stream_revision.wrapping_add(1);
+        }
         if update_live_subtitle(&mut state, live) {
             state.touch();
         }
@@ -10221,6 +10271,69 @@ mod tests {
         reconcile_model_selection(&mut state, &models, None);
         assert_eq!(state.model_key, "chat-model");
         assert!(!state.model_pinned);
+    }
+
+    /// watcher 会重复发布同一批提交边界，收尾回读也会再读一遍同样的回合。
+    /// 行没变就不该推进修订号——否则壳会重建整条时间线并重启跟随，长对话
+    /// 溢出后就是一次上下跳。
+    #[test]
+    fn republishing_the_same_durable_rows_keeps_the_revisions_quiet() {
+        let mut state = Shared::default();
+        let mut row = RowData::new(crate::project::KIND_USER, "turn-1-user");
+        row.text = "你好".into();
+        assert!(publish_durable_rows(&mut state, vec![row.clone()]));
+        let rows_rev = state.rows_rev;
+        let stream_rev = state.stream_revision;
+        // Same id and content: a second watcher batch (or the post-stream
+        // reload) must not look like new output.
+        assert!(!publish_durable_rows(&mut state, vec![row.clone()]));
+        assert_eq!(state.rows_rev, rows_rev);
+        assert_eq!(state.stream_revision, stream_rev);
+        // A settled answer or a fold toggle is a real visible change.
+        row.text = "你好，有什么可以帮你".into();
+        assert!(publish_durable_rows(&mut state, vec![row]));
+        assert_eq!(state.rows_rev, rows_rev + 1);
+        assert_eq!(state.stream_revision, stream_rev + 1);
+    }
+
+    #[test]
+    fn a_fold_toggle_publishes_even_when_the_text_is_unchanged() {
+        let mut state = Shared::default();
+        let mut bar = RowData::new(crate::project::KIND_PROCESS, "turn-1-process");
+        bar.foldable = true;
+        assert!(publish_durable_rows(&mut state, vec![bar.clone()]));
+        let rows_rev = state.rows_rev;
+        bar.open = true;
+        assert!(publish_durable_rows(&mut state, vec![bar]));
+        assert_eq!(state.rows_rev, rows_rev + 1);
+    }
+
+    /// 流式帧重复（节流后的同内容事件）不能重启跟随：跟随重启会把已滚到
+    /// 底部的视口重新拉一次，长对话里就表现为抖动。
+    #[test]
+    fn a_live_frame_with_the_same_rows_does_not_rearm_the_transcript() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        {
+            let mut state = shared.lock().unwrap();
+            state.session_id = "s".into();
+            state.live_session = "s".into();
+            state.live_stream_id = 7;
+        }
+        let mut live = project::LiveTurn::new("你好".into());
+        live.root_id = "turn-1".into();
+        live.answer = "先看结论".into();
+        // A settled status keeps the duration label stable, so the test is not
+        // racing a per-second clock.
+        live.status = project::STATUS_DONE;
+        publish_live(&shared, "s", 7, &mut live);
+        let live_rev = shared.lock().unwrap().live_rev;
+        let stream_rev = shared.lock().unwrap().stream_revision;
+        publish_live(&shared, "s", 7, &mut live);
+        assert_eq!(shared.lock().unwrap().live_rev, live_rev);
+        assert_eq!(shared.lock().unwrap().stream_revision, stream_rev);
+        live.answer = "先看结论，再看步骤".into();
+        publish_live(&shared, "s", 7, &mut live);
+        assert_eq!(shared.lock().unwrap().live_rev, live_rev + 1);
     }
 
     #[test]

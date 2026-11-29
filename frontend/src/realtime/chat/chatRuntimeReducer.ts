@@ -3,6 +3,7 @@ import { normalizeTokenUsage } from '@/utils/tokenUsage';
 import { applyWorkflowMetrics, finishWorkflowMetrics } from './chatWorkflowMetrics';
 import { continuesRecoveryOnModelRequest, isChatRetryEventType, resolveChatRetryEvent } from './chatRetryState';
 import { resolveQueueWaitReason } from '@/stores/chatQueueProjection';
+import { resolveSubagentDisplayTitle } from '@/utils/subagentTitle';
 import type {
   ChatRuntimeApplyResult,
   ChatRuntimeBusyReason,
@@ -6380,13 +6381,18 @@ const buildProjectedSubagent = (
     source.label,
     source.spawn_label,
     source.spawnLabel,
-    source.title,
     detail.label,
     detail.spawn_label,
-    detail.spawnLabel,
-    detail.title
+    detail.spawnLabel
   );
-  const title = label || sessionId || runId || 'Subagent';
+  const sessionTitle = firstText(source.title, detail.title);
+  const userMessage = firstText(
+    source.user_message,
+    source.userMessage,
+    detail.user_message,
+    detail.userMessage
+  );
+  const title = resolveSubagentDisplayTitle(label, sessionTitle, userMessage);
   const summary = firstText(
     source.summary,
     detail.summary,
@@ -6424,6 +6430,7 @@ const buildProjectedSubagent = (
     SUCCESS_WORKFLOW_STATUSES.has(status) ||
     FAILED_WORKFLOW_STATUSES.has(status);
   const failed = normalizeFlag(source.failed) || workflowStatus === 'failed' || FAILED_WORKFLOW_STATUSES.has(status);
+  const metrics = asRecord(source.metrics ?? detail.metrics);
   return {
     key,
     session_id: sessionId,
@@ -6431,6 +6438,8 @@ const buildProjectedSubagent = (
     dispatch_id: dispatchId,
     title,
     label,
+    user_message: userMessage,
+    metrics,
     status,
     summary,
     terminal,
@@ -6468,12 +6477,21 @@ const buildProjectedSubagentDetail = (
   copy('status', firstText(agentState.status, detail.status, source.status));
   copy('assistant_message', firstText(detail.assistant_message, detail.assistantMessage, source.assistant_message, source.assistantMessage, source.result, agentState.message));
   copy('error', firstText(detail.error, detail.error_message, detail.errorMessage, source.error, source.error_message, source.errorMessage));
-  copy('model_name', firstText(detail.model_name, detail.modelName, source.model_name, source.modelName));
+  copy('model', firstText(detail.model, source.model));
+  copy('model_name', firstText(
+    detail.model,
+    source.model,
+    detail.modelName,
+    source.modelName,
+    detail.model_name,
+    source.model_name
+  ));
+  copy('user_message', firstText(detail.user_message, detail.userMessage, source.user_message, source.userMessage));
   copy('requested_by', firstText(detail.requested_by, detail.requestedBy, source.requested_by, source.requestedBy));
   copy('spawned_by', firstText(detail.spawned_by, detail.spawnedBy, source.spawned_by, source.spawnedBy));
-  copy('queued_at', firstText(detail.queued_at, detail.queuedAt, source.queued_at, source.queuedAt));
-  copy('started_at', firstText(detail.started_at, detail.startedAt, source.started_at, source.startedAt));
-  copy('finished_at', firstText(detail.finished_at, detail.finishedAt, source.finished_at, source.finishedAt));
+  copy('queued_at', firstText(detail.queued_at, detail.queuedAt, source.queued_at, source.queuedAt, source.queued_time, source.queuedTime));
+  copy('started_at', firstText(detail.started_at, detail.startedAt, source.started_at, source.startedAt, source.started_time, source.startedTime));
+  copy('finished_at', firstText(detail.finished_at, detail.finishedAt, source.finished_at, source.finishedAt, source.finished_time, source.finishedTime));
   copy('updated_at', firstText(detail.updated_at, detail.updatedAt, source.updated_at, source.updatedAt));
   return Object.keys(output).length > 0 ? output : { ...source };
 };

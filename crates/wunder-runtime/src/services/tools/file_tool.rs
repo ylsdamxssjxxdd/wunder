@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 
 mod file_tool_large;
 
+const MAX_PATTERN_MATCHES: usize = 16;
+
 /// 新文件写入后回显全文的上限：超过这个体积只给 diff/回执，避免一次写入
 /// 把上下文塞满；16 KB 足以覆盖绝大多数手写脚本与单页 SVG。
 const MAX_ECHO_CONTENT_BYTES: usize = 16 * 1024;
@@ -310,10 +312,10 @@ pub(crate) fn list_files_inner(
     }
     let total_collected = entries.len();
     let items: Vec<String> = entries
-        .iter()
+        .into_iter()
         .skip(page_start)
         .take(page_limit)
-        .map(|(display, _)| display.clone())
+        .map(|(display, _)| display)
         .collect();
     let returned = items.len();
     let next_offset = page_start.saturating_add(returned);
@@ -1046,7 +1048,6 @@ fn pattern_read_ranges(
     let matcher = regex::RegexBuilder::new(&expression)
         .case_insensitive(!spec.pattern_case_sensitive)
         .build()?;
-    const MAX_PATTERN_MATCHES: usize = 16;
     let mut match_count = 0usize;
     let mut ranges = Vec::new();
     for (index, line) in lines.iter().enumerate() {

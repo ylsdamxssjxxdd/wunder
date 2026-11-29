@@ -1,0 +1,26 @@
+---
+title: "安卓版长对话跟随滚动, bug 2"
+config:
+  markdownAutoWrap: false
+  state:
+    useMaxWidth: false
+---
+stateDiagram-v2
+  %% second model (fix): the fix
+  classDef plainFixed fill:#f4f6f7,stroke:#1e8449,stroke-width:4px,color:#145a32
+  classDef group2 fill:#e8daef,stroke:#746d78,color:#1b2631
+  classDef group2Fixed fill:#e8daef,stroke:#1e8449,stroke-width:4px,color:#145a32
+  classDef group2Path fill:#e8daef,stroke:#1f3a93,stroke-width:4px,color:#1b2631
+  state "Legend" as legend {
+    state "跟着最新" as legendGroup2
+    state "Fixed or new with the fix" as legendFixed
+  }
+  class legendGroup2 group2
+  class legendFixed plainFixed
+  state "原线程，跟着最新，最新一行在屏幕下沿之外 16px" as s0
+  state "原线程，跟着最新，最新一行贴着下沿" as s1
+  [*] --> s1
+  s1 --> s0 : 1. 键盘或输入卡改变高度
+  s1 --> s1 : with the fix, 键盘或输入卡改变高度
+  class s0 group2Fixed
+  class s1 group2Path

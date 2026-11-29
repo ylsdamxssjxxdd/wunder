@@ -1,4 +1,5 @@
 import { Theme, SubagentItem } from "theme.slint";
+import { ListView } from "std-widgets.slint";
 import { I18n } from "i18n.slint";
 
 // 统计行沿用气泡底部同一套做法：12px 图标位 + 数字；说明只进无障碍标签，
@@ -37,7 +38,7 @@ component SubagentStat inherits Rectangle {
     }
 }
 
-component SubagentRow inherits Rectangle {
+export component SubagentRow inherits Rectangle {
     in property <SubagentItem> item;
     callback open(string);
     callback stop(string);
@@ -136,7 +137,7 @@ component SubagentRow inherits Rectangle {
 export component SubagentPanel inherits Rectangle {
     in property <[SubagentItem]> items;
     in property <int> count: 0;
-    in property <int> hidden: 0;
+    in property <length> list-limit: 320px;
     out property <bool> hovered: hover.has-hover;
     callback open(string);
     callback stop(string);
@@ -176,17 +177,16 @@ export component SubagentPanel inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
-                for item in root.items : SubagentRow {
-                    item: item;
-                    open(id) => { root.open(id); }
-                    stop(id) => { root.stop(id); }
-                }
-                if root.hidden > 0 : Text {
-                    height: 16px;
-                    text: I18n.hud_subagents_more(root.hidden);
-                    color: Theme.muted;
-                    font-size: Theme.font-2xs;
-                    vertical-alignment: center;
+                list := ListView {
+                    height: min(root.items.length * 62px, root.list-limit);
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: as-needed;
+                    for item in root.items : SubagentRow {
+                        width: list.visible-width - (root.items.length * 62px > root.list-limit ? 12px : 0px);
+                        item: item;
+                        open(id) => { root.open(id); }
+                        stop(id) => { root.stop(id); }
+                    }
                 }
             }
         }
@@ -198,7 +198,6 @@ export component SubagentDock inherits Rectangle {
     in property <int> count: 0;
     // 仍在执行的数量：只有它大于 0 时图标才点亮；已结束的子智能体只保留计数。
     in property <int> running-count: 0;
-    in property <int> hidden: 0;
     in property <string> hint: "";
     out property <bool> hovering: cell.has-hover || panel.hovered;
     callback open(string);
@@ -245,7 +244,7 @@ export component SubagentDock inherits Rectangle {
         y: -self.height;
         items: root.items;
         count: root.count;
-        hidden: root.hidden;
+        list-limit: clamp(root.absolute-position.y - 62px, 62px, 360px);
         open(id) => { root.open(id); }
         stop(id) => { root.stop(id); }
     }

@@ -105,31 +105,38 @@ impl NativeContextUsage {
     /// Normalize current runtime events and persisted message stats.
     /// Never fall back to billing totals or prompt estimates.
     pub fn from_value(value: &Value) -> Self {
-        fn number(value: &Value, keys: &[&str]) -> Option<f64> {
+        // 占用只认正数读数。任何一次请求的提示词至少包含系统提示与工具定义，
+        // 所以 0（或字段缺失）只说明「这一帧没带测量值」，不说明「上下文是空的」：
+        // 以前把它当成读数，一轮结束的最后几帧就会把输入区的大脑液位清空，
+        // 并一直停在那里，直到下一次发消息重新带回真实占用。
+        fn positive(value: &Value, keys: &[&str]) -> Option<f64> {
             keys.iter()
                 .filter_map(|key| value.get(*key))
                 .find_map(|value| {
                     value
                         .as_f64()
                         .or_else(|| value.as_str()?.parse().ok())
-                        .filter(|value| value.is_finite() && *value >= 0.0)
+                        .filter(|value| value.is_finite() && *value > 0.0)
                 })
         }
-        let envelope = value.get("data").unwrap_or(value);
-        let event_type = value
-            .get("event")
-            .or_else(|| value.get("type"))
-            .and_then(Value::as_str);
-        let data = if matches!(event_type, Some("context_usage" | "round_usage")) {
-            envelope
+        // 事件负载的层数取决于来源：桌面流是 `{event, data: {session_id, data: 负载}}`，
+        // 线程观察者拿到的已经是 `{session_id, data: 负载}`，而部分调用方直接给负载。
+        // 先取两层，再退回一层，才能保证 context_usage/round_usage 这类只走流的
+        // 帧不会因为少剥了一层而被整个忽略。
+        let payload = if value.get("event").or_else(|| value.get("type")).is_some() {
+            value
+                .get("data")
+                .and_then(|frame| frame.get("data"))
+                .or_else(|| value.get("data"))
+                .unwrap_or(value)
         } else {
-            envelope.get("data").unwrap_or(envelope)
+            value.get("data").unwrap_or(value)
         };
-        let stats = data
+        let stats = payload
             .get("stats")
-            .or_else(|| data.get("message_stats"))
-            .or_else(|| data.pointer("/meta/message_stats"))
-            .unwrap_or(data);
+            .or_else(|| payload.get("message_stats"))
+            .or_else(|| payload.pointer("/meta/message_stats"))
+            .unwrap_or(payload);
         let nested = stats
             .get("context_usage")
             .or_else(|| stats.get("contextUsage"));
@@ -138,6 +145,10 @@ impl NativeContextUsage {
             "contextOccupancyTokens",
             "context_tokens",
             "contextTokens",
+            // 部分事件（如 llm_output）只在顶层带这次请求的提示词总量，
+            // 没有占用字段；它是同一个口径，可以作为最后的补充读数。
+            "request_context_tokens",
+            "requestContextTokens",
         ];
         let capacity_keys = [
             "max_context",
@@ -150,11 +161,19 @@ impl NativeContextUsage {
             "context_limit",
             "max_context_tokens",
         ];
+        // 负载自身的读数优先于派生统计块：`final` 顶层的占用是本轮实测的总量，
+        // 而它的 message_stats 过去只记未缓存的输入份额（缓存命中时接近 0），
+        // 由统计块抢答就会把液位压到看不见。
+        let used = positive(payload, &used_keys)
+            .or_else(|| positive(stats, &used_keys))
+            .or_else(|| nested.and_then(|usage| positive(usage, &used_keys)));
+        let capacity = positive(payload, &capacity_keys)
+            .or_else(|| positive(stats, &capacity_keys))
+            .or_else(|| nested.and_then(|usage| positive(usage, &capacity_keys)))
+            .filter(|value| *value > 0.0);
         Self {
-            used: number(stats, &used_keys).or_else(|| nested.and_then(|v| number(v, &used_keys))),
-            capacity: number(stats, &capacity_keys)
-                .or_else(|| nested.and_then(|v| number(v, &capacity_keys)))
-                .filter(|v| *v > 0.0),
+            used,
+            capacity,
             compacted: false,
         }
     }
@@ -203,7 +222,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn runtime_occupancy_uses_max_context_and_accepts_zero_after_compaction() {
+    fn runtime_occupancy_uses_max_context_and_ignores_zero_occupancy() {
         let usage = NativeContextUsage::from_value(
             &json!({"data":{"context_occupancy_tokens":2400,"max_context":8000}}),
         );
@@ -215,10 +234,73 @@ mod tests {
                 compacted: false
             }
         );
-        assert_eq!(
-            NativeContextUsage::from_value(&json!({"context_tokens":0,"max_context":8000})).used,
-            Some(0.0)
-        );
+        // 0 只表示这一帧没测量（如刚压缩完的历史），不是「上下文空了」；
+        // 分母仍然可用。
+        let zero = NativeContextUsage::from_value(&json!({"context_tokens":0,"max_context":8000}));
+        assert_eq!(zero.used, None);
+        assert_eq!(zero.capacity, Some(8000.0));
+    }
+
+    #[test]
+    fn desktop_stream_final_prefers_the_measured_occupancy_over_uncached_stats() {
+        // 桌面流把引擎负载多包了一层传输信封；final 顶层的占用是本轮实测的
+        // 总提示词，而 message_stats 只记未缓存的输入份额。缓存命中时后者
+        // 接近 0，曾把收尾后的大脑液位压空。
+        let usage = NativeContextUsage::from_value(&json!({
+            "event": "final",
+            "data": {
+                "session_id": "s",
+                "data": {
+                    "context_occupancy_tokens": 95451,
+                    "message_stats": {"context_occupancy_tokens": 219}
+                }
+            }
+        }));
+        assert_eq!(usage.used, Some(95451.0));
+    }
+
+    #[test]
+    fn desktop_stream_context_usage_survives_the_transport_wrapper() {
+        let usage = NativeContextUsage::from_value(&json!({
+            "event": "context_usage",
+            "data": {
+                "session_id": "s",
+                "data": {
+                    "context_tokens": 0,
+                    "context_occupancy_tokens": 95451,
+                    "max_context": 400000
+                }
+            }
+        }));
+        assert_eq!(usage.used, Some(95451.0));
+        assert_eq!(usage.capacity, Some(400000.0));
+    }
+
+    #[test]
+    fn llm_output_falls_back_to_the_request_prompt_size() {
+        // llm_output 顶层没有占用字段，只有这次请求的提示词总量；使用它的
+        // 旧记录也不该把液位读空。
+        let usage = NativeContextUsage::from_value(&json!({
+            "event": "llm_output",
+            "data": {
+                "session_id": "s",
+                "data": {"request_context_tokens": 95451, "message_stats": {}}
+            }
+        }));
+        assert_eq!(usage.used, Some(95451.0));
+    }
+
+    #[test]
+    fn frames_without_a_measurement_leave_the_gauge_alone() {
+        // provider 没给用量时 token_usage 会带 0；它不能覆盖已经显示的液位。
+        let usage = NativeContextUsage::from_value(&json!({
+            "event": "token_usage",
+            "data": {
+                "session_id": "s",
+                "data": {"input_tokens": 0, "context_occupancy_tokens": 0, "total_tokens": 12}
+            }
+        }));
+        assert_eq!(usage, NativeContextUsage::default());
     }
     #[test]
     fn unobserved_zero_yields_to_the_measured_request_projection() {

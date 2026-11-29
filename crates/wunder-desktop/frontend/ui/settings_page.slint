@@ -467,20 +467,26 @@ component ModelNameCandidateField inherits Rectangle {
     callback probe();
     callback selected(string);
     private property <bool> field-focused: false;
-    // A PopupWindow hands focus back to the field as it closes, which fires the
-    // focus handler again. Without this guard the handler would reopen the list
-    // immediately, so every click outside just closed and reopened it and the
-    // page looked frozen. Closing also moves focus off the field afterwards, so
-    // the next click on the field is a real focus gain that opens the list.
-    private property <bool> closing-popup: false;
-    private property <bool> popup-open: popup.is-open;
-    // Row under the pointer, so the candidate list answers the mouse like the
-    // provider dropdown does instead of only reacting on click.
+    // 候选表原地展开在输入框下方，不用 PopupWindow：独立弹层窗口会夺走键盘
+    // 焦点，字段就只剩「点选候选」、再也打不进字。展开时表单向下让位，
+    // 焦点与插入符始终留在输入框里，可以边看候选边继续编辑。
+    // 选中的候选留在列表里继续可点；回车或离开字段时收起，再打字会重新展开。
+    private property <bool> dismissed: false;
+    private property <bool> list-open: root.field-focused && root.enabled && !root.read-only
+        && root.options.length > 0 && !root.dismissed;
+    private property <length> item-height: 30px;
+    // 超过 8 行就在列表内部滚动，避免一次把整张表单撑开。
+    private property <int> rows: min(root.options.length, 8);
+    // 指针所在行，让候选像下拉框一样有悬停反馈，而不是只在点击时响应。
     private property <int> hover-index: -1;
     width: 240px;
-    height: field.height;
+    height: field.height + (root.list-open ? root.rows * root.item-height + 4px : 0px);
 
     field := FormField {
+        // 无布局父级里未写 x/y 的子元素会被居中；列表展开后根高度变高，
+        // 输入框就会滑到列表下面去，所以这里显式钉在顶部。
+        x: 0px;
+        y: 0px;
         width: parent.width;
         label: I18n.model_name_label;
         placeholder: root.placeholder;
@@ -489,94 +495,77 @@ component ModelNameCandidateField inherits Rectangle {
         text <=> root.text;
         focus-changed(focused) => {
             root.field-focused = focused;
-            if focused && !root.closing-popup {
-                if root.options.length > 0 {
-                    popup.show();
-                } else {
+            // Candidates are provider-scoped; fetch them when the field takes
+            // focus and nothing is cached yet. Options that arrive later open
+            // the inline list through the `list-open` binding.
+            if focused {
+                root.dismissed = false;
+                if root.options.length == 0 {
                     root.probe();
                 }
             }
         }
+        // Only real typing reopens a dismissed list: programmatic value changes
+        // (picking another model in the list) must not pop the candidates back.
+        edited => { root.dismissed = false; }
+        committed => { root.dismissed = true; }
     }
 
-    changed options => {
-        if root.field-focused && !root.closing-popup && !root.popup-open && root.options.length > 0 {
-            popup.show();
-        }
-    }
-
-    changed popup-open => {
+    changed list-open => {
         root.hover-index = -1;
-        if !root.popup-open {
-            root.closing-popup = true;
-            blur-timer.start();
-        }
     }
 
-    popup := PopupWindow {
+    if root.list-open : Rectangle {
         x: 0px;
-        y: root.height + 1px;
-        width: root.width;
-        height: min(root.options.length, 8) * 30px + 4px;
-        close-policy: close-on-click-outside;
-        Rectangle {
-            background: Theme.surface;
-            border-color: Theme.border-strong;
-            border-width: 1px;
-            border-radius: Theme.radius-sm;
-            clip: true;
-            ScrollView {
-                x: 1px;
-                y: 1px;
-                width: parent.width - 2px;
-                height: parent.height - 2px;
-                vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
-                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                VerticalLayout {
-                    padding: 1px;
-                    for option[index] in root.options : Rectangle {
-                        height: 30px;
-                        background: root.hover-index == index ? Theme.hover : transparent;
-                        Text {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            height: parent.height;
-                            text: option;
-                            color: Theme.text;
-                            font-size: Theme.font-sm;
-                            vertical-alignment: center;
-                            overflow: elide;
+        y: field.height;
+        width: parent.width;
+        height: root.rows * root.item-height + 4px;
+        border-radius: Theme.radius-sm;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        clip: true;
+        ScrollView {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            VerticalLayout {
+                padding: 1px;
+                for option[index] in root.options : Rectangle {
+                    height: root.item-height;
+                    background: root.hover-index == index
+                        ? Theme.hover
+                        : option == root.text ? Theme.accent-soft : transparent;
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text: option;
+                        color: option == root.text ? Theme.accent-deep : Theme.text;
+                        font-size: Theme.font-sm;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            if self.has-hover {
+                                root.hover-index = index;
+                            } else if root.hover-index == index {
+                                root.hover-index = -1;
+                            }
                         }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            changed has-hover => {
-                                if self.has-hover {
-                                    root.hover-index = index;
-                                } else if root.hover-index == index {
-                                    root.hover-index = -1;
-                                }
-                            }
-                            moved => { root.hover-index = index; }
-                            clicked => {
-                                root.text = option;
-                                root.selected(option);
-                                popup.close();
-                            }
+                        moved => { root.hover-index = index; }
+                        clicked => {
+                            root.text = option;
+                            root.selected(option);
                         }
                     }
                 }
             }
-        }
-    }
-
-    // Declared last in the component so Tab from here continues to the next
-    // control, not back into the field (which would reopen the list).
-    blur-target := FocusScope { width: 0px; height: 0px; }
-    blur-timer := Timer {
-        interval: 1ms;
-        triggered => {
-            blur-target.focus();
-            root.closing-popup = false;
         }
     }
 }

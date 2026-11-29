@@ -190,6 +190,136 @@ fn trajectory_step_token_bars_track_total_and_increment() {
     assert!((steps.delta_sum - 11200.0).abs() < 1e-9);
     assert!((steps.total_sum - 19280.0).abs() < 1e-9);
 }
+/// 同一份 message_stats 里 `usage` 是单步、`round_usage` 是整轮累计。某步
+/// 没有上报缓存分项时必须保持未知，不能借累计值造出假峰。
+#[test]
+fn trajectory_step_bars_keep_one_usage_scope_per_request() {
+    let usage_row = |seq: i64, stats: serde_json::Value| TrajectoryViewRow {
+        item_id: format!("fixture-scope-{seq}"),
+        root_turn_id: "root-0".into(),
+        turn_id: "root-0".into(),
+        user_round: 0,
+        created_seq: seq,
+        kind: "assistant_message".into(),
+        status: "completed".into(),
+        started_at: seq as f64,
+        stats: Some(stats),
+        ..Default::default()
+    };
+    let mut v = TrajectoryView::new("fixture-thread".into());
+    v.rows = vec![
+        usage_row(
+            0,
+            json!({
+                "usage": {
+                    "input_tokens": 8000, "cache_read_tokens": 2000,
+                    "cache_write_tokens": 500, "output_tokens": 300, "total_tokens": 10800
+                },
+                "round_usage": {
+                    "input_tokens": 8000, "cache_read_tokens": 2000,
+                    "cache_write_tokens": 500, "output_tokens": 300, "total_tokens": 10800
+                }
+            }),
+        ),
+        // 这一步只上报输入/输出；累计快照里的 52k 缓存读属于整轮，不属于本步。
+        usage_row(
+            1,
+            json!({
+                "usage": {"input_tokens": 9000, "output_tokens": 400, "total_tokens": 9400},
+                "round_usage": {
+                    "input_tokens": 17000, "cache_read_tokens": 52000,
+                    "cache_write_tokens": 500, "output_tokens": 700, "total_tokens": 70200
+                }
+            }),
+        ),
+    ];
+    let steps = view::step_token_bars(&v);
+    let totals: Vec<Option<f64>> = steps
+        .bars
+        .iter()
+        .map(|(_, bar)| bar.map(|(total, _)| total))
+        .collect();
+    let deltas: Vec<Option<f64>> = steps
+        .bars
+        .iter()
+        .map(|(_, bar)| bar.map(|(_, delta)| delta))
+        .collect();
+    assert_eq!(totals, vec![Some(10800.0), Some(9400.0)]);
+    assert_eq!(deltas, vec![Some(10800.0), Some(0.0)]);
+    assert!((steps.total_sum - 20200.0).abs() < 1e-9);
+    assert!((steps.delta_sum - 10800.0).abs() < 1e-9);
+}
+/// 台账 tokens 列与直方图同源：单步缺失的缓存分项不会被累计值补上。
+#[tokio::test]
+async fn trajectory_ledger_reports_step_total_without_borrowing_round_usage() {
+    let root = TempRoot::new("trajectory-step-total");
+    let mut app = fixture_app(root.path()).await;
+    let mut v = TrajectoryView::new("fixture-thread".into());
+    v.rows = vec![TrajectoryViewRow {
+        item_id: "fixture-step-total".into(),
+        root_turn_id: "root-0".into(),
+        turn_id: "root-0".into(),
+        user_round: 0,
+        created_seq: 0,
+        kind: "assistant_message".into(),
+        status: "completed".into(),
+        summary: "fixture step".into(),
+        started_at: 0.0,
+        completed_at: Some(0.5),
+        stats: Some(json!({
+            "usage": {"input_tokens": 9000, "output_tokens": 400, "total_tokens": 9400},
+            "round_usage": {
+                "input_tokens": 17000, "cache_read_tokens": 52000,
+                "cache_write_tokens": 500, "output_tokens": 700, "total_tokens": 70200
+            }
+        })),
+        ..Default::default()
+    }];
+    app.trajectory_view = Some(v);
+    let text = render(&mut app, 140, 30);
+    // 台账 tokens 列宽 7：只认列内的 9.4k（直方图汇总是“9.4k tok”，只有一个空格）。
+    assert!(text.contains("9.4k   "), "{text}");
+    assert!(!text.contains("61.9k"), "{text}");
+}
+/// 台账优先展示同一份单步统计自己上报的 total_tokens（含思考或仅有总和），
+/// 直方图仍只按分项 `bar_total`，不用合计值拼凑缺失分项。
+#[test]
+fn trajectory_ledger_prefers_reported_total_while_bars_use_buckets() {
+    let row = |stats: serde_json::Value| TrajectoryViewRow {
+        item_id: "fixture-reported-total".into(),
+        root_turn_id: "root-0".into(),
+        turn_id: "root-0".into(),
+        user_round: 0,
+        created_seq: 0,
+        kind: "assistant_message".into(),
+        status: "completed".into(),
+        started_at: 0.0,
+        stats: Some(stats),
+        ..Default::default()
+    };
+    let with_think = row(json!({
+        "usage": {
+            "input_tokens": 100, "output_tokens": 50,
+            "reasoning_tokens": 200, "total_tokens": 350
+        }
+    }));
+    assert_eq!(view::token_text(&with_think), "350");
+    let mut v = TrajectoryView::new("fixture-thread".into());
+    v.rows = vec![with_think];
+    assert_eq!(view::step_token_bars(&v).bars[0].1, Some((150.0, 150.0)));
+    // 只有总和的旧记录：台账可读，直方图不拿总数拼分项。
+    let total_only = row(json!({"usage": {"total_tokens": 5120}}));
+    assert_eq!(view::token_text(&total_only), "5.1k");
+    let mut v = TrajectoryView::new("fixture-thread".into());
+    v.rows = vec![total_only];
+    assert_eq!(view::step_token_bars(&v).bars[0].1, None);
+    // 没有合计才退回柱值；未知保持未知。
+    assert_eq!(
+        view::token_text(&row(json!({"usage": {"input_tokens": 9000, "output_tokens": 400}}))),
+        "9.4k"
+    );
+    assert_eq!(view::token_text(&row(json!({"usage": {}}))), "—");
+}
 #[tokio::test]
 async fn trajectory_tokenbars_render_and_toggle() {
     let root = TempRoot::new("trajectory-tokenbars");

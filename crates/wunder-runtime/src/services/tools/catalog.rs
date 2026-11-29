@@ -1095,9 +1095,10 @@ pub(crate) fn builtin_tool_specs_with_language(language: &str) -> Vec<ToolSpec> 
                             "description":"spawn(task) -> wait/status -> history; send/report exchange messages; interrupt/close/resume control lifecycle. Selectors default to the current parent scope."
                         },
                         "task": {"type":"string","minLength":1,"description":"spawn: self-contained brief for the new child. The child cannot see this thread, so include the goal, necessary context, constraints and the expected deliverable."},
-                        "label": reference("s"),
+                        "session_name": {"type":"string","minLength":1,"maxLength":64,"description":"spawn: short name for the child thread, its title in lists (defaults to task's first line). alias: label."},
+                        "label": {"type":"string","minLength":1,"maxLength":64,"description":"spawn: alias for session_name."},
                         "agent_id": reference("s"),
-                        "model": reference("s"),
+                        "model": {"type":"string","minLength":1,"description":"spawn: model id for the child; omit to inherit. The model actually dispatched is reported back."},
                         "run_timeout_seconds": {"type":"number","minimum":0,"description":"spawn: child run time limit in seconds; it no longer controls the parent's synchronous wait. alias: timeout_seconds."},
                         "run_in_background": {"type":"boolean","description":"spawn: default true. true dispatches and returns accepted immediately, and completion auto-wakes the parent; false blocks this turn until the child finishes. alias: runInBackground."},
                         "cleanup": reference("cleanup"),
@@ -2729,6 +2730,9 @@ mod tests {
             // 21.4k 在之后三个功能上被突破（21.54k）：浏览器补全元素操作参数（+0.29k）、
             // 读图工具公开视频帧参数（+0.30k）、文本编辑补 start_line/end_line（+0.03k）。
             // 三者都是「不给参数就只能靠试错或整段重发」的确定性信息，故上调到 21.6k。
+            // 21.6k 在之后的目录上已实际到 21.63k（本轮对话与文本编辑参数），
+            // 再给 spawn 加 session_name（+0.03k）后到 21.66k：它是唯一能命名子线程
+            // 的入口，否则列表与详情只能显示占位标题，故上调到 21.7k。
             // 注意：阈值只是护栏。下一次再想上调时，先确认新增文字能否用更短的表述
             // 达到同样效果——这段目录是每个首轮请求的固定成本，也决定前缀缓存的上限。
             let largest = rows.first().map(|row| row.0).unwrap_or(0);
@@ -2737,7 +2741,7 @@ mod tests {
                 "largest model-facing tool spec is {largest} chars in {language}"
             );
             assert!(
-                total < 21_600,
+                total < 21_700,
                 "model-facing tool catalogue grew to {total} chars in {language}"
             );
             let authoritative_chars: usize = authoritative
@@ -3591,8 +3595,16 @@ mod tests {
         assert_eq!(schema["required"], json!(["action"]));
         assert!(schema["$defs"].is_object());
         let properties = schema["properties"].as_object().expect("properties");
+        // 派生时模型必须能直接命名子线程，且名字长度有界。
         assert_eq!(
-            properties["run_in_background"]["type"].as_str(),
+            properties["session_name"]["type"].as_str(),
+            Some("string")
+        );
+        assert_eq!(properties["session_name"]["maxLength"], json!(64));
+        assert!(properties["session_name"]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("spawn") && text.contains("name")));
+        assert_eq!(properties["run_in_background"]["type"].as_str(),
             Some("boolean")
         );
         assert!(properties["run_timeout_seconds"]["description"]

@@ -2328,7 +2328,6 @@ export default {
   'chat.composer.backgroundTasksNoOutput': '暂无输出',
   'chat.composer.backgroundTasksFailed': '终止任务失败',
   'chat.composer.subagentsHint': '子智能体：{count} 个',
-  'chat.composer.subagentsMore': '还有 {count} 条未显示',
   'messenger.agentCreate.title': '新建智能体',
   'messenger.agentCreate.name': '名称',
   'messenger.agentCreate.namePlaceholder': '请输入智能体名称',

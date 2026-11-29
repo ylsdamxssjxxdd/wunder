@@ -1060,6 +1060,7 @@ export component TimelineRowView inherits Rectangle {
 export component TimelineView inherits Rectangle {
     in property <[TimelineRow]> rows;
     in property <string> greeting;
+    in property <bool> show-greeting: true;
     in property <bool> loading: false;
     in property <string> loading-text: I18n.st_runtime_loading;
     in property <bool> greeting-loading: false;
@@ -1083,13 +1084,16 @@ export component TimelineView inherits Rectangle {
     in property <int> stream-revision: 0;
     // Live scroll offset of the timeline viewport, published for the native
     // smoke checks (they assert the position holds while the user reads back).
-    out property <length> scroll-y: rows-scroll.content-y;
+    // Report the offset actually drawn, including the mobile tail anchor.
+    out property <length> scroll-y: rows-scroll.content-y + rows-column.y;
+    out property <length> max-scroll-distance: -root.tail-y();
+    // Persist the reader's intended position, not a short or empty layout's clamp.
+    out property <length> reading-y: root.mobile && !root.follow-output ? root.mobile-reading-y : root.scroll-y;
     // Whether the viewport sits far enough above its tail to offer the way
     // back. Published so the native smoke checks can assert the button itself,
     // not only the follow flag.
     out property <bool> back-to-latest: !root.follow-output && root.rows.length > 0
-        && rows-scroll.content-y > rows-scroll.visible-height - rows-scroll.content-height
-            + root.follow-slack;
+        && root.scroll-y - root.tail-y() > root.follow-slack;
     // Per-thread viewport memory, restored by the native layer when a thread is
     // reopened: the offset the reader left it at, or a request to land on its
     // tail (a thread never scrolled back). The revision — not the value — is the
@@ -1130,8 +1134,30 @@ export component TimelineView inherits Rectangle {
     // hyphenated element path parses as a subtraction), and this is the value
     // the follow logic watches for scrolls that never fire `scrolled`.
     private property <length> viewport-y: rows-scroll.content-y;
-    pure function tail-y() -> length {
-        min(0px, rows-scroll.visible-height - rows-scroll.content-height)
+    private property <length> bottom-offset: min(0px, rows-scroll.visible-height - rows-scroll.content-height);
+    pure function tail-y() -> length { root.bottom-offset }
+    // Only native input opens a mobile scroll gesture. Its inertia also belongs
+    // to the reader, but a new layout/explicit jump never inherits that intent.
+    private property <length> mobile-reading-y: 0px;
+    private property <bool> mobile-input: false;
+    private property <bool> mobile-input-active: root.mobile-input && root.mobile-input-tail == root.bottom-offset;
+    pure function mobile-display-y() -> length {
+        root.follow-output ? root.tail-y() : root.mobile-input-active ? rows-scroll.content-y : root.clamp-scroll(root.mobile-reading-y)
+    }
+    public function restore-mobile-view(y: length, follow: bool) {
+        root.mobile-input = false;
+        root.restore-pending = false;
+        root.mobile-reading-y = min(0px, y);
+        root.follow-output = follow;
+        rows-scroll.content-y = follow ? root.tail-y() : root.clamp-scroll(root.mobile-reading-y);
+    }
+    private property <length> mobile-input-tail: 0px;
+    changed bottom-offset => {
+        if root.mobile {
+            root.mobile-input = false;
+            if root.follow-output { root.scroll-to-end(); }
+            else { rows-scroll.content-y = root.clamp-scroll(root.mobile-reading-y); }
+        }
     }
     pure function at-tail() -> bool {
         rows-scroll.content-y - root.tail-y() >= -1px && rows-scroll.content-y - root.tail-y() <= 1px
@@ -1154,20 +1180,25 @@ export component TimelineView inherits Rectangle {
     // The anchor is written first: the offset change handler below runs with it
     // already on the tail, so a follow correction never reads as a gesture.
     public function scroll-to-end() {
+        root.mobile-input = false;
         root.follow-y = root.tail-y();
-        rows-scroll.content-y = root.follow-y;
+        if !root.mobile || rows-scroll.content-y != root.follow-y {
+            rows-scroll.content-y = root.follow-y;
+        }
     }
     public function scroll-to-top() {
+        root.mobile-reading-y = 0px;
+        root.mobile-input = false;
         root.follow-output = false;
         rows-scroll.content-y = 0px;
     }
     // Land the requested user turn around the middle of the viewport. The mark
     // is a fraction of the whole content, so no per-row heights are needed.
     public function jump-to-turn(fraction: float) {
+        root.mobile-input = false;
         root.follow-output = false;
-        rows-scroll.content-y = clamp(
-            rows-scroll.visible-height / 2 - fraction * rows-scroll.content-height,
-            rows-scroll.visible-height - rows-scroll.content-height, 0px);
+        root.mobile-reading-y = root.clamp-scroll(rows-scroll.visible-height / 2 - fraction * rows-scroll.content-height);
+        rows-scroll.content-y = root.mobile-reading-y;
     }
     private property <[TurnStatMetric]> tail-stats: root.rows.length > 0
         && root.rows[root.rows.length - 1].kind == EntryKind.footer ? root.rows[root.rows.length - 1].stats : [];
@@ -1183,7 +1214,7 @@ export component TimelineView inherits Rectangle {
     // A permanently running 33ms timer fought touchpad/wheel scrolling and
     // repainted idle history.
     follow-timer := Timer {
-        interval: 16ms; running: root.follow-output && root.follow-pending && root.gesture-frames == 0;
+        interval: 16ms; running: !root.mobile && root.follow-output && root.follow-pending && root.gesture-frames == 0;
         triggered => {
             if (!root.follow-scrolled) {
                 root.follow-scrolled = true;
@@ -1216,6 +1247,7 @@ export component TimelineView inherits Rectangle {
     }
     changed follow-output => {
         if root.follow-output {
+            root.restore-pending = false;
             root.follow-passes = 2;
             root.follow-pending = true;
             // Content is already settled when follow is turned on; this scroll
@@ -1239,6 +1271,10 @@ export component TimelineView inherits Rectangle {
     changed scroll-restore-revision => {
         // Any follow pass still queued belongs to the thread being left; it
         // must not drag the freshly restored viewport to another thread's tail.
+        if root.mobile {
+            root.restore-mobile-view(root.scroll-restore-y, root.scroll-restore-tail);
+            return;
+        }
         root.follow-pending = false;
         root.follow-output = root.scroll-restore-tail;
         if root.scroll-restore-tail {
@@ -1257,7 +1293,7 @@ export component TimelineView inherits Rectangle {
         }
     }
     changed stream-revision => {
-        if root.follow-output {
+        if !root.mobile && root.follow-output {
             root.follow-passes = 2;
             root.follow-pending = true;
             root.follow-scrolled = false;
@@ -1269,7 +1305,7 @@ export component TimelineView inherits Rectangle {
         // settled, so permit the next intentional upward scroll to request
         // one more bounded page.
         root.older-requested = false;
-        if root.follow-output {
+        if !root.mobile && root.follow-output {
             root.follow-passes = 2;
             root.follow-pending = true;
             root.follow-scrolled = false;
@@ -1286,7 +1322,7 @@ export component TimelineView inherits Rectangle {
         // changing the transcript. A following transcript has to re-anchor to
         // the newest row, otherwise the tail ends up hidden behind the
         // composer after the app returns from the background.
-        if root.follow-output {
+        if !root.mobile && root.follow-output {
             root.follow-passes = 2;
             root.follow-pending = true;
             root.follow-scrolled = false;
@@ -1299,7 +1335,17 @@ export component TimelineView inherits Rectangle {
     // follow still on, so the way back is never offered (only the jump-to-top
     // button, which clears the flag itself, brought it out).
     changed viewport-y => {
-        if !root.restore-pending {
+        // On mobile, a passive clamp/resize is not reader intent. Handle the
+        // touch move in scrolled; a phase-less wheel may start its animation
+        // there before it changes the offset, so also accept its later ticks.
+        if root.mobile && root.mobile-input-active {
+            root.mobile-reading-y = root.clamp-scroll(root.viewport-y);
+            if root.follow-output && root.viewport-y - root.tail-y() > root.follow-slack {
+                root.follow-output = false;
+            } else if !root.follow-output && root.viewport-y - root.tail-y() <= root.follow-slack {
+                root.follow-output = true;
+            }
+        } else if !root.mobile && !root.restore-pending {
             if root.follow-output {
                 if root.viewport-y <= root.follow-y {
                     // Toward the tail (a follow correction, a clamp after the
@@ -1338,6 +1384,10 @@ export component TimelineView inherits Rectangle {
         content-height: max(self.visible-height, rows-column.preferred-height);
         rows-column := VerticalLayout {
             width: root.column-width;
+            // Mobile has one visible anchor per frame: the live tail, the
+            // reader's position, or (only during a gesture) the Flickable.
+            // Syncing the native offset for the next touch never moves pixels.
+            y: root.mobile ? root.mobile-display-y() - rows-scroll.content-y : 0px;
             // Centring the column is a division by two, so it lands on half a
             // logical pixel as often as not; a bitmap drawn at 1:1 inside it
             // would then be blended across two texels. Snapping the column
@@ -1368,7 +1418,7 @@ export component TimelineView inherits Rectangle {
                     }
                 }
             }
-            if !root.loading : ChatGreeting {
+            if !root.loading && root.show-greeting : ChatGreeting {
                 text: root.greeting;
                 loading: root.greeting-loading;
                 preview => { root.preview-prompt(); }
@@ -1396,8 +1446,18 @@ export component TimelineView inherits Rectangle {
                 // A reader gesture owns the viewport for the next few frames:
                 // keep the stream follow from pulling the transcript back while
                 // the wheel animation still has to write its steps.
-                root.gesture-frames = 16;
+                if !root.mobile { root.gesture-frames = 16; }
                 root.follow-pending = false;
+                if root.mobile {
+                    root.mobile-input-tail = root.tail-y();
+                    root.mobile-input = true;
+                    root.mobile-reading-y = root.clamp-scroll(self.content-y);
+                    if root.follow-output && self.content-y - root.tail-y() > root.follow-slack {
+                        root.follow-output = false;
+                    } else if !root.follow-output && self.content-y - root.tail-y() <= root.follow-slack {
+                        root.follow-output = true;
+                    }
+                }
                 if self.content-y >= -8px && !root.loading && root.rows.length > 0 && !root.older-requested {
                     root.older-requested = true;
                     root.load-older();
@@ -1530,7 +1590,7 @@ export component TimelineView inherits Rectangle {
     // Rounded square on a solid surface with a hairline border and a soft
     // shadow, matching the reference scroll button.
     edge-top := Rectangle {
-        visible: root.rows.length > 0 && rows-scroll.content-y < -8px;
+        visible: root.rows.length > 0 && root.scroll-y < -8px;
         x: (parent.width - self.width) / 2; y: 6px;
         width: 30px; height: 30px; border-radius: 8px;
         background: Theme.surface;

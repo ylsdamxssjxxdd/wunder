@@ -314,6 +314,13 @@ impl PostgresStorage {
              ON chat_sessions (user_id, parent_session_id, updated_at)",
             &[],
         );
+        // The subagent dock pages one parent's children by creation order; this
+        // index serves the repeated head reads without a per-parent sort.
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_sessions_parent_created \
+             ON chat_sessions (user_id, parent_session_id, created_at DESC, session_id DESC)",
+            &[],
+        );
         Ok(())
     }
 
@@ -1297,6 +1304,8 @@ impl PostgresSchemaStorage for PostgresStorage {
                   ON chat_sessions (user_id, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_chat_sessions_parent
                   ON chat_sessions (user_id, parent_session_id, updated_at);
+                CREATE INDEX IF NOT EXISTS idx_chat_sessions_parent_created
+                  ON chat_sessions (user_id, parent_session_id, created_at DESC, session_id DESC);
                 CREATE TABLE IF NOT EXISTS workspaces (
                   workspace_id TEXT PRIMARY KEY,
                   user_id TEXT NOT NULL,

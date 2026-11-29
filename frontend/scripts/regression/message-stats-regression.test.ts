@@ -1000,6 +1000,106 @@ test('terminal subagent flags settle stale running status and termination contro
   assert.equal(item.canTerminate, false);
 });
 
+test('subagent rows keep their spawn order while progress keeps rewriting updated_time', async () => {
+  ensureBrowserRuntimeStub();
+  const { normalizeMessageSubagents } = await import('../../src/stores/chatStats');
+  const first = {
+    session_id: 'child-a',
+    run_id: 'run-a',
+    status: 'running',
+    started_time: 1_700_000_100,
+    updated_time: 1_700_000_100,
+    latest_message: 'first'
+  };
+  const second = {
+    session_id: 'child-b',
+    run_id: 'run-b',
+    status: 'running',
+    started_time: 1_700_000_200,
+    updated_time: 1_700_000_200,
+    latest_message: 'second'
+  };
+
+  assert.deepEqual(
+    normalizeMessageSubagents([first, second]).map((item) => item.key),
+    ['run-b', 'run-a'],
+    'newest child first, by spawn time'
+  );
+  assert.deepEqual(
+    normalizeMessageSubagents([
+      { ...first, updated_time: 1_700_000_999, latest_message: 'first progressed' },
+      { ...second, updated_time: 1_700_000_300 }
+    ]).map((item) => item.key),
+    ['run-b', 'run-a'],
+    'a progress tick must not move an existing row'
+  );
+  assert.deepEqual(
+    normalizeMessageSubagents([
+      { ...first, started_time: 1_700_000_150, updated_time: 1_700_000_150 },
+      second
+    ]).map((item) => item.key),
+    ['run-b', 'run-a'],
+    'a follow-up that only rewrites the timer still orders by the reported spawn time'
+  );
+});
+
+test('subagent rows expose the actual model and a recognizable task name', async () => {
+  ensureBrowserRuntimeStub();
+  const { normalizeMessageSubagent } = await import('../../src/stores/chatStats');
+  const unlabeled = normalizeMessageSubagent({
+    session_id: 'child-session',
+    run_id: 'child-run',
+    status: 'running',
+    model_name: 'fixture-model',
+    user_message: '统计目录里的报表数量\n并给出结论'
+  });
+  assert.equal(unlabeled.title, '统计目录里的报表数量', 'the first task line names the child');
+  assert.equal(unlabeled.user_message, '统计目录里的报表数量\n并给出结论');
+  assert.equal(unlabeled.model_name, 'fixture-model');
+  assert.equal(unlabeled.detail.model_name, 'fixture-model');
+  assert.notEqual(unlabeled.title, unlabeled.session_id, 'the raw child id is not a task name');
+
+  const labeled = normalizeMessageSubagent({
+    session_id: 'child-session',
+    run_id: 'child-run',
+    status: 'completed',
+    label: '数据核对',
+    title: '子会话标题',
+    user_message: '统计目录里的报表数量'
+  });
+  assert.equal(labeled.title, '数据核对', 'the spawn label wins over the session title');
+  assert.equal(labeled.user_message, '统计目录里的报表数量');
+
+  const legacyPlaceholder = normalizeMessageSubagent({
+    session_id: 'child-session',
+    run_id: 'child-run',
+    status: 'running',
+    title: '新会话',
+    user_message: '# 季度报表\n整理 2025 年发票'
+  });
+  assert.equal(legacyPlaceholder.title, '季度报表',
+    'a legacy placeholder title falls back to the task headline');
+
+  const wrappedTask = normalizeMessageSubagent({
+    session_id: 'child-session',
+    run_id: 'child-run',
+    status: 'running',
+    title: 'Task:',
+    user_message: 'Task:\n整理 2025 年发票'
+  });
+  assert.equal(wrappedTask.title, '整理 2025 年发票',
+    'the legacy Task: wrapper line is not a name');
+
+  const modeled = normalizeMessageSubagent({
+    session_id: 'child-session',
+    run_id: 'child-run',
+    status: 'running',
+    model: 'effective-model',
+    model_name: 'requested-alias'
+  });
+  assert.equal(modeled.model_name, 'effective-model', 'model wins over model_name');
+});
+
 test('message stats keeps orphan subagent ownership away from a stopped assistant bubble', async () => {
   ensureBrowserRuntimeStub();
   const { attachSubagentsToMessages } = await import('../../src/stores/chatStats');

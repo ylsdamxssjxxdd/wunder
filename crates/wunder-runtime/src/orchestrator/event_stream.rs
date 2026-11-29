@@ -497,13 +497,16 @@ impl EventEmitter {
                 .accumulated_billable_account_credits(self.is_admin)
                 .max(0)),
         );
-        if let Some(input) = usage
-            .get("input_tokens")
-            .and_then(Value::as_u64)
-            .or_else(|| usage.get("input").and_then(Value::as_u64))
-        {
-            stats.insert("contextTokens".into(), json!(input));
-            stats.insert("context_occupancy_tokens".into(), json!(input));
+        // 占用口径是整个请求的提示词（未缓存 + 缓存读 + 缓存写）。只写
+        // `input_tokens` 会把缓存命中的请求报成接近 0，助手气泡的 token 数
+        // 与客户端的大脑液位都会掉到看不见；没有测量值时不写，保留上层已有的
+        // 读数，而不是用一个 0 覆盖它。
+        let prompt_tokens = serde_json::from_value::<TokenUsage>(usage.clone())
+            .map(|usage| usage.prompt_tokens())
+            .unwrap_or(0);
+        if prompt_tokens > 0 {
+            stats.insert("contextTokens".into(), json!(prompt_tokens));
+            stats.insert("context_occupancy_tokens".into(), json!(prompt_tokens));
         }
         for key in [
             "interaction_duration_s",

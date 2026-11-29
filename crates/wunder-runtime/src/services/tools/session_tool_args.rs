@@ -78,6 +78,15 @@ struct RawSessionSpawnArgs {
     message: Option<String>,
     #[serde(default)]
     prompt: Option<String>,
+    /// The child thread's name. `label` stays as the historical spelling.
+    #[serde(
+        default,
+        rename = "session_name",
+        alias = "sessionName",
+        alias = "thread_name",
+        alias = "threadName"
+    )]
+    session_name: Option<String>,
     #[serde(default)]
     label: Option<String>,
     #[serde(default, alias = "agentId", alias = "agent_id")]
@@ -107,6 +116,8 @@ struct RawSessionSpawnArgs {
 #[derive(Debug)]
 pub(crate) struct SessionSpawnArgs {
     pub(crate) task: String,
+    /// The name the model chose for the child thread.
+    pub(crate) session_name: Option<String>,
     pub(crate) label: Option<String>,
     pub(crate) agent_id: Option<String>,
     pub(crate) agent_name: Option<String>,
@@ -133,6 +144,7 @@ impl<'de> Deserialize<'de> for SessionSpawnArgs {
             .ok_or_else(|| serde::de::Error::missing_field("task"))?;
         Ok(Self {
             task,
+            session_name: raw.session_name,
             label: raw.label,
             agent_id: raw.agent_id,
             agent_name: raw.agent_name,
@@ -176,5 +188,23 @@ mod tests {
         // 默认由 sessions_spawn 解释为后台；这里只确认超时不再暗含等待语义。
         assert_eq!(default.run_in_background, None);
         assert_eq!(default.run_timeout_seconds, Some(30.0));
+    }
+
+    #[test]
+    fn spawn_args_accept_a_session_name_in_both_spellings() {
+        let snake: SessionSpawnArgs = serde_json::from_value(json!({
+            "task": "整理目录",
+            "session_name": "目录清点"
+        }))
+        .unwrap();
+        assert_eq!(snake.session_name.as_deref(), Some("目录清点"));
+        assert_eq!(snake.label, None);
+
+        let camel: SessionSpawnArgs = serde_json::from_value(json!({
+            "task": "整理目录",
+            "sessionName": "目录清点"
+        }))
+        .unwrap();
+        assert_eq!(camel.session_name.as_deref(), Some("目录清点"));
     }
 }

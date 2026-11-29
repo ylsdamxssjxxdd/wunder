@@ -1,7 +1,7 @@
 ---
 title: Subagent Control
 summary: The 11 actions and dispatch parameters of `subagent_control`, context inheritance rules, single versus batch dispatch, wait and report semantics, and target resolution with its per-call caps.
-updated_at: 2026-11-20
+updated_at: 2026-11-29
 ---
 
 The tool is `subagent_control`. A subagent is a unit of work the main agent creates temporarily: it dispatches one task thread and reclaims it once the task ends. This is currently the only form of collaboration. All of these actions hang off the current thread; creating, switching, and archiving threads themselves is a separate matter, handled by [Thread Control](/docs/en/tools/thread-control/).
@@ -26,7 +26,7 @@ When no target is given, the current session is treated as the parent thread by 
 
 When dispatching, you can also specify:
 
-- `label`: a recognizable name for the child thread.
+- `session_name`: the child thread's name. It is persisted as the child session title and shown in the subagent list, timeline and detail header, so name the work (for example "Input format check") rather than the role. When omitted, the first line of `task` is used; `label` is still accepted as the historical alias.
 - `agent_id`, `model`: override the subagent or the model it uses; both are checked against the current user's agent ownership.
 - `run_timeout_seconds`: the time limit of a single run; it no longer doubles as the parent's synchronous wait duration.
 - `run_in_background`: `true` by default — the call returns `accepted` immediately and completion auto-wakes the parent thread; set it to `false` only when this turn's next step needs the result, which blocks the turn until the child finishes.

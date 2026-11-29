@@ -9,6 +9,7 @@ import { ModalDialog, Action } from "components.slint";
 
 export component SubagentDetailDialog inherits Rectangle {
     in property <string> title;
+    in property <string> model-name;
     in property <int> status-kind: 0;
     in property <bool> running: false;
     in property <bool> stoppable: false;
@@ -43,7 +44,7 @@ export component SubagentDetailDialog inherits Rectangle {
             height: 24px;
             spacing: Theme.space-2;
             Text {
-                max-width: 320px; text: root.title;
+                max-width: 320px; text: root.title == "" ? I18n.sub_detail_title : root.title;
                 color: Theme.text; font-size: Theme.font-md; font-weight: 700;
                 vertical-alignment: center; overflow: elide; wrap: no-wrap;
             }
@@ -87,6 +88,12 @@ export component SubagentDetailDialog inherits Rectangle {
         // task would paint over the rows below it.
         VerticalLayout {
             spacing: Theme.space-1;
+            Text {
+                height: 18px;
+                text: I18n.sub_detail_model(root.model-name == "" ? "—" : root.model-name);
+                color: Theme.text; font-size: Theme.font-sm;
+                overflow: elide; wrap: no-wrap; vertical-alignment: center;
+            }
             if root.task != "" : Text {
                 height: 18px; text: I18n.sub_detail_task_line(root.task);
                 color: Theme.text-secondary; font-size: Theme.font-sm;
@@ -102,6 +109,7 @@ export component SubagentDetailDialog inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             TimelineView {
+                show-greeting: false;
                 rows: root.rows;
                 spinning: root.running;
                 follow-output: true;
@@ -116,7 +124,7 @@ export component SubagentDetailDialog inherits Rectangle {
                 x: (parent.width - self.preferred-width) / 2;
                 y: (parent.height - self.preferred-height) / 2;
             }
-            if !root.loading && root.failed : Text {
+            if !root.loading && root.failed && root.rows.length == 0 : Text {
                 text: I18n.sub_detail_load_failed; color: Theme.danger;
                 font-size: Theme.font-md;
                 x: (parent.width - self.preferred-width) / 2;

@@ -883,6 +883,8 @@ pub(crate) fn subagent_runtime_projection(item: &Value) -> Option<Value> {
         "label",
         "spawn_label",
         "title",
+        "model",
+        "model_name",
         "status",
         "run_id",
         "session_id",
@@ -1009,44 +1011,31 @@ pub(crate) fn finite_stats(item: &Value) -> Option<Value> {
     };
     for (key, value) in source.iter() {
         let keep_scalar = finite_scalar(value);
-        let keep_usage = matches!(key.as_str(), "usage" | "round_usage" | "roundUsage")
-            && value.as_object().is_some();
-        if !keep_scalar && !keep_usage {
+        if !keep_scalar {
             continue;
         }
-        if keep_scalar {
-            scalar_count = scalar_count.saturating_add(1);
-            if scalar_count > 64
-                && !matches!(
-                    key.as_str(),
-                    "model_request_count" | "account_credits_consumed" | "tool_calls" | "toolCalls"
-                )
-            {
-                continue;
-            }
+        scalar_count = scalar_count.saturating_add(1);
+        if scalar_count > 64
+            && !matches!(
+                key.as_str(),
+                "model_request_count" | "modelRequestCount" | "account_credits_consumed" | "tool_calls" | "toolCalls"
+            )
+        {
+            continue;
         }
-        if keep_usage {
-            let bounded = value
-                .as_object()
-                .unwrap()
-                .iter()
-                .filter(|(_, v)| finite_scalar(v))
-                .take(12)
-                .map(|(k, v)| (preview(k, 64), v.clone()))
-                .collect::<serde_json::Map<_, _>>();
-            fields.insert(preview(key, 64), Value::Object(bounded));
-        } else {
-            fields.insert(preview(key, 64), value.clone());
-        }
+        fields.insert(preview(key, 64), value.clone());
     }
-    // Usage fields are canonical even when a provider serializes them after a
-    // large set of optional metrics.  The explicit lookup above is therefore
-    // intentionally independent of object iteration order.
+    // Some rows carry per-request usage on the assistant payload and only the
+    // cumulative round snapshot in message_stats. Retain both scopes intact.
     for key in ["usage", "round_usage", "roundUsage"] {
-        if fields.contains_key(key) {
-            continue;
-        }
-        let Some(value) = source.get(key).and_then(Value::as_object) else {
+        let nested = source.get(key).and_then(Value::as_object);
+        let direct = item.get(key).and_then(Value::as_object);
+        let value = if key == "usage" {
+            direct.filter(|usage| !usage.is_empty()).or(nested)
+        } else {
+            nested.or(direct)
+        };
+        let Some(value) = value else {
             continue;
         };
         let bounded = value
@@ -1082,6 +1071,7 @@ pub(crate) fn finite_stats(item: &Value) -> Option<Value> {
             "context_occupancy_tokens",
             "contextTokens",
             "model_request_count",
+            "modelRequestCount",
             "account_credits_consumed",
             "tool_calls",
             "toolCalls",
@@ -1161,6 +1151,9 @@ pub(crate) fn subagent_card(item: &Value, id: &str, revision: i64) -> Option<Val
         "run_kind",
         "title",
         "label",
+        "model",
+        "model_name",
+        "agent_id",
         "status",
     ] {
         if let Some(v) = runtime
@@ -1528,6 +1521,17 @@ mod tests {
         assert_eq!(stats["usage"]["inputTokens"], "1200");
         assert_eq!(stats["usage"]["outputTokens"], 340);
         assert_eq!(stats["usage"]["reasoningTokens"], "12");
+    }
+
+    #[test]
+    fn trajectory_preserves_request_usage_alongside_round_stats() {
+        let row = project("assistant_message", &json!({
+            "usage": {"input_tokens": 1200, "output_tokens": 30},
+            "message_stats": {"round_usage": {"cache_read_tokens": 64000}, "model_request_count": 3}
+        }));
+        let stats = row.stats.unwrap();
+        assert_eq!(stats["round_usage"]["cache_read_tokens"], 64000);
+        assert_eq!(stats["usage"], json!({"input_tokens": 1200, "output_tokens": 30}));
     }
 
     #[test]

@@ -112,10 +112,14 @@
         data-testid="composer-subagent-panel"
         @click.stop
       >
-        <MessageSubagentPanel :session-id="sessionId" :items="visibleSubagents" />
-        <div v-if="subagents.length > visibleSubagents.length" class="composer-status-panel__more">
-          {{ t('chat.composer.subagentsMore', { count: subagents.length - visibleSubagents.length }) }}
-        </div>
+        <!-- Every loaded child is mounted; scrolling to the end loads the next page. -->
+        <MessageSubagentPanel
+          :session-id="sessionId"
+          :items="subagents"
+          :has-more="subagentHasMore"
+          :loading-more="subagentLoadingMore"
+          @load-more="loadMoreSubagents"
+        />
       </div>
     </div>
   </div>
@@ -140,7 +144,10 @@ import { normalizeMessageSubagents } from '@/stores/chatStats';
 import { onSubagentPoolChanged } from '@/utils/subagentPoolEvents';
 import { isSubagentItemActive } from '@/utils/subagentRuntime';
 
-const MAX_ROWS = 6;
+/** 后台任务浮层保留既有折行上限；子智能体浮层改为全量分页并由列表自身滚动。 */
+const MAX_TASK_ROWS = 6;
+/* 每次只取一页；3 秒进度刷新只重读第 0 页，不遍历全部历史。 */
+const SUBAGENT_PAGE_SIZE = 50;
 /* 面板是「看一眼最新输出」的入口：截取尾部若干行即可，超出部分交给滚动条。 */
 const OUTPUT_LINES = 200;
 const OUTPUT_CHARS = 6000;
@@ -238,9 +245,11 @@ const unregisterCommandEvents = registerWsGlobalEventHandler((type, dataText) =>
   }
   commandStore.upsertSnapshot(target, inner);
 });
-const visibleTasks = computed(() => tasks.value.slice(0, MAX_ROWS));
+const visibleTasks = computed(() => tasks.value.slice(0, MAX_TASK_ROWS));
 const taskCount = computed(() => tasks.value.length);
 const loadedSubagents = ref<Record<string, unknown>[]>([]);
+const subagentNextOffset = ref<number | null>(null);
+const subagentLoadingMore = ref(false);
 const projectedSubagents = computed<Record<string, unknown>[]>(() => {
   void chatStore.runtimeProjectionVersionBySession?.[sessionId.value];
   const cached = sessionId.value === String(chatStore.activeSessionId || '').trim()
@@ -254,7 +263,7 @@ const projectedSubagents = computed<Record<string, unknown>[]>(() => {
 const subagents = computed<Record<string, unknown>[]>(() =>
   normalizeMessageSubagents([...projectedSubagents.value, ...loadedSubagents.value])
 );
-const visibleSubagents = computed(() => subagents.value.slice(0, MAX_ROWS));
+const subagentHasMore = computed(() => subagentNextOffset.value !== null);
 /** 只有仍在工作的子智能体才点亮图标；已完成的仍计入数字，供回看结果。 */
 const activeSubagentCount = computed(() =>
   subagents.value.reduce((count, item) => (isSubagentItemActive(item) ? count + 1 : count), 0)
@@ -456,24 +465,76 @@ const terminateTask = async (task: CommandSessionRuntimeEntry) => {
   }
 };
 
-const loadSubagents = async (target: string, force = false) => {
+const mergeLoadedSubagents = (items: Record<string, unknown>[]) => {
+  loadedSubagents.value = normalizeMessageSubagents([...loadedSubagents.value, ...items]);
+};
+
+/**
+ * Refresh only page 0. Loaded later pages stay mounted, so a progress tick
+ * never walks the whole history; a transient failure keeps the last rows.
+ */
+const loadSubagents = async (target: string, options: { reset?: boolean } = {}) => {
   const serial = ++subagentLoadSerial;
   if (!target) {
     loadedSubagents.value = [];
+    subagentNextOffset.value = null;
+    subagentLoadingMore.value = false;
     return;
   }
+  if (options.reset) {
+    subagentLoadingMore.value = false;
+    loadedSubagents.value = [];
+    subagentNextOffset.value = null;
+  }
   try {
-    const items = await chatStore.refreshSessionSubagents(target, { force });
-    if (serial === subagentLoadSerial && sessionId.value === target) {
-      loadedSubagents.value = normalizeMessageSubagents(items);
+    const page = await chatStore.fetchSessionSubagentsPage(target, 0, SUBAGENT_PAGE_SIZE);
+    if (serial !== subagentLoadSerial || sessionId.value !== target) return;
+    const head = normalizeMessageSubagents(page.items);
+    // A progress tick must not reopen a fully consumed history cursor. If a
+    // burst covers the whole head, allow paging across the new gap again.
+    const overlaps = new Set(head.map(item => item.key));
+    const extend = !loadedSubagents.value.some(item => overlaps.has(String(item.key)));
+    mergeLoadedSubagents(head);
+    if (!page.hasMore || page.nextOffset === null) {
+      subagentNextOffset.value = null;
+    } else if (
+      extend || (subagentNextOffset.value !== null && subagentNextOffset.value < page.nextOffset)
+    ) {
+      subagentNextOffset.value = page.nextOffset;
     }
   } catch {
-    if (serial === subagentLoadSerial && sessionId.value === target) loadedSubagents.value = [];
+    // Keep the rows already on screen; the next tick or scroll retries.
+  }
+};
+
+const loadMoreSubagents = async () => {
+  const target = sessionId.value;
+  let offset = subagentNextOffset.value;
+  if (!target || offset === null || subagentLoadingMore.value) return;
+  subagentLoadingMore.value = true;
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const page = await chatStore.fetchSessionSubagentsPage(target, offset, SUBAGENT_PAGE_SIZE);
+      if (sessionId.value !== target) return;
+      const items = normalizeMessageSubagents(page.items);
+      if (items.length > 0) mergeLoadedSubagents(items);
+      if (!page.hasMore || page.nextOffset === null) {
+        subagentNextOffset.value = null;
+        return;
+      }
+      subagentNextOffset.value = page.nextOffset;
+      if (items.length > 0) return;
+      offset = page.nextOffset;
+    }
+  } catch {
+    // Keep the cursor; the next scroll retries this page.
+  } finally {
+    subagentLoadingMore.value = false;
   }
 };
 
 const removeSubagentListener = onSubagentPoolChanged(changedSession => {
-  if (changedSession === sessionId.value) void loadSubagents(changedSession, true);
+  if (changedSession === sessionId.value) void loadSubagents(changedSession);
 });
 const clock = setInterval(() => {
   if (taskCount.value > 0) nowMs.value = Date.now();
@@ -484,7 +545,7 @@ const clock = setInterval(() => {
  */
 const subagentReconcile = setInterval(() => {
   if (subagents.value.some(item => isSubagentItemActive(item)) && sessionId.value) {
-    void loadSubagents(sessionId.value, true);
+    void loadSubagents(sessionId.value);
   }
 }, 3000);
 watch(sessionId, target => {
@@ -493,7 +554,7 @@ watch(sessionId, target => {
   taskDockOpen.value = false;
   subagentDockOpen.value = false;
   void loadTasks(target);
-  void loadSubagents(target);
+  void loadSubagents(target, { reset: true });
 }, { immediate: true });
 /* 命令输出会持续追加：展开着输出框时把视图钉在最新一行。 */
 watch(tasks, () => {
@@ -666,8 +727,28 @@ onBeforeUnmount(() => {
 }
 .composer-scroll-thumb:hover { background: rgba(15, 23, 42, 0.38); }
 .composer-scroll-thumb:active { cursor: grabbing; background: rgba(15, 23, 42, 0.5); }
-.composer-subagent-popover { padding: 0; overflow: hidden; }
-.composer-subagent-popover :deep(.subagent-panel) { margin: 0; border: 0; border-radius: 0; background: transparent; }
-.composer-subagent-popover :deep(.subagent-panel__list) { max-height: 280px; }
-.composer-subagent-popover .composer-status-panel__more { padding: 6px 12px 8px; }
+/* 子智能体浮层：头部固定，条目全量渲染，列表在剩余高度内滚动。 */
+.composer-subagent-popover {
+  display: flex;
+  flex-direction: column;
+  max-height: min(58vh, 480px);
+  padding: 0;
+  overflow: hidden;
+}
+.composer-subagent-popover :deep(.subagent-panel) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.composer-subagent-popover :deep(.subagent-panel__header) { flex: 0 0 auto; }
+.composer-subagent-popover :deep(.subagent-panel__list) {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
 </style>

@@ -20,6 +20,7 @@ const bridgeModel = async () => {
 import {
   buildTrajectoryLayout,
   buildRequestNumbers,
+  buildStepUsageBars,
   cacheHitPercent,
   deriveTimeline,
   filterRecords,
@@ -232,6 +233,137 @@ test('usage accepts DSH camelCase and nested persisted shapes', () => {
   assert.deepEqual(extractUsage({
     meta: { message_stats: { round_usage: { input_tokens: 20, output_tokens: 4 } } },
   }), { input: 20, output: 4 });
+});
+
+test('one request usage object wins whole and never borrows round cache fields', async () => {
+  const step = { input_tokens: 1200, output_tokens: 30 };
+  const round = {
+    input_tokens: 7200, output_tokens: 120, cache_read_tokens: 64000, cache_write_tokens: 800,
+  };
+  assert.deepEqual(extractUsage({
+    message_stats: { model_request_count: 20, usage: step, round_usage: round },
+  }), { input: 1200, output: 30 });
+  assert.deepEqual(extractUsage({ stats: { usage: step, round_usage: round } }),
+    { input: 1200, output: 30 });
+  assert.deepEqual(extractUsage({ data: { messageStats: { usage: step } } }),
+    { input: 1200, output: 30 });
+  assert.deepEqual(extractUsage({ stats: { message_stats: { usage: step } } }),
+    { input: 1200, output: 30 });
+  // Explicit step usage outranks a flat cumulative object in the same payload.
+  assert.deepEqual(extractUsage({
+    stats: { model_request_count: 20, input_tokens: 9000, messageStats: { usage: step } },
+  }), { input: 1200, output: 30 });
+  // Legacy snapshots that only ever exposed the round aggregate stay readable,
+  // but the aggregate is still selected as one complete source.
+  assert.deepEqual(extractUsage({ message_stats: { round_usage: round } }),
+    { input: 7200, output: 120, cacheRead: 64000, cacheWrite: 800 });
+
+  // TokenUsage omits zero cache buckets; missing step fields stay missing even
+  // though the round aggregate reports cache activity.
+  const stepOnly = extractUsage({ message_stats: { usage: step, round_usage: round } });
+  assert.equal(stepOnly?.cacheRead, undefined);
+  assert.equal(stepOnly?.cacheWrite, undefined);
+
+  const bridge = await bridgeModel();
+  const payloads = [
+    { message_stats: { model_request_count: 20, usage: step, round_usage: round } },
+    { data: { messageStats: { usage: step } } },
+    { stats: { message_stats: { usage: step } } },
+  ];
+  for (const payload of payloads) {
+    const fixture = [{ user_turn_index: 1, items: [{
+      kind: 'assistant_message', status: 'completed',
+      payload: {
+        event_type: 'assistant_message', content: 'fixture response', model_round: 1,
+        ...payload,
+      },
+    }] }];
+    for (const model of [{ buildTrajectoryLayout, flattenRecords, buildRequestNumbers, buildStepUsageBars }, bridge]) {
+      const turns = model.buildTrajectoryLayout(fixture, translate);
+      const [cell] = model.flattenRecords(turns).map((record: any) => record.cell);
+      assert.deepEqual(cell.usage, { input: 1200, output: 30 });
+      const bars = model.buildStepUsageBars(model.buildRequestNumbers(turns));
+      assert.equal(bars.bars[0].total, 1230);
+      assert.equal(bars.bars[0].cacheRead, 0);
+      assert.equal(bars.maxTotal, 1230);
+    }
+  }
+});
+
+test('flat usage is step-only without a multi-request count and falls back to round aggregates', async () => {
+  const flat = { input_tokens: 700, output_tokens: 14 };
+  for (const payload of [{ message_stats: flat }, { stats: flat }, { data: flat }, flat]) {
+    assert.deepEqual(extractUsage(payload), { input: 700, output: 14 });
+  }
+  assert.deepEqual(extractUsage({ message_stats: { ...flat, model_request_count: 1 } }),
+    { input: 700, output: 14 });
+  // A multi-request flat object only holds cumulative counters; it is not a
+  // single step until an explicit usage object or the round fallback arrives.
+  assert.equal(extractUsage({ message_stats: { ...flat, model_request_count: 20 } }), undefined);
+  assert.equal(extractUsage({ message_stats: { ...flat, modelRequestCount: '20' } }), undefined);
+  const round = { input_tokens: 14000, output_tokens: 280, cache_read_tokens: 64000 };
+  assert.equal(extractUsage({
+    message_stats: { model_request_count: 20, ...flat, round_usage: round },
+  }), undefined);
+  assert.deepEqual(extractUsage({
+    message_stats: { model_request_count: 1, round_usage: round },
+  }), { input: 14000, output: 280, cacheRead: 64000 });
+
+  const bridge = await bridgeModel();
+  const cellsFor = (stats: Record<string, unknown>) => {
+    const fixture = [{ user_turn_index: 1, items: [{
+      kind: 'assistant_message', status: 'completed', payload: {
+        event_type: 'assistant_message', content: 'fixture response', model_round: 1,
+        message_stats: stats,
+      },
+    }] }];
+    return [{ buildTrajectoryLayout, flattenRecords }, bridge].map(model =>
+      model.flattenRecords(model.buildTrajectoryLayout(fixture, translate))
+        .map((record: any) => record.cell)[0]);
+  };
+  assert.deepEqual(cellsFor({ ...flat, model_request_count: 1 }).map(cell => cell.usage),
+    [{ input: 700, output: 14 }, { input: 700, output: 14 }]);
+  assert.deepEqual(cellsFor({ ...flat, model_request_count: 20 }).map(cell => cell.usage),
+    [undefined, undefined]);
+  assert.deepEqual(cellsFor({ model_request_count: 20, ...flat, round_usage: round })
+    .map(cell => cell.usage), [undefined, undefined]);
+  assert.deepEqual(cellsFor({ model_request_count: 1, round_usage: round })
+    .map(cell => cell.usage),
+  [{ input: 14000, output: 280, cacheRead: 64000 },
+    { input: 14000, output: 280, cacheRead: 64000 }]);
+});
+
+test('backend trajectory pages keep step usage beside round stats with canonical cache aliases', () => {
+  const rows: TrajectoryPageRow[] = [{
+    ...trajectoryRow(1),
+    stats: {
+      model_request_count: 20,
+      usage: { input_tokens: 900, output_tokens: 15, cache_write_tokens: 40 },
+      round_usage: { input_tokens: 8100, output_tokens: 150, cache_read_tokens: 128000 },
+    },
+  }];
+  const turns = buildTrajectoryLayout(trajectoryPageTurns(rows), translate);
+  const [cell] = flattenRecords(turns).map(record => record.cell);
+  assert.deepEqual(cell.usage, { input: 900, output: 15, cacheWrite: 40 });
+  const bars = buildStepUsageBars(buildRequestNumbers(turns));
+  assert.equal(bars.bars[0].total, 955);
+  assert.equal(bars.bars[0].cacheRead, 0);
+  // Historical cache aliases keep resolving inside the chosen step object.
+  assert.deepEqual(extractUsage({
+    usage: { cached_tokens: 12, cache_creation_input_tokens: 3 },
+  }), { cacheRead: 12, cacheWrite: 3 });
+
+  const aggregateOnly: TrajectoryPageRow[] = [{
+    ...trajectoryRow(3),
+    stats: {
+      model_request_count: 20,
+      round_usage: { input_tokens: 16200, output_tokens: 300, cache_read_tokens: 256000 },
+    },
+  }];
+  const [aggregateCell] = flattenRecords(
+    buildTrajectoryLayout(trajectoryPageTurns(aggregateOnly), translate),
+  ).map(record => record.cell);
+  assert.equal(aggregateCell.usage, undefined);
 });
 
 test('assistant overview keeps response in output and never duplicates it as input', async () => {

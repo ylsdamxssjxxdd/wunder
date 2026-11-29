@@ -23,7 +23,7 @@ impl RuntimeProgress {
             record,
             metrics: json!({
                 "tool_calls": 0, "model_request_count": 0, "account_credits_consumed": 0,
-                "context_tokens": null, "latest_message": ""
+                "credits": 0, "context_tokens": null, "latest_message": ""
             }),
             last_publish: Instant::now(),
             dirty: false,
@@ -100,10 +100,28 @@ fn fold_progress(metrics: &mut Value, event: &str, data: &Value) -> bool {
                 metrics["model_request_count"].as_i64().unwrap_or(0)
                     + data["request_count"].as_i64().unwrap_or(1).max(0)
             );
-            // This value is the turn's real debit, including zero for exempt calls.
+            // The workspace account debit is the provider-facing charge and is
+            // zero for exempt requests (the local desktop owner is an admin,
+            // virtual replay never bills). A dispatched request is still real
+            // work, so the displayed quota is never below the request count —
+            // the same rule the assistant bubble's `credits` follows. Keeping
+            // both numbers lets the UI show the exact debit when there is one.
             if let Some(credits) = data["account_credits_consumed"].as_i64() {
                 metrics["account_credits_consumed"] = json!(credits.max(0));
             }
+            if let Some(model) = data["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+            {
+                metrics["model"] = json!(model);
+            }
+            let requests = metrics["model_request_count"].as_i64().unwrap_or(0).max(0);
+            let debit = metrics["account_credits_consumed"]
+                .as_i64()
+                .unwrap_or(0)
+                .max(0);
+            metrics["credits"] = json!(debit.max(requests));
         }
         "context_usage" => {
             if let Some(tokens) = data
@@ -174,6 +192,9 @@ mod tests {
         );
         assert_eq!(metrics["model_request_count"], 1);
         assert_eq!(metrics["account_credits_consumed"], 0);
+        // 免扣费的请求仍然消耗额度口径：不少于模型请求次数，绝不因为
+        // `account_credits_consumed` 为 0 就把子智能体显示成没用额度。
+        assert_eq!(metrics["credits"], 1);
         assert_eq!(metrics["tool_calls"], 1);
         assert_eq!(metrics["context_tokens"], 2048);
         assert!(metrics["latest_message"].as_str().unwrap().chars().count() <= 243);
@@ -184,5 +205,32 @@ mod tests {
             &json!({"source_event": "llm_output_delta", "delta": "New reply"}),
         );
         assert_eq!(metrics["latest_message"], "New reply");
+    }
+
+    #[test]
+    fn progress_records_the_dispatched_model_and_billable_debit() {
+        let mut metrics = json!({});
+        fold_progress(
+            &mut metrics,
+            "model_request_usage",
+            &json!({
+                "request_count": 1,
+                "account_credits_consumed": 1,
+                "model": "fixture-model-b"
+            }),
+        );
+        fold_progress(
+            &mut metrics,
+            "model_request_usage",
+            &json!({
+                "request_count": 1,
+                "account_credits_consumed": 2,
+                "model": "fixture-model-b"
+            }),
+        );
+        assert_eq!(metrics["model"], "fixture-model-b");
+        assert_eq!(metrics["model_request_count"], 2);
+        assert_eq!(metrics["account_credits_consumed"], 2);
+        assert_eq!(metrics["credits"], 2);
     }
 }

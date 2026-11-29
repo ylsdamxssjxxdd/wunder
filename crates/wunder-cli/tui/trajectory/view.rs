@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use wunder_server::stable_core::trajectory_axis as axis;
+use wunder_server::stable_core::trajectory_usage::{self, StepUsage};
 
 fn tr(zh: bool, chinese: &'static str, english: &'static str) -> &'static str {
     if zh { chinese } else { english }
@@ -89,108 +90,40 @@ fn pad(text: &str, width: usize) -> String {
     s.push_str(&" ".repeat(width.saturating_sub(s.width())));
     s
 }
-fn usage(row: &TrajectoryViewRow) -> String {
-    let Some(stats) = row.stats.as_ref() else {
-        return "—".into();
-    };
-    let keys = [
-        "total_tokens",
-        "totalTokens",
-        "output_tokens",
-        "outputTokens",
-        "completion_tokens",
-    ];
-    for source in [Some(stats), stats.get("usage"), stats.get("round_usage")]
-        .into_iter()
-        .flatten()
-    {
-        for key in keys {
-            if let Some(value) = source.get(key).filter(|v| v.is_number() || v.is_string()) {
-                let text = value
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.to_string());
-                // 台账列宽只有 7 格：满千用 k、满百万用 M 的紧凑写法才放得下。
-                return text
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|n| n.is_finite() && *n >= 0.0)
-                    .map(compact_tokens)
-                    .unwrap_or(text);
-            }
-        }
-    }
-    "—".into()
+/**
+ * 台账 tokens 列：优先同一份单步统计自己上报的 `total_tokens`（canonical 已含
+ * 思考；只有总和的旧记录也能显示），没有合计时才退回柱值。直方图不用合计值
+ * 拼凑分项，仍按 `bar_total` 取柱高。
+ */
+pub(super) fn token_text(row: &TrajectoryViewRow) -> String {
+    // 台账列宽只有 7 格：满千用 k、满百万用 M 的紧凑写法才放得下。
+    row_usage(row)
+        .and_then(|usage| usage.reported_total.or_else(|| usage.bar_total()))
+        .map(compact_tokens)
+        .unwrap_or_else(|| "—".into())
 }
 
-/** 单步（模型请求）token 总量：输入 + 缓存读 + 缓存写 + 输出，未上报返回 None。 */
-fn usage_total(row: &TrajectoryViewRow) -> Option<f64> {
-    let stats = row.stats.as_ref()?;
-    let groups: [&[&str]; 4] = [
-        &[
-            "input_tokens",
-            "prompt_tokens",
-            "inputTokens",
-            "promptTokens",
-        ],
-        &[
-            "cached_input_tokens",
-            "cache_read_input_tokens",
-            "cached_tokens",
-            "cacheReadTokens",
-            "cacheReadInputTokens",
-            "cache_read_tokens",
-        ],
-        &[
-            "cache_creation_input_tokens",
-            "cacheWriteTokens",
-            "cacheCreationInputTokens",
-        ],
-        &[
-            "output_tokens",
-            "completion_tokens",
-            "outputTokens",
-            "completionTokens",
-        ],
-    ];
-    let sources: Vec<&serde_json::Value> = [
-        Some(stats),
-        stats.get("usage"),
-        stats.get("round_usage"),
-        stats.get("roundUsage"),
-        stats.get("stats"),
-        stats.get("data"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let mut total = 0.0;
-    let mut any = false;
-    for keys in groups {
-        'found: for source in &sources {
-            for key in keys {
-                let Some(value) = source.get(*key) else {
-                    continue;
-                };
-                let number = value
-                    .as_f64()
-                    .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()));
-                if let Some(number) = number.filter(|n| n.is_finite() && *n >= 0.0) {
-                    total += number;
-                    any = true;
-                    break 'found;
-                }
-            }
-        }
-    }
-    any.then_some(total)
+fn row_usage(row: &TrajectoryViewRow) -> Option<StepUsage> {
+    trajectory_usage::step_usage(row.stats.as_ref()?)
+}
+
+/**
+ * 单步（模型请求）直方图柱高：直接复用共用模块 `trajectory_usage::step_usage`
+ * 的单一容器口径（输入 + 缓存读 + 缓存写 + 输出；思考单列不计入柱高）。
+ * 某步缺少的分项保持未知，不会用整轮累计快照补齐；只有没有多次请求证据的
+ * 历史行才整份降级读 `round_usage`。
+ */
+fn row_total(row: &TrajectoryViewRow) -> Option<f64> {
+    row_usage(row).and_then(StepUsage::bar_total)
 }
 /**
  * 逐步 token 直方图数据：每个模型请求一根柱。每根柱带两个可选值：
- * 全部消耗 = 输入 + 缓存读 + 缓存写 + 输出；新增占用为相对上一步的增量
- * delta = max(0, 本步总量 − 上一步总量)。模型请求的输入包含累积上下文，
- * 直接画总量会单调递增、掩盖真正膨胀的步骤，因此新增占用视图取增量；
- * 压缩上下文后总量回落的步增量为 0。未上报的步为 None，不参与增量链。
+ * 全部消耗 = 该次请求的输入 + 缓存读 + 缓存写 + 输出（思考分项单列，不计入
+ * 柱高），整份取自同一容器（单步 `usage`；无多次请求证据的历史行才整份降级
+ * 读累计快照）；新增占用为相对上一步的增量 delta = max(0, 本步总量 − 上一步
+ * 总量)。模型请求的输入包含累积上下文，直接画总量会单调递增、掩盖真正膨胀
+ * 的步骤，因此新增占用视图取增量；压缩上下文后总量回落的步增量为 0。未上报
+ * 的步为 None，不参与增量链。
  */
 pub(super) struct TokenSteps {
     /// (行索引, (本步全部消耗, 新增占用))。
@@ -208,7 +141,7 @@ pub(super) fn step_token_bars(v: &TrajectoryView) -> TokenSteps {
         if row.kind != "assistant_message" {
             continue;
         }
-        if let Some(total) = usage_total(row) {
+        if let Some(total) = row_total(row) {
             let delta = previous.map_or(total, |prev| (total - prev).max(0.0));
             previous = Some(total);
             delta_sum += delta;
@@ -804,7 +737,7 @@ fn draw_ledger(frame: &mut Frame, area: Rect, v: &mut TrajectoryView, zh: bool) 
                 .completed_at
                 .map(|end| format!("{:.2}s", (end - row.started_at).max(0.)))
                 .unwrap_or_else(|| "—".into());
-            prefix.push_str(&format!("{} {} ", pad(&elapsed, 7), pad(&usage(row), 7)));
+            prefix.push_str(&format!("{} {} ", pad(&elapsed, 7), pad(&token_text(row), 7)));
         }
         let summary = if folded && v.hits.is_none() {
             let (steps, tools) = turn_sizes

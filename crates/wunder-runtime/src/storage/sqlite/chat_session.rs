@@ -46,6 +46,17 @@ pub(super) trait SqliteChatSessionStorage {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+    fn list_child_chat_sessions_page_impl(
+        &self,
+        user_id: &str,
+        parent_session_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>>;
+    /// The one query both the counted listing and the page-only catalogue use.
+    /// `include_total` decides whether the catalog-wide count is asked for; the
+    /// rows, filters, visibility and order are identical either way.
     #[allow(clippy::too_many_arguments)]
     fn list_chat_sessions_filtered_impl(
         &self,
@@ -56,7 +67,16 @@ pub(super) trait SqliteChatSessionStorage {
         offset: i64,
         limit: i64,
         work_catalog: bool,
-    ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+        include_total: bool,
+    ) -> Result<(Vec<ChatSessionRecord>, Option<i64>)>;
+    fn list_work_chat_sessions_page_impl(
+        &self,
+        user_id: &str,
+        agent_id: Option<&str>,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>>;
     fn list_chat_session_agent_ids_impl(&self, user_id: &str) -> Result<Vec<String>>;
     fn chat_thread_activity_impl(
         &self,
@@ -84,7 +104,16 @@ pub(super) trait SqliteChatSessionStorage {
         status: Option<&str>,
         offset: i64,
         limit: i64,
-    ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+        include_total: bool,
+    ) -> Result<(Vec<ChatSessionRecord>, Option<i64>)>;
+    fn list_chat_sessions_by_workspace_page_impl(
+        &self,
+        user_id: &str,
+        workspace_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>>;
     fn count_chat_sessions_by_workspace_impl(&self, user_id: &str) -> Result<Vec<(String, i64)>>;
     fn count_chat_sessions_by_day_impl(
         &self,
@@ -307,7 +336,7 @@ impl SqliteChatSessionStorage for SqliteStorage {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)> {
-        self.list_chat_sessions_filtered_impl(
+        let (rows, total) = self.list_chat_sessions_filtered_impl(
             user_id,
             agent_id,
             parent_session_id,
@@ -315,7 +344,69 @@ impl SqliteChatSessionStorage for SqliteStorage {
             offset,
             limit,
             false,
-        )
+            true,
+        )?;
+        Ok((rows, total.unwrap_or_default()))
+    }
+
+    fn list_child_chat_sessions_page_impl(
+        &self,
+        user_id: &str,
+        parent_session_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.ensure_initialized()?;
+        let cleaned_user = user_id.trim();
+        let cleaned_parent = parent_session_id.trim();
+        if cleaned_user.is_empty() || cleaned_parent.is_empty() || limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let normalized_status = status
+            .map(str::trim)
+            .map(str::to_lowercase)
+            .unwrap_or_default();
+        let (status_clause, status_params) = if normalized_status.is_empty()
+            || normalized_status == "all"
+        {
+            ("".to_string(), Vec::new())
+        } else if normalized_status == "archived" {
+            (
+                " AND status = ?".to_string(),
+                vec![SqlValue::from("archived".to_string())],
+            )
+        } else {
+            (
+                " AND (status IS NULL OR status = '' OR status = ?)".to_string(),
+                vec![SqlValue::from("active".to_string())],
+            )
+        };
+        // The subagent dock never shows threads created through thread control.
+        // Filtering here, before LIMIT, keeps a page from coming back empty (and
+        // `more` from turning false) while matching rows still exist. The
+        // predicate mirrors `should_include_parent_subagent_runtime_item`:
+        // NULL/empty/case/whitespace-tolerant, and cron traces stay out too.
+        let sql = format!(
+            "{} WHERE user_id = ? AND parent_session_id = ? \
+             AND LOWER(TRIM(COALESCE(spawned_by, ''))) <> 'thread_control' \
+             AND COALESCE(spawned_by, '') <> 'cron'{status_clause} \
+             ORDER BY created_at DESC, session_id DESC LIMIT ? OFFSET ?",
+            chat_session_select_sql()
+        );
+        let conn = self.read_connection()?;
+        let mut stmt = conn.prepare(&sql)?;
+        let mut params_vec: Vec<SqlValue> = vec![
+            SqlValue::from(cleaned_user.to_string()),
+            SqlValue::from(cleaned_parent.to_string()),
+        ];
+        params_vec.extend(status_params);
+        params_vec.push(SqlValue::from(limit));
+        params_vec.push(SqlValue::from(offset.max(0)));
+        let rows = stmt
+            .query_map(params_from_iter(params_vec.iter()), map_chat_session_row)?
+            .collect::<std::result::Result<Vec<ChatSessionRecord>, _>>()?;
+        Ok(rows)
     }
 
     fn count_child_chat_sessions_impl(
@@ -369,11 +460,12 @@ impl SqliteChatSessionStorage for SqliteStorage {
         offset: i64,
         limit: i64,
         work_catalog: bool,
-    ) -> Result<(Vec<ChatSessionRecord>, i64)> {
+        include_total: bool,
+    ) -> Result<(Vec<ChatSessionRecord>, Option<i64>)> {
         self.ensure_initialized()?;
         let cleaned_user = user_id.trim();
         if cleaned_user.is_empty() {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), include_total.then_some(0)));
         }
         let conn = self.read_connection()?;
         let agent_id = agent_id.map(|value| value.trim());
@@ -430,19 +522,6 @@ impl SqliteChatSessionStorage for SqliteStorage {
                     vec![SqlValue::from("active".to_string())],
                 )
             };
-        let total_sql = format!(
-            "SELECT COUNT(*) FROM chat_sessions WHERE user_id = ?{agent_clause}{parent_clause}{status_clause}"
-        );
-        let mut total_params =
-            Vec::with_capacity(1 + agent_params.len() + parent_params.len() + status_params.len());
-        total_params.push(SqlValue::from(cleaned_user.to_string()));
-        total_params.extend(agent_params.iter().cloned());
-        total_params.extend(parent_params.iter().cloned());
-        total_params.extend(status_params.iter().cloned());
-        let total: i64 =
-            conn.query_row(&total_sql, params_from_iter(total_params.iter()), |row| {
-                row.get(0)
-            })?;
         // The archive list is a history surface: the thread the user archived
         // last belongs on top, and archiving stamps `updated_at`. Every other
         // listing stays in creation order, which the thread tree depends on.
@@ -459,6 +538,20 @@ impl SqliteChatSessionStorage for SqliteStorage {
         params_list.extend(agent_params);
         params_list.extend(parent_params);
         params_list.extend(status_params);
+        // A page-only read (thread list) skips this entirely; every caller that
+        // shows a total keeps the same predicate and therefore the same number.
+        let total = if include_total {
+            let total_sql = format!(
+                "SELECT COUNT(*) FROM chat_sessions WHERE user_id = ?{agent_clause}{parent_clause}{status_clause}"
+            );
+            Some(
+                conn.query_row(&total_sql, params_from_iter(params_list.iter()), |row| {
+                    row.get(0)
+                })?,
+            )
+        } else {
+            None
+        };
         if limit > 0 {
             sql.push_str(" LIMIT ? OFFSET ?");
             params_list.push(SqlValue::from(limit));
@@ -471,6 +564,20 @@ impl SqliteChatSessionStorage for SqliteStorage {
         Ok((rows, total))
     }
 
+    fn list_work_chat_sessions_page_impl(
+        &self,
+        user_id: &str,
+        agent_id: Option<&str>,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.list_chat_sessions_filtered_impl(
+            user_id, agent_id, None, status, offset, limit, true, false,
+        )
+        .map(|(rows, _)| rows)
+    }
+
     fn list_chat_sessions_by_workspace_impl(
         &self,
         user_id: &str,
@@ -478,12 +585,13 @@ impl SqliteChatSessionStorage for SqliteStorage {
         status: Option<&str>,
         offset: i64,
         limit: i64,
-    ) -> Result<(Vec<ChatSessionRecord>, i64)> {
+        include_total: bool,
+    ) -> Result<(Vec<ChatSessionRecord>, Option<i64>)> {
         self.ensure_initialized()?;
         let cleaned_user = user_id.trim();
         let cleaned_workspace = workspace_id.trim();
         if cleaned_user.is_empty() {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), include_total.then_some(0)));
         }
         let conn = self.read_connection()?;
         let normalized_status = status
@@ -508,26 +616,32 @@ impl SqliteChatSessionStorage for SqliteStorage {
         };
         // Scheduled run threads are execution traces, never user threads.
         let workspace_clause = format!("{workspace_clause} AND COALESCE(spawned_by, '') <> 'cron'");
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM chat_sessions WHERE user_id = ? AND {workspace_clause}{status_clause}"
-        );
-        let mut count_params: Vec<SqlValue> = Vec::with_capacity(3);
-        count_params.push(SqlValue::from(cleaned_user.to_string()));
-        if !cleaned_workspace.is_empty() {
-            count_params.push(SqlValue::from(cleaned_workspace.to_string()));
-        }
-        if let Some(status) = &status_param {
-            count_params.push(SqlValue::from(status.clone()));
-        }
-        let total: i64 =
-            conn.query_row(&count_sql, params_from_iter(count_params.iter()), |row| {
-                row.get(0)
-            })?;
         let mut sql = format!(
             "{} WHERE user_id = ? AND {workspace_clause}{status_clause} ORDER BY last_message_at DESC, session_id DESC",
             chat_session_select_sql()
         );
-        let mut params_list = count_params.clone();
+        let mut params_list: Vec<SqlValue> = Vec::with_capacity(4);
+        params_list.push(SqlValue::from(cleaned_user.to_string()));
+        if !cleaned_workspace.is_empty() {
+            params_list.push(SqlValue::from(cleaned_workspace.to_string()));
+        }
+        if let Some(status) = &status_param {
+            params_list.push(SqlValue::from(status.clone()));
+        }
+        // A page-only read (desktop workspace tree) skips the count; the
+        // counted listing shares this predicate and therefore this number.
+        let total = if include_total {
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM chat_sessions WHERE user_id = ? AND {workspace_clause}{status_clause}"
+            );
+            Some(
+                conn.query_row(&count_sql, params_from_iter(params_list.iter()), |row| {
+                    row.get(0)
+                })?,
+            )
+        } else {
+            None
+        };
         if limit > 0 {
             sql.push_str(" LIMIT ? OFFSET ?");
             params_list.push(SqlValue::from(limit));
@@ -538,6 +652,25 @@ impl SqliteChatSessionStorage for SqliteStorage {
             .query_map(params_from_iter(params_list.iter()), map_chat_session_row)?
             .collect::<std::result::Result<Vec<ChatSessionRecord>, _>>()?;
         Ok((rows, total))
+    }
+
+    fn list_chat_sessions_by_workspace_page_impl(
+        &self,
+        user_id: &str,
+        workspace_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.list_chat_sessions_by_workspace_impl(
+            user_id,
+            workspace_id,
+            status,
+            offset,
+            limit,
+            false,
+        )
+        .map(|(rows, _)| rows)
     }
 
     fn count_chat_sessions_by_workspace_impl(&self, user_id: &str) -> Result<Vec<(String, i64)>> {
@@ -1095,5 +1228,147 @@ mod child_directory_tests {
             .list_chat_sessions_by_status(user, None, None, Some("active"), 0, 10)
             .expect("active page");
         assert_eq!(active[0].session_id, "active-new");
+    }
+
+    /// The desktop catalogue renders one bounded page and never a total, so a
+    /// page-only read must return exactly the rows its counted sibling returns
+    /// for the same scope, filter, offset and limit — in both the whole-catalog
+    /// and the per-workspace branches. Every counted caller keeps its accurate
+    /// total even when the page is smaller.
+    #[test]
+    fn page_reads_match_counted_listings_with_and_without_workspace() {
+        let storage = build_storage();
+        let user = "page-user";
+        let workspace_a = "ws-page-a";
+        let workspace_b = "ws-page-b";
+
+        let mut records = Vec::new();
+        for (id, at) in [
+            ("a1", 1_000.0),
+            ("a2", 1_100.0),
+            ("a3", 1_200.0),
+            ("a4", 1_300.0),
+            ("a5", 1_400.0),
+        ] {
+            let mut record = session(user, id, None, at);
+            record.workspace_id = Some(workspace_a.to_string());
+            records.push(record);
+        }
+        let mut b1 = session(user, "b1", None, 1_600.0);
+        b1.workspace_id = Some(workspace_b.to_string());
+        records.push(b1);
+        let mut b2 = session(user, "b2-archived", None, 1_650.0);
+        b2.status = "archived".to_string();
+        b2.workspace_id = Some(workspace_b.to_string());
+        records.push(b2);
+
+        // Rows the work catalogue hides but the workspace read still owns:
+        // cron traces are excluded from both, while model children and channel
+        // conversations keep the existing workspace-listing semantics.
+        let mut cron = session(user, "a-cron", None, 1_450.0);
+        cron.workspace_id = Some(workspace_a.to_string());
+        cron.spawned_by = Some("cron".to_string());
+        records.push(cron);
+        let mut child = session(user, "a-child", Some("a1"), 1_500.0);
+        child.workspace_id = Some(workspace_a.to_string());
+        child.spawned_by = Some("model".to_string());
+        records.push(child);
+        let mut channel = session(user, "a-channel", None, 1_550.0);
+        channel.workspace_id = Some(workspace_a.to_string());
+        records.push(channel);
+        // Another user's thread in the same workspace must never leak.
+        let mut foreign = session("other-user", "foreign", None, 1_700.0);
+        foreign.workspace_id = Some(workspace_a.to_string());
+        records.push(foreign);
+
+        for record in &records {
+            storage.upsert_chat_session(record).expect("upsert session");
+        }
+        storage
+            .upsert_channel_session(&ChannelSessionRecord {
+                channel: "fixture-channel".into(),
+                account_id: "fixture-account".into(),
+                peer_kind: "direct".into(),
+                peer_id: "fixture-peer".into(),
+                thread_id: None,
+                session_id: "a-channel".into(),
+                agent_id: None,
+                user_id: user.into(),
+                tts_enabled: None,
+                tts_voice: None,
+                metadata: None,
+                last_message_at: 1_550.0,
+                created_at: 1_550.0,
+                updated_at: 1_550.0,
+            })
+            .expect("upsert channel binding");
+
+        let ids = |rows: &[ChatSessionRecord]| -> Vec<String> {
+            rows.iter().map(|row| row.session_id.clone()).collect()
+        };
+
+        // No workspace: the work catalogue's visibility predicate and creation
+        // order, with the page cut applied while the total stays catalogue-wide.
+        let (counted, total) = storage
+            .list_work_chat_sessions(user, None, Some("active"), 0, 2)
+            .expect("counted catalogue");
+        let page = storage
+            .list_work_chat_sessions_page(user, None, Some("active"), 0, 2)
+            .expect("page-only catalogue");
+        assert_eq!(total, 6, "the counted catalogue keeps its exact total");
+        assert_eq!(page.len(), 2, "the page respects the limit");
+        assert_eq!(ids(&page), ids(&counted));
+        assert_eq!(ids(&page), vec!["b1", "a5"]);
+
+        let (counted_tail, _) = storage
+            .list_work_chat_sessions(user, None, Some("active"), 4, 2)
+            .expect("counted tail");
+        let page_tail = storage
+            .list_work_chat_sessions_page(user, None, Some("active"), 4, 2)
+            .expect("page-only tail");
+        assert_eq!(ids(&page_tail), ids(&counted_tail));
+        assert_eq!(ids(&page_tail), vec!["a2", "a1"]);
+        let full_page = storage
+            .list_work_chat_sessions_page(user, None, Some("active"), 0, 100)
+            .expect("full page-only catalogue");
+        assert_eq!(full_page.len(), 6);
+        for hidden in ["a-cron", "a-child", "a-channel", "b2-archived", "foreign"] {
+            assert!(
+                !ids(&full_page).contains(&hidden.to_string()),
+                "page-only catalogue leaked {hidden}"
+            );
+        }
+
+        // One workspace: same rows and order as its counted sibling.
+        let (counted_ws, ws_total) = storage
+            .list_chat_sessions_by_workspace(user, workspace_a, Some("active"), 0, 100)
+            .expect("counted workspace");
+        let page_ws = storage
+            .list_chat_sessions_by_workspace_page(user, workspace_a, Some("active"), 0, 100)
+            .expect("page-only workspace");
+        assert_eq!(ws_total as usize, counted_ws.len());
+        assert_eq!(ids(&page_ws), ids(&counted_ws));
+        assert!(ids(&page_ws).contains(&"a-child".to_string()));
+        assert!(!ids(&page_ws).contains(&"a-cron".to_string()));
+        assert!(!ids(&page_ws).contains(&"foreign".to_string()));
+
+        let (counted_ws_tail, _) = storage
+            .list_chat_sessions_by_workspace(user, workspace_a, Some("active"), 2, 3)
+            .expect("counted workspace tail");
+        let page_ws_tail = storage
+            .list_chat_sessions_by_workspace_page(user, workspace_a, Some("active"), 2, 3)
+            .expect("page-only workspace tail");
+        assert_eq!(ids(&page_ws_tail), ids(&counted_ws_tail));
+
+        // Status filtering and the counted archive total stay intact.
+        let (archived, archived_total) = storage
+            .list_chat_sessions_by_workspace(user, workspace_b, Some("archived"), 0, 10)
+            .expect("counted archive");
+        let archived_page = storage
+            .list_chat_sessions_by_workspace_page(user, workspace_b, Some("archived"), 0, 10)
+            .expect("page-only archive");
+        assert_eq!(archived_total, 1);
+        assert_eq!(ids(&archived_page), ids(&archived));
+        assert_eq!(ids(&archived_page), vec!["b2-archived"]);
     }
 }

@@ -44,7 +44,10 @@ mod webview;
 #[cfg(target_os = "android")]
 mod workspace_docs;
 
-pub use app::{build, build_preview, open_preview_page};
+pub use app::{
+    apply_projected_rows, build, build_preview, open_preview_page, preview_transcript_rows,
+    preview_transcript_rows_named, TranscriptViewports, VisibleRow,
+};
 
 #[cfg(target_os = "android")]
 #[no_mangle]

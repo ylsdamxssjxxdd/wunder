@@ -11,9 +11,11 @@ test('subagent dock updates from the composer and survives reload', async ({ pag
     status: 'completed', visibility: 'user', revision: 1,
     runtime: { session_id: 'fixture-child', run_id: 'run-a', title: 'Fixture worker',
       status: 'running', terminal: false, can_terminate: true, latest_message: 'Working on fixture',
+      model: 'fixture-effective-model', model_name: 'fixture-requested-model',
+      user_message: 'Fixture worker task',
       started_time: Date.now() / 1000 - 65,
       metrics: { child_turn_id: 'fixture-child-turn', tool_calls: 2, account_credits_consumed: 7,
-        model_request_count: 3, context_tokens: 2048, max_context: 8192 } } };
+        credits: 9, model_request_count: 3, context_tokens: 2048, max_context: 8192 } } };
   service.items.set(item.item_id, item);
   await service.install(page);
   await page.route('**/chat/sessions/fixture-child/thread-log/snapshot*', route => route.fulfill({
@@ -92,7 +94,15 @@ test('subagent dock updates from the composer and survives reload', async ({ pag
     await card.click();
     const dialog = page.locator('.subagent-panel__dialog');
     await expect(dialog).toBeVisible();
+    // 详情顶部显示这次运行实际使用的模型，任务名与额度可读。
+    await expect(dialog.locator('.subagent-detail__model')).toContainText('fixture-effective-model');
+    await expect(dialog.locator('.subagent-detail__model')).not.toContainText('fixture-requested-model');
+    await expect(dialog.locator('.subagent-detail__task')).toContainText('Fixture worker task');
     await expect(dialog.locator('.subagent-panel__stat')).toHaveCount(3);
+    const quota = dialog.locator('.subagent-panel__stat').nth(1);
+    await expect(quota).toContainText('额度');
+    await expect(quota).toContainText('9');
+    expect(await quota.getAttribute('title')).toContain('真实扣费 7');
     // 子线程运行过程与主时间线同一套块渲染：工具批次折叠条 + 条目行。
     const title = dialog.locator('.timeline-group-title').first();
     await expect(title).toBeVisible();
@@ -118,5 +128,74 @@ test('subagent dock updates from the composer and survives reload', async ({ pag
     await expect(entry).toBeHidden();
     await head.click();
     await expect(entry).toBeVisible();
+  } finally { await service.dispose(); }
+});
+
+test('subagent dock renders every child inside a scrollable list', async ({ page }) => {
+  const service = new ChatMockService();
+  const turn_id = 'fixture-parent';
+  service.turns.push({ turn_id, user_round: 1, status: 'completed', content: 'Fixture task' });
+  service.items.set(`${turn_id}:user`, { item_id: `${turn_id}:user`, turn_id, kind: 'user_message',
+    role: 'user', content: 'Fixture task', status: 'completed', revision: 1, visibility: 'user' });
+  // These children belong to older turns not present in the thread snapshot,
+  // so the dock can only reach them through paginated /subagents.
+  for (let index = 0; index < 55; index += 1) {
+    const itemId = `fixture-archive:subagent-run-${index}`;
+    service.items.set(itemId, { item_id: itemId, turn_id: 'fixture-archive', kind: 'subagent_run',
+      status: 'completed', visibility: 'user', revision: 1,
+      runtime: { session_id: `fixture-child-${index}`, run_id: `run-${index}`,
+        title: `Fixture worker ${index}`, status: 'completed', terminal: true,
+        latest_message: `Fixture result ${index}`,
+        model: 'fixture-effective-model', model_name: 'fixture-requested-model',
+        user_message: `Task:\nFixture task ${index}`,
+        started_time: 1_700_000_000 + index,
+        metrics: index === 0
+          ? { tool_calls: 0, account_credits_consumed: 0, model_request_count: 1,
+              context_tokens: 1024, max_context: 8192 }
+          : { tool_calls: index, account_credits_consumed: index, credits: index + 100,
+              model_request_count: index + 1, context_tokens: 1024, max_context: 8192 } } });
+  }
+  await service.install(page);
+  try {
+    await page.goto('/login');
+    await page.locator('input[autocomplete="username"]').fill('fixture-user');
+    await page.locator('input[autocomplete="current-password"]').fill('fixture-password');
+    await page.locator('button[type="submit"]').click();
+    await page.waitForURL('**/app/**');
+    await page.goto(`/app/chat?session_id=${MOCK_SESSION}`);
+    const trigger = page.getByTestId('composer-subagents');
+    await expect(trigger).toHaveText('9+');
+    await trigger.hover();
+    const panel = page.getByTestId('composer-subagent-panel');
+    // 第一页 50 条全部挂载，滚到底再取剩余 5 条；没有“未显示”行。
+    await expect(panel.locator('.subagent-panel__item')).toHaveCount(50);
+    await expect(panel).toContainText('50+ 个');
+    await expect(panel.locator('.composer-status-panel__more')).toHaveCount(0);
+    await expect(panel).not.toContainText('未显示');
+    const list = panel.locator('.subagent-panel__list');
+    const sizes = await list.evaluate((node) => ({
+      scrollHeight: node.scrollHeight,
+      clientHeight: node.clientHeight
+    }));
+    expect(sizes.scrollHeight).toBeGreaterThan(sizes.clientHeight);
+    await list.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect(panel.locator('.subagent-panel__item')).toHaveCount(55);
+    await expect(panel).toContainText('55 个');
+    await list.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    const last = panel.locator('.subagent-panel__item').last();
+    await expect(last).toBeVisible();
+    await last.click();
+    const dialog = page.locator('.subagent-panel__dialog');
+    await expect(dialog).toBeVisible();
+    // 详情顶部：实际模型、可辨识任务名、带标签的额度。
+    await expect(dialog.locator('.subagent-detail__headline')).toContainText('Fixture worker 0');
+    await expect(dialog.locator('.subagent-detail__model')).toContainText('fixture-effective-model');
+    await expect(dialog.locator('.subagent-detail__task')).toContainText('Fixture task 0');
+    await expect(dialog.locator('.subagent-detail__task')).not.toContainText('Task:');
+    const quota = dialog.locator('.subagent-panel__stat').nth(1);
+    await expect(quota).toContainText('额度');
+    // Old record has no metrics.credits: fall back to max(debit=0, requests=1).
+    await expect(quota).toContainText('1');
+    expect(await quota.getAttribute('title')).toContain('真实扣费 0');
   } finally { await service.dispose(); }
 });

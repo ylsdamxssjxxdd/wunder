@@ -63,10 +63,14 @@ fn main() {
     }
     // Optional first argument opens a page for layout review: `settings`,
     // `models`, `editor`, `editor-image`, `channels`, `channel-editor`,
-    // `channel-editor-weixin`, `channel-qr`（含 `-expired` / `-failed`）, or the
-    // first-run setup page (`env-setup`, `env-setup-error`, `env-setup-ready`). `settings-live` opens
-    // the sheet after the event loop has started, matching the phone's dynamic
-    // path.
+    // `channel-editor-weixin`, `channel-qr`（含 `-expired` / `-failed`）, the
+    // first-run setup page (`env-setup`, `env-setup-error`, `env-setup-ready`),
+    // or `transcript`（溢出的长对话）. `settings-live` opens the sheet after the
+    // event loop has started, matching the phone's dynamic path.
+    //
+    // Host text layout needs a font collection: point `WUNDER_PREVIEW_FONTS` at a
+    // font directory (the phone registers `/system/fonts` instead).
+    // `WUNDER_PREVIEW_SCROLL_PROBE=<dir>` runs the transcript viewport probe.
     // `env-setup-live` additionally loops the injection animation so the liquid
     // can be watched without the engine. `env-setup-gif` runs one 4% → 100%
     // pass; with `WUNDER_PREVIEW_FRAMES=<dir>` every frame is written as PPM so
@@ -201,7 +205,384 @@ fn main() {
     // `run()` does not map the window on the desktop backend; without an
     // explicit show the process renders offscreen and the screen stays empty.
     ui.show().expect("show the mobile preview");
+    if let Some(dir) = std::env::var_os("WUNDER_PREVIEW_SCROLL_PROBE") {
+        // Real state check for the transcript viewport: drive the same Slint
+        // window with a long thread and record `scroll-y` every frame.
+        let failure = run_transcript_probe(&ui, std::path::PathBuf::from(dir));
+        if let Some(failure) = failure {
+            eprintln!("FAIL: {failure}");
+            std::process::exit(1);
+        }
+        return;
+    }
     ui.run().expect("run the mobile preview");
+}
+
+/// Whether two transcript projections are the same list of rows.
+fn probe_signature(row: &wunder_android::TimelineRow) -> u64 {
+    use slint::Model as _;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    row.id.hash(&mut hasher);
+    row.text.hash(&mut hasher);
+    row.blocks.row_count().hash(&mut hasher);
+    row.summary.hash(&mut hasher);
+    row.status_kind.hash(&mut hasher);
+    row.open.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// `WUNDER_PREVIEW_SCROLL_PROBE=<dir>`: prove the transcript viewport survives
+/// a repeated projection and only moves towards the tail while rows grow.
+///
+/// The phone shake after a send or a thread return was caused by the shell
+/// replacing the whole row model (same rows included) and re-arming follow.
+/// This probe measures the two behaviours on the real `TimelineView`:
+/// `set_vec` on an identical list must leave `scroll-y` where it was once the
+/// shell uses the in-place diff, and an append must move the viewport
+/// downwards only.
+fn run_transcript_probe(
+    ui: &wunder_android::MobileWindow,
+    dir: std::path::PathBuf,
+) -> Option<String> {
+    use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Some(format!("cannot create {}", dir.display()));
+    }
+    let rows = wunder_android::preview_transcript_rows(26);
+    let model = Rc::new(VecModel::from(rows.clone()));
+    ui.set_rows(ModelRc::from(model.clone()));
+    ui.set_follow_output(true);
+
+    let visible = |rows: &[wunder_android::TimelineRow]| -> Vec<wunder_android::VisibleRow> {
+        rows.iter()
+            .map(|row| (row.id.to_string(), probe_signature(row), row.clone()))
+            .collect()
+    };
+
+    let phase = Rc::new(RefCell::new(0u32));
+    let frames = Rc::new(RefCell::new(0u32));
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let failure = Rc::new(RefCell::new(Option::<String>::None));
+    let previous = Rc::new(RefCell::new(Vec::<(String, u64)>::new()));
+    let tail = Rc::new(RefCell::new(0.0f32));
+    let last_y = Rc::new(RefCell::new(0.0f32));
+    let worst = Rc::new(RefCell::new(0.0f32));
+    // Two "threads" for the A→B→A pass, plus the bounded per-thread viewport
+    // memory the shell drives. A is the transcript grown above.
+    let rows_a = wunder_android::preview_transcript_rows(28);
+    let rows_b = wunder_android::preview_transcript_rows_named("other", 20);
+    let owner_a = (0i32, "probe-a".to_string());
+    let owner_b = (0i32, "probe-b".to_string());
+    let viewports = Rc::new(RefCell::new(wunder_android::TranscriptViewports::default()));
+
+    let timer = Rc::new(Timer::default());
+    let weak = ui.as_weak();
+    let (phase_cb, frames_cb, log_cb, failure_cb) =
+        (phase.clone(), frames.clone(), log.clone(), failure.clone());
+    let (previous_cb, tail_cb, last_y_cb, worst_cb) =
+        (previous.clone(), tail.clone(), last_y.clone(), worst.clone());
+    let rows_cb = rows.clone();
+    let visible_cb = visible.clone();
+    let model_cb = model.clone();
+    let timer_stop = timer.clone();
+    let (rows_a_cb, rows_b_cb) = (rows_a.clone(), rows_b.clone());
+    let (owner_a_cb, owner_b_cb) = (owner_a.clone(), owner_b.clone());
+    let viewports_cb = viewports.clone();
+    timer.start(TimerMode::Repeated, std::time::Duration::from_millis(16), move || {
+        let Some(ui) = weak.upgrade() else {
+            let _ = slint::quit_event_loop();
+            return;
+        };
+        *frames_cb.borrow_mut() += 1;
+        let y = ui.get_transcript_scroll_y();
+        // Read the phase into a local: the match must not hold a RefCell
+        // borrow while an arm writes the next phase.
+        let current = *phase_cb.borrow();
+        match current {
+            0 => {
+                // Let the first layout and the follow pass settle.
+                if *frames_cb.borrow() < 24 {
+                    return;
+                }
+                *tail_cb.borrow_mut() = y;
+                *last_y_cb.borrow_mut() = y;
+                log_cb.borrow_mut().push(format!("tail y={y:.1}"));
+                if y > -100.0 {
+                    *failure_cb.borrow_mut() =
+                        Some(format!("transcript did not overflow (y={y:.1})"));
+                }
+                *frames_cb.borrow_mut() = 0;
+                *phase_cb.borrow_mut() = 1;
+            }
+            1 => {
+                // Baseline: the old shell replaced the model with an identical
+                // one. Measure without asserting; this is the bug's mechanism.
+                if *frames_cb.borrow() == 1 {
+                    let fresh = Rc::new(VecModel::from(rows_cb.clone()));
+                    ui.set_rows(ModelRc::from(fresh));
+                }
+                let raised = worst_cb.borrow().max(y);
+                *worst_cb.borrow_mut() = raised;
+                if *frames_cb.borrow() >= 10 {
+                    log_cb.borrow_mut().push(format!(
+                        "baseline set_vec identical: y {:.1} -> worst {:.1}",
+                        *last_y_cb.borrow(),
+                        *worst_cb.borrow()
+                    ));
+                    // Restore the model used by the in-place path.
+                    ui.set_rows(ModelRc::from(model_cb.clone()));
+                    previous_cb.borrow_mut().clear();
+                    ui.set_follow_output(true);
+                    *frames_cb.borrow_mut() = 0;
+                    *phase_cb.borrow_mut() = 2;
+                }
+            }
+            2 => {
+                // Settle after restoring the model, then prime the diff with
+                // the rows the model already shows (the first apply after an
+                // owner change legitimately patches every row).
+                if *frames_cb.borrow() < 12 {
+                    return;
+                }
+                let projected = visible_cb(&rows_cb);
+                let changed = wunder_android::apply_projected_rows(
+                    &model_cb,
+                    &mut previous_cb.borrow_mut(),
+                    &projected,
+                );
+                log_cb.borrow_mut().push(format!(
+                    "prime projection: changed={changed} y={y:.1}"
+                ));
+                *frames_cb.borrow_mut() = 0;
+                *phase_cb.borrow_mut() = 3;
+            }
+            3 => {
+                // A second, identical projection must be a no-op and the
+                // viewport must not move at all.
+                if *frames_cb.borrow() == 1 {
+                    let projected = visible_cb(&rows_cb);
+                    let changed = wunder_android::apply_projected_rows(
+                        &model_cb,
+                        &mut previous_cb.borrow_mut(),
+                        &projected,
+                    );
+                    log_cb.borrow_mut().push(format!(
+                        "repeat projection: changed={changed} y={y:.1}"
+                    ));
+                    if changed {
+                        *failure_cb.borrow_mut() =
+                            Some("an identical projection reported a change".into());
+                    }
+                    *last_y_cb.borrow_mut() = y;
+                    *worst_cb.borrow_mut() = y;
+                } else {
+                    let raised = worst_cb.borrow().max(y);
+                    *worst_cb.borrow_mut() = raised;
+                }
+                if *frames_cb.borrow() >= 8 {
+                    let drift = *worst_cb.borrow() - *last_y_cb.borrow();
+                    log_cb.borrow_mut().push(format!("no-op drift {drift:.1}px"));
+                    if drift > 1.5 {
+                        *failure_cb.borrow_mut() = Some(format!(
+                            "repeating the same rows moved the viewport {drift:.1}px"
+                        ));
+                    }
+                    *frames_cb.borrow_mut() = 0;
+                    *phase_cb.borrow_mut() = 4;
+                }
+            }
+            4 => {
+                // Append two rows through the in-place diff and re-arm follow,
+                // exactly like a streaming frame does.
+                if *frames_cb.borrow() == 1 {
+                    let grown = wunder_android::preview_transcript_rows(28);
+                    let projected = visible_cb(&grown);
+                    let changed = wunder_android::apply_projected_rows(
+                        &model_cb,
+                        &mut previous_cb.borrow_mut(),
+                        &projected,
+                    );
+                    log_cb.borrow_mut()
+                        .push(format!("append two rows: changed={changed}"));
+                    if !changed || model_cb.row_count() != 28 {
+                        *failure_cb.borrow_mut() = Some(format!(
+                            "append did not land (changed={changed} rows={})",
+                            model_cb.row_count()
+                        ));
+                    }
+                    ui.set_stream_revision(ui.get_stream_revision().wrapping_add(1));
+                    *last_y_cb.borrow_mut() = y;
+                } else {
+                    // Growing content may only pull the viewport downwards
+                    // (more negative). Any upward step is the shake.
+                    let upward = y - *last_y_cb.borrow();
+                    if upward > 1.5 {
+                        *failure_cb.borrow_mut() = Some(format!(
+                            "viewport jumped up {upward:.1}px while rows grew"
+                        ));
+                    }
+                    if *frames_cb.borrow() == 2 {
+                        log_cb.borrow_mut().push(format!(
+                            "growing y {:.1} -> {:.1}",
+                            *last_y_cb.borrow(),
+                            y
+                        ));
+                    }
+                    *last_y_cb.borrow_mut() = y;
+                }
+                if *frames_cb.borrow() >= 14 {
+                    log_cb.borrow_mut().push(format!(
+                        "final y={y:.1} tail was {:.1}",
+                        *tail_cb.borrow()
+                    ));
+                    if y > -100.0 {
+                        *failure_cb.borrow_mut() =
+                            Some(format!("after appending the tail was lost (y={y:.1})"));
+                    }
+                    *frames_cb.borrow_mut() = 0;
+                    *phase_cb.borrow_mut() = 5;
+                }
+            }
+            5 => {
+                // Thread A: read back into history. The shell saves exactly
+                // this intended offset when the thread is left.
+                if *frames_cb.borrow() == 1 {
+                    ui.invoke_restore_transcript_view(-1500.0, false);
+                }
+                if *frames_cb.borrow() >= 8 {
+                    let reading = ui.get_transcript_reading_y();
+                    let follow = ui.get_follow_output();
+                    log_cb.borrow_mut().push(format!(
+                        "A reading y={reading:.1} follow={follow}"
+                    ));
+                    if (reading + 1500.0).abs() > 2.0 {
+                        *failure_cb.borrow_mut() = Some(format!(
+                            "A did not hold the reading offset (-1500 vs {reading:.1})"
+                        ));
+                    }
+                    viewports_cb
+                        .borrow_mut()
+                        .remember(owner_a_cb.clone(), reading, follow);
+                    *frames_cb.borrow_mut() = 0;
+                    *phase_cb.borrow_mut() = 6;
+                }
+            }
+            6 => {
+                // Thread B was never opened: its viewport starts at its tail.
+                if *frames_cb.borrow() == 1 {
+                    let projected = visible_cb(&rows_b_cb);
+                    let changed = wunder_android::apply_projected_rows(
+                        &model_cb,
+                        &mut previous_cb.borrow_mut(),
+                        &projected,
+                    );
+                    let (target_y, follow) = viewports_cb.borrow_mut().recall(&owner_b_cb);
+                    log_cb.borrow_mut().push(format!(
+                        "switch to B: changed={changed} target={target_y:.1} follow={follow}"
+                    ));
+                    ui.invoke_restore_transcript_view(target_y, follow);
+                }
+                if *frames_cb.borrow() >= 12 {
+                    let reading = ui.get_transcript_reading_y();
+                    let follow = ui.get_follow_output();
+                    log_cb.borrow_mut().push(format!(
+                        "B reading y={reading:.1} scroll={y:.1} follow={follow}"
+                    ));
+                    if y > -100.0 {
+                        *failure_cb.borrow_mut() =
+                            Some(format!("B did not open at its tail (y={y:.1})"));
+                    }
+                    *frames_cb.borrow_mut() = 0;
+                    *phase_cb.borrow_mut() = 7;
+                }
+            }
+            7 => {
+                // Back to A: the saved reading position must come back instead
+                // of the viewport inheriting B's tail.
+                if *frames_cb.borrow() == 1 {
+                    let projected = visible_cb(&rows_a_cb);
+                    let changed = wunder_android::apply_projected_rows(
+                        &model_cb,
+                        &mut previous_cb.borrow_mut(),
+                        &projected,
+                    );
+                    let (target_y, follow) = viewports_cb.borrow_mut().recall(&owner_a_cb);
+                    log_cb.borrow_mut().push(format!(
+                        "back to A: changed={changed} target={target_y:.1} follow={follow}"
+                    ));
+                    if follow {
+                        *failure_cb.borrow_mut() =
+                            Some("A was saved reading history but restored as follow".into());
+                    }
+                    ui.invoke_restore_transcript_view(target_y, follow);
+                }
+                if *frames_cb.borrow() >= 12 {
+                    let reading = ui.get_transcript_reading_y();
+                    let back = ui.get_transcript_back_to_latest();
+                    log_cb.borrow_mut().push(format!(
+                        "A reopened reading y={reading:.1} scroll={y:.1} back={back}"
+                    ));
+                    if (reading + 1500.0).abs() > 2.0 {
+                        *failure_cb.borrow_mut() = Some(format!(
+                            "returning to A lost its offset (-1500 vs {reading:.1})"
+                        ));
+                    }
+                    if !back {
+                        *failure_cb.borrow_mut() =
+                            Some("A reopened away from its tail but offered no way back".into());
+                    }
+                    *frames_cb.borrow_mut() = 0;
+                    *phase_cb.borrow_mut() = 8;
+                }
+            }
+            8 => {
+                // Same-thread page round trip: opening and closing settings must
+                // not move the transcript or drop its reading position.
+                if *frames_cb.borrow() == 1 {
+                    ui.set_settings_open(true);
+                }
+                if *frames_cb.borrow() == 10 {
+                    ui.set_settings_open(false);
+                }
+                if *frames_cb.borrow() >= 20 {
+                    let reading = ui.get_transcript_reading_y();
+                    let follow = ui.get_follow_output();
+                    log_cb.borrow_mut().push(format!(
+                        "same-thread settings round trip reading y={reading:.1} follow={follow}"
+                    ));
+                    if (reading + 1500.0).abs() > 2.0 || follow {
+                        *failure_cb.borrow_mut() = Some(format!(
+                            "settings round trip moved the viewport (-1500/false vs {reading:.1}/{follow})"
+                        ));
+                    }
+                    timer_stop.stop();
+                    let _ = slint::quit_event_loop();
+                }
+            }
+            _ => {}
+        }
+    });
+    let _ = ui.run();
+
+    let text = format!(
+        "{}\n{}",
+        log.borrow().join("\n"),
+        failure
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| "PASS".to_string())
+    );
+    let _ = std::fs::write(dir.join("transcript-probe.txt"), text.as_bytes());
+    let failure = failure.borrow().clone();
+    if failure.is_none() {
+        println!("PASS: transcript probe wrote {}", dir.display());
+    }
+    failure
 }
 
 fn write_ppm(

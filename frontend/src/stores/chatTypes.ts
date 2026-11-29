@@ -218,6 +218,10 @@ export type MessageSubagentItem = {
   dispatch_id: string;
   title: string;
   label: string;
+  /** The task brief the parent handed to the child; identifies the row when no spawn label exists. */
+  user_message: string;
+  /** The model the child run actually used, when the runtime reported one. */
+  model_name: string;
   status: string;
   summary: string;
   latest_message: string;
@@ -227,6 +231,8 @@ export type MessageSubagentItem = {
   canTerminate: boolean;
   updated_at: string;
   updated_at_ms: number | null;
+  /** Stable spawn time used for ordering; progress updates must not move a row. */
+  started_at_ms: number | null;
   parent_user_round: number | null;
   parent_model_round: number | null;
   detail: Record<string, unknown>;

@@ -137,4 +137,6 @@ videos/
 frontend/dist-new/
 .screenshots/
 docs/context-window/
-docs/形式化证明/
+# Preserve the existing ignore default for other proof topics; include this regression.
+/docs/形式化证明/*
+!/docs/形式化证明/android-chat-scroll-follow/

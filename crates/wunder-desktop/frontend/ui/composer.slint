@@ -365,6 +365,19 @@ export component StatusDock inherits Rectangle {
     in-out property <bool> expanded: false;
     // Closing the card only collapses it.
     callback dismiss();
+    // Window-local bounds of the open checklist card and of the capsule. The
+    // native pointer filter reads these so a press anywhere else folds the
+    // card away — a full-window TouchArea would swallow that first click and
+    // leave the sidebar and thread rows one click behind.
+    out property <bool> card-open: root.expanded && root.visible;
+    out property <length> card-rect-x: plan-card.absolute-position.x;
+    out property <length> card-rect-y: plan-card.absolute-position.y;
+    out property <length> card-rect-width: plan-card.width;
+    out property <length> card-rect-height: plan-card.height;
+    out property <length> pill-x: plan-pill.absolute-position.x;
+    out property <length> pill-y: plan-pill.absolute-position.y;
+    out property <length> pill-width: plan-pill.width;
+    out property <length> pill-height: plan-pill.height;
     height: 30px;
     // The plan tool bounds a plan at 12 steps; the card scrolls past 360px the
     // way the web popover does.
@@ -376,7 +389,7 @@ export component StatusDock inherits Rectangle {
         // Right-aligned inside the reading column: the pill rides the input's
         // right edge instead of sitting in the middle of the viewport.
         alignment: end;
-        Rectangle {
+        plan-pill := Rectangle {
             height: 26px;
             border-radius: 13px;
             background: Theme.surface;
@@ -440,7 +453,10 @@ export component StatusDock inherits Rectangle {
         }
     }
     // ---- the checklist card, floating above the pill ----
-    if root.expanded : Rectangle {
+    // 用 visible 而不是 if：卡片坐标要暴露给原生指针过滤器，而 if 内的元素
+    // 名字在条件外不可访问；卡片绝对定位、不参与布局，隐藏不会留下空档。
+    plan-card := Rectangle {
+        visible: root.expanded;
         width: min(560px, parent.width);
         height: root.card-height;
         // Same right edge as the pill, growing leftwards.
@@ -451,6 +467,9 @@ export component StatusDock inherits Rectangle {
         border-width: 1px; border-color: Theme.border;
         drop-shadow-color: #0F172A29; drop-shadow-blur: 22px; drop-shadow-offset-y: 8px;
         clip: true;
+        // 卡片自身的空白（内边距、行间）也要吃掉指针：否则按在卡片上会穿透到
+        // 卡片下方的时间线行，触屏上还会被窗口空白处当成“点外面”而收起。
+        TouchArea { }
         VerticalLayout {
             padding-left: 16px; padding-right: 16px;
             padding-top: 12px; padding-bottom: 12px;
@@ -2351,7 +2370,6 @@ export component Composer inherits Rectangle {
                     subagent-items: root.subagent-items;
                     subagent-count: root.subagent-count;
                     subagent-running-count: root.subagent-running-count;
-                    subagent-hidden: max(root.subagent-count - root.subagent-items.length, 0);
                     subagent-hint: root.subagent-count > 0
                         ? I18n.hud_subagents_hint(root.subagent-count) : I18n.hud_subagents_empty;
                     open-subagent(id) => { root.open-subagent(id); }

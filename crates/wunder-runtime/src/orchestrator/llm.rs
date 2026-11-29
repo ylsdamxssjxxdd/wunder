@@ -685,7 +685,14 @@ impl Orchestrator {
         let mut client = if virtual_replay {
             client
         } else {
-            self.with_quota_tracking_admission(client, user_id, is_admin, emitter, round_info)
+            self.with_quota_tracking_admission(
+                client,
+                user_id,
+                is_admin,
+                emitter,
+                round_info,
+                effective_config.model.as_deref(),
+            )
         };
         let responses_prefix_sink =
             if emit_events && crate::llm::uses_openai_responses(&effective_config) {

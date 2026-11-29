@@ -44,6 +44,17 @@ pub(super) trait PostgresChatSessionStorage {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+    fn list_child_chat_sessions_page_impl(
+        &self,
+        user_id: &str,
+        parent_session_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>>;
+    /// The one query both the counted listing and the page-only catalogue use.
+    /// `include_total` decides whether the catalog-wide count is asked for; the
+    /// rows, filters, visibility and order are identical either way.
     #[allow(clippy::too_many_arguments)]
     fn list_chat_sessions_filtered_impl(
         &self,
@@ -54,7 +65,16 @@ pub(super) trait PostgresChatSessionStorage {
         offset: i64,
         limit: i64,
         work_catalog: bool,
-    ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+        include_total: bool,
+    ) -> Result<(Vec<ChatSessionRecord>, Option<i64>)>;
+    fn list_work_chat_sessions_page_impl(
+        &self,
+        user_id: &str,
+        agent_id: Option<&str>,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>>;
     fn list_chat_session_agent_ids_impl(&self, user_id: &str) -> Result<Vec<String>>;
     fn update_chat_session_title_impl(
         &self,
@@ -77,7 +97,16 @@ pub(super) trait PostgresChatSessionStorage {
         status: Option<&str>,
         offset: i64,
         limit: i64,
-    ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+        include_total: bool,
+    ) -> Result<(Vec<ChatSessionRecord>, Option<i64>)>;
+    fn list_chat_sessions_by_workspace_page_impl(
+        &self,
+        user_id: &str,
+        workspace_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>>;
     fn count_chat_sessions_by_workspace_impl(&self, user_id: &str) -> Result<Vec<(String, i64)>>;
     fn count_chat_sessions_by_day_impl(
         &self,
@@ -292,7 +321,7 @@ impl PostgresChatSessionStorage for PostgresStorage {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)> {
-        self.list_chat_sessions_filtered_impl(
+        let (rows, total) = self.list_chat_sessions_filtered_impl(
             user_id,
             agent_id,
             parent_session_id,
@@ -300,7 +329,66 @@ impl PostgresChatSessionStorage for PostgresStorage {
             offset,
             limit,
             false,
-        )
+            true,
+        )?;
+        Ok((rows, total.unwrap_or_default()))
+    }
+
+    fn list_child_chat_sessions_page_impl(
+        &self,
+        user_id: &str,
+        parent_session_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.ensure_initialized()?;
+        let cleaned_user = user_id.trim();
+        let cleaned_parent = parent_session_id.trim();
+        if cleaned_user.is_empty() || cleaned_parent.is_empty() || limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.conn()?;
+        let mut conditions: Vec<String> = Vec::new();
+        let mut params: Vec<Box<dyn ToSql + Sync>> = Vec::new();
+        params.push(Box::new(cleaned_user.to_string()));
+        conditions.push(format!("user_id = ${}", params.len()));
+        params.push(Box::new(cleaned_parent.to_string()));
+        conditions.push(format!("parent_session_id = ${}", params.len()));
+        // The subagent dock never shows threads created through thread control.
+        // Filtering here, before LIMIT, keeps a page from coming back empty (and
+        // `more` from turning false) while matching rows still exist. The
+        // predicate mirrors `should_include_parent_subagent_runtime_item`:
+        // NULL/empty/case/whitespace-tolerant, and cron traces stay out too.
+        conditions.push("LOWER(TRIM(COALESCE(spawned_by, ''))) <> 'thread_control'".to_string());
+        conditions.push("COALESCE(spawned_by, '') <> 'cron'".to_string());
+        let normalized_status = status
+            .map(str::trim)
+            .map(str::to_lowercase)
+            .unwrap_or_default();
+        if normalized_status == "archived" {
+            params.push(Box::new("archived".to_string()));
+            conditions.push(format!("status = ${}", params.len()));
+        } else if !(normalized_status.is_empty() || normalized_status == "all") {
+            params.push(Box::new("active".to_string()));
+            conditions.push(format!(
+                "(status IS NULL OR status = '' OR status = ${})",
+                params.len()
+            ));
+        }
+        params.push(Box::new(limit));
+        let limit_index = params.len();
+        params.push(Box::new(offset.max(0)));
+        let offset_index = params.len();
+        let sql = format!(
+            "{} WHERE {} ORDER BY created_at DESC, session_id DESC LIMIT ${limit_index} OFFSET ${offset_index}",
+            chat_session_select_sql(),
+            conditions.join(" AND ")
+        );
+        let params_ref: Vec<&(dyn ToSql + Sync)> =
+            params.iter().map(|value| value.as_ref()).collect();
+        let rows = conn.query(&sql, &params_ref)?;
+        Ok(rows.iter().map(map_chat_session_row).collect())
     }
 
     fn count_child_chat_sessions_impl(
@@ -350,11 +438,12 @@ impl PostgresChatSessionStorage for PostgresStorage {
         offset: i64,
         limit: i64,
         work_catalog: bool,
-    ) -> Result<(Vec<ChatSessionRecord>, i64)> {
+        include_total: bool,
+    ) -> Result<(Vec<ChatSessionRecord>, Option<i64>)> {
         self.ensure_initialized()?;
         let cleaned_user = user_id.trim();
         if cleaned_user.is_empty() {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), include_total.then_some(0)));
         }
         let mut conn = self.conn()?;
         let mut conditions = Vec::new();
@@ -419,10 +508,16 @@ impl PostgresChatSessionStorage for PostgresStorage {
         } else {
             format!(" WHERE {}", conditions.join(" AND "))
         };
-        let count_sql = format!("SELECT COUNT(*) FROM chat_sessions{where_clause}");
-        let params_ref: Vec<&(dyn ToSql + Sync)> =
-            params.iter().map(|value| value.as_ref()).collect();
-        let total: i64 = conn.query_one(&count_sql, &params_ref)?.get(0);
+        // A page-only read (thread list) skips this entirely; every caller that
+        // shows a total keeps the same predicate and therefore the same number.
+        let total = if include_total {
+            let count_sql = format!("SELECT COUNT(*) FROM chat_sessions{where_clause}");
+            let params_ref: Vec<&(dyn ToSql + Sync)> =
+                params.iter().map(|value| value.as_ref()).collect();
+            Some(conn.query_one(&count_sql, &params_ref)?.get(0))
+        } else {
+            None
+        };
 
         // The archive list is a history surface: the thread the user archived
         // last belongs on top, and archiving stamps `updated_at`. Every other
@@ -453,6 +548,20 @@ impl PostgresChatSessionStorage for PostgresStorage {
         Ok((output, total))
     }
 
+    fn list_work_chat_sessions_page_impl(
+        &self,
+        user_id: &str,
+        agent_id: Option<&str>,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.list_chat_sessions_filtered_impl(
+            user_id, agent_id, None, status, offset, limit, true, false,
+        )
+        .map(|(rows, _)| rows)
+    }
+
     fn list_chat_sessions_by_workspace_impl(
         &self,
         user_id: &str,
@@ -460,12 +569,13 @@ impl PostgresChatSessionStorage for PostgresStorage {
         status: Option<&str>,
         offset: i64,
         limit: i64,
-    ) -> Result<(Vec<ChatSessionRecord>, i64)> {
+        include_total: bool,
+    ) -> Result<(Vec<ChatSessionRecord>, Option<i64>)> {
         self.ensure_initialized()?;
         let cleaned_user = user_id.trim();
         let cleaned_workspace = workspace_id.trim();
         if cleaned_user.is_empty() {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), include_total.then_some(0)));
         }
         let mut conn = self.conn()?;
         let mut params: Vec<Box<dyn ToSql + Sync>> = Vec::new();
@@ -500,10 +610,16 @@ impl PostgresChatSessionStorage for PostgresStorage {
             " WHERE {} AND COALESCE(spawned_by, '') <> 'cron'",
             conditions.join(" AND ")
         );
-        let count_sql = format!("SELECT COUNT(*) FROM chat_sessions{where_clause}");
-        let params_ref: Vec<&(dyn ToSql + Sync)> =
-            params.iter().map(|value| value.as_ref()).collect();
-        let total: i64 = conn.query_one(&count_sql, &params_ref)?.get(0);
+        // A page-only read (desktop workspace tree) skips the count; the
+        // counted listing shares this predicate and therefore this number.
+        let total = if include_total {
+            let count_sql = format!("SELECT COUNT(*) FROM chat_sessions{where_clause}");
+            let params_ref: Vec<&(dyn ToSql + Sync)> =
+                params.iter().map(|value| value.as_ref()).collect();
+            Some(conn.query_one(&count_sql, &params_ref)?.get(0))
+        } else {
+            None
+        };
         let mut sql = format!(
             "{}{where_clause} ORDER BY last_message_at DESC, session_id DESC",
             chat_session_select_sql()
@@ -523,6 +639,25 @@ impl PostgresChatSessionStorage for PostgresStorage {
         let rows = conn.query(&sql, &list_ref)?;
         let output = rows.iter().map(map_chat_session_row).collect();
         Ok((output, total))
+    }
+
+    fn list_chat_sessions_by_workspace_page_impl(
+        &self,
+        user_id: &str,
+        workspace_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.list_chat_sessions_by_workspace_impl(
+            user_id,
+            workspace_id,
+            status,
+            offset,
+            limit,
+            false,
+        )
+        .map(|(rows, _)| rows)
     }
 
     fn count_chat_sessions_by_workspace_impl(&self, user_id: &str) -> Result<Vec<(String, i64)>> {

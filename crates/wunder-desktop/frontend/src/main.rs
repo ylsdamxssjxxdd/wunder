@@ -393,11 +393,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Close the composer menus when the pointer is pressed elsewhere, while still
-/// allowing that same press to reach the real Slint control underneath. A
-/// full-window transparent TouchArea would consume the first click and make
-/// sidebars, threads and the editor feel one click behind, so this filter only
-/// performs a few geometry checks on press events.
+/// Close the composer menus and the plan card's checklist when the pointer is
+/// pressed elsewhere, while still allowing that same press to reach the real
+/// Slint control underneath. A full-window transparent TouchArea would consume
+/// the first click and make sidebars, threads and the editor feel one click
+/// behind, so this filter only performs a few geometry checks on press events.
 fn install_composer_popover_dismissal(app: &MainWindow, sidebar_context: sidebar_context::Target) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
     use std::cell::Cell;
@@ -503,10 +503,10 @@ fn install_composer_popover_dismissal(app: &MainWindow, sidebar_context: sidebar
             }
             // Escape closes the topmost transient layer: composer popovers
             // (plus menu, model picker and their cascades) first, then the
-            // settings sheet. Filter level, not a Slint key handler, because
-            // key dispatch starts from the focus item and menu presses move
-            // no focus — Escape would be dropped whenever nothing holds the
-            // caret.
+            // settings sheet, then the plan card. Filter level, not a Slint
+            // key handler, because key dispatch starts from the focus item and
+            // menu presses move no focus — Escape would be dropped whenever
+            // nothing holds the caret.
             winit::event::WindowEvent::KeyboardInput { event: key, .. }
                 if !key.repeat
                     && key.state == winit::event::ElementState::Pressed
@@ -526,6 +526,11 @@ fn install_composer_popover_dismissal(app: &MainWindow, sidebar_context: sidebar
                     app.set_settings_open(false);
                     return EventResult::PreventDefault;
                 }
+                // 计划面板的清单卡片浮在时间线上方，Esc 与点空白同等对待。
+                if app.get_plan_card_open() {
+                    app.invoke_activity_plan_dismiss();
+                    return EventResult::PreventDefault;
+                }
                 return EventResult::Propagate;
             }
             _ => return EventResult::Propagate,
@@ -539,6 +544,14 @@ fn install_composer_popover_dismissal(app: &MainWindow, sidebar_context: sidebar
         let Some(app) = weak.upgrade() else {
             return EventResult::Propagate;
         };
+        let inside = |x: f32, y: f32, width: f32, height: f32| {
+            width > 0.0
+                && height > 0.0
+                && point >= x
+                && point < x + width
+                && point_y >= y
+                && point_y < y + height
+        };
         // A focused editor does not emit another focus-change callback. Handle
         // its direct finger press here as well, so dismissing TabTip and
         // tapping the same input area raises it again. This runs before Slint
@@ -550,18 +563,29 @@ fn install_composer_popover_dismissal(app: &MainWindow, sidebar_context: sidebar
         if touch_started && in_editor && app.get_composer_editor_has_focus() {
             touch_keyboard::on_text_field_activated(window);
         }
+        // 计划面板的清单卡片：按在卡片和胶囊之外就收回。这一下仍然照常交给
+        // 下面的控件，所以侧栏、线程行和编辑器不会因为“先收起”而慢一拍。
+        if app.get_plan_card_open() {
+            let in_plan_card = inside(
+                app.get_plan_card_x(),
+                app.get_plan_card_y(),
+                app.get_plan_card_width(),
+                app.get_plan_card_height(),
+            );
+            let in_plan_pill = inside(
+                app.get_plan_pill_x(),
+                app.get_plan_pill_y(),
+                app.get_plan_pill_width(),
+                app.get_plan_pill_height(),
+            );
+            if !in_plan_card && !in_plan_pill {
+                app.invoke_activity_plan_dismiss();
+            }
+        }
         if !app.get_composer_popover_open() {
             return EventResult::Propagate;
         }
 
-        let inside = |x: f32, y: f32, width: f32, height: f32| {
-            width > 0.0
-                && height > 0.0
-                && point >= x
-                && point < x + width
-                && point_y >= y
-                && point_y < y + height
-        };
         let in_plus_trigger = inside(
             app.get_composer_plus_trigger_x(),
             app.get_composer_plus_trigger_y(),

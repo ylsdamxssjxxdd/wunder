@@ -709,6 +709,26 @@ async fn read_file_limit_and_list_files_top_level_work_in_one_call() {
             "unexpected nested entry: {text}"
         );
     }
+    // Cut the page between the two groups and reuse its cursor. Together
+    // both pages must reproduce the complete, directory-first result.
+    let first = invoke(
+        &fixture,
+        "list_files",
+        json!({"path":"survey", "top_level_only":true, "limit":2}),
+    )
+    .await;
+    assert_eq!(first["data"]["items"], json!(&top_items[..2]));
+    assert_eq!(first["data"]["has_more"], true);
+    let cursor = first["data"]["next_cursor"].as_str().unwrap();
+    let last = invoke(
+        &fixture,
+        "list_files",
+        json!({"path":"survey", "top_level_only":true, "cursor":cursor, "limit":100}),
+    )
+    .await;
+    assert_eq!(last["data"]["items"], json!(&top_items[2..]));
+    assert_eq!(last["data"]["has_more"], false);
+    assert!(last["data"]["next_cursor"].is_null());
 }
 
 #[test]

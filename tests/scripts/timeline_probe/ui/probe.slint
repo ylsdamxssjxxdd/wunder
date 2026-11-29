@@ -1,0 +1,62 @@
+import { TimelineView } from "timeline_observed.slint";
+import { TimelineRow } from "theme.slint";
+
+// Host-side probe: the real TimelineView body, mobile layout on, plus a pane
+// whose height can change like a composer / soft keyboard. Nothing in the
+// timeline is stubbed; the extra out properties are read-only mirrors.
+export component Probe inherits Window {
+    title: "Timeline scroll regression";
+    width: 360px;
+    height: 640px;
+
+    in-out property <[TimelineRow]> rows;
+    in property <string> greeting;
+    in property <bool> loading: false;
+    in property <bool> spinning: false;
+    in-out property <bool> follow-output: true;
+    in property <int> stream-revision: 0;
+    in property <int> scroll-restore-revision: 0;
+    in property <length> scroll-restore-y: 0px;
+    in property <bool> scroll-restore-tail: false;
+
+    // The transcript viewport. The rectangle below stands in for the composer
+    // and changes height when a message is sent or the keyboard appears.
+    in property <length> pane-height: 560px;
+
+    // Raw geometry only.  tail-gap is computed by the Rust probe from
+    // rows-column.y + rows-scroll.content-y and the observed heights, so the
+    // test never mistakes an expected value for an observation.
+    out property <length> column-y: timeline.obs-column-y;
+    out property <length> raw-content-y: timeline.obs-content-y;
+    out property <length> content-height: timeline.obs-content-height;
+    out property <length> visible-height: timeline.obs-visible-height;
+    out property <length> public-scroll-y: timeline.scroll-y;
+    out property <bool> view-following: timeline.follow-output;
+    out property <bool> view-back-to-latest: timeline.obs-back-to-latest;
+    out property <int> follow-pending: timeline.obs-follow-pending;
+    out property <int> gesture-frames: timeline.obs-gesture-frames;
+
+    timeline := TimelineView {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.pane-height;
+        rows: root.rows;
+        greeting: root.greeting;
+        loading: root.loading;
+        spinning: root.spinning;
+        mobile: true;
+        follow-output <=> root.follow-output;
+        stream-revision: root.stream-revision;
+        scroll-restore-revision: root.scroll-restore-revision;
+        scroll-restore-y: root.scroll-restore-y;
+        scroll-restore-tail: root.scroll-restore-tail;
+    }
+
+    Rectangle {
+        y: root.pane-height;
+        width: root.width;
+        height: root.height - root.pane-height;
+        background: #e8e8ee;
+    }
+}

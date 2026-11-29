@@ -234,54 +234,36 @@ fn indent_width(line: &str) -> Option<usize> {
 
 /// Python：`def`/`async def`/`class` 起一条记录，遇到缩进回退（或文件结束）封口。
 fn python_symbols(content: &str) -> Vec<Symbol> {
-    let lines: Vec<&str> = content.lines().collect();
-    python_symbols_from(&lines)
+    python_symbols_from(content.lines())
 }
 
-fn python_symbols_from(lines: &[&str]) -> Vec<Symbol> {
+/// 单遍扫描：只记最后一条有效代码行号，符号区间收口到真实代码行而不是空白/注释行。
+fn python_symbols_from<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Symbol> {
     struct Open {
         symbol: Symbol,
         indent: usize,
     }
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
-    let total = lines.len();
-    // 每个位置之前最后一条代码行：符号区间收口到真实最后一行，而不是空白行。
-    let mut last_code: Vec<usize> = vec![0; total + 1];
-    let mut code_cursor = 0usize;
-    for (index, raw) in lines.iter().enumerate() {
-        let trimmed = raw.trim_start();
-        if !trimmed.is_empty() && !trimmed.starts_with('#') {
-            code_cursor = index + 1;
-        }
-        last_code[index + 1] = code_cursor;
-    }
-
-    let close_to = |open: &mut Vec<Open>, symbols: &mut Vec<Symbol>, end: usize| {
-        while let Some(item) = open.pop() {
-            let mut symbol = item.symbol;
-            symbol.end = symbol.end.max(end);
-            symbols.push(symbol);
-        }
-    };
-
-    for (index, raw) in lines.iter().enumerate() {
+    let mut last_code = 0usize;
+    for (index, raw) in lines.enumerate() {
         let line_number = index + 1;
         let trimmed = raw.trim_start();
+        // 空行与整行注释既不封口，也不算代码行（保留原有的缩进归属）。
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
         let indent = indent_width(raw).unwrap_or(0);
-        let is_code = !trimmed.is_empty() && !trimmed.starts_with('#');
-        if is_code {
-            while let Some(last) = open.last() {
-                if indent <= last.indent {
-                    let mut item = open.pop().expect("checked above");
-                    item.symbol.end =
-                        last_code[line_number.saturating_sub(1)].max(item.symbol.start);
-                    symbols.push(item.symbol);
-                } else {
-                    break;
-                }
+        while let Some(last) = open.last() {
+            if indent <= last.indent {
+                let mut item = open.pop().expect("checked above");
+                item.symbol.end = last_code.max(item.symbol.start);
+                symbols.push(item.symbol);
+            } else {
+                break;
             }
         }
+        last_code = line_number;
         let Some(name) = python_symbol_name(trimmed) else {
             continue;
         };
@@ -294,7 +276,11 @@ fn python_symbols_from(lines: &[&str]) -> Vec<Symbol> {
             indent,
         });
     }
-    close_to(&mut open, &mut symbols, last_code[total]);
+    while let Some(item) = open.pop() {
+        let mut symbol = item.symbol;
+        symbol.end = symbol.end.max(last_code);
+        symbols.push(symbol);
+    }
     symbols.sort_by_key(|symbol| symbol.start);
     symbols
 }
@@ -924,6 +910,69 @@ mod tests {
             .into_iter()
             .map(|symbol| format!("{}({}-{})", symbol.name, symbol.start, symbol.end))
             .collect()
+    }
+
+    #[test]
+    fn python_symbols_eof_and_trailing_comments_stop_at_last_code_line() {
+        // 文件末尾的空白行、纯空白行与注释都不能拉长符号区间。
+        let tail = "def f():\n    return 1\n\n\n# tail comment\n   \n\t\n";
+        assert_eq!(python_symbol_name_all(tail), vec!["f(1-2)"]);
+        // 注释行里出现 def/class 不算符号。
+        assert_eq!(
+            python_symbol_name_all("# def fake():\n# class Fake:\n"),
+            Vec::<String>::new()
+        );
+        // 空内容与纯空白不能产生符号，也不能 panic。
+        assert!(python_symbols("").is_empty());
+        assert!(python_symbols("\n \n\t\n").is_empty());
+        // 没有结尾换行（EOF 紧贴代码行）时照常收口到最后一条代码行。
+        assert_eq!(python_symbol_name_all("def f():\n    pass"), vec!["f(1-2)"]);
+    }
+
+    #[test]
+    fn python_symbols_handle_tabs_unicode_and_sibling_dedent() {
+        let content = "class 工具:\n\tdef 打开(self):\n\t\treturn 1\n\tdef 关闭(self):\n\t\tpass\n";
+        assert_eq!(
+            python_symbol_name_all(content),
+            vec!["工具(1-5)", "打开(2-3)", "关闭(4-5)"]
+        );
+        // 同位缩进的兄弟定义必须各自封口，不能串到下一个定义。
+        assert_eq!(
+            python_symbol_name_all("def a():\n    pass\ndef b():\n    pass\n"),
+            vec!["a(1-2)", "b(3-4)"]
+        );
+        // Unicode 标识符（中文名）与普通标识符同样提取。
+        assert_eq!(
+            python_symbol_name_all("async def 拉取(参数):\n    return 参数\n"),
+            vec!["拉取(1-2)"]
+        );
+    }
+
+    #[test]
+    fn python_symbols_from_scans_a_borrowed_iterator_once() {
+        let content = "class A:\n    def run(self):\n        return 1\n\n\n# end\n";
+        let lines: Vec<&str> = content.lines().collect();
+        let expected = [("A", 1, 3), ("run", 2, 3)];
+        assert_eq!(
+            python_symbols_from(lines.iter().copied())
+                .iter()
+                .map(|symbol| (symbol.name.as_str(), symbol.start, symbol.end))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(python_symbol_name_all(content), vec!["A(1-3)", "run(2-3)"]);
+    }
+
+    #[test]
+    fn python_receipt_symbols_ignore_trailing_comment_and_blank_lines() {
+        let content = "class A:\n    def run(self):\n        return 1\n\n# tail\n\n";
+        let receipt = build("temp/tail.py", content, false);
+        assert!(
+            receipt.symbols.contains("A(1-3)") && receipt.symbols.contains("run(2-3)"),
+            "{}",
+            receipt.symbols
+        );
+        assert_eq!(receipt.lines, 6, "回执行数仍是物理行数");
     }
 
     #[test]

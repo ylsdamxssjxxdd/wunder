@@ -2653,14 +2653,11 @@ impl Timeline {
             .iter()
             .filter(|metric| !metric.key.starts_with("status-") && metric.key != "hashtag")
             .collect();
-        // Scan the live turn's own rows: its process bar sits right behind
-        // the user bubble.
-        let has_running_subagent = (self.process_bar.saturating_add(1)..index).any(|at| {
-            self.model.row_data(at).is_some_and(|entry| {
-                entry.kind == KIND_SUBAGENT && entry.status_kind == STATUS_RUNNING
-            })
-        });
-        let state = crate::turn_stats::resolve_status(state, has_running_subagent);
+        // The footer reports this turn's own phase. Child runs keep their own
+        // cards (a background one can outlive the parent's model rounds), so
+        // their liveness is read by the dock and by nothing here: letting it
+        // rewrite the chip made a bubble that was streaming or calling tools
+        // claim 「子智能体执行中」 until the turn ended.
         let footer_status = footer_status_kind(state);
         let metric = crate::turn_stats::with_status(
             crate::turn_stats::with_user_round(Vec::new(), round),
@@ -3119,6 +3116,67 @@ mod tests {
         assert!(footer.visible);
     }
 
+    /// The chip the reader sees in the turn's footer, or "" when the footer
+    /// carries no status at all (a settled turn shows only its numbers).
+    fn footer_status_chip(timeline: &Timeline) -> String {
+        timeline
+            .model
+            .row_data(timeline.footer.get())
+            .map(|row| {
+                row.stats
+                    .iter()
+                    .find(|metric| metric.key.starts_with("status-"))
+                    .map(|metric| metric.key.to_string())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A running child used to rewrite the parent's footer to
+    /// 「子智能体执行中」 for the rest of the turn: the reader saw a child's
+    /// activity where the main turn's own phase belongs, so a bubble that was
+    /// streaming an answer, calling tools or waiting for the model claimed the
+    /// child was the one being observed. The footer must follow the parent's
+    /// own status frame only, and the child's card keeps its own state.
+    #[test]
+    fn a_running_child_never_rewrites_the_parent_footer() {
+        let mut timeline = Timeline::new();
+        timeline.begin_turn("fixture-child", "Fixture input");
+        let mut child = blank(KIND_SUBAGENT, "fixture-child-card".into());
+        child.status_kind = STATUS_RUNNING;
+        timeline.push(child);
+        for (state, chip) in [
+            ("requesting", "status-requesting"),
+            ("模型响应中", "status-requesting"),
+            ("streaming", "status-outputting"),
+            ("正在生成…", "status-outputting"),
+            ("tool_running", "status-tool"),
+            ("正在执行工具…", "status-tool"),
+            ("compacting", "status-compacting"),
+            ("queued", "status-queued"),
+            ("已停止", "status-stopped"),
+            ("执行失败", "status-error"),
+            ("等待用户输入", "status-waiting"),
+        ] {
+            timeline.set_turn_status(state, 1);
+            assert_eq!(footer_status_chip(&timeline), chip, "state {state}");
+        }
+        // A settled turn drops the live chip but keeps its round identity, and
+        // the child's own row is untouched by every one of those frames.
+        timeline.set_turn_status("任务完成", 1);
+        assert_eq!(footer_status_chip(&timeline), "");
+        let footer = timeline.model.row_data(timeline.footer.get()).unwrap();
+        assert!(footer.stats.iter().any(|metric| metric.key == "hashtag"));
+        let child = timeline
+            .model
+            .iter()
+            .find(|row| row.id == "fixture-child-card")
+            .expect("the child marker is still there");
+        assert_eq!(child.status_kind, STATUS_RUNNING);
+    }
+
+    /// Turn isolation: a child of an earlier turn cannot reach the footer of
+    /// the next one either, and the next turn reports its own phase.
     #[test]
     fn prior_turn_child_activity_does_not_override_current_footer() {
         let mut timeline = Timeline::new();
@@ -3127,58 +3185,18 @@ mod tests {
         child.status_kind = STATUS_RUNNING;
         timeline.push(child);
         timeline.set_turn_status("requesting", 1);
-        assert_eq!(
-            timeline
-                .model
-                .row_data(timeline.footer.get())
-                .unwrap()
-                .stats
-                .row_data(0)
-                .unwrap()
-                .key,
-            "status-subagent"
-        );
+        assert_eq!(footer_status_chip(&timeline), "status-requesting");
         timeline.set_turn_status("已停止", 1);
-        assert_eq!(
-            timeline
-                .model
-                .row_data(timeline.footer.get())
-                .unwrap()
-                .stats
-                .row_data(0)
-                .unwrap()
-                .key,
-            "status-stopped"
-        );
+        assert_eq!(footer_status_chip(&timeline), "status-stopped");
         timeline.finish(Settle::Done);
         timeline.begin_turn("fixture-next", "Fixture next input");
         timeline.set_turn_status("requesting", 2);
-        assert_eq!(
-            timeline
-                .model
-                .row_data(timeline.footer.get())
-                .unwrap()
-                .stats
-                .row_data(0)
-                .unwrap()
-                .key,
-            "status-requesting"
-        );
+        assert_eq!(footer_status_chip(&timeline), "status-requesting");
         timeline.publish_history(durable_rows(2));
         timeline.append_reasoning("Fixture next thought").unwrap();
         timeline.set_turn_status("streaming", 2);
         assert_eq!(timeline.footer.get(), timeline.row_count() - 1);
-        assert_eq!(
-            timeline
-                .model
-                .row_data(timeline.footer.get())
-                .unwrap()
-                .stats
-                .row_data(0)
-                .unwrap()
-                .key,
-            "status-outputting"
-        );
+        assert_eq!(footer_status_chip(&timeline), "status-outputting");
     }
 
     #[test]

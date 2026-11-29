@@ -156,6 +156,15 @@ struct SubagentBatchTaskArgs {
     context: crate::services::subagents::context::ContextOptions,
     #[serde(alias = "message", alias = "prompt")]
     task: String,
+    /// The child thread's name; `label` is the historical spelling.
+    #[serde(
+        default,
+        rename = "session_name",
+        alias = "sessionName",
+        alias = "thread_name",
+        alias = "threadName"
+    )]
+    session_name: Option<String>,
     #[serde(default)]
     label: Option<String>,
     #[serde(default, alias = "agentId", alias = "agent_id")]
@@ -176,6 +185,15 @@ struct SubagentBatchSpawnArgs {
     tasks: Vec<SubagentBatchTaskArgs>,
     #[serde(default, alias = "message", alias = "prompt")]
     task: Option<String>,
+    /// The child thread's name; `label` is the historical spelling.
+    #[serde(
+        default,
+        rename = "session_name",
+        alias = "sessionName",
+        alias = "thread_name",
+        alias = "threadName"
+    )]
+    session_name: Option<String>,
     #[serde(default)]
     label: Option<String>,
     #[serde(default, alias = "agentId", alias = "agent_id")]
@@ -316,6 +334,10 @@ pub(super) fn action_fields(action: &str) -> &'static [&'static str] {
             "task",
             "message",
             "prompt",
+            "session_name",
+            "sessionName",
+            "thread_name",
+            "threadName",
             "label",
             "agent_id",
             "agentId",
@@ -343,6 +365,10 @@ pub(super) fn action_fields(action: &str) -> &'static [&'static str] {
             "task",
             "message",
             "prompt",
+            "session_name",
+            "sessionName",
+            "thread_name",
+            "threadName",
             "label",
             "agent_id",
             "agentId",
@@ -894,6 +920,7 @@ async fn batch_spawn(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
             tasks.push(SubagentBatchTaskArgs {
                 context: payload.context.clone(),
                 task,
+                session_name: payload.session_name.clone(),
                 label: payload.label.clone(),
                 agent_id: payload.agent_id.clone(),
                 model: payload.model.clone(),
@@ -959,8 +986,15 @@ async fn batch_spawn(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
     let mut startup_failed_items = Vec::new();
     let mut run_ids = Vec::new();
     for (index, (task, task_text, context_metadata)) in prepared_tasks.into_iter().enumerate() {
-        let label = normalize_optional_string(task.label.clone())
-            .or_else(|| normalize_optional_string(payload.label.clone()));
+        let label = crate::services::subagents::title::normalize_name(
+            task.session_name
+                .as_deref()
+                .or(task.label.as_deref())
+                .or(payload.session_name.as_deref())
+                .or(payload.label.as_deref()),
+        );
+        let child_title =
+            crate::services::subagents::title::resolve(label.as_deref(), &task.task);
         let agent_id = normalize_optional_string(task.agent_id.clone())
             .or_else(|| normalize_optional_string(payload.agent_id.clone()));
         let model_name = normalize_optional_string(task.model.clone())
@@ -1090,6 +1124,7 @@ async fn batch_spawn(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
                             "session_id": child_session_id,
                             "parent_session_id": parent_session_id.clone(),
                             "label": label,
+                            "title": child_title,
                             "task": task.task,
                             "agent_id": child_agent_id,
                             "model_name": model_name,
@@ -1112,6 +1147,7 @@ async fn batch_spawn(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
                             "session_id": child_session_id,
                             "parent_session_id": parent_session_id.clone(),
                             "label": label,
+                            "title": child_title,
                             "task": task.task,
                             "error": err.to_string(),
                         })
@@ -1126,6 +1162,7 @@ async fn batch_spawn(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
                 "failed": true,
                 "parent_session_id": parent_session_id.clone(),
                 "label": label,
+                "title": child_title,
                 "task": task.task,
                 "error": err.to_string(),
             }),
@@ -1454,6 +1491,51 @@ mod tests {
             Some("ws_demo"),
             "child must stay in the parent workspace instead of the agent default"
         );
+    }
+
+    #[tokio::test]
+    async fn spawned_child_persists_the_given_name_or_its_brief() {
+        let harness = SubagentTestHarness::new();
+        harness.upsert_session("sess_parent_named", None);
+        let context = harness.context("sess_parent_named");
+
+        let named = super::super::session_run_lifecycle::prepare_child_session(
+            &context,
+            "sess_parent_named",
+            "统计目录\n并按月份归档",
+            Some("目录清点".into()),
+            None,
+            None,
+            ChildSessionToolMode::InheritParentSession,
+        )
+        .expect("prepare named child");
+        let named_record = harness
+            .storage
+            .get_chat_session("fixture-owner", &named.child_session_id)
+            .expect("read named child")
+            .expect("named child exists");
+        // 模型给的名字是持久化的标题与标签，列表/详情直接可用。
+        assert_eq!(named_record.title, "目录清点");
+        assert_eq!(named_record.spawn_label.as_deref(), Some("目录清点"));
+
+        let unnamed = super::super::session_run_lifecycle::prepare_child_session(
+            &context,
+            "sess_parent_named",
+            "统计目录\n并按月份归档",
+            Some("新会话".into()),
+            None,
+            None,
+            ChildSessionToolMode::InheritParentSession,
+        )
+        .expect("prepare unnamed child");
+        let unnamed_record = harness
+            .storage
+            .get_chat_session("fixture-owner", &unnamed.child_session_id)
+            .expect("read unnamed child")
+            .expect("unnamed child exists");
+        // 旧通用标题不能当名字：回退到任务首句，且不写 spawn_label。
+        assert_eq!(unnamed_record.title, "统计目录");
+        assert_eq!(unnamed_record.spawn_label, None);
     }
 
     #[test]

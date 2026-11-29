@@ -877,6 +877,62 @@ async fn completed_output_projects_context_and_quota_stats_without_history_rewri
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cached_prompt_reports_the_whole_prompt_as_context_occupancy() {
+    // Cache buckets are disjoint from `input_tokens`, so the uncached share of
+    // a cached request is tiny. Occupancy must be the whole prompt: reading it
+    // from `input_tokens` alone drew an empty brain gauge and a near-zero token
+    // count on the assistant bubble after every cache-hit round.
+    let (state, _dir) = build_test_state("change_stream_cached_occupancy").await;
+    let (queue_tx, mut queue_rx) = mpsc::channel::<StreamSignal>(64);
+    let emitter = EventEmitter::new(
+        "session-a".into(),
+        "user-a".into(),
+        Some(queue_tx),
+        Some(state.storage.clone()),
+        state.monitor.clone(),
+        false,
+        None,
+    )
+    .with_committer(state.kernel.orchestrator.committer.clone());
+    let turn = start_turn(&state, "session-a", "user-a").await;
+    emitter.bind_turn(&turn, 1);
+    emitter.record_model_request(1);
+    emitter
+        .emit(
+            "llm_output",
+            json!({
+                "model_round": 1,
+                "content": "done",
+                "usage": {
+                    "input_tokens": 219,
+                    "cache_read_tokens": 95232,
+                    "output_tokens": 34,
+                    "total_tokens": 95485,
+                    "estimated": false
+                },
+                "prefill_duration_s": 0.2,
+                "decode_duration_s": 0.8,
+            }),
+        )
+        .await;
+
+    let page = state
+        .storage
+        .thread_view_page("user-a", "session-a", "chat", None, 12)
+        .expect("chat view");
+    let stats = page.chat[0]
+        .assistant
+        .stats
+        .as_ref()
+        .expect("assistant bubble stats");
+    assert_eq!(stats["context_occupancy_tokens"], json!(95451));
+    assert_eq!(stats["contextTokens"], json!(95451));
+    // The uncached share stays available for billing-style displays.
+    assert_eq!(stats["usage"]["input_tokens"], json!(219));
+    while queue_rx.try_recv().is_ok() {}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn output_event_reports_the_user_round_clock_not_the_model_reply_span() {
     let (state, _dir) = build_test_state("change_stream_turn_duration").await;
     let (queue_tx, mut queue_rx) = mpsc::channel::<StreamSignal>(64);

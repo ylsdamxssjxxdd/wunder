@@ -1255,6 +1255,22 @@ impl ChatSessionStore for PostgresStorage {
             limit,
         )
     }
+    fn list_child_chat_sessions_page(
+        &self,
+        user_id: &str,
+        parent_session_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.list_child_chat_sessions_page_impl(
+            user_id,
+            parent_session_id,
+            status,
+            offset,
+            limit,
+        )
+    }
     fn list_chat_session_agent_ids(&self, user_id: &str) -> Result<Vec<String>> {
         self.list_chat_session_agent_ids_impl(user_id)
     }
@@ -1266,7 +1282,25 @@ impl ChatSessionStore for PostgresStorage {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)> {
-        self.list_chat_sessions_by_workspace_impl(user_id, workspace_id, status, offset, limit)
+        let (rows, total) = self.list_chat_sessions_by_workspace_impl(
+            user_id,
+            workspace_id,
+            status,
+            offset,
+            limit,
+            true,
+        )?;
+        Ok((rows, total.unwrap_or_default()))
+    }
+    fn list_chat_sessions_by_workspace_page(
+        &self,
+        user_id: &str,
+        workspace_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.list_chat_sessions_by_workspace_page_impl(user_id, workspace_id, status, offset, limit)
     }
     fn count_chat_sessions_by_workspace(&self, user_id: &str) -> Result<Vec<(String, i64)>> {
         self.count_chat_sessions_by_workspace_impl(user_id)
@@ -1300,7 +1334,20 @@ impl ChatSessionStore for PostgresStorage {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)> {
-        self.list_chat_sessions_filtered_impl(user_id, agent_id, None, status, offset, limit, true)
+        let (rows, total) = self.list_chat_sessions_filtered_impl(
+            user_id, agent_id, None, status, offset, limit, true, true,
+        )?;
+        Ok((rows, total.unwrap_or_default()))
+    }
+    fn list_work_chat_sessions_page(
+        &self,
+        user_id: &str,
+        agent_id: Option<&str>,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        self.list_work_chat_sessions_page_impl(user_id, agent_id, status, offset, limit)
     }
     fn update_chat_session_title(
         &self,

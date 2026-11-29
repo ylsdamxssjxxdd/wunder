@@ -55,6 +55,7 @@ import {
   resolveRequestContextPreviewTokens
 } from '@/utils/chatContextEstimate';
 import { resolveWorkflowDurationMs } from '@/utils/toolWorkflowTiming';
+import { resolveSubagentDisplayTitle } from '@/utils/subagentTitle';
 import { summarizeTurnDecodeSpeed } from '@/utils/turnDecodeSpeed';
 import {
   normalizeMessageFeedback,
@@ -760,11 +761,21 @@ export const sanitizeSubagentDetailPayload = (
     source.agent_id,
     source.agentId
   );
+  // `model` is the model that actually dispatched a request; `model_name` is
+  // the fallback kept for older records.
   const modelName = pickSubagentTextValue(
-    detail.model_name,
+    detail.model,
+    source.model,
     detail.modelName,
-    source.model_name,
-    source.modelName
+    source.modelName,
+    detail.model_name,
+    source.model_name
+  );
+  const userMessage = pickSubagentTextValue(
+    detail.user_message,
+    detail.userMessage,
+    source.user_message,
+    source.userMessage
   );
   const requestedBy = pickSubagentTextValue(
     detail.requested_by,
@@ -816,6 +827,7 @@ export const sanitizeSubagentDetailPayload = (
   if (assistantMessage) compacted.assistant_message = assistantMessage;
   if (errorMessage && errorMessage !== assistantMessage) compacted.error = errorMessage;
   if (modelName) compacted.model_name = modelName;
+  if (userMessage) compacted.user_message = userMessage;
   if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0) compacted.elapsed_s = elapsedSeconds;
   if (queuedAt) compacted.queued_at = queuedAt;
   if (startedAt) compacted.started_at = startedAt;
@@ -849,9 +861,21 @@ export const normalizeMessageSubagent = (payload): MessageSubagentItem | null =>
   const key = runId || sessionId;
   if (!key) return null;
   const label = String(
-    source.label ?? source.spawn_label ?? source.spawnLabel ?? source.title ?? ''
+    source.label ?? source.spawn_label ?? source.spawnLabel ?? ''
   ).trim();
-  const title = label || sessionId || runId || '瀛愭櫤鑳戒綋';
+  const userMessage = pickSubagentTextValue(
+    source.user_message,
+    source.userMessage,
+    normalizedDetail.user_message,
+    normalizedDetail.userMessage
+  );
+  // Label first (the spawner's own name), then a non-placeholder child title,
+  // then the task brief. A raw session id is never used as the task name.
+  const title = resolveSubagentDisplayTitle(
+    label,
+    pickSubagentTextValue(source.session_title, source.sessionTitle, source.title),
+    userMessage
+  );
   const sourceStatus = normalizeSubagentEventStatus(source.status);
   const active = isSubagentItemActive(source);
   const terminal =
@@ -881,6 +905,28 @@ export const normalizeMessageSubagent = (payload): MessageSubagentItem | null =>
       source.startedTime
   );
   const updatedAt = resolveTimestampIso(updatedAtMs);
+  /**
+   * Ordering uses the spawn instant, never `updated_time`: a child that emits
+   * progress rewrites the latter, which made every refresh reshuffle the dock.
+   */
+  const startedAtMs = normalizeInteractionTimestamp(
+    normalizedDetail.started_at ??
+      normalizedDetail.startedAt ??
+      source.started_time ??
+      source.startedTime ??
+      normalizedDetail.queued_at ??
+      normalizedDetail.queuedAt ??
+      source.queued_time ??
+      source.queuedTime
+  );
+  const modelName = pickSubagentTextValue(
+    source.model,
+    normalizedDetail.model,
+    source.modelName,
+    normalizedDetail.modelName,
+    source.model_name,
+    normalizedDetail.model_name
+  );
   const agentStateStatus = String(agentState.status ?? status).trim();
   const agentStateMessageRaw = pickSubagentTextValue(agentState.message, assistantMessage);
   const agentStateMessage =
@@ -892,6 +938,8 @@ export const normalizeMessageSubagent = (payload): MessageSubagentItem | null =>
     dispatch_id: String(source.dispatch_id ?? source.dispatchId ?? '').trim(),
     title,
     label,
+    user_message: userMessage,
+    model_name: modelName,
     status,
     summary,
     terminal,
@@ -900,6 +948,7 @@ export const normalizeMessageSubagent = (payload): MessageSubagentItem | null =>
       normalizeSubagentRuntimeFlag(source.can_terminate ?? source.canTerminate ?? active),
     updated_at: updatedAt,
     updated_at_ms: updatedAtMs,
+    started_at_ms: startedAtMs,
     parent_user_round: normalizeStreamRound(
       source.parent_user_round ?? source.parentUserRound
     ),
@@ -932,10 +981,14 @@ export const normalizeMessageSubagents = (items): MessageSubagentItem[] => {
       map.set(normalized.key, normalized);
     }
   });
+  // Newest child first, but only by its spawn instant. Sorting on
+  // `updated_at_ms` reordered the composer dock on every progress tick; the
+  // key tie-break keeps the order deterministic when a payload has no times.
   return Array.from(map.values()).sort((left, right) => {
-    const leftTime = Number(left.updated_at_ms || 0);
-    const rightTime = Number(right.updated_at_ms || 0);
-    return rightTime - leftTime;
+    const leftTime = Number(left.started_at_ms || 0);
+    const rightTime = Number(right.started_at_ms || 0);
+    if (leftTime !== rightTime) return rightTime - leftTime;
+    return String(left.key).localeCompare(String(right.key));
   });
 };
 

@@ -45,7 +45,10 @@ pub use services::stress_thread::{
     register_stress_session, resolve_stress_workspace, stress_session_record,
     validate_stress_params, MAX_MODEL_ROUNDS, MAX_USER_ROUNDS,
 };
-pub use services::subagents::{control_parent_subagents, list_parent_subagents};
+pub use services::subagents::{
+    control_parent_subagents, list_parent_subagents, list_parent_subagents_page,
+    parent_subagent_payload,
+};
 pub use services::thread_catalog::{
     StatusSignals, ThreadCatalogService, ThreadListQuery, ThreadPage, ThreadPendingReason,
     ThreadSnapshot, ThreadStatus, ThreadWriteAccess,

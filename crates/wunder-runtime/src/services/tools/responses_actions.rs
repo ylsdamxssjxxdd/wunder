@@ -157,7 +157,7 @@ fn action_help(prefix: &str, action: &str) -> Option<(&'static str, &'static [&'
         ("subagent", "history") => ("Read recent messages from a child session.", &["session_id"]),
         ("subagent", "send") => ("Send a message to an existing child by session_id or run_id.", &["message"]),
         ("subagent", "report") => ("Report a result to the parent agent.", &["message"]),
-        ("subagent", "spawn") => ("Start a child agent with a self-contained task. Background by default; continue or end the turn and wait for completion notification.", &["task"]),
+        ("subagent", "spawn") => ("Start a child agent with a self-contained task and a short session_name that becomes the child's title in lists. Background by default; continue or end the turn and wait for completion notification.", &["task"]),
         ("subagent", "status") => ("Inspect a child agent by session_id or run_id.", &[]),
         ("subagent", "wait") => ("Wait for a child only when its result blocks this turn. Do not poll background agents.", &[]),
         ("subagent", "close") => ("Close an existing child agent by session_id or run_id.", &[]),
@@ -179,6 +179,26 @@ fn skill_functions(schema: &Value) -> Option<Vec<ActionFunction>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_spawn_action_exposes_the_session_name() {
+        let specs = super::super::builtin_tool_specs_with_language("en-US");
+        let canonical = super::super::resolve_tool_name("subagent_control");
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name == canonical)
+            .expect("subagent spec");
+        let projected =
+            project(&prompt_surface::prompt_tool_spec(spec), spec, &canonical).expect("split");
+        let spawn = projected
+            .iter()
+            .find(|function| function.name == "subagent_spawn")
+            .expect("spawn action");
+        // 拆开的 action 也必须能命名子线程，否则模型只能传任务。
+        assert!(spawn.parameters["properties"].get("session_name").is_some());
+        assert!(spawn.description.contains("session_name"));
+        assert!(!spawn.binding.required.contains(&"session_name".to_string()));
+    }
 
     #[test]
     fn responses_actions_follow_compact_catalog_without_mixing_fields() {

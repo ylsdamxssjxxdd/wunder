@@ -30,6 +30,7 @@ pub mod thread_view;
 pub mod token_utils;
 pub mod tool_args;
 pub mod trajectory_axis;
+pub mod trajectory_usage;
 pub mod virtual_model;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

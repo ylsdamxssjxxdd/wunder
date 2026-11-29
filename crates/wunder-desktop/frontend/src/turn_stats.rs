@@ -97,10 +97,21 @@ pub fn with_user_round(mut metrics: Vec<Metric>, round: i64) -> Vec<Metric> {
     metrics
 }
 
-/// The live execution state leads the footer, but the turn identity is not a
-/// transient status: the reader must be able to tell which user round this
-/// answer belongs to while it is still running, so the round is kept. Numeric
-/// usage already observed is retained alongside them.
+/// What the bubble under a turn reports: that turn's own phase, and only that.
+///
+/// A child run is a separate execution unit with its own card and its own live
+/// status. It must never stand in for the parent's phase, and nothing here
+/// rewrites the phrase because some child happens to be running: the bubble
+/// used to read 「子智能体执行中」 for the whole remainder of a turn as soon as a
+/// background child was alive, so an answer that was streaming, calling tools
+/// or waiting on the model claimed the child was the one being observed. The
+/// caller passes the phrase the parent turn's own event published
+/// (`llm_request` / `llm_output_delta` / tool frames / terminal frames).
+///
+/// The only phrases that map to the child chip are the ones that name child
+/// activity themselves (`子智能体执行中` / `subagent_running`), which a durable
+/// history row or another client may still carry; this function renders them
+/// but no projection invents them.
 pub fn with_status(metrics: Vec<Metric>, state: &str) -> Vec<Metric> {
     // Runtime states can carry an informative suffix (for example, queue
     // position).  The footer should retain that useful detail while selecting
@@ -165,23 +176,6 @@ pub fn with_status(metrics: Vec<Metric>, state: &str) -> Vec<Metric> {
     );
     result.extend(metrics.into_iter().filter(|metric| metric.key != "round"));
     result
-}
-
-/// Child activity only overrides an active parent request/output/tool phase.
-/// Terminal, waiting, queued and compacting states retain their precedence.
-pub fn resolve_status(state: &str, has_running_subagent: bool) -> &str {
-    if has_running_subagent
-        && matches!(
-            with_status(Vec::new(), state)
-                .first()
-                .map(|metric| metric.icon),
-            Some("status-running" | "status-requesting" | "status-outputting" | "status-tool")
-        )
-    {
-        "subagent_running"
-    } else {
-        state
-    }
 }
 
 /// Match the web footer's precision for seconds, minutes and hours. 秒一律取整：
@@ -323,20 +317,33 @@ mod tests {
         assert!(message_stats(&json!({"meta": {"message_stats": stats}})).is_some());
     }
 
+    /// A background child used to rewrite the parent's chip to
+    /// 「子智能体执行中」 whenever the parent was active. Each parent phase must
+    /// keep its own chip, and terminal/waiting phases must keep their own
+    /// outcome, with no child argument able to reach the projection at all.
     #[test]
-    fn child_activity_respects_terminal_and_waiting_status_priority() {
-        for state in [
-            "stopped",
-            "error",
-            "waiting_approval",
-            "queued",
-            "compacting",
-            "completed",
+    fn parent_phases_keep_their_own_chip_and_never_become_child_activity() {
+        for (state, icon) in [
+            ("requesting", "status-requesting"),
+            ("模型响应中", "status-requesting"),
+            ("streaming", "status-outputting"),
+            ("正在生成…", "status-outputting"),
+            ("tool_running", "status-tool"),
+            ("正在执行工具…", "status-tool"),
+            ("compacting", "status-compacting"),
+            ("queued", "status-queued"),
+            ("stopped", "status-stopped"),
+            ("error", "status-error"),
+            ("waiting_approval", "status-waiting"),
         ] {
-            assert_eq!(resolve_status(state, true), state);
+            let metrics = with_status(Vec::new(), state);
+            assert_eq!(metrics[0].icon, icon, "state {state}");
+            assert_ne!(metrics[0].icon, "status-subagent", "state {state}");
         }
-        assert_eq!(resolve_status("tool_running", true), "subagent_running");
-        assert_eq!(resolve_status("requesting", false), "requesting");
+        // A settled turn keeps its identity and gains no status chip at all.
+        let settled = with_status(with_user_round(Vec::new(), 3), "completed");
+        assert!(settled.iter().all(|metric| metric.icon != "status-subagent"));
+        assert_eq!(values(&settled), vec![("round", "3")]);
     }
 
     #[test]

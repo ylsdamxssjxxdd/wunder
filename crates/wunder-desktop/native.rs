@@ -292,6 +292,51 @@ pub struct NativeWorkflowEntry {
     pub patch_files: Vec<NativePatchFile>,
 }
 
+/// The name a child row shows: the model-given name, the persisted title, then
+/// the legacy label. The runtime resolves placeholder titles to the task, so
+/// an empty result here means the card simply has nothing recognisable yet.
+fn card_title(payload: &Value) -> String {
+    [payload.get("title"), payload.get("label"), payload.get("spawn_label")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or("子智能体")
+        .to_string()
+}
+
+/// The model that actually served the child's requests.
+fn card_model(payload: &Value) -> String {
+    [payload.get("model"), payload.get("model_name")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Subagent quota follows the same rule as the assistant bubble: the account
+/// debit and the run's own model requests are both real usage, and an exempt
+/// run (the local desktop owner is an admin, virtual replay never bills) has a
+/// zero debit. Reading only the debit showed every such child as zero quota.
+fn card_credits(metrics: &Value, item: Option<&Value>) -> i64 {
+    if let Some(credits) = metrics.get("credits").and_then(Value::as_i64) {
+        return credits.max(0);
+    }
+    let read = |key: &str| {
+        metrics
+            .get(key)
+            .and_then(Value::as_i64)
+            .or_else(|| item.and_then(|item| item.get(key)).and_then(Value::as_i64))
+            .unwrap_or(0)
+            .max(0)
+    };
+    read("account_credits_consumed").max(read("model_request_count"))
+}
+
 /// One child run of a parent turn, projected from the parent thread log's
 /// `subagent_run` item. The card carries identity, live status and counters
 /// only; the child thread itself is loaded separately for the detail view.
@@ -302,6 +347,9 @@ pub struct NativeSubagentCard {
     pub session_id: String,
     pub run_id: String,
     pub title: String,
+    /// The model that actually served the child's requests. Empty only while
+    /// no request has been dispatched and no model was requested at spawn.
+    pub model: String,
     pub status: String,
     pub terminal: bool,
     pub failed: bool,
@@ -340,12 +388,8 @@ impl NativeSubagentCard {
             item_id: payload["item_id"].as_str().unwrap_or_default().to_string(),
             session_id,
             run_id: runtime["run_id"].as_str().unwrap_or_default().to_string(),
-            title: runtime["title"]
-                .as_str()
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or("子智能体")
-                .trim()
-                .to_string(),
+            title: card_title(runtime),
+            model: card_model(runtime),
             status: runtime["status"].as_str().unwrap_or_default().to_string(),
             terminal: runtime["terminal"].as_bool().unwrap_or(false),
             failed: runtime["failed"].as_bool().unwrap_or(false),
@@ -361,7 +405,7 @@ impl NativeSubagentCard {
             tool_calls: metrics["tool_calls"].as_i64().unwrap_or(0),
             model_requests: metrics["model_request_count"].as_i64().unwrap_or(0),
             context_tokens: metrics["context_tokens"].as_i64().unwrap_or(0),
-            credits: metrics["account_credits_consumed"].as_i64().unwrap_or(0),
+            credits: card_credits(metrics, None),
             started_at: runtime["started_time"].as_f64().unwrap_or(0.0),
             finished_at: runtime["finished_time"].as_f64().unwrap_or(0.0),
             elapsed_s: runtime["elapsed_s"].as_f64().unwrap_or(0.0),
@@ -411,14 +455,8 @@ impl NativeSubagentCard {
             item_id: payload["item_id"].as_str().unwrap_or_default().to_string(),
             session_id,
             run_id: payload["run_id"].as_str().unwrap_or_default().to_string(),
-            title: payload["label"]
-                .as_str()
-                .or_else(|| payload["spawn_label"].as_str())
-                .or_else(|| payload["title"].as_str())
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or("子智能体")
-                .trim()
-                .to_string(),
+            title: card_title(payload),
+            model: card_model(payload),
             status,
             terminal: payload["terminal"].as_bool().unwrap_or(false),
             failed,
@@ -434,7 +472,7 @@ impl NativeSubagentCard {
                 .or_else(|| payload["model_request_count"].as_i64())
                 .unwrap_or(0),
             context_tokens: metrics["context_tokens"].as_i64().unwrap_or(0),
-            credits: metrics["account_credits_consumed"].as_i64().unwrap_or(0),
+            credits: card_credits(metrics, Some(payload)),
             started_at: payload["started_time"]
                 .as_f64()
                 .or_else(|| metrics["started_time"].as_f64())
@@ -1521,16 +1559,23 @@ impl NativeDesktop {
 
     /// Threads of one workspace, newest activity first. `workspace_id` empty
     /// means every active thread of the user.
+    ///
+    /// The sidebar renders one bounded page and never shows a total, so this
+    /// uses the page-only storage reads instead of the counted variants.
     pub fn list_sessions(&self, workspace_id: Option<&str>) -> Result<Vec<NativeSession>> {
-        let (records, _) = match workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(workspace_id) => self.desktop.state.storage.list_chat_sessions_by_workspace(
-                &self.desktop.user_id,
-                workspace_id,
-                Some("active"),
-                0,
-                100,
-            )?,
-            None => self.desktop.state.storage.list_work_chat_sessions(
+        let records = match workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(workspace_id) => self
+                .desktop
+                .state
+                .storage
+                .list_chat_sessions_by_workspace_page(
+                    &self.desktop.user_id,
+                    workspace_id,
+                    Some("active"),
+                    0,
+                    100,
+                )?,
+            None => self.desktop.state.storage.list_work_chat_sessions_page(
                 &self.desktop.user_id,
                 None,
                 Some("active"),
@@ -2361,6 +2406,60 @@ impl NativeDesktop {
             .collect())
     }
 
+    /// One page of a parent's child runs in creation order (newest first).
+    ///
+    /// `more` is proved by reading one extra row, so a scrolling dock never
+    /// pays a per-parent count or a history scan. While a child is running the
+    /// caller refreshes only that child through [`Self::subagent_card`].
+    pub fn subagent_cards_page(
+        &self,
+        parent_session: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<NativeSubagentCard>, bool)> {
+        let parent = parent_session.trim();
+        anyhow::ensure!(!parent.is_empty(), "missing parent thread identity");
+        let state = self.state();
+        let (items, more) = wunder_server::list_parent_subagents_page(
+            state.storage.as_ref(),
+            Some(&state.monitor),
+            self.user_id(),
+            parent,
+            i64::try_from(offset).unwrap_or(i64::MAX),
+            i64::try_from(limit).unwrap_or(i64::MAX),
+        )?;
+        let cards = items
+            .iter()
+            .filter_map(|item| NativeSubagentCard::from_payload(&json!({ "runtime": item })))
+            .collect();
+        Ok((cards, more))
+    }
+
+    /// One child card of a parent thread. This is the cheap refresh for a UI
+    /// that already knows which child is live, instead of re-reading the list.
+    pub fn subagent_card(
+        &self,
+        parent_session: &str,
+        child_session: &str,
+    ) -> Result<Option<NativeSubagentCard>> {
+        let parent = parent_session.trim();
+        let child = child_session.trim();
+        if parent.is_empty() || child.is_empty() {
+            return Ok(None);
+        }
+        let state = self.state();
+        let payload = wunder_server::parent_subagent_payload(
+            state.storage.as_ref(),
+            Some(&state.monitor),
+            self.user_id(),
+            parent,
+            child,
+        )?;
+        Ok(payload
+            .as_ref()
+            .and_then(|item| NativeSubagentCard::from_payload(&json!({ "runtime": item }))))
+    }
+
     /// Interrupt or close one child run of the parent thread. The runtime owns
     /// the permission and settlement semantics; the desktop only forwards.
     pub fn subagent_control(
@@ -2588,6 +2687,77 @@ mod thread_switch_tests {
         })
     }
 
+    /// The dock pages through a parent's children in creation order; page two
+    /// continues where page one stopped, and one child can be refreshed alone.
+    #[test]
+    fn subagent_cards_page_walks_children_and_refreshes_one() {
+        let _serial = serial();
+        let desktop = Arc::new(start_isolated());
+        let user = desktop.user_id().to_string();
+        let storage = desktop.state().storage.clone();
+        let parent = "fixture-subagent-parent";
+        let make_session = |session_id: &str, title: &str, parent_id: Option<&str>, created: f64| {
+            wunder_server::storage::ChatSessionRecord {
+                session_id: session_id.to_string(),
+                user_id: user.clone(),
+                title: title.to_string(),
+                status: "active".to_string(),
+                created_at: created,
+                updated_at: created,
+                last_message_at: created,
+                agent_id: None,
+                workspace_id: None,
+                tool_overrides: Vec::new(),
+                parent_session_id: parent_id.map(str::to_string),
+                parent_message_id: None,
+                spawn_label: parent_id.map(|_| title.to_string()),
+                spawned_by: parent_id.map(|_| "model".to_string()),
+            }
+        };
+        storage
+            .upsert_chat_session(&make_session(parent, "parent", None, 0.5))
+            .expect("parent session");
+        for (index, title) in ["一号", "二号", "三号"].iter().enumerate() {
+            storage
+                .upsert_chat_session(&make_session(
+                    &format!("fixture-child-{index}"),
+                    title,
+                    Some(parent),
+                    index as f64 + 1.0,
+                ))
+                .expect("child session");
+        }
+
+        let (first, more) = desktop
+            .subagent_cards_page(parent, 0, 2)
+            .expect("first page");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].session_id, "fixture-child-2");
+        assert_eq!(first[0].title, "三号");
+        assert_eq!(first[1].session_id, "fixture-child-1");
+        assert!(more);
+
+        let (second, more) = desktop
+            .subagent_cards_page(parent, 2, 2)
+            .expect("second page");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].session_id, "fixture-child-0");
+        assert!(!more);
+
+        let card = desktop
+            .subagent_card(parent, "fixture-child-1")
+            .expect("single card")
+            .expect("child belongs to the parent");
+        assert_eq!(card.title, "二号");
+        assert!(
+            desktop
+                .subagent_card("fixture-other-parent", "fixture-child-1")
+                .expect("scoped lookup")
+                .is_none(),
+            "a child must only resolve through its own parent"
+        );
+    }
+
     fn start_isolated() -> NativeDesktop {
         let home = isolated_home();
         let config = home.join("config");
@@ -2752,6 +2922,68 @@ mod thread_switch_tests {
                 source.turns[index].assistant.text
             );
         }
+    }
+
+    /// The sidebar renders one bounded page and shows no total, so both scopes
+    /// must read through the page-only storage methods: a workspace lists only
+    /// its own threads, and no workspace lists the user's active catalogue.
+    #[test]
+    fn session_catalogue_pages_both_workspace_scopes() {
+        let _serial = serial();
+        let desktop = Arc::new(start_isolated());
+        let user = desktop.user_id().to_string();
+        let default_workspace = desktop
+            .state()
+            .storage
+            .list_workspaces(&user)
+            .expect("workspaces")
+            .into_iter()
+            .next()
+            .expect("default workspace");
+        let second_id = "native-secondary-workspace".to_string();
+        desktop
+            .state()
+            .storage
+            .upsert_workspace(&wunder_server::storage::WorkspaceRecord {
+                workspace_id: second_id.clone(),
+                user_id: user.clone(),
+                name: "次要工作区".to_string(),
+                root_path: format!(
+                    "{}/secondary",
+                    default_workspace.root_path.trim_end_matches('/')
+                ),
+                icon: String::new(),
+                color: String::new(),
+                sort_index: desktop
+                    .state()
+                    .storage
+                    .next_workspace_sort_index(&user)
+                    .expect("next sort index"),
+                created_at: 1.0,
+                updated_at: 1.0,
+            })
+            .expect("upsert second workspace");
+
+        let in_default = desktop.create_session(None).expect("default thread");
+        let in_second = desktop
+            .create_session(Some(&second_id))
+            .expect("second workspace thread");
+
+        let all = desktop.list_sessions(None).expect("all threads");
+        assert!(all.iter().any(|row| row.id == in_default.id));
+        assert!(all.iter().any(|row| row.id == in_second.id));
+
+        let second = desktop
+            .list_sessions(Some(&second_id))
+            .expect("second workspace threads");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].id, in_second.id);
+
+        let first = desktop
+            .list_sessions(Some(&default_workspace.workspace_id))
+            .expect("default workspace threads");
+        assert!(first.iter().any(|row| row.id == in_default.id));
+        assert!(first.iter().all(|row| row.id != in_second.id));
     }
 }
 

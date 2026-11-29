@@ -455,7 +455,6 @@ export component HostHud inherits Rectangle {
     in property <[SubagentItem]> subagent-items: [];
     in property <int> subagent-count: 0;
     in property <int> subagent-running-count: 0;
-    in property <int> subagent-hidden: 0;
     in property <string> subagent-hint: "";
     // 窄输入区：占用读数先让位，后台任务与子智能体计数始终保留。
     in property <bool> compact: false;
@@ -525,7 +524,6 @@ export component HostHud inherits Rectangle {
                 items: root.subagent-items;
                 count: root.subagent-count;
                 running-count: root.subagent-running-count;
-                hidden: root.subagent-hidden;
                 hint: root.subagent-hint;
                 open(id) => { root.open-subagent(id); }
                 stop(id) => { root.stop-subagent(id); }

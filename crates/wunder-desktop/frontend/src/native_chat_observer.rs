@@ -907,10 +907,7 @@ pub(crate) fn project_history(turns: &[NativeChatTurn]) -> Vec<TimelineRow> {
             crate::timeline::KIND_FOOTER,
             format!("footer-{}", turn.root_id),
         );
-        footer.stats = turn_stats(
-            &turn.assistant,
-            turn.subagents.iter().any(|card| card.is_running()),
-        );
+        footer.stats = turn_stats(&turn.assistant);
         // The process bar owns the one-line summary of the turn; its right edge
         // carries the same stopwatch value as the footer, without a label.
         let process_duration = footer
@@ -1231,17 +1228,16 @@ fn fold_history_process(
 }
 
 /// The turn's statistics, shared by live and durable independent footer rows.
-fn turn_stats(
-    assistant: &wunder_desktop::NativeMessage,
-    has_running_subagent: bool,
-) -> ModelRc<crate::TurnStatMetric> {
+/// The chip is the turn's own phase (`assistant.stats_status`); a running child
+/// card is a separate execution unit and never rewrites it.
+fn turn_stats(assistant: &wunder_desktop::NativeMessage) -> ModelRc<crate::TurnStatMetric> {
     ModelRc::new(VecModel::from(crate::timeline::stat_metrics(
         &crate::turn_stats::with_status(
             crate::turn_stats::with_user_round(
                 crate::turn_stats::metrics_from_native(&assistant.stats),
                 assistant.user_round,
             ),
-            crate::turn_stats::resolve_status(&assistant.stats_status, has_running_subagent),
+            &assistant.stats_status,
         ),
     )))
 }
@@ -1430,6 +1426,55 @@ mod tests {
             crate::timeline::STATUS_RUNNING
         );
         assert_eq!(child.row_data(1).unwrap().detail, "Next thought");
+    }
+
+    /// The durable footer carries the turn's own phase. A background child that
+    /// is still running keeps its own marker row and card, and the parent's
+    /// bubble never borrows its activity: this projection used to rewrite a
+    /// live turn's chip to 「子智能体执行中」, and a completed turn kept its own
+    /// outcome only by accident.
+    #[test]
+    fn a_running_child_card_never_becomes_the_turns_footer_status() {
+        let card = wunder_desktop::NativeSubagentCard {
+            item_id: "fixture-run:subagent-1".into(),
+            session_id: "fixture-child".into(),
+            status: "running".into(),
+            latest_message: "Fixture child work".into(),
+            ..Default::default()
+        };
+        assert!(card.is_running(), "the fixture must model a live child");
+        let footer_of = |rows: &[TimelineRow]| {
+            rows.iter()
+                .find(|row| row.kind == crate::timeline::KIND_FOOTER)
+                .cloned()
+                .expect("a footer")
+        };
+        let chips = |row: &TimelineRow| {
+            row.stats
+                .iter()
+                .filter(|metric| metric.key.starts_with("status-"))
+                .map(|metric| metric.key.to_string())
+                .collect::<Vec<_>>()
+        };
+
+        let mut running = fixture("fixture-running", "Fixture partial answer", "正在生成…");
+        running.subagents = vec![card.clone()];
+        let rows = project_history(&[running]);
+        assert_eq!(chips(&footer_of(&rows)), vec!["status-outputting"]);
+
+        // A completed turn keeps its outcome and gains no live chip, however
+        // long the child it spawned keeps running.
+        let mut settled = fixture("fixture-settled", "Fixture answer", "任务完成");
+        settled.subagents = vec![card];
+        let rows = project_history(&[settled]);
+        assert!(chips(&footer_of(&rows)).is_empty());
+        assert!(
+            rows.iter().any(|row| {
+                row.kind == crate::timeline::KIND_SUBAGENT
+                    && row.status_kind == crate::timeline::STATUS_RUNNING
+            }),
+            "the child keeps its own running marker"
+        );
     }
 
     #[test]

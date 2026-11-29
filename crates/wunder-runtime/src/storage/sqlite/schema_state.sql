@@ -161,6 +161,11 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_parent
               ON chat_sessions (user_id, parent_session_id, updated_at);
 
+-- 子智能体面板按创建顺序分页（最新在前），高频 head 读取走这条索引，
+-- 不必为该父线程的子会话再排序。
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_parent_created
+              ON chat_sessions (user_id, parent_session_id, created_at DESC, session_id DESC);
+
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_workspace
               ON chat_sessions (user_id, workspace_id, last_message_at DESC);
 

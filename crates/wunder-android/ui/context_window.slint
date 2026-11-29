@@ -3,34 +3,50 @@ import { I18n } from "../../wunder-desktop/frontend/ui/i18n.slint";
 import { Action } from "../../wunder-desktop/frontend/ui/components.slint";
 import { ContextTileView } from "../../wunder-desktop/frontend/ui/context_tile.slint";
 import { ContextDetailPanel } from "context_detail.slint";
-import { CtxPartRow, CtxItemRow, ContextTile, CtxColors, CtxText } from "context_common.slint";
-export { CtxPartRow, CtxItemRow, ContextTile }
+import { CtxPartRow, CtxItemRow, ContextTile, CtxTip, CtxColors, CtxText } from "context_common.slint";
+export { CtxPartRow, CtxItemRow, ContextTile, CtxTip }
 
 component ContextLegendItem inherits Rectangle {
     in property <int> slot;
+    in property <string> value: "";
     callback activated();
     horizontal-stretch: 1;
     min-width: 0px;
     border-radius: 6px;
     background: hit.pressed ? Theme.hover : transparent;
 
-    HorizontalLayout {
-        padding-left: 2px;
-        padding-right: 2px;
-        spacing: 4px;
-        cross-axis-alignment: center;
-        Rectangle {
-            width: 6px;
-            height: 6px;
-            border-radius: 3px;
-            background: CtxColors.ink(root.slot);
+    // 部位名与 token 量分两行。手机上一行放不下「系统 12.3K」这样的六列图例
+    // （桌面版要卡片 ≥640px 宽才显示数值），硬塞在右侧会被挤掉或截断，所以
+    // 数值放到名字下面，六列平分宽度时也始终可见。
+    VerticalLayout {
+        alignment: center;
+        spacing: 1px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 4px;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: CtxColors.ink(root.slot);
+            }
+            Text {
+                min-width: 0px;
+                text: CtxText.part(root.slot);
+                color: Theme.text-secondary;
+                font-size: Theme.font-xs;
+                overflow: elide;
+            }
         }
         Text {
             horizontal-stretch: 1;
             min-width: 0px;
-            text: CtxText.part(root.slot);
-            color: Theme.text-secondary;
-            font-size: Theme.font-xs;
+            text: root.value;
+            color: Theme.muted;
+            font-size: Theme.font-2xs;
+            horizontal-alignment: center;
             overflow: elide;
         }
     }
@@ -67,12 +83,27 @@ export component ContextWindowPage inherits Rectangle {
     in property <int> detail-row-open: -1;
     in property <string> detail-row-text: "";
 
+    // 按住提示：命中哪一块由宿主解析（方块数量可变，Slint 函数里没有循环，
+    // 逐个方块挂 TouchArea 又会被第一个方块抓走指针，没法按住拖动浏览）。
+    // `tip-x` / `tip-y` 是手指在整张图里的坐标，提示卡浮在它上方。
+    in property <CtxTip> tip;
+    in-out property <length> tip-x: 0px;
+    in-out property <length> tip-y: 0px;
+    private property <bool> holding: false;
+    private property <bool> tip-shown: false;
+    // 按下时的落点：手指按住不动也会有几次像素级抖动，小位移不算拖动，
+    // 否则每次轻点都会先闪一张提示、还把点开的详情吞掉。
+    private property <length> press-x: 0px;
+    private property <length> press-y: 0px;
+
     callback back();
     callback legend-open(int);
     callback tile-open(int, string, string, int);
     callback map-resized(length, length);
     callback detail-row-toggle(int, int, string, string, int);
     callback detail-dismissed();
+    // 触摸层报坐标与阶段：0 浏览（按下/拖动/长按），1 收起，2 轻点。
+    callback map-touch(float, float, int);
 
     background: Theme.panel;
     width: 100%;
@@ -193,23 +224,14 @@ export component ContextWindowPage inherits Rectangle {
                 changed width => { root.map-resized(self.width, self.height); }
                 changed height => { root.map-resized(self.width, self.height); }
 
-                for tile-data in root.tiles : ContextTileView {
+                for tile-data[i] in root.tiles : ContextTileView {
                     tile: tile-data;
-                    active: hit.pressed;
+                    // 手指下的那一块同步高亮，按住拖动时能看清当前报的是哪块。
+                    active: root.tip.open && root.tip.index == i;
                     x: tile-data.x * chart.width + 1.5px;
                     y: tile-data.y * chart.height + 1.5px;
                     width: max(0px, tile-data.w * chart.width - 3px);
                     height: max(0px, tile-data.h * chart.height - 3px);
-                    hit := TouchArea {
-                        enabled: tile-data.kind != "free";
-                        clicked => {
-                            if (tile-data.kind == "item") {
-                                root.tile-open(tile-data.slot, tile-data.tag, tile-data.name, tile-data.count);
-                            } else {
-                                root.legend-open(tile-data.slot);
-                            }
-                        }
-                    }
                 }
 
                 if !root.has-data : Text {
@@ -222,15 +244,144 @@ export component ContextWindowPage inherits Rectangle {
                     vertical-alignment: center;
                     wrap: word-wrap;
                 }
+
+                // 整张图共用一个触摸层：按住 180ms 或按住拖动都进入「查看」，
+                // 手指移到哪块就报哪块（像右侧刻度那样按住滑过去快速浏览）；
+                // 轻点仍按原样打开该块的详情。
+                touch := TouchArea {
+                    changed pressed => {
+                        if (self.pressed) {
+                            root.tip-shown = false;
+                            root.press-x = self.mouse-x;
+                            root.press-y = self.mouse-y;
+                            root.tip-x = self.mouse-x;
+                            root.tip-y = self.mouse-y;
+                            root.holding = true;
+                        } else {
+                            root.holding = false;
+                            if (root.tip-shown) {
+                                root.map-touch(0.0, 0.0, 1);
+                            }
+                        }
+                    }
+                    moved => {
+                        root.tip-x = self.mouse-x;
+                        root.tip-y = self.mouse-y;
+                        if (!root.tip-shown
+                            && (abs(self.mouse-x - root.press-x) > 8px
+                                || abs(self.mouse-y - root.press-y) > 8px)) {
+                            // 按住滑出去：不等长按，立刻跟随手指查看。
+                            root.tip-shown = true;
+                            root.holding = false;
+                        }
+                        if (root.tip-shown) {
+                            root.map-touch(self.mouse-x / chart.width,
+                                self.mouse-y / chart.height, 0);
+                        }
+                    }
+                    clicked => {
+                        // 这次手势已经当「查看」用过，就别再弹详情了。
+                        if (!root.tip-shown) {
+                            root.map-touch(self.mouse-x / chart.width,
+                                self.mouse-y / chart.height, 2);
+                        }
+                    }
+                }
+                hold := Timer {
+                    interval: 180ms;
+                    running: root.holding;
+                    triggered => {
+                        root.holding = false;
+                        if (!root.tip-shown) {
+                            root.tip-shown = true;
+                            root.map-touch(root.tip-x / chart.width,
+                                root.tip-y / chart.height, 0);
+                        }
+                    }
+                }
+
+                // 提示卡：贴着手指上方，放不下就翻到手指下面，左右都夹在
+                // 图内。位置随手指走，扫过一堆小方块时不用抬手。
+                if root.tip.open : Rectangle {
+                    width: min(chart.width - 8px, 240px);
+                    height: root.tip.kind == "item" || root.tip.kind == "more" ? 50px : 34px;
+                    x: clamp(root.tip-x - self.width / 2, 4px, chart.width - self.width - 4px);
+                    // 上面放不下就翻到手指下方，并让开手掌按上去的一块
+                    // （约 50px），否则提示卡正好被指尖盖住。
+                    y: root.tip-y - self.height - 20px >= 4px
+                        ? root.tip-y - self.height - 20px
+                        : min(root.tip-y + 52px, chart.height - self.height - 4px);
+                    border-radius: 9px;
+                    background: #17171B;
+                    drop-shadow-color: #00000047;
+                    drop-shadow-blur: 24px;
+                    drop-shadow-offset-y: 8px;
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        spacing: 2px;
+                        alignment: start;
+                        HorizontalLayout {
+                            height: 18px;
+                            spacing: 6px;
+                            alignment: start;
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                y: (parent.height - self.height) / 2;
+                                background: root.tip.kind == "free" ? Theme.muted : CtxColors.ink(root.tip.slot);
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.tip.kind == "free" ? I18n.cx_free
+                                    : root.tip.kind == "part" || root.tip.kind == "more"
+                                        ? CtxText.part(root.tip.slot)
+                                    : CtxText.item(root.tip.tag, root.tip.name, root.tip.count);
+                                color: #FFFFFF;
+                                font-size: Theme.font-xs;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.tip.value;
+                                color: #A1A1AA;
+                                font-size: Theme.font-2xs;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if root.tip.kind == "item" : Text {
+                            height: 15px;
+                            text: CtxText.part(root.tip.slot) + " · " + root.tip.value + " token";
+                            color: #A1A1AA;
+                            font-size: Theme.font-2xs;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        // 收口块代表这一类里没单独画出来的若干项：说清是多少项。
+                        if root.tip.kind == "more" : Text {
+                            height: 15px;
+                            text: I18n.cx_more_items(root.tip.count) + " · " + root.tip.value + " token";
+                            color: #A1A1AA;
+                            font-size: Theme.font-2xs;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
             }
 
             if root.has-data : HorizontalLayout {
                 height: 44px;
                 for part in root.parts : ContextLegendItem {
                     slot: part.slot;
+                    value: part.tokens-text;
                     activated => { root.legend-open(part.slot); }
                 }
-                if root.show-free : ContextLegendItem { slot: 0; }
+                if root.show-free : ContextLegendItem { slot: 0; value: root.free-text; }
             }
         }
     }

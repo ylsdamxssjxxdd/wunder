@@ -2360,7 +2360,6 @@ export default {
   'chat.composer.backgroundTasksNoOutput': 'No output yet',
   'chat.composer.backgroundTasksFailed': 'Failed to terminate task',
   'chat.composer.subagentsHint': 'Subagents: {count}',
-  'chat.composer.subagentsMore': '{count} more not shown',
   'messenger.agentCreate.title': 'Create Agent',
   'messenger.agentCreate.name': 'Name',
   'messenger.agentCreate.namePlaceholder': 'Enter agent name',

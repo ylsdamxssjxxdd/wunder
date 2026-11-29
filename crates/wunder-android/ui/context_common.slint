@@ -27,3 +27,17 @@ export struct CtxItemRow {
     // Index among the part's listed items.
     item: int,
 }
+
+// 按住某一小块时浮在手指上方的说明（桌面版是鼠标悬停的提示卡）。命中由宿主
+// 解析后填进去：`index` 用于高亮同一个方块，`kind` 决定标题按部位名、条目名
+// 还是「剩余」来写。
+export struct CtxTip {
+    open: bool,
+    index: int,
+    kind: string,
+    slot: int,
+    tag: string,
+    name: string,
+    count: int,
+    value: string,
+}

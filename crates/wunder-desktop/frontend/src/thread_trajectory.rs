@@ -15,7 +15,10 @@ use std::sync::mpsc::sync_channel;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use wunder_desktop::NativeDesktop;
-use wunder_server::stable_core::trajectory_axis as axis;
+use wunder_server::stable_core::{
+    trajectory_axis as axis,
+    trajectory_usage::{step_usage as extract_usage, StepUsage as Usage},
+};
 
 // Ledger row kinds; mirrors TrajRow.kind in theme.slint.
 const KIND_SYSTEM: i32 = 0;
@@ -104,25 +107,6 @@ fn trajectory_export_filename_now(session_id: &str) -> String {
         .map(|duration| duration.as_millis())
         .unwrap_or_default();
     trajectory_export_filename(session_id, timestamp_ms as i128)
-}
-
-#[derive(Default, Clone, Copy)]
-struct Usage {
-    input: Option<f64>,
-    cache_read: Option<f64>,
-    cache_write: Option<f64>,
-    output: Option<f64>,
-    think: Option<f64>,
-}
-
-impl Usage {
-    fn any(self) -> bool {
-        self.input.is_some()
-            || self.cache_read.is_some()
-            || self.cache_write.is_some()
-            || self.output.is_some()
-            || self.think.is_some()
-    }
 }
 
 #[derive(Clone)]
@@ -493,106 +477,6 @@ fn command_output(payload: &Value) -> Option<String> {
     }
     let text = out.trim_end();
     (!text.is_empty()).then(|| text.to_string())
-}
-
-fn add_usage_source<'a>(value: Option<&'a Value>, sources: &mut Vec<&'a Value>) {
-    let Some(source) = value.filter(|v| v.is_object()) else {
-        return;
-    };
-    sources.push(source);
-    for key in [
-        "usage",
-        "round_usage",
-        "roundUsage",
-        "message_stats",
-        "messageStats",
-    ] {
-        if let Some(nested) = source.get(key).filter(|v| v.is_object()) {
-            sources.push(nested);
-            // Some providers use data.messageStats.roundUsage (and older
-            // writers use the snake_case equivalent). Keep this bounded to
-            // known usage containers rather than recursively walking payloads.
-            for nested_key in ["usage", "round_usage", "roundUsage"] {
-                if let Some(deep) = nested.get(nested_key).filter(|v| v.is_object()) {
-                    sources.push(deep);
-                }
-            }
-        }
-    }
-}
-
-fn extract_usage(payload: &Value) -> Option<Usage> {
-    // Providers and persisted history use both snake_case and camelCase. The
-    // writer may also wrap usage in stats/data/message_stats/round_usage, so
-    // inspect only this bounded set of known containers.
-    let mut sources: Vec<&Value> = Vec::new();
-    add_usage_source(payload.get("usage"), &mut sources);
-    add_usage_source(payload.get("round_usage"), &mut sources);
-    add_usage_source(payload.get("roundUsage"), &mut sources);
-    add_usage_source(payload.get("stats"), &mut sources);
-    add_usage_source(payload.get("message_stats"), &mut sources);
-    add_usage_source(payload.get("messageStats"), &mut sources);
-    add_usage_source(payload.get("data"), &mut sources);
-    add_usage_source(meta_of(payload).get("message_stats"), &mut sources);
-    add_usage_source(meta_of(payload).get("messageStats"), &mut sources);
-    add_usage_source(Some(payload), &mut sources);
-    if sources.is_empty() {
-        return None;
-    }
-    let numeric = |value: &Value| {
-        value
-            .as_f64()
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .or_else(|| {
-                value
-                    .as_str()
-                    .and_then(|text| text.trim().parse::<f64>().ok())
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-            })
-    };
-    let pick = |keys: &[&str]| {
-        for source in &sources {
-            for key in keys {
-                if let Some(value) = source.get(*key).and_then(numeric) {
-                    return Some(value);
-                }
-            }
-        }
-        None
-    };
-    let usage = Usage {
-        input: pick(&[
-            "input_tokens",
-            "prompt_tokens",
-            "inputTokens",
-            "promptTokens",
-            "input",
-            "prompt",
-        ]),
-        cache_read: pick(&[
-            "cached_input_tokens",
-            "cache_read_input_tokens",
-            "cached_tokens",
-            "cacheReadTokens",
-            "cacheReadInputTokens",
-            "cache_read_tokens",
-        ]),
-        cache_write: pick(&[
-            "cache_creation_input_tokens",
-            "cacheWriteTokens",
-            "cacheCreationInputTokens",
-        ]),
-        output: pick(&[
-            "output_tokens",
-            "completion_tokens",
-            "outputTokens",
-            "completionTokens",
-            "output",
-            "completion",
-        ]),
-        think: pick(&["reasoning_tokens", "reasoningTokens", "reasoning"]),
-    };
-    usage.any().then_some(usage)
 }
 
 /// 历史遗留的噪音条目：传输态与统计通知（`*_delta`/heartbeat/context_usage/
@@ -3457,8 +3341,7 @@ fn project_token_bars(app: &MainWindow, model: &SnapshotModel, texts: &Texts, to
             Some((turn, group)) => texts.header(turn, group),
             None => texts.request_label(request.number),
         });
-        let usage = cell.usage.filter(|usage| usage.any());
-        let Some(usage) = usage else {
+        let Some((usage, total)) = cell.usage.and_then(|u| Some((u, u.bar_total()?))) else {
             lines.push(texts.not_reported().to_string());
             infos.push(BarInfo {
                 record: record_index,
@@ -3470,10 +3353,6 @@ fn project_token_bars(app: &MainWindow, model: &SnapshotModel, texts: &Texts, to
             });
             continue;
         };
-        let total = usage.input.unwrap_or(0.0)
-            + usage.cache_read.unwrap_or(0.0)
-            + usage.cache_write.unwrap_or(0.0)
-            + usage.output.unwrap_or(0.0);
         let delta = previous_total.map_or(total, |prev| (total - prev).max(0.0));
         previous_total = Some(total);
         delta_sum += delta;
@@ -5238,7 +5117,8 @@ mod tests {
                 {"item_id":"assistant-1","turn_id":"turn-1","root_turn_id":"turn-1",
                  "user_round":1,"item_index":1,"created_seq":2,"revision":1,
                 "kind":"assistant_message","status":"completed","summary":"已完成",
-                 "stats":{"usage":{"inputTokens":"1234","outputTokens":56,"reasoningTokens":"7"}},
+                 "stats":{"usage":{"inputTokens":"1234","outputTokens":56,"reasoningTokens":"7"},
+                          "round_usage":{"cache_read_tokens":42000}},
                  "model_round":1,"started_at":1001.0,"completed_at":1002.0}
             ],
             "tiles": [{"bucket":0,"count":4096,"failed":0,"running":0,
@@ -5264,6 +5144,8 @@ mod tests {
             .usage
             .expect("bounded page usage must be projected");
         assert_eq!(usage.input, Some(1234.0));
+        assert_eq!(usage.cache_read, None);
+        assert_eq!(usage.bar_total(), Some(1290.0));
         assert_eq!(usage.output, Some(56.0));
         assert_eq!(usage.think, Some(7.0));
         assert_eq!(model.tl_start, 1_000_000.0);

@@ -19,6 +19,7 @@ mod lifecycle_tests;
 mod message_payload;
 pub(crate) mod recovery;
 pub(crate) mod runtime_progress;
+pub(crate) mod title;
 pub(crate) mod tree;
 
 pub const AUTO_WAKE_CONFIG_KEY: &str = "_subagent_auto_wake";
@@ -391,6 +392,98 @@ pub fn list_parent_subagents_with_options(
         }
     }
     Ok(payloads)
+}
+
+/// One bounded page of a parent's children in creation order (newest first).
+///
+/// The paged surface shows no total: reading one extra row answers "more", so
+/// a scrolling dock never pays a per-parent `COUNT(*)` or a history scan.
+/// Storage orders by `created_at DESC, session_id DESC`, so pages stay stable
+/// and a newly spawned child simply lands on the first page.
+pub fn list_parent_subagents_page(
+    storage: &dyn StorageBackend,
+    monitor: Option<&MonitorState>,
+    user_id: &str,
+    parent_session_id: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<(Vec<Value>, bool)> {
+    let cleaned_user = user_id.trim();
+    let cleaned_parent = parent_session_id.trim();
+    if cleaned_user.is_empty() {
+        return Err(anyhow!("user_id is required"));
+    }
+    if cleaned_parent.is_empty() {
+        return Err(anyhow!("parent_session_id is required"));
+    }
+    let safe_offset = offset.max(0);
+    let safe_limit = limit.clamp(1, MAX_LIST_LIMIT);
+    let sessions = storage.list_child_chat_sessions_page(
+        cleaned_user,
+        cleaned_parent,
+        Some("all"),
+        safe_offset,
+        safe_limit + 1,
+    )?;
+    let more = sessions.len() as i64 > safe_limit;
+    let mut items = Vec::new();
+    for session in sessions.into_iter().take(safe_limit as usize) {
+        let item = build_runtime_item(storage, monitor, cleaned_user, session)?;
+        // Control-created threads are not subagent cards; skipping them can
+        // leave a short page, but `more` still reports that rows remain.
+        if !should_include_parent_subagent_runtime_item(&item) {
+            continue;
+        }
+        items.push(bounded_runtime_payload(item));
+    }
+    Ok((items, more))
+}
+
+/// Project one child run of a parent for a UI that already knows which child
+/// changed. `None` when the session is missing, belongs to another parent, or
+/// is a control-created thread the parent never shows.
+pub fn parent_subagent_payload(
+    storage: &dyn StorageBackend,
+    monitor: Option<&MonitorState>,
+    user_id: &str,
+    parent_session_id: &str,
+    child_session_id: &str,
+) -> Result<Option<Value>> {
+    let cleaned_user = user_id.trim();
+    let cleaned_parent = parent_session_id.trim();
+    let cleaned_child = child_session_id.trim();
+    if cleaned_user.is_empty() || cleaned_parent.is_empty() || cleaned_child.is_empty() {
+        return Ok(None);
+    }
+    let Some(session) = storage.get_chat_session(cleaned_user, cleaned_child)? else {
+        return Ok(None);
+    };
+    if session
+        .parent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        != Some(cleaned_parent)
+    {
+        return Ok(None);
+    }
+    let item = build_runtime_item(storage, monitor, cleaned_user, session)?;
+    if !should_include_parent_subagent_runtime_item(&item) {
+        return Ok(None);
+    }
+    Ok(Some(bounded_runtime_payload(item)))
+}
+
+/// Cards only read identity, status and counters; dropping the child's own
+/// result/error keeps a periodic refresh from moving large payloads.
+fn bounded_runtime_payload(item: SubagentRuntimeItem) -> Value {
+    let mut payload = runtime_item_payload(item);
+    if let Some(object) = payload.as_object_mut() {
+        for key in ["result", "error", "metadata"] {
+            object.remove(key);
+        }
+    }
+    payload
 }
 
 fn payload_parent_turn_ref(payload: &Value) -> Option<String> {
@@ -1182,6 +1275,29 @@ fn runtime_item_payload(item: SubagentRuntimeItem) -> Value {
     let metadata = run.as_ref().and_then(|record| record.metadata.clone());
     let (parent_turn_ref, parent_user_round, parent_model_round) =
         parent_turn_payload(metadata.as_ref(), item.session.parent_message_id.as_deref());
+    // The name the model gave at spawn wins; a legacy placeholder title or an
+    // unnamed child falls back to its own brief so the row stays recognisable.
+    let title = title::display(
+        item.session.spawn_label.as_deref(),
+        Some(item.session.title.as_str()),
+        item.user_message.as_deref(),
+    );
+    // The child's progress records the model that actually dispatched a
+    // request; the run record keeps the model the parent asked for. Either is
+    // a real identifier, and neither is invented when both are missing.
+    let model = item
+        .progress
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            run.as_ref()
+                .and_then(|record| record.model_name.clone())
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        });
     let mut payload = json!({
         "session_id": item.session.session_id,
         "parent_session_id": item.session.parent_session_id,
@@ -1190,8 +1306,9 @@ fn runtime_item_payload(item: SubagentRuntimeItem) -> Value {
         "run_kind": run.as_ref().and_then(|record| record.run_kind.clone()),
         "requested_by": run.as_ref().and_then(|record| record.requested_by.clone()),
         "agent_id": item.session.agent_id,
-        "model_name": run.as_ref().and_then(|record| record.model_name.clone()),
-        "title": item.session.title,
+        "model": model,
+        "model_name": model,
+        "title": title,
         "label": item.session.spawn_label,
         "spawn_label": item.session.spawn_label,
         "spawned_by": item.session.spawned_by,
@@ -2073,8 +2190,109 @@ mod tests {
         );
     }
 
+    #[test]
+    fn legacy_placeholder_title_projects_the_child_brief() {
+        let (_dir, storage) = build_storage();
+        let user = "fixture-user";
+        let parent = "fixture-parent";
+        let child = "fixture-legacy-child";
+        upsert_parent_session(&storage, user, parent);
+        storage
+            .upsert_chat_session(&ChatSessionRecord {
+                session_id: child.to_string(),
+                user_id: user.to_string(),
+                title: "新会话".to_string(),
+                status: "active".to_string(),
+                created_at: 1.0,
+                updated_at: 1.0,
+                last_message_at: 1.0,
+                agent_id: None,
+                workspace_id: None,
+                tool_overrides: Vec::new(),
+                parent_session_id: Some(parent.to_string()),
+                parent_message_id: None,
+                spawn_label: None,
+                spawned_by: Some("model".to_string()),
+            })
+            .expect("upsert legacy child");
+        upsert_session_run(
+            &storage,
+            user,
+            parent,
+            child,
+            "fixture-legacy-run",
+            1.0,
+            None,
+            Some(json!({
+                "parent_user_round": 1,
+                "user_message_preview": "整理发票\n按月归档",
+                "subagent_progress": {
+                    "model_request_count": 3,
+                    "account_credits_consumed": 0,
+                    "credits": 3,
+                    "model": "fixture-model"
+                }
+            })),
+        );
+        let items = super::list_parent_subagents(&storage, None, user, parent, None)
+            .expect("list children");
+        assert_eq!(items.len(), 1);
+        // 旧的占位标题不是名字：投影必须换成任务首句。
+        assert_eq!(items[0]["title"], "整理发票");
+        assert_eq!(items[0]["model"], "fixture-model");
+        assert_eq!(items[0]["model_name"], "fixture-model");
+        // 免扣费运行的额度口径来自真实请求次数，而不是恒为 0 的账户扣费。
+        assert_eq!(items[0]["metrics"]["credits"], 3);
+    }
+
     fn upsert_parent_session(storage: &dyn StorageBackend, user_id: &str, session_id: &str) {
         upsert_parent_session_with_status(storage, user_id, session_id, "active");
+    }
+
+    #[test]
+    fn child_pages_walk_creation_order_without_a_total() {
+        let (_dir, storage) = build_storage();
+        let user = "fixture-user";
+        let parent = "fixture-parent";
+        upsert_parent_session(&storage, user, parent);
+        for (index, created) in [1.0_f64, 2.0, 3.0].iter().enumerate() {
+            upsert_child_session(
+                &storage,
+                user,
+                parent,
+                &format!("fixture-child-{index}"),
+                *created,
+                None,
+            );
+        }
+        let (first, more) =
+            super::list_parent_subagents_page(&storage, None, user, parent, 0, 2)
+                .expect("first page");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0]["session_id"], "fixture-child-2");
+        assert_eq!(first[1]["session_id"], "fixture-child-1");
+        assert!(more, "a third child means another page exists");
+        // 卡片不需要子线程的完整结果，刷新时不搬运大负载。
+        assert!(first[0].get("result").is_none());
+
+        let (second, more) =
+            super::list_parent_subagents_page(&storage, None, user, parent, 2, 2)
+                .expect("second page");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0]["session_id"], "fixture-child-0");
+        assert!(!more);
+
+        let scoped =
+            super::parent_subagent_payload(&storage, None, user, parent, "fixture-child-1")
+                .expect("single card")
+                .expect("child belongs to the parent");
+        assert_eq!(scoped["session_id"], "fixture-child-1");
+        assert!(
+            super::parent_subagent_payload(&storage, None, user, "fixture-other", "fixture-child-1")
+                .expect("scoped lookup")
+                .is_none(),
+            "a child resolves only through its own parent"
+        );
     }
 
     fn upsert_parent_session_with_status(

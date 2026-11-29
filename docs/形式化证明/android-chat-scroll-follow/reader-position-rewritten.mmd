@@ -1,0 +1,44 @@
+---
+title: "安卓版长对话跟随滚动, bug 31"
+config:
+  markdownAutoWrap: false
+  state:
+    useMaxWidth: false
+---
+stateDiagram-v2
+  %% second model (fix): the fix
+  classDef plainFixed fill:#f4f6f7,stroke:#1e8449,stroke-width:4px,color:#145a32
+  classDef group0 fill:#d6eaf8,stroke:#6b757c,color:#1b2631
+  classDef group0Path fill:#d6eaf8,stroke:#1f3a93,stroke-width:4px,color:#1b2631
+  classDef group2 fill:#e8daef,stroke:#746d78,color:#1b2631
+  classDef group2Path fill:#e8daef,stroke:#1f3a93,stroke-width:4px,color:#1b2631
+  classDef group3 fill:#fcf3cf,stroke:#7e7a68,color:#1b2631
+  classDef group3Fixed fill:#fcf3cf,stroke:#1e8449,stroke-width:4px,color:#145a32
+  state "Legend" as legend {
+    state "停在历史里" as legendGroup0
+    state "跟着最新" as legendGroup2
+    state "阅读位置已被改写" as legendGroup3
+    state "Fixed or new with the fix" as legendFixed
+  }
+  class legendGroup0 group0
+  class legendGroup2 group2
+  class legendGroup3 group3
+  class legendFixed plainFixed
+  state "原线程，停在历史里，最新一行在屏幕下沿之外<br/>16px，手指还在屏幕上" as s0
+  state "原线程，停在历史里，最新一行在屏幕下沿之外<br/>16px，手指还在屏幕上，已经回不到原来的位置" as s1
+  state "原线程，停在历史里，最新一行在屏幕下沿之外<br/>8px，手指还在屏幕上" as s2
+  state "原线程，停在历史里，最新一行贴着下沿，手指还在屏幕上" as s3
+  state "原线程，跟着最新，最新一行在屏幕下沿之外<br/>8px，手指还在屏幕上" as s4
+  state "原线程，跟着最新，最新一行贴着下沿" as s5
+  [*] --> s5
+  s5 --> s4 : 1. 手指上滑看历史
+  s4 --> s0 : 2. 手指上滑看历史
+  s0 --> s3 : 3. 思考/工具卡片收起，内容变矮
+  s3 --> s1 : 4. 键盘或输入卡改变高度
+  s3 --> s2 : with the fix, 键盘或输入卡改变高度
+  class s0 group0Path
+  class s1 group3Fixed
+  class s2 group0Path
+  class s3 group0Path
+  class s4 group2Path
+  class s5 group2Path

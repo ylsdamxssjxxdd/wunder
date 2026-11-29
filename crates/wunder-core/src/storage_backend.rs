@@ -1046,6 +1046,25 @@ pub trait ChatSessionStore {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+    /// One page of the work catalog with the same filters, visibility and order
+    /// as [`Self::list_work_chat_sessions`], but no total count.
+    ///
+    /// Thread lists render a bounded page and never show how many threads exist,
+    /// so the catalog-wide `COUNT(*)` is pure overhead for them. Backends that
+    /// can skip it override this; the default keeps the counting contract's rows
+    /// so a backend that does not override stays correct.
+    fn list_work_chat_sessions_page(
+        &self,
+        user_id: &str,
+        agent_id: Option<&str>,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        Ok(self
+            .list_work_chat_sessions(user_id, agent_id, status, offset, limit)?
+            .0)
+    }
     /// Global ownership lookup for privileged administration only.
     fn get_chat_session_owner(&self, session_id: &str) -> Result<Option<String>>;
     fn list_chat_session_titles(
@@ -1094,6 +1113,31 @@ pub trait ChatSessionStore {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+    /// One page of a parent thread's children in creation order, no total.
+    ///
+    /// The subagent dock pages through everything a parent ever spawned; it
+    /// never shows a total and must not pay a per-parent `COUNT(*)` on every
+    /// scroll, so this mirrors [`Self::list_chat_sessions_by_workspace_page`].
+    /// Backends override it to skip the count; the default keeps the rows.
+    fn list_child_chat_sessions_page(
+        &self,
+        user_id: &str,
+        parent_session_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        Ok(self
+            .list_chat_sessions_by_status(
+                user_id,
+                None,
+                Some(parent_session_id),
+                status,
+                offset,
+                limit,
+            )?
+            .0)
+    }
     fn list_chat_session_agent_ids(&self, user_id: &str) -> Result<Vec<String>>;
     /// Cheap activity rollup for one user's active threads.
     ///
@@ -1130,6 +1174,24 @@ pub trait ChatSessionStore {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<ChatSessionRecord>, i64)>;
+    /// One page of one workspace with the same filters, visibility and order as
+    /// [`Self::list_chat_sessions_by_workspace`], but no total count.
+    ///
+    /// The desktop workspace tree only ever renders a page, so the
+    /// workspace-wide `COUNT(*)` never reaches the user. The default keeps the
+    /// counting contract's rows for backends that do not override it.
+    fn list_chat_sessions_by_workspace_page(
+        &self,
+        user_id: &str,
+        workspace_id: &str,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatSessionRecord>> {
+        Ok(self
+            .list_chat_sessions_by_workspace(user_id, workspace_id, status, offset, limit)?
+            .0)
+    }
     /// Active thread counts grouped by workspace for one user.
     ///
     /// Counts only threads the work catalogue can list: model/subagent child

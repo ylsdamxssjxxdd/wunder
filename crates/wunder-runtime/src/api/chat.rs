@@ -137,6 +137,11 @@ pub(crate) struct ChatAttachment {
 struct SessionSubagentQuery {
     #[serde(default)]
     limit: Option<i64>,
+    /// Paged dock surface: one bounded page in creation order, no filters.
+    #[serde(default)]
+    offset: Option<i64>,
+    #[serde(default)]
+    paged: Option<bool>,
     #[serde(default, rename = "dispatchId", alias = "dispatch_id")]
     dispatch_id: Option<String>,
     #[serde(
@@ -212,6 +217,40 @@ async fn list_session_subagents(
         .get_chat_session(&resolved.user.user_id, &session_id)
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?
         .ok_or_else(|| error_response(StatusCode::NOT_FOUND, i18n::t("error.session_not_found")))?;
+    // The scrolling dock reads bounded pages. A progress refresh only asks for
+    // page 0, so it never pays for a full history scan. Filters belong to the
+    // turn-scoped surfaces and are rejected here rather than silently ignored.
+    if query.paged.unwrap_or(false) || query.offset.is_some() {
+        if query.dispatch_id.is_some()
+            || query.parent_turn_ref.is_some()
+            || query.parent_user_round.is_some()
+            || query.latest_turn_only.unwrap_or(false)
+        {
+            return Err(error_response(
+                StatusCode::BAD_REQUEST,
+                "paged subagent listing does not accept turn filters".to_string(),
+            ));
+        }
+        let offset = query.offset.unwrap_or(0).max(0);
+        let limit = query.limit.unwrap_or(50).clamp(1, 200);
+        let (items, has_more) = subagents::list_parent_subagents_page(
+            state.storage.as_ref(),
+            Some(state.monitor.as_ref()),
+            &resolved.user.user_id,
+            &session_id,
+            offset,
+            limit,
+        )
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+        return Ok(Json(json!({
+            "data": {
+                "session_id": session_id,
+                "items": items,
+                "has_more": has_more,
+                "next_offset": if has_more { json!(offset + limit) } else { Value::Null },
+            }
+        })));
+    }
     let items = subagents::list_parent_subagents_with_options(
         state.storage.as_ref(),
         Some(state.monitor.as_ref()),

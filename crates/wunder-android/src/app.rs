@@ -1197,6 +1197,7 @@ fn wire_callbacks(
     let weak = ui.as_weak();
     ui.on_open_context_window(move || {
         if let Some(ui) = weak.upgrade() {
+            ui.set_context_tip(crate::context_window::no_tip());
             ui.set_context_window_open(true);
         }
         let _ = sender.send(Command::OpenContextWindow);
@@ -1206,6 +1207,7 @@ fn wire_callbacks(
     ui.on_close_context_window(move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_context_detail_open(false);
+            ui.set_context_tip(crate::context_window::no_tip());
             ui.set_context_window_open(false);
         }
         let _ = sender.send(Command::CloseContextWindow);
@@ -1217,6 +1219,14 @@ fn wire_callbacks(
     let sender = commands.clone();
     ui.on_context_tile_open(move |slot, tag, name, count| {
         let _ = sender.send(Command::ContextTileOpen(slot, tag.to_string(), name.to_string(), count as i64));
+    });
+    // 脑图的按住提示：触摸层只报归一化坐标与阶段，命中哪一块在这里解析，
+    // 再回填给 Slint 画在手指上方（拖动时逐块切换）。
+    let weak = ui.as_weak();
+    ui.on_context_map_touch(move |fx, fy, phase| {
+        if let Some(ui) = weak.upgrade() {
+            crate::context_window::touch(&ui, fx, fy, phase);
+        }
     });
     let sender = commands.clone();
     let timer = Timer::default();
@@ -2124,11 +2134,14 @@ impl Default for RowCache {
 }
 
 impl RowCache {
-    fn row(&mut self, data: &RowData) -> TimelineRow {
+    /// Project one row and return its content signature with it, so the
+    /// timeline sync can tell an unchanged row from a repainted one without
+    /// re-hashing what the cache already knows.
+    fn entry(&mut self, data: &RowData) -> (u64, TimelineRow) {
         let signature = data.signature();
         if let Some((cached_signature, row)) = self.rows.get(&data.id) {
             if *cached_signature == signature {
-                return row.clone();
+                return (signature, row.clone());
             }
         }
         if self.rows.len() >= CACHE_LIMIT {
@@ -2137,12 +2150,9 @@ impl RowCache {
         let row = data.to_row(&mut self.renderer);
         self.hydrate_row(&row);
         self.rows.insert(data.id.clone(), (signature, row.clone()));
-        row
+        (signature, row)
     }
 
-    fn from_iter<'a>(&mut self, data: impl Iterator<Item = &'a RowData>) -> Vec<TimelineRow> {
-        data.map(|row| self.row(row)).collect()
-    }
 
     /// Merge freshly decoded images into the cache. The pixels are shared with
     /// every block model, so this only records new sources.
@@ -2469,6 +2479,110 @@ fn apply_turn_marks(
     *last = marks;
 }
 
+/// One projected transcript row: its identity, the content signature the
+/// cache already computes, and the Slint row itself.
+pub type VisibleRow = (String, u64, TimelineRow);
+
+/// Apply a projection to the transcript model in place.
+///
+/// `set_vec` throws away every repeater instance at once. While the transcript
+/// is taller than its viewport the ScrollView has to clamp the old offset and
+/// follow has to run again, which the reader sees as the page jumping up and
+/// back down after a send or a thread commit. Writing only the rows whose
+/// content changed (and appending/removing at the tail) keeps the viewport
+/// exactly where it is for an unchanged or grown projection.
+///
+/// Returns whether the model changed at all.
+pub fn apply_projected_rows(
+    model: &VecModel<TimelineRow>,
+    previous: &mut Vec<(String, u64)>,
+    projected: &[VisibleRow],
+) -> bool {
+    // The recorded identities are only meaningful while the model still holds
+    // exactly those rows. After an owner change (a cleared `previous`) or an
+    // emptied thread (an empty projection) the model can be non-empty, so the
+    // count is part of the check: an empty new list must clear the transcript.
+    let unchanged = previous.len() == projected.len()
+        && model.row_count() == projected.len()
+        && previous
+            .iter()
+            .zip(projected)
+            .all(|((id, sig), (next_id, next_sig, _))| id == next_id && sig == next_sig);
+    if unchanged {
+        return false;
+    }
+    // Patch only the rows that actually differ. Comparing every index (not just
+    // the common prefix) means one changed live footer does not rewrite the
+    // identical rows after it.
+    let held = model.row_count();
+    for (index, (id, sig, row)) in projected.iter().enumerate() {
+        let same = previous
+            .get(index)
+            .is_some_and(|(prev_id, prev_sig)| prev_id == id && prev_sig == sig)
+            && index < held;
+        if same {
+            continue;
+        }
+        if index < held {
+            model.set_row_data(index, row.clone());
+        } else {
+            model.push(row.clone());
+        }
+    }
+    while model.row_count() > projected.len() {
+        model.remove(projected.len());
+    }
+    previous.clear();
+    previous.extend(projected.iter().map(|(id, sig, _)| (id.clone(), *sig)));
+    true
+}
+
+/// Bounded per-thread transcript viewport memory.
+///
+/// The phone has one transcript pane for every conversation. Returning to a
+/// thread the reader had scrolled back in must land on that reading position
+/// again, while a thread that was left at its tail (or never opened) lands on
+/// its tail. Entries are keyed by `(target, thread id)` because a local session
+/// id and a cloud thread id are independent namespaces.
+///
+/// The list is a move-to-front LRU capped well above the number of threads a
+/// person keeps in rotation; the oldest entry is dropped, never the newest.
+#[derive(Default)]
+pub struct TranscriptViewports {
+    entries: Vec<((i32, String), (f32, bool))>,
+}
+
+impl TranscriptViewports {
+    pub const LIMIT: usize = 48;
+
+    /// The position to land on when opening `owner`. An owner never seen before
+    /// starts at its tail.
+    pub fn recall(&mut self, owner: &(i32, String)) -> (f32, bool) {
+        if let Some(index) = self.entries.iter().position(|(key, _)| key == owner) {
+            let entry = self.entries.remove(index);
+            self.entries.insert(0, entry.clone());
+            return entry.1;
+        }
+        (0.0, true)
+    }
+
+    /// Save the position a thread was left at. Re-saving an existing owner
+    /// moves it to the front so it survives eviction.
+    pub fn remember(&mut self, owner: (i32, String), y: f32, follow: bool) {
+        self.entries.retain(|(key, _)| key != &owner);
+        self.entries.insert(0, (owner, (y, follow)));
+        self.entries.truncate(Self::LIMIT);
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 fn start_tick(
     ui: &MobileWindow,
     shared: &Arc<Mutex<Shared>>,
@@ -2498,6 +2612,16 @@ fn start_tick(
     let mut last_voice_elapsed = String::new();
     let mut last_rows = 0u64;
     let mut last_live = 0u64;
+    // (identity, content signature) of every row currently in the Slint model,
+    // so a projection can be applied as a diff instead of a model replacement.
+    let mut last_visible: Vec<(String, u64)> = Vec::new();
+    // Which thread (or cloud thread) owns the transcript on screen. A change
+    // means the user opened another conversation: the viewport belongs to the
+    // new one from that frame on.
+    let mut last_owner: Option<(i32, String)> = None;
+    // Per-thread reading positions, applied right after the new rows land.
+    let mut viewports = TranscriptViewports::default();
+    let mut pending_restore: Option<(f32, bool)> = None;
     let mut last_live_active = false;
     let mut last_hide_root = String::new();
     let mut last_durable_len = 0usize;
@@ -3076,17 +3200,9 @@ fn start_tick(
                 ui.set_subagent_count(0);
                 // 切回本地时按本地修订号重新投影一次。
                 last_sheet_activity = u64::MAX;
-                if active.rows.is_empty() {
-                    model.set_vec(Vec::new());
-                } else {
-                    model.set_vec(cache.from_iter(active.rows.iter()));
-                }
-                let mark_rows: Vec<&RowData> = active.rows.iter().collect();
-                apply_turn_marks(
-                    &turn_marks_model,
-                    &mut last_marks,
-                    project::turn_marks(&mark_rows),
-                );
+                // 行投影交给本拍稍后的 owner 分支：这里再写一次会让同一帧先
+                // 整表替换、再按差异重写一遍，视口也会被夹回顶部。
+                last_cloud_rows = u64::MAX;
             } else {
                 ui.set_sessions(ModelRc::from(Rc::new(VecModel::from(
                     state.sessions.clone(),
@@ -4017,9 +4133,48 @@ fn start_tick(
             toast_deadline = None;
         }
 
+        // Opening another thread or the cloud tab hands the viewport to that
+        // conversation. Save the position the thread being left was read at
+        // (its intended offset, not a short layout's clamp) and look up the
+        // target's: an unseen thread opens on its tail. The restore itself runs
+        // after the new rows are in the model, in this same tick.
+        let owner = (
+            state.target,
+            if state.target == 0 {
+                state.session_id.clone()
+            } else {
+                state.cloud_active.id.clone()
+            },
+        );
+        if last_owner.as_ref() != Some(&owner) {
+            if let Some(previous) = last_owner.take() {
+                // An empty transcript (a brand-new thread, or one still
+                // loading) says nothing about where the reader was: keep the
+                // position saved earlier instead of overwriting it with 0.
+                if !last_visible.is_empty() {
+                    let y = ui.get_transcript_reading_y();
+                    let follow = ui.get_follow_output();
+                    viewports.remember(previous, y, follow);
+                }
+            }
+            last_owner = Some(owner.clone());
+            last_visible.clear();
+            last_rows = u64::MAX;
+            last_cloud_rows = u64::MAX;
+            pending_restore = Some(viewports.recall(&owner));
+        }
+
         if state.target == 1 && state.cloud_active_rev != last_cloud_rows {
-            let rows = cache.from_iter(state.cloud_active.rows.iter());
-            model.set_vec(rows);
+            let projected: Vec<VisibleRow> = state
+                .cloud_active
+                .rows
+                .iter()
+                .map(|row| {
+                    let (signature, ui_row) = cache.entry(row);
+                    (row.id.clone(), signature, ui_row)
+                })
+                .collect();
+            apply_projected_rows(&model, &mut last_visible, &projected);
             let mark_rows: Vec<&RowData> = state.cloud_active.rows.iter().collect();
             apply_turn_marks(
                 &turn_marks_model,
@@ -4051,37 +4206,60 @@ fn start_tick(
                     .filter(|row| !belongs_to_turn(row, hide_root))
                     .count()
             };
-            // A full rebuild is only needed when the durable prefix or its
+            // A full projection is only needed when the durable prefix or its
             // visibility changed. A streaming token still patches just the
             // live tail, so the 33 ms tick never re-hashes the whole history.
             let full = state.rows_rev != last_rows
                 || live_active != last_live_active
                 || hide_root != last_hide_root.as_str()
-                || durable_len != last_durable_len;
+                || durable_len != last_durable_len
+                // The diff needs the durable prefix it recorded; a fresh owner
+                // clears it so the first projection after a switch is full.
+                || last_visible.len() < durable_len;
+            let mut changed = false;
             if full {
                 let mut rows = Vec::with_capacity(durable_len + live.len());
                 for row in &state.durable_rows {
                     if !hide_root.is_empty() && belongs_to_turn(row, hide_root) {
                         continue;
                     }
-                    rows.push(cache.row(row));
+                    let (signature, ui_row) = cache.entry(row);
+                    rows.push((row.id.clone(), signature, ui_row));
                 }
-                rows.extend(cache.from_iter(live.iter().copied()));
-                model.set_vec(rows);
+                for row in &live {
+                    let (signature, ui_row) = cache.entry(row);
+                    rows.push((row.id.clone(), signature, ui_row));
+                }
+                changed = apply_projected_rows(&model, &mut last_visible, &rows);
                 last_rows = state.rows_rev;
                 last_durable_len = durable_len;
             } else {
                 let total = durable_len + live.len();
                 let have = model.row_count();
-                let rows = cache.from_iter(live.iter().copied());
-                for index in durable_len..total.min(have) {
-                    model.set_row_data(index, rows[index - durable_len].clone());
-                }
-                for index in have..total {
-                    model.push(rows[index - durable_len].clone());
+                let mut live_sigs = Vec::with_capacity(live.len());
+                for (offset, row) in live.iter().enumerate() {
+                    let index = durable_len + offset;
+                    let (signature, ui_row) = cache.entry(row);
+                    let unchanged = last_visible
+                        .get(index)
+                        .is_some_and(|(id, sig)| id == &row.id && *sig == signature);
+                    if !unchanged {
+                        if index < have {
+                            model.set_row_data(index, ui_row);
+                        } else {
+                            model.push(ui_row);
+                        }
+                        changed = true;
+                    }
+                    live_sigs.push((row.id.clone(), signature));
                 }
                 while model.row_count() > total {
                     model.remove(total);
+                    changed = true;
+                }
+                if changed {
+                    last_visible.truncate(durable_len);
+                    last_visible.extend(live_sigs);
                 }
             }
             // The ruler follows the same visible rows as the transcript: the
@@ -4103,21 +4281,39 @@ fn start_tick(
             last_live_active = live_active;
             last_hide_root = hide_root.to_owned();
             last_patch = state.patch_rev;
-            // Re-arm the transcript's follow-output pass for this frame. The
-            // scalar revision is not bumped per token, so streaming frames
-            // publish their own change signal here.
-            ui.set_stream_revision(state.stream_revision);
-        } else if state.patch_rev != last_patch {
+            // Re-arm the transcript's follow-output pass only when a row really
+            // changed. A revision that carried the same rows (a repeat watcher
+            // commit, a throttled live frame) must not restart follow: that
+            // re-arm was the other half of the up/down shake.
+            if changed {
+                ui.set_stream_revision(state.stream_revision);
+            }
+        } else if state.target == 0 && state.patch_rev != last_patch {
             // Durable fold targets are absolute indexes before the hidden
             // live-root tail, so they map one-to-one onto the model prefix.
+            // Guarded by the target: while the cloud tab owns the screen a
+            // local fold revision must not write a local row into it.
             if let Some(index) = state.patch_row {
                 if index < last_durable_len {
                     if let Some(data) = state.durable_rows.get(index) {
-                        model.set_row_data(index, cache.row(data));
+                        let (signature, row) = cache.entry(data);
+                        model.set_row_data(index, row);
+                        if let Some(slot) = last_visible.get_mut(index) {
+                            *slot = (data.id.clone(), signature);
+                        }
                     }
                 }
             }
             last_patch = state.patch_rev;
+        }
+
+        // Hand the new thread its remembered viewport in this same tick: the
+        // rows are already in the model, so the shared component can clamp the
+        // saved offset against the new content and keep re-applying it while
+        // the layout settles. A thread seen for the first time asks for its
+        // tail, which is also what follow does for a fresh conversation.
+        if let Some((y, follow)) = pending_restore.take() {
+            ui.invoke_restore_transcript_view(y, follow);
         }
 
         // 发送后的草稿清空：等用户行进入这一拍的时间线（或 150ms 超时）再清，
@@ -5068,6 +5264,37 @@ fn preview_model_card(
 
 /// Opens one of the settings pages in the desktop preview so layout review can
 /// reach the sheet without an engine: `settings`, `models` or `editor`.
+/// A synthetic transcript for the host scroll probe: long enough to overflow
+/// the phone viewport, projected through the same `RowData → TimelineRow`
+/// path the engine uses so row heights are real.
+pub fn preview_transcript_rows(count: usize) -> Vec<TimelineRow> {
+    preview_transcript_rows_named("probe", count)
+}
+
+/// Same fixture with a distinct row-id prefix, so a probe can hold two
+/// "threads" whose ids never collide.
+pub fn preview_transcript_rows_named(prefix: &str, count: usize) -> Vec<TimelineRow> {
+    let mut renderer = MarkdownRenderer::new();
+    let mut rows = Vec::with_capacity(count);
+    for index in 0..count {
+        let kind = if index % 2 == 0 {
+            project::KIND_USER
+        } else {
+            project::KIND_BODY
+        };
+        let mut data = RowData::new(kind, format!("{prefix}-{index}"));
+        data.text = format!(
+            "第 {index} 段（{prefix}）\n这是用来把聊天区撑出视口的一段正文，包含换行、标点，以及足够长的\
+             一行中文，确保每一行都有真实高度。\n结论：第 {index} 段。"
+        );
+        data.blocks_src = data.text.clone();
+        data.time = "12:00".into();
+        data.user_round = (index / 2) as i64;
+        rows.push(data.to_row(&mut renderer));
+    }
+    rows
+}
+
 pub fn open_preview_page(ui: &MobileWindow, page: &str) {
     match page {
         "workspaces" => {
@@ -5080,6 +5307,15 @@ pub fn open_preview_page(ui: &MobileWindow, page: &str) {
         "workspaces-menu" => {
             ui.set_workspaces_open(true);
             ui.set_workspace_overlay(1);
+        }
+        "transcript" => {
+            // 长对话溢出屏幕：用真实投影行检查滚动与输入区布局。
+            ui.set_rows(ModelRc::from(Rc::new(VecModel::from(
+                preview_transcript_rows(14),
+            ))));
+            ui.set_greeting("".into());
+            ui.set_loading(false);
+            ui.set_follow_output(true);
         }
         "prompt-preview" => {
             ui.set_rows(ModelRc::default());
@@ -5218,7 +5454,8 @@ pub fn open_preview_page(ui: &MobileWindow, page: &str) {
             ui.set_model_sheet_open(true);
         }
         #[cfg(not(target_os = "android"))]
-        "context" | "context-map" | "context-empty" | "context-part-detail" | "context-item-detail" => {
+        "context" | "context-map" | "context-empty" | "context-part-detail"
+        | "context-item-detail" | "context-tip" => {
             crate::context_window::open_preview(ui, page);
         }
         // `model-activity` 在模型浮层里叠上后台任务与子智能体两段：计数故意大于
@@ -5763,7 +6000,7 @@ mod tests {
         let text = "![图](chart.png)";
         data.text = text.into();
         data.blocks_src = text.into();
-        let row = cache.row(&data);
+        let row = cache.entry(&data).1;
         let image = row.blocks.row_data(0).expect("image block");
         assert_eq!(image.kind, crate::md::block::IMAGE);
         assert_eq!(image.image.size().width, 0);
@@ -5782,7 +6019,7 @@ mod tests {
         cache.hydrate_all();
         // The cached row shares its block model with the published row, so the
         // picture appears without rebuilding the transcript.
-        let row = cache.row(&data);
+        let row = cache.entry(&data).1;
         let image = row.blocks.row_data(0).expect("image block");
         assert_eq!(image.image.size().width, 1);
         assert_eq!(image.image_width, 1.0);
@@ -5806,7 +6043,7 @@ mod tests {
                 bytes: 8,
             }),
         );
-        let row = cache.row(&data);
+        let row = cache.entry(&data).1;
         let block = row.blocks.row_data(0).expect("image block");
         assert_eq!(block.image_frames.row_count(), 2);
         assert_eq!(block.frame_delays.row_data(0), Some(120));
@@ -5879,5 +6116,98 @@ mod tests {
         let done = vec![step("completed"), step("completed")];
         assert_eq!(plan_current(&done), (String::new(), 0));
         assert_eq!(plan_current(&[]), (String::new(), 0));
+    }
+
+    /// 切到一个空线程时 `previous` 已清空、新投影为空；旧模型里还有上一个
+    /// 线程的行，不能因为“两边都是空记录”就判成未变化而把旧行留在屏幕上。
+    #[test]
+    fn an_empty_projection_clears_a_stale_transcript() {
+        let model = VecModel::<TimelineRow>::default();
+        model.push(timeline_row("stale"));
+        let mut previous = Vec::new();
+        assert!(apply_projected_rows(&model, &mut previous, &[]));
+        assert_eq!(model.row_count(), 0);
+        assert!(previous.is_empty());
+        // 已经清空后，空投影才是真正的无变化。
+        assert!(!apply_projected_rows(&model, &mut previous, &[]));
+    }
+
+    /// 每个线程记住自己的阅读位置；没打开过的线程默认落到尾部，表满时先丢
+    /// 最久没回看的那条，最近读的线程不会因为刷新列表被清掉。
+    #[test]
+    fn transcript_viewports_remember_threads_and_stay_bounded() {
+        let mut memory = TranscriptViewports::default();
+        let a = (0, "session-a".to_string());
+        let b = (0, "session-b".to_string());
+        let cloud_a = (1, "session-a".to_string());
+        assert_eq!(memory.recall(&a), (0.0, true));
+        memory.remember(a.clone(), -1200.0, false);
+        memory.remember(b.clone(), -300.0, false);
+        memory.remember(cloud_a.clone(), -40.0, true);
+        // A local session and a cloud thread are separate namespaces.
+        assert_eq!(memory.recall(&a), (-1200.0, false));
+        assert_eq!(memory.recall(&cloud_a), (-40.0, true));
+        for index in 0..(TranscriptViewports::LIMIT - 2) {
+            memory.remember((0, format!("t{index}")), -10.0, false);
+        }
+        assert_eq!(memory.len(), TranscriptViewports::LIMIT);
+        // A was touched most recently by `recall` above, so it survives; the
+        // untouched B was evicted.
+        assert_eq!(memory.recall(&a), (-1200.0, false));
+        assert_eq!(memory.recall(&b), (0.0, true));
+    }
+
+    fn timeline_row(id: &str) -> TimelineRow {
+        let mut row = TimelineRow::default();
+        row.id = id.into();
+        row.text = id.into();
+        row
+    }
+
+    /// 同一份投影再送一遍时不能碰模型：真实时间线一旦被替换，长对话的
+    /// ScrollView 会先夹住旧偏移再被跟随拉回底部，看起来就是发送后上下跳。
+    #[test]
+    fn an_unchanged_projection_leaves_the_transcript_model_alone() {
+        let model = VecModel::<TimelineRow>::default();
+        let mut previous = Vec::new();
+        let projected = vec![("r1".to_string(), 11u64, timeline_row("r1"))];
+        assert!(apply_projected_rows(&model, &mut previous, &projected));
+        assert_eq!(model.row_count(), 1);
+        assert!(!apply_projected_rows(&model, &mut previous, &projected));
+        assert_eq!(model.row_count(), 1);
+        assert_eq!(previous.len(), 1);
+    }
+
+    /// 只在尾部追加（流式输出、落库新行）时按位写入，不整表替换。
+    #[test]
+    fn an_appended_row_is_pushed_in_place() {
+        let model = VecModel::<TimelineRow>::default();
+        let mut previous = Vec::new();
+        let mut projected = vec![("r1".to_string(), 11u64, timeline_row("r1"))];
+        assert!(apply_projected_rows(&model, &mut previous, &projected));
+        projected.push(("r2".to_string(), 22u64, timeline_row("r2")));
+        assert!(apply_projected_rows(&model, &mut previous, &projected));
+        assert_eq!(model.row_count(), 2);
+        assert_eq!(model.row_data(1).unwrap().text.as_str(), "r2");
+        // 尾部回缩（实时尾巴被落库副本接管）同样只删尾行。
+        projected.pop();
+        assert!(apply_projected_rows(&model, &mut previous, &projected));
+        assert_eq!(model.row_count(), 1);
+        assert_eq!(previous.len(), 1);
+    }
+
+    /// 同一行内容变化（答案追加、折叠状态翻转）按索引更新，模型不重建。
+    #[test]
+    fn a_changed_row_is_patched_at_its_index() {
+        let model = VecModel::<TimelineRow>::default();
+        let mut previous = Vec::new();
+        let mut row = timeline_row("r1");
+        let mut projected = vec![("r1".to_string(), 11u64, row.clone())];
+        assert!(apply_projected_rows(&model, &mut previous, &projected));
+        row.text = "r1 的新内容".into();
+        projected[0] = ("r1".to_string(), 12u64, row);
+        assert!(apply_projected_rows(&model, &mut previous, &projected));
+        assert_eq!(model.row_data(0).unwrap().text.as_str(), "r1 的新内容");
+        assert_eq!(previous[0].1, 12);
     }
 }

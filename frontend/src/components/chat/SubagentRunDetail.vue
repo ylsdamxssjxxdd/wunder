@@ -1,7 +1,7 @@
 <template>
   <div class="subagent-run-detail">
     <p v-if="loading" role="status">正在加载运行过程…</p>
-    <div v-if="error" role="alert" class="subagent-run-detail__error">
+    <div v-if="error && !assistant" role="alert" class="subagent-run-detail__error">
       {{ error }} <button type="button" @click="reload++">重试</button>
     </div>
     <p v-if="!loading && !error && !assistant" class="subagent-run-detail__hint">
@@ -69,6 +69,9 @@ watch(() => [props.sessionId, props.runId, props.turnId, reload.value], (_, __, 
   let renderTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let recovery = false;
+  let quietReconnects = 0;
+  /** 内容已在屏幕上时，实时通道最多静默重连这么多次，避免断网后无限轮询。 */
+  const MAX_QUIET_RECONNECTS = 8;
   assistant.value = null;
   userTask.value = '';
   loading.value = true;
@@ -105,7 +108,12 @@ watch(() => [props.sessionId, props.runId, props.turnId, reload.value], (_, __, 
           payload: { after_change_seq: state.lastSeq } }),
         onEvent: (event, text) => {
           if (controller.signal.aborted || subscription !== current) return;
-          if (event === 'error') { error.value = '运行过程连接失败，请重试'; current.abort(); return; }
+          // 已有快照内容时，实时通道报错不该把可读记录换成错误条。
+          if (event === 'error') {
+            if (!assistant.value) error.value = '运行过程连接失败，请重试';
+            current.abort();
+            return;
+          }
           if (['thread_snapshot_required', 'stream_overflow'].includes(event)) {
             recovery = true; current.abort(); return;
           }
@@ -118,9 +126,16 @@ watch(() => [props.sessionId, props.runId, props.turnId, reload.value], (_, __, 
         }
       });
       recovery = true;
+      quietReconnects = 0;
     } catch (cause) {
       if (controller.signal.aborted) return;
-      if (!recovery) error.value = '运行过程暂时无法加载，请重试';
+      // 快照已渲染时可读记录优先：实时通道断了就静默重连，后台数据不再覆盖成错误条。
+      if (assistant.value && quietReconnects < MAX_QUIET_RECONNECTS) {
+        quietReconnects += 1;
+        recovery = true;
+      } else if (!assistant.value && !error.value) {
+        error.value = '运行过程暂时无法加载，请重试';
+      }
     } finally {
       loading.value = false;
       if (!controller.signal.aborted && recovery) retryTimer = setTimeout(() => void connect(true), 800);

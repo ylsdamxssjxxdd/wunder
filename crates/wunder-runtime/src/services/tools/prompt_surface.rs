@@ -588,8 +588,14 @@ mod tests {
         let props = projected.input_schema["properties"]
             .as_object()
             .expect("subagent properties");
-        // 后台开关与交办背景字段必须让模型看见，否则只能靠猜。
-        for field in ["run_in_background", "context_summary", "fork_turns", "task"] {
+        // 后台开关、交办背景字段与线程名必须让模型看见，否则只能靠猜。
+        for field in [
+            "run_in_background",
+            "context_summary",
+            "fork_turns",
+            "task",
+            "session_name",
+        ] {
             assert!(props.contains_key(field), "{field} must stay visible");
         }
         assert!(!props.contains_key("label"));

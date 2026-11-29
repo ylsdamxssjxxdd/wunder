@@ -373,11 +373,22 @@ pub(crate) async fn sessions_spawn(context: &ToolContext<'_>, args: &Value) -> R
         subagents::context::prepare(store.as_ref(), &user, &parent, &task, &options)
     })
     .await?;
+    // The model names the thread it creates; `label` is the historical spelling
+    // of the same field. Both resolve to one persisted title: an unnamed child
+    // falls back to its own brief so the row stays recognisable.
+    let requested_name = crate::services::subagents::title::normalize_name(
+        payload
+            .session_name
+            .as_deref()
+            .or(payload.label.as_deref()),
+    );
+    let child_title =
+        crate::services::subagents::title::resolve(requested_name.as_deref(), &payload.task);
     let prepared = prepare_child_session(
         context,
         &parent_session_id,
         &task,
-        payload.label.clone(),
+        requested_name.clone(),
         payload.agent_id.clone(),
         payload.model.clone(),
         ChildSessionToolMode::InheritParentSession,
@@ -441,7 +452,8 @@ pub(crate) async fn sessions_spawn(context: &ToolContext<'_>, args: &Value) -> R
                 "run_id": run_id.clone(),
                 "session_id": child_session_id.clone(),
                 "parent_session_id": context.session_id,
-                "label": payload.label.clone(),
+                "label": requested_name.clone(),
+                "title": child_title.clone(),
                 "agent_id": child_agent_id.clone(),
                 "model_name": model_name.clone(),
                 "parent_user_round": context.user_round,

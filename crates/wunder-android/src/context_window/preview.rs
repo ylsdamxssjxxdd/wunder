@@ -1,12 +1,15 @@
-use super::{format_k, part_detail_rows, part_rows, percent, summary, tiles, DEFAULT_MAP_BOX};
-use crate::MobileWindow;
-use slint::{ComponentHandle, ModelRc, VecModel};
+use super::{
+    format_k, no_tip, part_detail_rows, part_rows, percent, summary, tiles, DEFAULT_MAP_BOX,
+};
+use crate::{CtxTip, MobileWindow};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::rc::Rc;
 use wunder_desktop::context_map::{ItemRecord, PartRecord, Record};
 
 pub fn open(ui: &MobileWindow, page: &str) {
     let record = Rc::new(sample(page == "context-empty"));
     let fields = summary(&record);
+    ui.set_context_tip(no_tip());
     ui.set_context_window_has_data(record.has_data());
     ui.set_context_window_measured(record.measured);
     ui.set_context_window_used_text(fields.used_text.into());
@@ -24,6 +27,7 @@ pub fn open(ui: &MobileWindow, page: &str) {
 
     let weak = ui.as_weak();
     let sample = Rc::clone(&record);
+    let tip_fixture = page == "context-tip";
     ui.on_context_map_resized(move |width, height| {
         if width > 0.0 && height > 0.0 {
             if let Some(ui) = weak.upgrade() {
@@ -32,7 +36,17 @@ pub fn open(ui: &MobileWindow, page: &str) {
                     width.into(),
                     height.into(),
                 ))));
+                if tip_fixture {
+                    show_tip(&ui, width, height);
+                }
             }
+        }
+    });
+    // 按住提示：与手机同一条路径（宿主解析命中），预览里也能点。
+    let weak = ui.as_weak();
+    ui.on_context_map_touch(move |fx, fy, phase| {
+        if let Some(ui) = weak.upgrade() {
+            super::touch(&ui, fx, fy, phase);
         }
     });
     let weak = ui.as_weak();
@@ -88,6 +102,48 @@ pub fn open(ui: &MobileWindow, page: &str) {
         "context-item-detail" => show_item(ui, &record, 2, &record.part(2).unwrap().items[0]),
         _ => {}
     }
+}
+
+/// `context-tip` 预览：把一张按住提示放在最小的带名字条目块上，评审卡片
+/// 的排版、跟手位置与高亮。
+fn show_tip(ui: &MobileWindow, width: f32, height: f32) {
+    let tiles = ui.get_context_window_tiles();
+    let mut named: Option<(usize, crate::ContextTile)> = None;
+    let mut any: Option<(usize, crate::ContextTile)> = None;
+    for index in 0..tiles.row_count() {
+        let Some(tile) = tiles.row_data(index) else {
+            continue;
+        };
+        if tile.kind.as_str() == "free" || tile.w <= 0.0 || tile.h <= 0.0 {
+            continue;
+        }
+        let area = tile.w * tile.h;
+        let smaller = |best: &Option<(usize, crate::ContextTile)>| match best {
+            None => true,
+            Some((_, best)) => area < best.w * best.h,
+        };
+        if smaller(&any) {
+            any = Some((index, tile.clone()));
+        }
+        if tile.kind.as_str() == "item" && !tile.name.is_empty() && smaller(&named) {
+            named = Some((index, tile));
+        }
+    }
+    let Some((index, tile)) = named.or(any) else {
+        return;
+    };
+    ui.set_context_tip(CtxTip {
+        open: true,
+        index: index as i32,
+        kind: tile.kind.clone(),
+        slot: tile.slot,
+        tag: tile.tag.clone(),
+        name: tile.name.clone(),
+        count: tile.count,
+        value: tile.tokens_text.clone(),
+    });
+    ui.set_context_tip_x((tile.x + tile.w / 2.0) * width);
+    ui.set_context_tip_y((tile.y + tile.h / 2.0) * height);
 }
 
 fn show_part(ui: &MobileWindow, record: &Record, slot: i32) {

@@ -606,12 +606,22 @@ export class ChatMockService {
       else if (path === `/chat/sessions/${MOCK_SESSION}`) data = { ...session, messages: [], transcript: [], thread_change_cursor: this.changes.length };
       else if (path.endsWith('/events')) data = { events: [], items: [], running: Boolean(this.active),
         runtime: { status: this.active ? 'running' : 'idle' } };
-      else if (path === `/chat/sessions/${MOCK_SESSION}/subagents`) data = {
-        items: [...this.items.values()].filter(item => item.kind === 'subagent_run').map(item => ({
+      else if (path === `/chat/sessions/${MOCK_SESSION}/subagents`) {
+        const all = [...this.items.values()].filter(item => item.kind === 'subagent_run').map(item => ({
           ...structuredClone(item.runtime), item_id: item.item_id,
           parent_user_round: this.turns.find(turn => turn.turn_id === item.turn_id)?.user_round
-        }))
-      };
+        }));
+        const query = new URL(request.url()).searchParams;
+        const paged = query.get('paged') === 'true' || query.has('offset');
+        if (paged) {
+          const offset = Math.max(0, Number(query.get('offset') ?? 0) || 0);
+          const limit = Math.min(200, Math.max(1, Number(query.get('limit') ?? 50) || 50));
+          const items = all.slice(offset, offset + limit);
+          data = { items, has_more: offset + limit < all.length, next_offset: offset + limit };
+        } else {
+          data = { items: all };
+        }
+      }
       else if (path === `/chat/sessions/${MOCK_SESSION}/command-sessions`) data = {
         session_id: MOCK_SESSION, items: structuredClone(this.commandTasks)
       };

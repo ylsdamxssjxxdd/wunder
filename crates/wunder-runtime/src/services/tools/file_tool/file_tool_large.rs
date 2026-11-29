@@ -1,4 +1,4 @@
-use super::{merge_read_ranges, truncate_utf8_output, ReadFileSpec};
+use super::{merge_read_ranges, truncate_utf8_output, ReadFileSpec, MAX_PATTERN_MATCHES};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -51,26 +51,24 @@ pub(super) fn read_large_slice(
         if let Some(matcher) = matcher.as_ref() {
             if matcher.is_match(text) {
                 match_count += 1;
-                if ranges.len() < 16 {
+                if ranges.len() < MAX_PATTERN_MATCHES {
                     let start = total_lines.saturating_sub(spec.context_lines).max(1);
                     let end = total_lines + spec.context_lines;
                     ranges.push((start, end));
-                    for (number, previous) in &recent {
-                        if *number >= start {
-                            selected.insert(*number, previous.clone());
-                        }
-                    }
+                    // The queue holds only unselected lines directly preceding
+                    // this window. Once selected, they never need buffering again.
+                    selected.extend(recent.drain(..));
                 }
             }
-            if ranges
-                .iter()
-                .any(|(left, right)| total_lines >= *left && total_lines <= *right)
-            {
+            // Matches arrive in file order with the same context width, so
+            // the latest window always has the furthest trailing boundary.
+            if ranges.last().is_some_and(|&(_, end)| total_lines <= end) {
                 selected.insert(total_lines, text.to_string());
-            }
-            recent.push_back((total_lines, text.to_string()));
-            while recent.len() > spec.context_lines + 1 {
-                recent.pop_front();
+            } else if spec.context_lines > 0 && ranges.len() < MAX_PATTERN_MATCHES {
+                if recent.len() == spec.context_lines {
+                    recent.pop_front();
+                }
+                recent.push_back((total_lines, text.to_string()));
             }
         } else {
             if spec
@@ -205,6 +203,54 @@ mod tests {
         assert_eq!(result.summary["truncated_by_size"], false);
         assert_eq!(result.summary["read_lines"], 16);
         assert!(result.rendered.contains("ERROR fixture 0"));
+    }
+
+    #[test]
+    fn overlapping_and_capped_windows_keep_exact_context_and_scan_to_eof() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("windows.log");
+        let hits = [
+            1, 5, 10, 11, 16, 25, 32, 40, 48, 54, 62, 68, 77, 86, 90, 96, 97, 110,
+        ];
+        let lines: Vec<_> = (1..=114)
+            .map(|n| {
+                format!(
+                    "{} {n}",
+                    if hits.contains(&n) {
+                        "命中"
+                    } else {
+                        "上下文"
+                    }
+                )
+            })
+            .collect();
+        std::fs::write(&path, lines.join("\r\n")).unwrap();
+        for context in [0_usize, 1, 3, 7] {
+            let spec = parse_read_file_specs(&json!({
+                "path":"windows.log","query":"命中","context": context
+            }))
+            .unwrap()
+            .remove(0);
+            let result = read_large_slice(&path, "windows.log", &spec, false).unwrap();
+            // Reference selection: return the union of the first 16 windows,
+            // including their trailing lines even when later matches are suppressed.
+            let expected: Vec<_> = lines
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| hits[..16].iter().any(|n| (i + 1).abs_diff(*n) <= context))
+                .map(|(_, text)| text.as_str())
+                .collect();
+            let rendered: Vec<_> = result
+                .rendered
+                .lines()
+                .filter(|line| !line.starts_with("[lines "))
+                .collect();
+            assert_eq!(rendered, expected, "context={context}");
+            assert_eq!(result.summary["total_lines"], lines.len());
+            assert_eq!(result.summary["match_count"], hits.len());
+            assert_eq!(result.summary["read_lines"], expected.len());
+            assert_eq!(result.summary["matches_truncated"], true);
+        }
     }
 
     #[test]

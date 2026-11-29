@@ -132,6 +132,17 @@ export component MainWindow inherits Window {
     out property <length> composer-editor-width: composer.editor-width;
     out property <length> composer-editor-height: composer.editor-height;
     out property <bool> composer-editor-has-focus: composer.editor-has-focus;
+    // 计划面板清单卡片的窗口坐标：原生指针过滤器据此判断按下是否落在
+    // 卡片和胶囊之外，落在外面就收回，同时不拦截这一下点击。
+    out property <bool> plan-card-open: activity-dock.card-open;
+    out property <length> plan-card-x: activity-dock.card-rect-x;
+    out property <length> plan-card-y: activity-dock.card-rect-y;
+    out property <length> plan-card-width: activity-dock.card-rect-width;
+    out property <length> plan-card-height: activity-dock.card-rect-height;
+    out property <length> plan-pill-x: activity-dock.pill-x;
+    out property <length> plan-pill-y: activity-dock.pill-y;
+    out property <length> plan-pill-width: activity-dock.pill-width;
+    out property <length> plan-pill-height: activity-dock.pill-height;
     public function focus-input() {
         if root.page != DesktopPage.messages || root.settings-open || root.model-sheet-open { return; }
         if root.split-count > 1 { split_workspace.focus-active(); }
@@ -493,6 +504,7 @@ export component MainWindow inherits Window {
     in-out property <bool> subagent-stoppable: false;
     in-out property <string> subagent-task;
     in-out property <string> subagent-metrics;
+    in-out property <string> subagent-model;
     in-out property <bool> subagent-loading: false;
     in-out property <bool> subagent-failed: false;
     callback subagent-close();
@@ -1419,6 +1431,8 @@ export component MainWindow inherits Window {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.ws-file-clear-active();
+                // 空白处按下也收回计划面板的清单卡片（触屏形态没有原生指针过滤器）。
+                if root.activity-plan-expanded { root.activity-plan-dismiss(); }
             }
         }
     }
@@ -1584,7 +1598,11 @@ export component MainWindow inherits Window {
                                     visible: root.needs-model-setup && !root.cloud-chat-active;
                                     setup => { root.setup-first-model(); }
                                 }
-                                if root.activity-steps-total > 0 : StatusDock {
+                                // 常驻实例 + visible，而不是 if：胶囊的窗口坐标
+                                // 要暴露给原生指针过滤器，而 if 内的元素名字
+                                // 在条件外不可用；隐藏时布局符合同样收成 0。
+                                activity-dock := StatusDock {
+                                    visible: root.activity-steps-total > 0;
                                     running: root.activity-running;
                                     plan-complete: root.activity-plan-complete;
                                     compact: root.width < Theme.plan-compact-width;
@@ -2048,6 +2066,7 @@ export component MainWindow inherits Window {
         tasks: root.running-tasks;
         task-count: root.running-task-count;
         subagents: root.subagent-items;
+        open-subagent(id) => { root.model-sheet-open = false; root.dock-open-subagent(id); }
         subagent-count: root.subagent-count;
         stop-task(id) => { root.terminate-task(id); }
         stop-subagent(id) => { root.dock-stop-subagent(id); }
@@ -2617,6 +2636,7 @@ export component MainWindow inherits Window {
         stoppable: root.subagent-stoppable;
         task: root.subagent-task;
         metrics: root.subagent-metrics;
+        model-name: root.subagent-model;
         rows: root.subagent-rows;
         loading: root.subagent-loading;
         failed: root.subagent-failed;

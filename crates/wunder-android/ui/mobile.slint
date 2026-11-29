@@ -34,7 +34,7 @@ import { MobileChannelAccount, MobileChannelCatalog, MobileChannelBinding, Mobil
 export { MobileChannelAccount, MobileChannelCatalog, MobileChannelBinding, MobileChannelLog, MobileChannelDraft }
 import { MobileActivityBlock } from "activity.slint";
 import {
-    ContextWindowPage, CtxPartRow, CtxItemRow, ContextTile,
+    ContextWindowPage, CtxPartRow, CtxItemRow, ContextTile, CtxTip,
 } from "context_window.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -340,6 +340,19 @@ export component MobileWindow inherits Window {
 
     in property <bool> loading: false;
     in-out property <bool> follow-output: true;
+    // 时间线视口的实时偏移（负值向上）和“回到最新”是否可见，与桌面版同一
+    // 口径。原生 smoke/回归用它核对发送、切线程、键盘收放之后的真实滚动
+    // 位置，而不是只看 follow-output 这个意图标志。
+    out property <length> transcript-scroll-y: transcript.scroll-y;
+    out property <bool> transcript-back-to-latest: transcript.back-to-latest;
+    // 读线程的“意图位置”：上翻历史时是实际阅读偏移，停在尾部时是尾部锚点。
+    // 宿主在切线程时按线程保存它，回来时用下面的函数整帧恢复。
+    out property <length> transcript-reading-y: transcript.reading-y;
+    // 同一个 UI tick 里先更新新线程的行、再同步调用这里定位视口。走共享组件的
+    // `restore-mobile-view`，移动端自己的手势/夹取规则仍由它负责。
+    public function restore-transcript-view(y: length, follow: bool) {
+        transcript.restore-mobile-view(y, follow);
+    }
     in property <bool> spinning: false;
     in property <int> stream-revision: 0;
     // Text the transcript selection currently covers. The engine polls the
@@ -491,6 +504,10 @@ export component MobileWindow inherits Window {
     in property <string> context-detail-text: "";
     in property <int> context-detail-row-open: -1;
     in property <string> context-detail-row-text: "";
+    // 脑图的按住提示：宿主解析手指命中的块，这里只负责把它画在手指上方。
+    in property <CtxTip> context-tip;
+    in-out property <length> context-tip-x: 0px;
+    in-out property <length> context-tip-y: 0px;
     private property <float> context-fill: min(1.0, max(0.0, root.context-usage));
     private property <color> context-color: root.context-compacted ? #DC2626
         : root.context-usage >= 0.92 ? #DC2626
@@ -511,6 +528,7 @@ export component MobileWindow inherits Window {
     callback context-legend-open(int);
     callback context-tile-open(int, string, string, int);
     callback context-map-resized(length, length);
+    callback context-map-touch(float, float, int);
     callback context-detail-row-toggle(int, int, string, string, int);
     callback context-detail-dismissed();
     // System prompt preview opened by the greeting's eye button.
@@ -1278,7 +1296,7 @@ export component MobileWindow inherits Window {
             // ---- transcript ----------------------------------------------
             // 桌面版's TimelineView already owns the reading column, follow-output
             // behaviour and every entry kind; the phone only gives it the screen.
-            TimelineView {
+            transcript := TimelineView {
                 vertical-stretch: 1;
                 rows: root.rows;
                 turn-marks: root.turn-marks;
@@ -3470,10 +3488,14 @@ export component MobileWindow inherits Window {
             detail-text: root.context-detail-text;
             detail-row-open: root.context-detail-row-open;
             detail-row-text: root.context-detail-row-text;
+            tip: root.context-tip;
+            tip-x <=> root.context-tip-x;
+            tip-y <=> root.context-tip-y;
             back() => { root.close-context-window(); }
             legend-open(slot) => { root.context-legend-open(slot); }
             tile-open(slot, tag, name, count) => { root.context-tile-open(slot, tag, name, count); }
             map-resized(w, h) => { root.context-map-resized(w, h); }
+            map-touch(fx, fy, phase) => { root.context-map-touch(fx, fy, phase); }
             detail-row-toggle(index, slot, tag, name, count) => {
                 root.context-detail-row-toggle(index, slot, tag, name, count);
             }

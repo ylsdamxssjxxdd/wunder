@@ -6805,6 +6805,14 @@
   "en": "Subagent thread"
  },
  {
+  "key": "sub_detail_model",
+  "zh": "模型：{}",
+  "en": "Model: {}",
+  "params": [
+   "name"
+  ]
+ },
+ {
   "key": "sub_detail_task_line",
   "zh": "任务：{}",
   "en": "Task: {}",

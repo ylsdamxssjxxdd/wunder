@@ -178,6 +178,21 @@ impl NativeDesktop {
         load_turns(self.state(), self.user_id(), session)
     }
 
+    /// Passive detail refresh: sample the durable cursor *before* reading rows,
+    /// so a concurrent commit is either included or picked up on the next tick.
+    /// A stable child needs only the indexed cursor lookup, not its entire tail.
+    pub fn load_changed_chat_turns(
+        &self,
+        session: &str,
+        previous: Option<i64>,
+    ) -> Result<Option<(i64, Vec<NativeChatTurn>)>> {
+        let cursor = self.state().storage.latest_thread_change_seq_by_session(session)?;
+        if previous == Some(cursor) {
+            return Ok(None);
+        }
+        Ok(Some((cursor, self.load_chat_turns(session)?)))
+    }
+
     pub fn load_chat_history_page(
         &self,
         session: &str,
@@ -948,8 +963,10 @@ mod tests {
                                   "session_id":"fixture-child","run_id":"fixture-run","title":"资料整理",
                                   "status":"running","terminal":false,"failed":false,
                                   "latest_message":"正在读取资料","can_terminate":true,
+                                  "model":"fixture-model",
                                   "metrics":{"tool_calls":2,"model_request_count":1,
-                                             "account_credits_consumed":0,"context_tokens":1024}}}}),
+                                             "account_credits_consumed":0,"credits":1,
+                                             "context_tokens":1024}}}}),
         ];
         let turn = project_turn(&root, &items).unwrap();
         assert_eq!(turn.subagents.len(), 1);
@@ -961,6 +978,8 @@ mod tests {
         assert!(card.can_terminate);
         assert_eq!(card.tool_calls, 2);
         assert_eq!(card.context_tokens, 1024);
+        assert_eq!(card.model, "fixture-model");
+        assert_eq!(card.credits, 1);
         // A card without a child identity cannot render anything useful.
         let broken = vec![
             items[0].clone(),

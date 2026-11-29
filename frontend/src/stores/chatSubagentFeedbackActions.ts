@@ -117,6 +117,33 @@ import { SESSION_SUBAGENTS_CACHE_TTL_MS, cacheSessionMessages, getSessionMessage
 import { attachSubagentsToMessages } from './chatStats';
 
 export const chatSubagentFeedbackActions = {
+    /**
+     * One bounded page of a parent's children, newest first. The dock uses this
+     * for its initial load and scroll-more; periodic progress refreshes only
+     * ask for page 0, so they never walk the whole history.
+     */
+    async fetchSessionSubagentsPage(sessionId, offset = 0, limit = 50) {
+      const targetSessionId = resolveSessionKey(sessionId || this.activeSessionId);
+      if (!targetSessionId) return { items: [], hasMore: false, nextOffset: null };
+      const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
+      const safeLimit = Math.min(200, Math.max(1, Math.trunc(Number(limit) || 50)));
+      const { data } = await getSessionSubagents(targetSessionId, {
+        paged: true,
+        offset: safeOffset,
+        limit: safeLimit
+      });
+      const page = data?.data ?? {};
+      const items = Array.isArray(page.items) ? page.items : [];
+      const hasMore = page.has_more === true;
+      const next = Number(page.next_offset);
+      return {
+        items,
+        hasMore,
+        nextOffset: hasMore
+          ? (Number.isFinite(next) ? next : safeOffset + safeLimit)
+          : null
+      };
+    },
     async refreshSessionSubagents(sessionId, options: { force?: boolean } = {}) {
       const targetSessionId = resolveSessionKey(sessionId || this.activeSessionId);
       if (!targetSessionId) return [];

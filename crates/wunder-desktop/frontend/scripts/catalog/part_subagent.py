@@ -12,6 +12,7 @@ ENTRIES = [
     ("sub_stat_context", "上下文占用", "Context used"),
     ("sub_interrupt", "中断", "Interrupt"),
     ("sub_detail_title", "子智能体线程", "Subagent thread"),
+    ("sub_detail_model", "模型：{}", "Model: {}", ["name"]),
     ("sub_detail_task_line", "任务：{}", "Task: {}", ["task"]),
     ("sub_detail_metrics", "{} 次工具调用 · {} 次模型请求", "{} tool calls · {} model requests",
      ["tools", "requests"]),

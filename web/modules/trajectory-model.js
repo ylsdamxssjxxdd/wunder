@@ -300,60 +300,65 @@ function isCompactionMarkerPayload(payload) {
       (type === 'system_message' || Array.isArray(meta.replacement_history)));
 }
 
-function extractUsage(payload) {
+const usageFields = {
+  input: ["input_tokens", "prompt_tokens", "inputTokens", "promptTokens", "input", "prompt"],
+  cacheRead: ["cache_read_tokens", "cached_input_tokens", "cache_read_input_tokens", "cached_tokens", "cacheReadTokens", "cacheReadInputTokens"],
+  cacheWrite: ["cache_write_tokens", "cache_creation_input_tokens", "cacheWriteTokens", "cacheCreationInputTokens"],
+  output: ["output_tokens", "completion_tokens", "outputTokens", "completionTokens", "output", "completion"],
+  think: ["reasoning_tokens", "reasoningTokens", "reasoning"],
+  reportedTotal: ["total_tokens", "totalTokens"],
+};
+const usageEntries = Object.entries(usageFields);
+function numericUsage(source, keys) {
+  for (const key of keys) {
+    const raw = source[key];
+    if (typeof raw !== "number" && !(typeof raw === "string" && raw.trim())) continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+}
+function usageFrom(source) {
   const usage = {};
-  const sources = [];
-  // 历史快照和实时事件的用量字段并不完全一致：除了顶层 usage/stats，
-  // 服务端还可能把它们包在 data、message_stats 或 round_usage 中。
-  // 只展开有限的已知容器，避免对大 payload 做无界递归扫描。
-  const addSource = (value) => {
-    if (!isRecord(value)) return;
-    sources.push(value);
-    for (const key of ["usage", "round_usage", "roundUsage", "message_stats", "messageStats"]) {
-      if (isRecord(value[key])) sources.push(value[key]);
+  for (const [field, keys] of usageEntries) {
+    const n = numericUsage(source, keys);
+    if (n !== undefined) usage[field] = n;
+  }
+  return Object.keys(usage).length ? usage : undefined;
+}
+function messageStatsOf(source) {
+  return isRecord(source.message_stats) ? source.message_stats : source.messageStats;
+}
+function isCumulativeFlatUsage(source) {
+  return numericUsage(source, ["model_request_count", "modelRequestCount"]) > 1;
+}
+// Select one whole source: zero-valued cache buckets may be omitted. Never
+// fill them with a cache count from the cumulative turn snapshot.
+function extractUsage(payload) {
+  const stats = isRecord(payload.stats) ? payload.stats : undefined
+  const data = isRecord(payload.data) ? payload.data : undefined
+  const dataStats = data && isRecord(data.stats) ? data.stats : undefined
+  const sources = [
+    payload, messageStatsOf(payload), messageStatsOf(metaOf(payload)),
+    stats, stats && messageStatsOf(stats), data, data && messageStatsOf(data),
+    dataStats, dataStats && messageStatsOf(dataStats),
+  ].filter(isRecord)
+  for (const source of sources) {
+    const usage = isRecord(source.usage) && usageFrom(source.usage)
+    if (usage) return usage
+  }
+  for (const source of sources) {
+    const usage = !isCumulativeFlatUsage(source) && usageFrom(source)
+    if (usage) return usage
+  }
+  // Only older rows without evidence of multiple requests can use this fallback.
+  if (sources.some(isCumulativeFlatUsage)) return undefined
+  for (const source of sources) {
+    for (const value of [source.round_usage, source.roundUsage]) {
+      const usage = isRecord(value) && usageFrom(value)
+      if (usage) return usage
     }
-  };
-  addSource(payload.usage);
-  addSource(payload.round_usage);
-  addSource(payload.roundUsage);
-  addSource(payload.stats);
-  addSource(payload.message_stats);
-  addSource(payload.messageStats);
-  addSource(payload.data);
-  addSource(metaOf(payload).message_stats);
-  addSource(metaOf(payload).messageStats);
-  addSource(payload);
-  if (sources.length === 0) return undefined;
-  const numeric = (value) => {
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
-    if (typeof value === "string" && value.trim()) {
-      const parsed = Number(value);
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-    }
-    return undefined;
-  };
-  const pick = (keys) => {
-    for (const source of sources) {
-      for (const key of keys) {
-        const value = numeric(source[key]);
-        if (value !== undefined) return value;
-      }
-    }
-    return undefined;
-  };
-  usage.input = pick(["input_tokens", "prompt_tokens", "inputTokens", "promptTokens", "input", "prompt"]);
-  usage.cacheRead = pick([
-    "cached_input_tokens", "cache_read_input_tokens", "cached_tokens",
-    "cacheReadTokens", "cacheReadInputTokens", "cache_read_tokens",
-  ]);
-  usage.cacheWrite = pick([
-    "cache_creation_input_tokens", "cacheWriteTokens", "cacheCreationInputTokens",
-  ]);
-  usage.output = pick([
-    "output_tokens", "completion_tokens", "outputTokens", "completionTokens", "output", "completion",
-  ]);
-  usage.think = pick(["reasoning_tokens", "reasoningTokens", "reasoning"]);
-  return Object.values(usage).some((value) => value !== undefined) ? usage : undefined;
+  }
+  return undefined
 }
 
 function resolveKind(rawKind, payload) {
@@ -970,7 +975,7 @@ export function buildStepUsageBars(requests) {
     let previousTotal = null;
     for (const request of Array.isArray(requests) ? requests : []) {
         const usage = request?.usage;
-        const reported = usage !== undefined && usage !== null;
+        const reported = usage != null && (usage.input != null || usage.output != null || usage.cacheRead != null || usage.cacheWrite != null);
         const pick = (key) => {
             const value = reported ? usage[key] : undefined;
             return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;

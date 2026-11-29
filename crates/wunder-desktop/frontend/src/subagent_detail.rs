@@ -5,11 +5,11 @@
 //! parallel one. While the dialog is open a bounded timer refreshes the rows
 //! and the header card, so a streaming child keeps the live tail moving.
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-use wunder_desktop::NativeDesktop;
+use wunder_desktop::{NativeChatTurn, NativeDesktop};
 
 /// Refresh cadence while the dialog is open. The reload is paged and bounded,
 /// so the cadence only decides latency, never the cost shape.
@@ -24,6 +24,9 @@ struct State {
     /// resolve through it.
     parent: String,
     model: Rc<VecModel<crate::TimelineRow>>,
+    generation: u64,
+    snapshot: Option<Arc<Vec<NativeChatTurn>>>,
+    cursor: Option<i64>,
     clock: slint::Timer,
 }
 
@@ -32,8 +35,12 @@ pub fn install(app: &crate::MainWindow, api: Arc<NativeDesktop>) {
         child: String::new(),
         parent: String::new(),
         model: Rc::new(VecModel::default()),
+        generation: 0,
+        snapshot: None,
+        cursor: None,
         clock: slint::Timer::default(),
     }));
+    app.set_subagent_rows(ModelRc::from(state.borrow().model.clone()));
     let weak = app.as_weak();
 
     // A dock row opens the dialog on the child thread it carries.
@@ -48,15 +55,18 @@ pub fn install(app: &crate::MainWindow, api: Arc<NativeDesktop>) {
         };
         let parent = app.get_active_session_id().to_string();
         app.set_process_child_session(child.as_str().into());
-        let model = open_state.borrow().model.clone();
         {
             let mut current = open_state.borrow_mut();
+            current.clock.stop();
+            current.generation = current.generation.wrapping_add(1);
+            current.snapshot = None;
+            current.cursor = None;
             current.child = child.clone();
             current.parent = parent.clone();
-            model.set_vec(Vec::new());
+            current.model.clear();
         }
-        app.set_subagent_rows(ModelRc::from(model));
-        app.set_subagent_title("子智能体线程".into());
+        app.set_subagent_title("".into());
+        app.set_subagent_model("".into());
         app.set_subagent_task("".into());
         app.set_subagent_metrics("".into());
         app.set_subagent_status_kind(crate::timeline::STATUS_RUNNING);
@@ -115,8 +125,13 @@ pub fn install(app: &crate::MainWindow, api: Arc<NativeDesktop>) {
         let Some(app) = close_weak.upgrade() else {
             return;
         };
-        close_state.borrow().clock.stop();
         app.set_subagent_open(false);
+        let mut current = close_state.borrow_mut();
+        current.clock.stop();
+        current.generation = current.generation.wrapping_add(1);
+        current.snapshot = None;
+        current.cursor = None;
+        current.model.clear();
     });
 
     // Fold toggles patch the dialog's own model in place, the same rule the
@@ -195,68 +210,123 @@ fn refresh_tick(
     state: Rc<RefCell<State>>,
     api: Arc<NativeDesktop>,
 ) -> impl FnMut() + 'static {
+    let busy = Rc::new(Cell::new(false));
     move || {
-        let Some(app) = weak.upgrade() else {
-            return;
-        };
-        if !app.get_subagent_open() {
+        let Some(app) = weak.upgrade() else { return };
+        if !app.get_subagent_open() || busy.replace(true) {
             return;
         }
-        let (child, parent) = {
-            let current = state.borrow();
-            (current.child.clone(), current.parent.clone())
-        };
-        if child.is_empty() {
-            return;
-        }
+        let current = state.borrow();
+        let (child, parent, generation, previous, cursor) = (
+            current.child.clone(),
+            current.parent.clone(),
+            current.generation,
+            current.snapshot.clone(),
+            current.cursor,
+        );
+        drop(current);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let backend = api.clone();
-        let lookup = child.clone();
         std::thread::spawn(move || {
-            let cards = if parent.is_empty() {
-                Vec::new()
-            } else {
-                backend.subagent_cards(&parent).unwrap_or_default()
-            };
-            let turns = backend.load_chat_turns(&child).ok();
-            let _ = tx.send((cards, turns));
+            let card = backend.subagent_card(&parent, &child).ok().flatten();
+            let turns = backend.load_changed_chat_turns(&child, cursor).map(|page| {
+                page.map(|(cursor, turns)| {
+                    let changed = (previous.as_deref() != Some(&turns)).then(|| Arc::new(turns));
+                    (cursor, changed)
+                })
+            });
+            let _ = tx.send((card, turns));
         });
-        let (weak, state) = (weak.clone(), state.clone());
+        let (weak, state, busy) = (weak.clone(), state.clone(), busy.clone());
         poll(move || {
-            let Ok((cards, turns)) = rx.try_recv() else {
-                return false;
-            };
             let Some(app) = weak.upgrade() else {
                 return true;
             };
-            if !app.get_subagent_open() {
+            if !app.get_subagent_open() || state.borrow().generation != generation {
                 return true;
             }
-            if let Some(card) = cards.iter().find(|card| card.session_id == lookup.as_str()) {
-                apply_card(&app, card);
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            };
+            busy.set(false);
+            app.set_subagent_loading(false);
+            let Some((card, turns)) = result else {
+                app.set_subagent_failed(true);
+                return true;
+            };
+            if let Some(card) = card {
+                apply_card(&app, &card);
             }
-            match turns {
-                Some(turns) => {
-                    let mut rows = crate::native_chat::project_history(&turns);
-                    crate::timeline_text::restore_folds(&mut rows, &state.borrow().model);
-                    state.borrow().model.set_vec(rows);
-                    app.set_subagent_loading(false);
-                    app.set_subagent_failed(false);
-                    if let Some(task) = turns
-                        .iter()
-                        .find(|turn| !turn.user.text.is_empty())
-                        .map(|turn| turn.user.text.clone())
-                    {
-                        app.set_subagent_task(single_line_task(&task).into());
-                    }
+            app.set_subagent_failed(turns.is_err());
+            if let Ok(Some((cursor, turns))) = turns {
+                let mut current = state.borrow_mut();
+                current.cursor = Some(cursor);
+                let Some(turns) = turns else { return true };
+                let rows = crate::native_chat::project_history(&turns);
+                reconcile(&current.model, rows);
+                if let Some(turn) = turns.iter().find(|turn| !turn.user.text.is_empty()) {
+                    app.set_subagent_task(single_line_task(&turn.user.text).into());
                 }
-                None => {
-                    app.set_subagent_loading(false);
-                    app.set_subagent_failed(true);
-                }
+                current.snapshot = Some(turns);
             }
             true
         });
+    }
+}
+
+/// Keep the scroll column and its nested block models alive across snapshots.
+/// Replace changed slots, append new rows, and only remove a surplus tail.
+/// A VecModel reset briefly tears down every delegate (and its scroll anchor).
+fn reconcile(model: &VecModel<crate::TimelineRow>, mut rows: Vec<crate::TimelineRow>) {
+    let overlap = model.row_count().min(rows.len());
+    for (index, row) in rows.iter_mut().take(overlap).enumerate() {
+        let Some(old) = model.row_data(index) else {
+            continue;
+        };
+        if old.id != row.id || old.kind != row.kind {
+            continue;
+        }
+        if old.text == row.text && old.status_kind == row.status_kind {
+            // Durable user rows can still acquire an attachment without changing text.
+            if row.kind != crate::timeline::KIND_USER
+                || old
+                    .blocks
+                    .iter()
+                    .map(|b| (b.image_source, b.resource_name, b.plain))
+                    .eq(row
+                        .blocks
+                        .iter()
+                        .map(|b| (b.image_source, b.resource_name, b.plain)))
+            {
+                row.blocks = old.blocks;
+            }
+            row.reasoning_blocks = old.reasoning_blocks;
+        }
+        if old.detail == row.detail {
+            row.sections = old.sections;
+            row.patch = old.patch;
+        }
+        if old.stats.iter().eq(row.stats.iter()) {
+            row.stats = old.stats;
+        }
+        if row.foldable && row.kind == crate::timeline::KIND_BODY {
+            row.open = old.open;
+        }
+    }
+    crate::timeline_text::restore_folds(&mut rows, model);
+    for (index, row) in rows.drain(..overlap).enumerate() {
+        if model.row_data(index).as_ref() != Some(&row) {
+            model.set_row_data(index, row);
+        }
+    }
+    if !rows.is_empty() {
+        model.extend(rows);
+    } else {
+        while model.row_count() > overlap {
+            model.remove(model.row_count() - 1);
+        }
     }
 }
 
@@ -274,6 +344,7 @@ fn single_line_task(task: &str) -> String {
 /// Project one card onto the dialog header: identity, live status and the
 /// bounded counter line.
 fn apply_card(app: &crate::MainWindow, card: &wunder_desktop::NativeSubagentCard) {
+    app.set_subagent_model(card.model.as_str().into());
     if !card.title.is_empty() {
         app.set_subagent_title(card.title.as_str().into());
     }
@@ -312,6 +383,39 @@ fn poll(mut receive: impl FnMut() -> bool + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_changed_tail_leaves_the_readers_open_history_and_blocks_in_place() {
+        let answer = |id: &str, text: &str| crate::TimelineRow {
+            kind: crate::timeline::KIND_BODY,
+            id: id.into(),
+            text: text.into(),
+            blocks: ModelRc::new(VecModel::from(vec![crate::MdBlock::default()])),
+            foldable: true,
+            ..Default::default()
+        };
+        let mut history = answer("history", "unchanged");
+        history.open = true;
+        let blocks = history.blocks.clone();
+        let model = VecModel::from(vec![history, answer("live", "one")]);
+        reconcile(
+            &model,
+            vec![
+                answer("history", "unchanged"),
+                answer("live", "two"),
+                answer("next", "three"),
+            ],
+        );
+        assert_eq!(model.row_count(), 3);
+        let first = model.row_data(0).unwrap();
+        assert!(first.open);
+        assert_eq!(first.blocks, blocks);
+        assert_eq!(model.row_data(1).unwrap().text, "two");
+        assert_eq!(model.row_data(2).unwrap().id, "next");
+        reconcile(&model, vec![answer("history", "unchanged")]);
+        assert_eq!(model.row_count(), 1);
+        assert_eq!(model.row_data(0).unwrap().blocks, blocks);
+    }
 
     #[test]
     fn task_line_collapses_whitespace_into_one_line() {

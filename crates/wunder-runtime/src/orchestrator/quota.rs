@@ -10,16 +10,25 @@ impl Orchestrator {
         is_admin: bool,
         emitter: &EventEmitter,
         round_info: RoundInfo,
+        model: Option<&str>,
     ) -> LlmClient {
         let storage = self.storage.clone();
         let user_id = user_id.to_string();
         let emitter = emitter.clone();
         let monitor = self.monitor.clone();
+        // The dispatched model is part of the usage record: a child card and the
+        // account ledger must name the model that actually served the request,
+        // not whichever model the agent happened to be configured with.
+        let model = model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
         client.with_request_admission(move || {
             let storage = storage.clone();
             let user_id = user_id.clone();
             let emitter = emitter.clone();
             let monitor = monitor.clone();
+            let model = model.clone();
             async move {
                 let account = if is_admin {
                     None
@@ -72,6 +81,12 @@ impl Orchestrator {
                             "last_grant_date": status.last_grant_date,
                         }),
                     );
+                }
+                if let Some(model) = model.as_deref() {
+                    payload
+                        .as_object_mut()
+                        .expect("model request usage object")
+                        .insert("model".to_string(), json!(model));
                 }
                 round_info
                     .insert_into(payload.as_object_mut().expect("model request usage object"));

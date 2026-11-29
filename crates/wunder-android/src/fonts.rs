@@ -69,6 +69,14 @@ pub fn install() {
         return;
     }
     let mut collection = slint::fontique_012::shared_collection();
+    // 桌面预览壳（`wunder-android-preview`）没有 `/system/fonts`。开发机把
+    // 字体目录显式传给 `WUNDER_PREVIEW_FONTS` 后按同一套通用字族注册，界面
+    // 才能在主机上真实排版；真机与安装包不受影响（该变量从不设置）。
+    #[cfg(not(target_os = "android"))]
+    if let Some(dir) = std::env::var_os("WUNDER_PREVIEW_FONTS") {
+        install_preview_fonts(&mut collection, Path::new(&dir));
+        return;
+    }
     let dir = system_font_dir();
 
     // 先按系统自己的字族链注册（`/system/etc/fonts.xml`）。原生应用和微信
@@ -158,6 +166,49 @@ pub fn install() {
             collection.set_fallbacks(common, core::iter::once(emoji));
         }
     }
+}
+
+/// 主机预览的字体装配：只从显式目录读取，避免把开发机字体带进安装包路径。
+///
+/// Slint 的共享字体集合在桌面上不做系统枚举（Win7 发行版不能走 DirectWrite），
+/// 因此预览壳必须自己把一套字体注册进来，否则文本排版找不到任何字面。
+#[cfg(not(target_os = "android"))]
+fn install_preview_fonts(collection: &mut fontique::Collection, dir: &Path) {
+    if !dir.is_dir() {
+        log::warn!("preview font dir is missing: {}", dir.display());
+        return;
+    }
+    collection.load_fonts_from_paths(core::iter::once(dir));
+    // 常用字族优先按名字取，找不到才把所有已注册字族当作回退链，保证预览
+    // 至少能排版而不是整屏空白。
+    let preferred = [
+        "Noto Sans CJK SC",
+        "Noto Sans CJK",
+        "Noto Sans",
+        "DejaVu Sans",
+        "Segoe UI",
+    ];
+    let mut families: Vec<fontique::FamilyId> = preferred
+        .iter()
+        .filter_map(|name| collection.family_id(name))
+        .collect();
+    if families.is_empty() {
+        families.extend(collection.family_ids());
+    }
+    for generic in [
+        fontique::GenericFamily::SansSerif,
+        fontique::GenericFamily::SystemUi,
+        fontique::GenericFamily::UiSansSerif,
+    ] {
+        collection.set_generic_families(generic, families.iter().copied());
+    }
+    let mono = ["Consolas", "DejaVu Sans Mono", "Noto Sans Mono"]
+        .iter()
+        .find_map(|name| collection.family_id(name));
+    collection.set_generic_families(
+        fontique::GenericFamily::Monospace,
+        mono.into_iter().chain(families.iter().copied()),
+    );
 }
 
 fn system_font_dir() -> PathBuf {

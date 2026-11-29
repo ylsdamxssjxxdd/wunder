@@ -25,7 +25,6 @@ use tokio::sync::oneshot;
 use tracing::warn;
 use uuid::Uuid;
 
-const DEFAULT_SESSION_TITLE: &str = "新会话";
 const SUBAGENT_MESSAGE_PREVIEW_MAX_CHARS: usize = 240;
 const MAX_SUBAGENT_SESSION_DEPTH: usize = 32;
 
@@ -165,7 +164,11 @@ pub(crate) fn prepare_child_session(
             return Err(anyhow!("subagent nesting exceeds 32 levels"));
         }
     }
-    let label = normalize_optional_string(label);
+    // The model names the child it creates. A missing name (or an old
+    // placeholder such as "新会话" passed through by a client) must not leave
+    // the row indistinguishable, so the brief's headline becomes the title.
+    let label = subagents::title::normalize_name(label.as_deref());
+    let child_title = subagents::title::resolve(label.as_deref(), cleaned_task);
     let agent_id = normalize_optional_string(agent_id);
     let model_name = normalize_optional_string(model_name);
     let parent_record = context
@@ -235,9 +238,7 @@ pub(crate) fn prepare_child_session(
     let child_record = ChatSessionRecord {
         session_id: child_session_id.clone(),
         user_id: user_id.to_string(),
-        title: label
-            .clone()
-            .unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_string()),
+        title: child_title,
         status: "active".to_string(),
         created_at: now,
         updated_at: now,

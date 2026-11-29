@@ -1354,6 +1354,7 @@ export global I18n {
     out property <string> sub_stat_context: zh ? "上下文占用" : "Context used";
     out property <string> sub_interrupt: zh ? "中断" : "Interrupt";
     out property <string> sub_detail_title: zh ? "子智能体线程" : "Subagent thread";
+    public pure function sub_detail_model(name: string) -> string { return zh ? "模型：" + name : "Model: " + name; }
     public pure function sub_detail_task_line(task: string) -> string { return zh ? "任务：" + task + "" : "Task: " + task + ""; }
     public pure function sub_detail_metrics(tools: string, requests: string) -> string { return zh ? "" + tools + " 次工具调用 · " + requests + " 次模型请求" : "" + tools + " tool calls · " + requests + " model requests"; }
     public pure function sub_detail_tokens(tokens: string) -> string { return zh ? "上下文 " + tokens + " tok" : "Context " + tokens + " tok"; }

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -9,9 +10,22 @@ use wunder_desktop::{NativeDesktop, NativeSubagentCard};
 use crate::{MainWindow, SubagentItem};
 
 const TICK: Duration = Duration::from_millis(1000);
-const MAX_ROWS: usize = 6;
+const PAGE: usize = 32;
+const LIVE_BATCH: usize = 8;
 
-type CardsResult = anyhow::Result<Vec<NativeSubagentCard>>;
+type CardsResult = anyhow::Result<(Vec<NativeSubagentCard>, bool, Vec<NativeSubagentCard>)>;
+
+/// Only the active parent's display rows are retained. The initial scan is
+/// paged; subsequent polls update the head plus a bounded rotation of live
+/// children, never all the completed history.
+#[derive(Default)]
+struct DockRows {
+    model: Rc<VecModel<SubagentItem>>,
+    positions: HashMap<String, usize>,
+    live: Vec<String>,
+    live_cursor: usize,
+    next_offset: usize,
+}
 
 thread_local! {
     static TIMER: Timer = Timer::default();
@@ -21,8 +35,7 @@ thread_local! {
 struct Bridge {
     app: slint::Weak<MainWindow>,
     desktop: Arc<NativeDesktop>,
-    model: Rc<VecModel<SubagentItem>>,
-    rows: Vec<SubagentItem>,
+    rows: DockRows,
     session: String,
     pending: Option<mpsc::Receiver<CardsResult>>,
 }
@@ -35,8 +48,10 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
     let bridge = Rc::new(RefCell::new(Bridge {
         app: app.as_weak(),
         desktop,
-        model,
-        rows: Vec::new(),
+        rows: DockRows {
+            model,
+            ..Default::default()
+        },
         session: String::new(),
         pending: None,
     }));
@@ -68,14 +83,28 @@ fn tick(bridge: &mut Bridge) {
     if session != bridge.session {
         bridge.session = session;
         bridge.pending = None;
-        publish(bridge, Vec::new());
+        bridge.rows.clear();
+        app.set_subagent_count(0);
+        app.set_subagent_running_count(0);
     }
     if let Some(pending) = &bridge.pending {
         match pending.try_recv() {
-            Ok(Ok(cards)) => {
+            Ok(Ok((cards, more, live))) => {
                 bridge.pending = None;
-                let rows = cards.iter().map(project).collect();
-                publish(bridge, rows);
+                bridge
+                    .rows
+                    .apply_page(cards.iter().map(project).collect(), more);
+                for card in &live {
+                    bridge.rows.update(project(card));
+                }
+                let count = bridge.rows.model.row_count() as i32;
+                let running = bridge.rows.live.len() as i32;
+                if app.get_subagent_count() != count {
+                    app.set_subagent_count(count);
+                }
+                if app.get_subagent_running_count() != running {
+                    app.set_subagent_running_count(running);
+                }
             }
             Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
                 bridge.pending = None;
@@ -91,8 +120,20 @@ fn tick(bridge: &mut Bridge) {
     bridge.pending = Some(rx);
     let desktop = bridge.desktop.clone();
     let session = bridge.session.clone();
+    let offset = bridge.rows.next_offset;
+    let live_ids = bridge.rows.live_batch();
     std::thread::spawn(move || {
-        let _ = tx.send(desktop.subagent_cards(&session));
+        let result = desktop
+            .subagent_cards_page(&session, offset, PAGE)
+            .map(|(cards, more)| {
+                let live = live_ids
+                    .into_iter()
+                    .filter(|id| !cards.iter().any(|card| card.session_id == *id))
+                    .filter_map(|id| desktop.subagent_card(&session, &id).ok().flatten())
+                    .collect();
+                (cards, more, live)
+            });
+        let _ = tx.send(result);
     });
 }
 
@@ -208,42 +249,174 @@ fn context_text(card: &NativeSubagentCard) -> String {
     format_compact_count(card.context_tokens)
 }
 
-fn publish(bridge: &mut Bridge, mut rows: Vec<SubagentItem>) {
-    let Some(app) = bridge.app.upgrade() else {
-        return;
-    };
-    let count = rows.len() as i32;
-    if app.get_subagent_count() != count {
-        app.set_subagent_count(count);
+impl DockRows {
+    fn clear(&mut self) {
+        self.model.clear();
+        self.positions.clear();
+        self.live.clear();
+        self.next_offset = 0;
+        self.live_cursor = 0;
     }
-    let running = rows
-        .iter()
-        .filter(|row| row.status_kind == crate::timeline::STATUS_RUNNING)
-        .count() as i32;
-    if app.get_subagent_running_count() != running {
-        app.set_subagent_running_count(running);
-    }
-    rows.truncate(MAX_ROWS);
-    let reshaped = rows.len() != bridge.rows.len()
-        || rows
-            .iter()
-            .zip(bridge.rows.iter())
-            .any(|(next, previous)| next.id != previous.id);
-    if reshaped {
-        bridge.model.set_vec(rows.clone());
-    } else {
-        for (index, row) in rows.iter().enumerate() {
-            if bridge.rows.get(index) != Some(row) {
-                bridge.model.set_row_data(index, row.clone());
+
+    fn track(&mut self, row: &SubagentItem) {
+        let was_live = self.live.iter().position(|id| id == row.id.as_str());
+        match (row.status_kind == crate::timeline::STATUS_RUNNING, was_live) {
+            (true, None) => self.live.push(row.id.to_string()),
+            (false, Some(i)) => {
+                self.live.swap_remove(i);
             }
+            _ => (),
         }
     }
-    bridge.rows = rows;
+
+    fn live_batch(&mut self) -> Vec<String> {
+        if self.live.is_empty() {
+            return Vec::new();
+        }
+        let n = LIVE_BATCH.min(self.live.len());
+        let batch = (0..n)
+            .map(|i| self.live[(self.live_cursor + i) % self.live.len()].clone())
+            .collect();
+        self.live_cursor = (self.live_cursor + n) % self.live.len();
+        batch
+    }
+
+    fn update(&mut self, row: SubagentItem) {
+        let Some(&i) = self.positions.get(row.id.as_str()) else {
+            return;
+        };
+        if self.model.row_data(i).as_ref() != Some(&row) {
+            self.track(&row);
+            self.model.set_row_data(i, row);
+        }
+    }
+
+    fn apply_page(&mut self, rows: Vec<SubagentItem>, more: bool) {
+        let head = self.next_offset == 0;
+        // The last overlap anchors the refreshed head. If a burst of new
+        // spawns covered the entire head, rebuild the index page by page.
+        let boundary = rows
+            .iter()
+            .filter_map(|r| self.positions.get(r.id.as_str()))
+            .max()
+            .copied();
+        let gap = head && self.model.row_count() > 0 && boundary.is_none();
+        if gap {
+            self.clear();
+        } else if head {
+            let prefix = if !more {
+                self.model.row_count()
+            } else {
+                boundary.map_or(0, |i| i + 1)
+            };
+            let ids: HashSet<_> = rows.iter().map(|r| r.id.as_str()).collect();
+            if (0..prefix).any(|i| {
+                self.model
+                    .row_data(i)
+                    .is_some_and(|r| !ids.contains(r.id.as_str()))
+            }) {
+                for i in (0..prefix).rev() {
+                    if self
+                        .model
+                        .row_data(i)
+                        .is_some_and(|r| !ids.contains(r.id.as_str()))
+                    {
+                        let old = self.model.remove(i);
+                        self.live.retain(|id| id != old.id.as_str());
+                    }
+                }
+                self.reindex();
+            }
+        }
+        let first_page = self.model.row_count() == 0;
+        let mut inserted = false;
+        for (i, row) in rows.into_iter().enumerate() {
+            if self.positions.contains_key(row.id.as_str()) {
+                if inserted {
+                    self.reindex();
+                    inserted = false;
+                }
+                self.update(row);
+            } else {
+                self.track(&row);
+                if head && i < self.model.row_count() {
+                    self.model.insert(i, row);
+                    inserted = true;
+                } else {
+                    self.positions
+                        .insert(row.id.to_string(), self.model.row_count());
+                    self.model.push(row);
+                }
+            }
+        }
+        if inserted {
+            self.reindex();
+        }
+        self.next_offset = if more && (!head || first_page || gap) {
+            self.next_offset + PAGE
+        } else {
+            0
+        };
+    }
+
+    fn reindex(&mut self) {
+        self.positions = self
+            .model
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id.to_string(), i))
+            .collect();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(n: usize) -> SubagentItem {
+        project(&NativeSubagentCard {
+            session_id: format!("fixture-{n}"),
+            title: format!("任务 {n}"),
+            terminal: n != 0,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn every_page_remains_accessible_after_head_refresh_and_live_settlement() {
+        let mut rows = DockRows::default();
+        rows.apply_page((3..PAGE + 3).rev().map(fixture).collect(), true);
+        assert_eq!(rows.next_offset, PAGE);
+        rows.apply_page((0..3).rev().map(fixture).collect(), false);
+        assert_eq!(rows.next_offset, 0);
+        rows.apply_page((4..PAGE + 4).rev().map(fixture).collect(), true);
+        assert_eq!(rows.model.row_count(), PAGE + 4);
+        assert_eq!(
+            rows.model.row_data(0).unwrap().id,
+            format!("fixture-{}", PAGE + 3).as_str()
+        );
+        assert_eq!(rows.model.row_data(PAGE + 3).unwrap().id, "fixture-0");
+        assert_eq!(rows.live_batch(), ["fixture-0"]);
+        let mut settled = fixture(0);
+        settled.status_kind = crate::timeline::STATUS_DONE;
+        rows.update(settled);
+        assert!(rows.live_batch().is_empty());
+        assert_eq!(
+            rows.next_offset, 0,
+            "head polls must not rescan settled history"
+        );
+    }
+
+    #[test]
+    fn nonoverlapping_head_burst_backfills_gap_without_duplicates() {
+        let mut rows = DockRows::default();
+        rows.apply_page(vec![fixture(0)], false);
+        rows.apply_page((2..PAGE + 2).rev().map(fixture).collect(), true);
+        assert_eq!(rows.next_offset, PAGE);
+        rows.apply_page(vec![fixture(1), fixture(0)], false);
+        assert_eq!(rows.positions.len(), PAGE + 2);
+        assert_eq!(rows.model.row_count(), PAGE + 2);
+    }
 
     #[test]
     fn running_card_is_stoppable_and_summarized() {
@@ -274,7 +447,11 @@ mod tests {
             ..Default::default()
         };
         let item = project(&card);
-        assert!(item.duration.as_str().starts_with("2m 5"), "{}", item.duration);
+        assert!(
+            item.duration.as_str().starts_with("2m 5"),
+            "{}",
+            item.duration
+        );
         assert_eq!(item.credits.as_str(), "7");
         assert_eq!(item.context.as_str(), "25%");
     }
@@ -292,7 +469,10 @@ mod tests {
         };
         assert_eq!(duration_text(&card, 9_999.0), "42s");
         // 没有时间戳时退回 --，不显示 0s。
-        let bare = NativeSubagentCard { session_id: "child".into(), ..Default::default() };
+        let bare = NativeSubagentCard {
+            session_id: "child".into(),
+            ..Default::default()
+        };
         assert_eq!(duration_text(&bare, 9_999.0), "--");
     }
 

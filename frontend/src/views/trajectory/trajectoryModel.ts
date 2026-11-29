@@ -19,6 +19,7 @@ export interface TrajUsage {
   cacheWrite?: number
   output?: number
   think?: number
+  reportedTotal?: number
 }
 
 export interface TrajMetrics {
@@ -541,63 +542,102 @@ function eventPayloadOf(payload: RawRecord): RawRecord {
   return isRecord(payload.data) ? { ...payload, ...payload.data } : payload
 }
 
-export function extractUsage(payload: RawRecord): TrajUsage | undefined {
+// Canonical TokenUsage fields come first; the remaining names are the
+// historical provider/snapshot aliases that must keep working.
+const USAGE_INPUT_KEYS = ['input_tokens', 'prompt_tokens', 'inputTokens', 'promptTokens', 'input', 'prompt'] as const
+const USAGE_CACHE_READ_KEYS = [
+  'cache_read_tokens', 'cached_input_tokens', 'cache_read_input_tokens',
+  'cached_tokens', 'cacheReadTokens', 'cacheReadInputTokens',
+] as const
+const USAGE_CACHE_WRITE_KEYS = [
+  'cache_write_tokens', 'cache_creation_input_tokens', 'cacheWriteTokens', 'cacheCreationInputTokens',
+] as const
+const USAGE_OUTPUT_KEYS = ['output_tokens', 'completion_tokens', 'outputTokens', 'completionTokens', 'output', 'completion'] as const
+const USAGE_THINK_KEYS = ['reasoning_tokens', 'reasoningTokens', 'reasoning'] as const
+
+function numericValue(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+  }
+  return undefined
+}
+
+function numericUsage(source: RawRecord, keys: readonly string[]): number | undefined {
+  for (const key of keys) {
+    const value = numericValue(source[key])
+    if (value !== undefined) return value
+  }
+  return undefined
+}
+
+/** Read every present field from exactly one object; never fill holes elsewhere. */
+function usageFrom(source: RawRecord): TrajUsage | undefined {
   const usage: TrajUsage = {}
-  const sources: RawRecord[] = []
-  // Providers and persisted history use both camelCase (DSH wire shape) and
-  // snake_case (server storage shape).  History can also wrap these fields in
-  // data/message_stats/meta, so collect only bounded object candidates here.
-  const addSource = (value: unknown): void => {
-    if (!isRecord(value)) return
-    sources.push(value)
-    for (const key of ['usage', 'round_usage', 'roundUsage', 'message_stats', 'messageStats']) {
-      if (isRecord(value[key])) sources.push(value[key] as RawRecord)
-    }
-  }
-  addSource(payload.usage)
-  addSource(payload.round_usage)
-  addSource(payload.roundUsage)
-  addSource(payload.stats)
-  addSource(payload.message_stats)
-  addSource(payload.messageStats)
-  addSource(payload.data)
-  addSource(metaOf(payload).message_stats)
-  addSource(metaOf(payload).messageStats)
-  addSource(payload)
-  if (sources.length === 0) return undefined
-  const numeric = (value: unknown): number | undefined => {
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value
-    if (typeof value === 'string' && value.trim()) {
-      const parsed = Number(value)
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed
-    }
-    return undefined
-  }
-  const pick = (keys: string[]): number | undefined => {
-    for (const source of sources) {
-      for (const key of keys) {
-        const value = numeric(source[key])
-        if (value !== undefined) return value
-      }
-    }
-    return undefined
-  }
-  const input = pick(['input_tokens', 'prompt_tokens', 'inputTokens', 'promptTokens', 'input', 'prompt'])
-  const cacheRead = pick([
-    'cached_input_tokens', 'cache_read_input_tokens', 'cached_tokens',
-    'cacheReadTokens', 'cacheReadInputTokens', 'cache_read_tokens',
-  ])
-  const cacheWrite = pick([
-    'cache_creation_input_tokens', 'cacheWriteTokens', 'cacheCreationInputTokens',
-  ])
-  const output = pick(['output_tokens', 'completion_tokens', 'outputTokens', 'completionTokens', 'output', 'completion'])
-  const think = pick(['reasoning_tokens', 'reasoningTokens', 'reasoning'])
+  const reportedTotal = numericUsage(source, ['total_tokens', 'totalTokens'])
+  const input = numericUsage(source, USAGE_INPUT_KEYS)
+  const cacheRead = numericUsage(source, USAGE_CACHE_READ_KEYS)
+  const cacheWrite = numericUsage(source, USAGE_CACHE_WRITE_KEYS)
+  const output = numericUsage(source, USAGE_OUTPUT_KEYS)
+  const think = numericUsage(source, USAGE_THINK_KEYS)
+  if (reportedTotal !== undefined) usage.reportedTotal = reportedTotal
   if (input !== undefined) usage.input = input
   if (cacheRead !== undefined) usage.cacheRead = cacheRead
   if (cacheWrite !== undefined) usage.cacheWrite = cacheWrite
   if (output !== undefined) usage.output = output
   if (think !== undefined) usage.think = think
-  return Object.values(usage).some(value => value !== undefined) ? usage : undefined
+  return Object.keys(usage).length ? usage : undefined
+}
+
+function messageStatsOf(source: RawRecord): RawRecord | undefined {
+  return isRecord(source.message_stats) ? source.message_stats
+    : isRecord(source.messageStats) ? source.messageStats : undefined
+}
+
+/** A flat stats object whose round made several requests is cumulative. */
+function isCumulativeFlatUsage(source: RawRecord): boolean {
+  const count = numericUsage(source, ['model_request_count', 'modelRequestCount'])
+  return count !== undefined && count > 1
+}
+
+/**
+ * A request owns one usage object. `usage` is that object (the usage of one
+ * model request); `round_usage` is the aggregate of the whole user round.
+ * Mixing input from the former with cache fields from the latter invents a
+ * peak no request billed, so resolve one complete source instead of picking
+ * fields across sources.
+ *
+ * Canonical TokenUsage omits zero cache buckets, so a step object may contain
+ * only input/output. Those absent fields must stay absent rather than fall
+ * back to a round aggregate.
+ */
+export function extractUsage(payload: RawRecord): TrajUsage | undefined {
+  const stats = isRecord(payload.stats) ? payload.stats : undefined
+  const data = isRecord(payload.data) ? payload.data : undefined
+  const dataStats = data && isRecord(data.stats) ? data.stats : undefined
+  const sources = [
+    payload, messageStatsOf(payload), messageStatsOf(metaOf(payload)),
+    stats, stats && messageStatsOf(stats), data, data && messageStatsOf(data),
+    dataStats, dataStats && messageStatsOf(dataStats),
+  ].filter(isRecord)
+  for (const source of sources) {
+    const usage = isRecord(source.usage) && usageFrom(source.usage)
+    if (usage) return usage
+  }
+  for (const source of sources) {
+    const usage = !isCumulativeFlatUsage(source) && usageFrom(source)
+    if (usage) return usage
+  }
+  // Only older rows without evidence of multiple requests can use this fallback.
+  if (sources.some(isCumulativeFlatUsage)) return undefined
+  for (const source of sources) {
+    for (const value of [source.round_usage, source.roundUsage]) {
+      const usage = isRecord(value) && usageFrom(value)
+      if (usage) return usage
+    }
+  }
+  return undefined
 }
 
 function resolveKind(rawKind: string, payload: RawRecord): TrajKind {
@@ -1199,7 +1239,7 @@ export function buildStepUsageBars(requests: readonly TrajRequestNumber[]): Step
   let previousTotal: number | null = null
   for (const request of requests) {
     const usage = request.usage
-    const reported = usage !== undefined && usage !== null
+    const reported = usage != null && (usage.input != null || usage.output != null || usage.cacheRead != null || usage.cacheWrite != null)
     const pick = (key: keyof TrajUsage): number => {
       const value = reported ? usage?.[key] : undefined
       return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
