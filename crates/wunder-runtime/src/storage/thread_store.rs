@@ -107,6 +107,20 @@ pub(crate) fn compact_model_context_payload(payload: serde_json::Value) -> serde
             break;
         }
     }
+    // A user row the engine wrote keeps that one fact in the projection: it is
+    // the only provenance left after `meta` is dropped, and the context card
+    // counts a person's turns rather than the engine's own follow-ups.
+    if role == "user"
+        && map
+            .get(crate::orchestrator_constants::INTERNAL_USER_FLAG)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    {
+        compact.insert(
+            crate::orchestrator_constants::INTERNAL_USER_FLAG.to_string(),
+            serde_json::Value::Bool(true),
+        );
+    }
     serde_json::Value::Object(compact)
 }
 
@@ -3517,6 +3531,33 @@ mod stress_batch_tests {
             compact_model_context_payload(payload),
             json!({"role":"user", "content":"model"})
         );
+    }
+
+    #[test]
+    fn compact_model_context_payload_keeps_engine_user_marker() {
+        // 引擎自己写的 user 消息只剩这一个来源标记，投影必须保留，否则重建
+        // 出来的请求无法区分用户轮次。
+        let compact = compact_model_context_payload(json!({
+            "role": "user",
+            "content": "Waited and captured a fresh desktop screenshot.",
+            "internal_user": true,
+            "meta": {"type": "model_context_internal", "hidden": true}
+        }));
+        assert_eq!(
+            compact,
+            json!({
+                "role": "user",
+                "content": "Waited and captured a fresh desktop screenshot.",
+                "internal_user": true
+            })
+        );
+
+        let person = compact_model_context_payload(json!({
+            "role": "user",
+            "content": "继续",
+            "internal_user": false
+        }));
+        assert_eq!(person, json!({"role": "user", "content": "继续"}));
     }
 
     #[test]

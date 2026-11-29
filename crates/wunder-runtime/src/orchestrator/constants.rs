@@ -1,5 +1,13 @@
 // 调度常量：统一历史压缩、SSE 与会话锁的关键参数。
 pub const OBSERVATION_PREFIX: &str = "tool_response: ";
+/// Meta type of a message the engine wrote into its own request (image
+/// re-reads, screenshot follow-ups, notices). It is a user-role message to the
+/// provider but never a turn a person typed.
+pub const MODEL_CONTEXT_INTERNAL_META_TYPE: &str = "model_context_internal";
+/// Compact provenance flag the replay projection keeps on such a message.
+/// `meta` itself is dropped from the wire projection, so without this flag a
+/// rebuilt history can no longer tell an engine follow-up from a person's turn.
+pub const INTERNAL_USER_FLAG: &str = "internal_user";
 pub const COMPACTION_META_TYPE: &str = "compaction_summary";
 pub const COMPACTION_REPLACEMENT_HISTORY_META_KEY: &str = "replacement_history";
 pub const COMPACTION_RATIO: f64 = 0.9;

@@ -12,9 +12,9 @@
 //! recorded parts to that counted total, so the split stays truthful and the
 //! card can say "measured" instead of "estimated".
 use crate::llm::ChatMessage;
-use crate::orchestrator_constants::OBSERVATION_PREFIX;
+use crate::orchestrator_constants::{INTERNAL_USER_FLAG, OBSERVATION_PREFIX};
 use crate::services::chat_payload_sanitizer::image_path_marker_in_text;
-use crate::services::image_context::parts_are_internal_followup;
+use crate::services::image_context::{parts_are_engine_followup, parts_are_internal_followup};
 use crate::token_utils::{
     approx_token_count, count_image_blocks, estimate_message_tokens, IMAGE_TOKEN_ESTIMATE,
 };
@@ -121,7 +121,7 @@ impl ContextUserKind {
         if message.get("role").and_then(Value::as_str) != Some("user") {
             return Self::Turn;
         }
-        if is_internal_meta(message) {
+        if is_internal_meta(message) || is_internal_flag(message) {
             return Self::Internal;
         }
         match message.get("content") {
@@ -136,7 +136,11 @@ impl ContextUserKind {
                 // A path hint without text is how the engine re-reads an image,
                 // but a person can also send an image without typing anything:
                 // when the message still carries the image block, it is theirs.
-                if parts_are_internal_followup(parts) && count_image_blocks(content) == 0 {
+                // A replayed follow-up may keep that block, so its own prompt
+                // and image scaffolding identify it.
+                let bare_reread = count_image_blocks(content) == 0
+                    && parts_are_internal_followup(parts);
+                if bare_reread || parts_are_engine_followup(parts) {
                     Self::Internal
                 } else {
                     Self::Turn
@@ -155,7 +159,11 @@ impl ContextUserKind {
             Value::String(text) if text.trim_start().starts_with(OBSERVATION_PREFIX) => {
                 Self::ToolResult
             }
-            Value::Array(parts) if parts_are_internal_followup(parts) => Self::Internal,
+            Value::Array(parts)
+                if parts_are_internal_followup(parts) || parts_are_engine_followup(parts) =>
+            {
+                Self::Internal
+            }
             _ => Self::Turn,
         }
     }
@@ -176,7 +184,16 @@ fn is_internal_meta(message: &Value) -> bool {
     message
         .pointer("/meta/type")
         .and_then(Value::as_str)
-        .is_some_and(|kind| kind == "model_context_internal")
+        .is_some_and(|kind| kind == crate::orchestrator_constants::MODEL_CONTEXT_INTERNAL_META_TYPE)
+}
+
+/// The replay projection drops `meta`, so an engine-written user row carries a
+/// compact flag instead of the meta type.
+fn is_internal_flag(message: &Value) -> bool {
+    message
+        .get(INTERNAL_USER_FLAG)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 impl ContextWindowSnapshot {
@@ -1080,6 +1097,81 @@ mod tests {
                 ContextUserKind::Turn
             ]
         );
+    }
+
+    #[test]
+    fn replayed_engine_followups_do_not_open_turns() {
+        // Shaped like the request the gate records after a replay: `meta` is
+        // gone, so one follow-up is only marked by its compact flag and the
+        // other only by its own prompt and image scaffolding.
+        let raw = vec![
+            json!({"role":"user","content":"first question"}),
+            json!({"role":"assistant","content":"","tool_calls":[
+                {"id":"c1","type":"function","function":{"name":"read_image","arguments":"{}"}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"c1","content":"view.png"}),
+            json!({
+                "role":"user",
+                "content":[
+                    {"type":"text","text":crate::i18n::t("tool.read_image.followup_prompt")},
+                    {"type":"text","text":"[image_view] View downscaled from 1180x1000 to 472x400."},
+                    {"type":"text","text":"[image_path:/tmp/view.png] source path for this image"}
+                ],
+                "internal_user":true
+            }),
+            json!({"role":"assistant","content":"checked"}),
+            json!({
+                "role":"user",
+                "content":[
+                    {"type":"text","text":format!(
+                        "{} (normalized 1280x720)",
+                        crate::i18n::t("tool.desktop_control.followup_prompt")
+                    )},
+                    {"type":"text","text":"[inline image omitted from persisted context]"}
+                ]
+            }),
+            json!({"role":"assistant","content":"done"}),
+            json!({"role":"user","content":"second question"}),
+        ];
+        let kinds = classify_request_messages(&raw);
+        // Only user rows can open a turn; the classifier still reports a kind
+        // for every request message.
+        assert_eq!(
+            raw.iter()
+                .zip(&kinds)
+                .filter(|(message, kind)| message["role"] == "user"
+                    && **kind == ContextUserKind::Turn)
+                .count(),
+            2
+        );
+
+        // The same follow-ups rebuilt as request messages: the second one lost
+        // its flag entirely, so only its own prompt and scaffolding are left.
+        let mut messages = vec![
+            text("system", "agent instructions"),
+            text("user", "first question"),
+            text("assistant", "checked"),
+        ];
+        messages.push(ChatMessage {
+            role: "user".into(),
+            content: json!([
+                {"type":"text","text":crate::i18n::t("tool.browser.screenshot_followup_prompt")},
+                {"type":"text","text":"[image_path:/tmp/browser.png] source path for this image"}
+            ]),
+            reasoning_content: None,
+            anthropic_thinking_blocks: None,
+            responses_reasoning: None,
+            tool_calls: None,
+            tool_call_id: None,
+        });
+        messages.push(text("assistant", "done"));
+        messages.push(text("user", "second question"));
+        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
+        assert_eq!(snapshot.turns, 2);
+        let chat = snapshot.part("chat").expect("chat part");
+        assert_eq!(chat.items.len(), 2);
+        assert!(chat.items[0].text.contains("checked"));
+        assert!(!chat.items[0].text.contains("screenshot"));
     }
 
     #[test]

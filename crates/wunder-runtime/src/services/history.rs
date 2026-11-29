@@ -5,7 +5,7 @@ use crate::i18n;
 use crate::orchestrator_constants::{
     ARTIFACT_INDEX_MAX_ITEMS, COMPACTION_META_TYPE, COMPACTION_OUTPUT_RESERVE, COMPACTION_RATIO,
     COMPACTION_REPLACEMENT_HISTORY_META_KEY, COMPACTION_SAFETY_MARGIN, DEFAULT_MAX_OUTPUT_TOKENS,
-    OBSERVATION_PREFIX,
+    INTERNAL_USER_FLAG, MODEL_CONTEXT_INTERNAL_META_TYPE, OBSERVATION_PREFIX,
 };
 use crate::prompting::read_prompt_template;
 use crate::tools::resolve_tool_name;
@@ -471,6 +471,18 @@ pub(crate) fn build_message_from_item(item: &Value, include_reasoning: bool) -> 
         }));
     }
     let mut message = json!({ "role": role, "content": content });
+    // Engine-written user rows (image re-reads, screenshot follow-ups, notices)
+    // stay marked through the replay projection. `meta` is dropped on the way
+    // to the wire, and the context card must not count them as person turns.
+    if role == "user"
+        && (meta_type == MODEL_CONTEXT_INTERNAL_META_TYPE
+            || item
+                .get(INTERNAL_USER_FLAG)
+                .and_then(Value::as_bool)
+                .unwrap_or(false))
+    {
+        message[INTERNAL_USER_FLAG] = Value::Bool(true);
+    }
     if include_reasoning && role == "assistant" {
         let reasoning = item
             .get("reasoning_content")
@@ -1866,6 +1878,31 @@ mod tests {
     }
 
     #[test]
+    fn build_message_from_item_marks_engine_user_rows() {
+        // 引擎自己写的 user 消息（截图跟进、提醒）在投影里保留标记，重放后
+        // 上下文卡片才能把它和用户轮次分开。
+        let injected = json!({
+            "role": "user",
+            "content": "Waited and captured a fresh desktop screenshot.",
+            "meta": { "type": "model_context_internal", "hidden": true }
+        });
+        let message = build_message_from_item(&injected, true).expect("injected row");
+        assert_eq!(message[INTERNAL_USER_FLAG], json!(true));
+
+        let replayed = json!({
+            "role": "user",
+            "content": "Waited and captured a fresh desktop screenshot.",
+            "internal_user": true
+        });
+        let message = build_message_from_item(&replayed, true).expect("replayed row");
+        assert_eq!(message[INTERNAL_USER_FLAG], json!(true));
+
+        let person = json!({ "role": "user", "content": "继续" });
+        let message = build_message_from_item(&person, true).expect("person row");
+        assert!(message.get(INTERNAL_USER_FLAG).is_none());
+    }
+
+    #[test]
     fn build_message_from_item_drops_terminal_tool_only_assistant_entries() {
         let history = vec![
             json!({
@@ -2486,7 +2523,8 @@ mod tests {
             messages,
             vec![
                 json!({ "role": "user", "content": "model text" }),
-                json!({ "role": "user", "content": "internal notice" }),
+                // 引擎自己写的 user 行带来源标记，重放后仍能区分用户轮次。
+                json!({ "role": "user", "content": "internal notice", "internal_user": true }),
                 json!({ "role": "assistant", "content": "answer" }),
             ]
         );

@@ -11,7 +11,9 @@ struct PendingToolCall {
     name: String,
 }
 
-pub(super) const MODEL_CONTEXT_INTERNAL_META_TYPE: &str = "model_context_internal";
+pub(super) use crate::orchestrator_constants::{
+    INTERNAL_USER_FLAG, MODEL_CONTEXT_INTERNAL_META_TYPE,
+};
 
 impl ContextManager {
     pub(super) fn normalize_messages(&self, messages: Vec<Value>) -> Vec<Value> {
@@ -140,6 +142,22 @@ pub(super) fn normalize_model_context_message(message: Value) -> Option<Value> {
     let mut normalized = serde_json::Map::new();
     normalized.insert("role".to_string(), Value::String(role.clone()));
     normalized.insert("content".to_string(), content);
+    // An engine-written user row keeps that fact through the projection. The
+    // context card counts a person's turns, and `meta` is not part of the
+    // replayed message, so the flag is written here and read back on replay.
+    if role == "user"
+        && (obj
+            .get(INTERNAL_USER_FLAG)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || obj
+                .get("meta")
+                .and_then(|meta| meta.get("type"))
+                .and_then(Value::as_str)
+                == Some(MODEL_CONTEXT_INTERNAL_META_TYPE))
+    {
+        normalized.insert(INTERNAL_USER_FLAG.to_string(), Value::Bool(true));
+    }
     let tool_call_id = extract_tool_call_id(&Value::Object(obj.clone()));
 
     if role == "assistant" {
@@ -691,6 +709,30 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0]["role"], json!("user"));
         assert_eq!(entries[1]["role"], json!("assistant"));
+    }
+
+    #[test]
+    fn model_context_normalization_keeps_engine_user_marker() {
+        // 引擎写的 user 行在归一化时保留来源标记：上下文卡片据此不去开新轮次。
+        let injected = json!({
+            "role": "user",
+            "content": "Waited and captured a fresh desktop screenshot.",
+            "meta": { "type": MODEL_CONTEXT_INTERNAL_META_TYPE, "hidden": true }
+        });
+        let normalized = normalize_model_context_message(injected).expect("context message");
+        assert_eq!(normalized[INTERNAL_USER_FLAG], json!(true));
+
+        let replayed = json!({
+            "role": "user",
+            "content": "Waited and captured a fresh desktop screenshot.",
+            "internal_user": true
+        });
+        let normalized = normalize_model_context_message(replayed).expect("context message");
+        assert_eq!(normalized[INTERNAL_USER_FLAG], json!(true));
+
+        let person = json!({ "role": "user", "content": "继续" });
+        let normalized = normalize_model_context_message(person).expect("context message");
+        assert!(normalized.get(INTERNAL_USER_FLAG).is_none());
     }
 
     #[test]

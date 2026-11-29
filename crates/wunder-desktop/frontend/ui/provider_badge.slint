@@ -1,14 +1,11 @@
 // Offline provider mark shared by desktop and Android settings.
-import { Theme } from "theme.slint";
 export component ProviderBadge inherits Rectangle {
     in property <string> provider;
     in property <length> size: 22px;
     width: root.size;
     height: root.size;
-    border-radius: root.size / 2;
-    background: Theme.surface;
-    border-width: 1px;
-    border-color: provider-color(root.provider);
+    background: transparent;
+    border-width: 0px;
 
     pure function provider-id(value: string) -> string {
         return value.to_lowercase();

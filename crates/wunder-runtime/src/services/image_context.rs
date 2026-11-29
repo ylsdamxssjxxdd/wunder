@@ -17,7 +17,7 @@ use std::io::{self, Write};
 
 use crate::config::LlmModelConfig;
 use crate::services::chat_payload_sanitizer::{
-    image_path_marker_in_text, is_omitted_image_placeholder_text,
+    image_path_marker_in_text, is_omitted_image_placeholder_text, omitted_image_path_in_text,
     omitted_image_placeholder_with_path,
 };
 
@@ -584,6 +584,65 @@ fn is_user_authored_text(part: &Value) -> bool {
         && !is_omitted_image_placeholder_text(text)
 }
 
+/// 引擎自己追加图片时写的引导语，按 i18n key 取全部语言版本。
+const FOLLOWUP_PROMPT_KEYS: [&str; 4] = [
+    "tool.read_image.followup_prompt",
+    "tool.browser.screenshot_followup_prompt",
+    "tool.desktop_control.followup_prompt",
+    "tool.desktop_control.followup_prompt_wait",
+];
+/// 缩小视图说明的固定前缀。
+const IMAGE_VIEW_NOTE_PREFIX: &str = "[image_view]";
+
+/// 这段内容是不是引擎自己追加的图片跟进（读图回读、浏览器/桌面截图），而不是
+/// 用户开的轮次。重建后的请求已经丢了消息 `meta`，只能看内容：引擎跟进由引导语
+/// 加图片脚手架（路径提示、缩小视图说明、不带源路径的省略占位）组成，没有用户
+/// 自己写的文字。
+pub(crate) fn parts_are_engine_followup(content: &[Value]) -> bool {
+    let mut prompt_seen = false;
+    let mut scaffolding_seen = false;
+    for part in content {
+        let Some(text) = part.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if is_omitted_image_placeholder_text(text) {
+            // 引擎截图没有源文件，占位里也就没有路径；用户附件一定带着路径，
+            // 这正是两者可分辨的地方。
+            scaffolding_seen |= omitted_image_path_in_text(text).is_none();
+            continue;
+        }
+        if image_path_marker_in_text(text).is_some() {
+            scaffolding_seen = true;
+            continue;
+        }
+        if text.starts_with(IMAGE_VIEW_NOTE_PREFIX) {
+            scaffolding_seen = true;
+            continue;
+        }
+        if is_followup_prompt_text(text) {
+            prompt_seen = true;
+            continue;
+        }
+        return false;
+    }
+    prompt_seen && scaffolding_seen
+}
+
+fn is_followup_prompt_text(text: &str) -> bool {
+    FOLLOWUP_PROMPT_KEYS.iter().any(|key| {
+        crate::i18n::get_known_prefixes(key)
+            .iter()
+            .any(|template| {
+                let template = template.trim();
+                !template.is_empty() && text.starts_with(template)
+            })
+    })
+}
+
 fn inline_image_url(part: &Value) -> Option<&str> {
     let image_url = part.get("image_url")?;
     let url = match image_url {
@@ -987,5 +1046,54 @@ mod tests {
         let bounded = serialized_request_bytes(&with, None);
 
         assert!(bounded > baseline + url.len());
+    }
+
+    #[test]
+    fn replayed_followups_are_recognized_without_meta() {
+        // 读图回读：引导语、缩小视图说明、路径提示，图片可能已被恢复回内联块。
+        let reread = vec![
+            serde_json::json!({
+                "type": "text",
+                "text": crate::i18n::t("tool.read_image.followup_prompt")
+            }),
+            serde_json::json!({
+                "type": "text",
+                "text": "[image_view] View downscaled from 1180x1000 to 472x400."
+            }),
+            serde_json::json!({
+                "type": "text",
+                "text": "[image_path:/tmp/view.png] source path for this image"
+            }),
+            image("data:image/png;base64,AAAA"),
+        ];
+        assert!(parts_are_engine_followup(&reread));
+
+        // 桌面截图：引导语只有前缀相同，占位没有源路径。
+        let screenshot = vec![
+            serde_json::json!({
+                "type": "text",
+                "text": format!(
+                    "{} (normalized 1280x720)",
+                    crate::i18n::t("tool.desktop_control.followup_prompt")
+                )
+            }),
+            serde_json::json!({ "type": "text", "text": INLINE_IMAGE_OMITTED_TEXT }),
+        ];
+        assert!(parts_are_engine_followup(&screenshot));
+
+        // 用户自己发图：图片块还在，文字是他自己写的，不能算引擎跟进。
+        let person = vec![
+            serde_json::json!({ "type": "text", "text": "看看这张图" }),
+            serde_json::json!({ "type": "text", "text": "[image_path:/tmp/a.png]" }),
+            image("data:image/png;base64,BBBB"),
+        ];
+        assert!(!parts_are_engine_followup(&person));
+
+        // 只贴了路径、没有引导语的图片消息属于用户。
+        let path_only = vec![
+            serde_json::json!({ "type": "text", "text": "[image_path:/tmp/a.png]" }),
+            image("data:image/png;base64,BBBB"),
+        ];
+        assert!(!parts_are_engine_followup(&path_only));
     }
 }
