@@ -600,7 +600,7 @@ const applyProviderDefaults = (provider, options = {}) => {
   const presetBaseUrl = resolveProviderBaseUrl(normalized);
   const forceBaseUrl = options.forceBaseUrl === true;
   updateBaseUrlPlaceholder(normalized);
-  if (!presetBaseUrl || !elements.llmBaseUrl) {
+  if (!elements.llmBaseUrl) {
     return;
   }
   const remembered = providerBaseUrlDrafts.get(providerDraftKey(normalized));
@@ -608,6 +608,9 @@ const applyProviderDefaults = (provider, options = {}) => {
     elements.llmBaseUrl.value = remembered ?? presetBaseUrl;
     rememberProviderBaseUrl(normalized);
     updateVirtualReplayVisibility();
+    return;
+  }
+  if (!presetBaseUrl) {
     return;
   }
   const currentValue = elements.llmBaseUrl.value.trim();
