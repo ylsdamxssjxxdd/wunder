@@ -36,6 +36,7 @@ pub use native::{
 };
 pub use runtime::{DesktopRuntime, RuntimeToolPaths};
 pub use wunder_server::cloud::update::{is_newer_version, AndroidRelease};
+pub use wunder_server::llm::model_candidate_for;
 /// 工具动作词表（如命令会话的「等待 / 发送输入」）的唯一来源在引擎里。桌面版与安卓版
 /// 的投影代码都读这一份；安卓版的主机预览构建没有直接链接运行时，所以由这里转出。
 pub use wunder_server::tools::tool_verbs;

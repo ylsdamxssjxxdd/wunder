@@ -56,6 +56,7 @@ impl Draft {
             support_vision: self.card.support_vision,
             support_hearing: self.card.support_hearing,
             stream_include_usage: self.card.stream_include_usage,
+            api_mode: &self.card.api_mode,
             tool_call_mode: &self.card.tool_call_mode,
             tts_voice: &self.card.tts_voice,
             tts_response_format: &self.card.tts_response_format,

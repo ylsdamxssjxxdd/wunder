@@ -69,6 +69,10 @@ pub fn router() -> Router<Arc<AppState>> {
             post(admin_llm_context_window),
         )
         .route(
+            "/wunder/admin/llm/models",
+            post(admin_llm_models),
+        )
+        .route(
             "/wunder/admin/llm/virtual_logs",
             get(admin_virtual_llm_logs_get)
                 .post(admin_virtual_llm_logs_upload)
@@ -243,6 +247,46 @@ async fn admin_llm_context_window(
         }
     };
     Ok(Json(payload))
+}
+
+async fn admin_llm_models(
+    Json(payload): Json<LlmModelDiscoveryRequest>,
+) -> Result<Json<Value>, Response> {
+    let provider = llm::normalize_provider(payload.provider.as_deref());
+    let base_url = if payload.base_url.trim().is_empty() {
+        llm::provider_default_base_url(&provider).unwrap_or("")
+    } else {
+        payload.base_url.trim()
+    };
+    let presets = llm::model_candidates_for_provider(&provider);
+    let mut warnings = Vec::new();
+    let remote = if base_url.is_empty() || !llm::supports_model_discovery(&provider) {
+        if !base_url.is_empty() {
+            warnings.push("该提供方不支持模型自动检测，已仅返回预置模型".to_string());
+        }
+        Vec::new()
+    } else {
+        match llm::discover_provider_models(
+            &provider,
+            base_url,
+            payload.api_key.as_deref().unwrap_or(""),
+            payload.timeout_s.unwrap_or(15),
+        )
+        .await
+        {
+            Ok(models) if models.is_empty() => {
+                warnings.push("端点未返回模型列表，已仅返回预置模型".to_string());
+                Vec::new()
+            }
+            Ok(models) => models,
+            Err(error) => {
+                warnings.push(format!("自动检测失败：{error}"));
+                Vec::new()
+            }
+        }
+    };
+    let models = llm::merge_model_candidates(&provider, presets, remote);
+    Ok(Json(json!({ "models": models, "warnings": warnings })))
 }
 
 async fn admin_llm_tts_voices(
@@ -1208,6 +1252,18 @@ struct LlmContextProbeRequest {
     #[serde(default)]
     api_key: Option<String>,
     model: String,
+    #[serde(default)]
+    timeout_s: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmModelDiscoveryRequest {
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    api_key: Option<String>,
     #[serde(default)]
     timeout_s: Option<u64>,
 }

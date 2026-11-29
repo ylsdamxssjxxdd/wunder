@@ -573,16 +573,10 @@ export component ContextWindowPanel inherits Rectangle {
                             }
                             Text {
                                 x: 34px; y: 0px;
-                                width: parent.width - 210px; height: parent.height;
+                                width: parent.width - 182px; height: parent.height;
                                 text: ContextText.item(row.tag, row.name, row.count);
                                 color: Theme.text; font-size: Theme.font-sm; font-weight: 500;
                                 vertical-alignment: center; overflow: elide;
-                            }
-                            if row.count > 1 && (row.tag == "tool" || row.tag == "result") : Text {
-                                x: parent.width - 178px; y: 0px; height: parent.height;
-                                text: "×" + row.count;
-                                color: Theme.muted; font-size: Theme.font-xs;
-                                vertical-alignment: center;
                             }
                             Rectangle {
                                 x: parent.width - 150px; y: (parent.height - 4px) / 2;

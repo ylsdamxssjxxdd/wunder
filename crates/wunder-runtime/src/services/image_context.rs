@@ -550,6 +550,13 @@ fn is_internal_followup(message: &Value, content: &[Value]) -> bool {
     {
         return true;
     }
+    parts_are_internal_followup(content)
+}
+
+/// Whether the content parts alone say this is an engine-added image follow-up
+/// (a path hint but no user-authored text). Rebuilt history drops message
+/// meta, so callers that only kept the content use this.
+pub(crate) fn parts_are_internal_followup(content: &[Value]) -> bool {
     // Rebuilt history drops message meta, but tool follow-ups keep the path
     // hint that lets the image be re-read after compaction. A real user turn
     // also carries a path hint for the image it attached, so the hint alone

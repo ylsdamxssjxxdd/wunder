@@ -964,6 +964,9 @@ fn normalize_schedule_input_with_text(
             validate_cron_expr(&expr)?;
             Ok(("cron".to_string(), None, None, Some(expr), None))
         }
+        // An absolute time already carries its own instant; nothing is anchored
+        // to "now", so a re-created job keeps the same wall-clock time.
+        ParsedScheduleText::At(at) => Ok(("at".to_string(), Some(at), None, None, None)),
         // A relative delay is anchored once, at creation, so the job fires at a
         // fixed instant and never drifts with scheduler wake-ups.
         ParsedScheduleText::AfterMs(ms) => {
@@ -2628,6 +2631,28 @@ mod tests {
         let now_dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis((now * 1000.0) as i64)
             .expect("now");
         assert_eq!((at - now_dt).num_seconds(), 180);
+    }
+
+    #[test]
+    fn absolute_schedule_text_becomes_an_at_job() {
+        let now = now_ts_test();
+        let input: super::CronJobInput = serde_json::from_value(json!({
+            "payload": {"message": "fixture absolute"},
+            "schedule_text": "2027-06-01 09:00",
+        }))
+        .expect("input");
+        let job = super::build_job_record("cron_user", "bound", None, now, input).expect("job");
+        assert_eq!(job.schedule_kind, "at");
+        assert!(job.delete_after_run, "one-shot jobs self-delete by default");
+        assert!(job.schedule_cron.is_none() && job.schedule_every_ms.is_none());
+        let at = super::parse_rfc3339(job.schedule_at.as_deref().unwrap()).expect("at");
+        // Naive input is read as local time, which is what the user typed.
+        assert_eq!(
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            "2027-06-01 09:00"
+        );
     }
 
     #[test]

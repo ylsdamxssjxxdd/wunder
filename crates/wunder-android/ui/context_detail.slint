@@ -187,14 +187,6 @@ export component ContextDetailPanel inherits Rectangle {
                                 wrap: no-wrap;
                                 overflow: elide;
                             }
-                            if row.count > 1 && (row.tag == "tool" || row.tag == "result") : Text {
-                                width: 34px;
-                                text: "×" + row.count;
-                                color: Theme.muted;
-                                font-size: Theme.font-xs;
-                                vertical-alignment: center;
-                                horizontal-alignment: right;
-                            }
                             if root.width >= 420px : Rectangle {
                                 width: 72px;
                                 height: 4px;

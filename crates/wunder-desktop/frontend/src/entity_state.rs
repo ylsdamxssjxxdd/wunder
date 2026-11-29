@@ -30,7 +30,8 @@ pub(crate) fn draft_model_card(app: &MainWindow, fallback_key: &str) -> ModelCar
         support_vision: app.get_model_support_vision_draft(),
         support_hearing: app.get_model_support_hearing_draft(),
         stream_include_usage: app.get_model_stream_include_usage_draft(),
-        tool_call_mode: app.get_model_tool_call_mode_draft(),
+        api_mode: app.get_model_api_mode_draft(),
+        tool_call_mode: tool_call_mode_for_api_mode(&app.get_model_api_mode_draft()),
         tts_voice: app.get_model_tts_voice_draft(),
         tts_response_format: app.get_model_tts_format_draft(),
         tts_speed: app.get_model_tts_speed_draft(),
@@ -151,6 +152,7 @@ pub(crate) fn new_model_card(key: String) -> ModelCard {
         support_vision: true,
         support_hearing: false,
         stream_include_usage: true,
+        api_mode: "chat_completions".into(),
         tool_call_mode: "function_call".into(),
         tts_voice: "".into(),
         tts_response_format: "".into(),
@@ -179,6 +181,14 @@ pub(crate) fn new_model_card(key: String) -> ModelCard {
         video_frame_interpolation: false,
         video_sync_mode: false,
         ..Default::default()
+    }
+}
+
+fn tool_call_mode_for_api_mode(api_mode: &str) -> String {
+    if api_mode.trim().eq_ignore_ascii_case("responses") {
+        "freeform_call".into()
+    } else {
+        "function_call".into()
     }
 }
 
@@ -247,6 +257,7 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
     // key field means "keep the stored secret" on save).
     app.set_model_key_draft(model.key.clone());
     app.set_model_provider_draft(model.provider.clone());
+    app.set_model_candidate_options(slint::ModelRc::default());
     app.set_model_name_draft(model.model.clone());
     app.set_model_base_url_draft(model.base_url.clone());
     app.set_model_token_draft("".into());
@@ -263,7 +274,8 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
     app.set_model_support_vision_draft(model.support_vision);
     app.set_model_support_hearing_draft(model.support_hearing);
     app.set_model_stream_include_usage_draft(model.stream_include_usage);
-    app.set_model_tool_call_mode_draft(model.tool_call_mode.clone());
+    app.set_model_api_mode_draft(model.api_mode.clone());
+    app.set_model_tool_call_mode_draft(tool_call_mode_for_api_mode(&model.api_mode));
     app.set_model_tts_voice_draft(model.tts_voice.clone());
     app.set_model_tts_format_draft(model.tts_response_format.clone());
     app.set_model_tts_speed_draft(model.tts_speed.clone());

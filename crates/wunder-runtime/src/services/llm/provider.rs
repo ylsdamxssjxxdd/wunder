@@ -1,6 +1,7 @@
 use crate::config::LlmModelConfig;
 use crate::services::virtual_llm::VIRTUAL_REPLAY_PROVIDER;
 use reqwest::header::HeaderMap;
+use serde::Serialize;
 use url::Url;
 
 use super::{
@@ -84,6 +85,131 @@ pub const PROVIDER_PRESETS: &[(&str, &str)] = &[
     ("lmstudio", DEFAULT_LMSTUDIO_BASE_URL),
 ];
 
+/// A user-facing model choice. `source` is `preset`, `remote`, or
+/// `preset+remote` when both sources returned the same id.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ModelCandidate {
+    pub model: String,
+    pub label: String,
+    pub source: String,
+    pub api_mode: String,
+    pub tool_call_mode: String,
+    pub reasoning_effort: Option<String>,
+    pub support_vision: bool,
+}
+
+const OPENAI_MODELS: &[&str] = &[
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.2",
+    "gpt-5.1",
+    "gpt-5-mini",
+    "o4-mini",
+    "o3",
+    "gpt-4.1",
+    "gpt-4o",
+    "gpt-4o-mini",
+];
+const ANTHROPIC_MODELS: &[&str] = &[
+    "claude-opus-4-1",
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-0",
+    "claude-haiku-4-5",
+];
+const OPENROUTER_MODELS: &[&str] = &[
+    "openai/gpt-5.2",
+    "anthropic/claude-sonnet-4.5",
+    "google/gemini-2.5-pro",
+    "deepseek/deepseek-v3.2",
+    "qwen/qwen3-max",
+];
+const DEEPSEEK_MODELS: &[&str] = &["deepseek-chat", "deepseek-reasoner", "deepseek-v3.2"];
+const QWEN_MODELS: &[&str] = &["qwen3-max", "qwen3.5-plus", "qwen-plus", "qwen-turbo"];
+const MOONSHOT_MODELS: &[&str] = &["kimi-k2-thinking", "kimi-k2", "moonshot-v1-128k"];
+const GROQ_MODELS: &[&str] = &["llama-4-scout-17b-16e-instruct", "llama-3.3-70b-versatile"];
+const MISTRAL_MODELS: &[&str] = &["mistral-large-latest", "codestral-latest", "ministral-3b-latest"];
+const TOGETHER_MODELS: &[&str] = &[
+    "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+    "Qwen/Qwen3-235B-A22B-fp8-tput",
+];
+const SILICONFLOW_MODELS: &[&str] = &[
+    "Qwen/Qwen3-235B-A22B",
+    "deepseek-ai/DeepSeek-V3.2",
+    "THUDM/GLM-4.5",
+];
+const OLLAMA_MODELS: &[&str] = &["qwen3", "llama3.3", "deepseek-r1"];
+
+pub fn model_candidates_for_provider(provider: &str) -> Vec<ModelCandidate> {
+    let provider = normalize_provider(Some(provider));
+    let models = match provider.as_str() {
+        "openai" => OPENAI_MODELS,
+        "anthropic" => ANTHROPIC_MODELS,
+        "openrouter" => OPENROUTER_MODELS,
+        "deepseek" => DEEPSEEK_MODELS,
+        "qwen" => QWEN_MODELS,
+        "moonshot" => MOONSHOT_MODELS,
+        "groq" => GROQ_MODELS,
+        "mistral" => MISTRAL_MODELS,
+        "together" => TOGETHER_MODELS,
+        "siliconflow" => SILICONFLOW_MODELS,
+        "ollama" => OLLAMA_MODELS,
+        _ => &[],
+    };
+    models
+        .iter()
+        .map(|model| model_candidate_for(&provider, model, "preset"))
+        .collect()
+}
+
+pub fn model_candidate_for(provider: &str, model: &str, source: &str) -> ModelCandidate {
+    let provider = normalize_provider(Some(provider));
+    let responses_provider = matches!(
+        provider.as_str(),
+        "openai" | "openai_compatible" | crate::services::cloud::CLOUD_PROVIDER
+    );
+    let api_mode = if responses_provider && is_openai_responses_model(Some(model)) {
+        "responses"
+    } else {
+        "chat_completions"
+    };
+    ModelCandidate {
+        model: model.trim().to_string(),
+        label: model.trim().to_string(),
+        source: source.to_string(),
+        api_mode: api_mode.to_string(),
+        tool_call_mode: if api_mode == "responses" {
+            "freeform_call"
+        } else {
+            "function_call"
+        }
+        .to_string(),
+        reasoning_effort: (api_mode == "responses").then(|| "default".to_string()),
+        support_vision: true,
+    }
+}
+
+pub fn merge_model_candidates(
+    provider: &str,
+    presets: Vec<ModelCandidate>,
+    remote_models: impl IntoIterator<Item = String>,
+) -> Vec<ModelCandidate> {
+    let mut merged = presets;
+    for model in remote_models {
+        let candidate = model_candidate_for(provider, &model, "remote");
+        if let Some(existing) = merged.iter_mut().find(|item| {
+            item.model.trim().eq_ignore_ascii_case(candidate.model.trim())
+        }) {
+            existing.source = "preset+remote".to_string();
+        } else {
+            merged.push(candidate);
+        }
+    }
+    merged
+}
+
 pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
     match provider {
         "openai" => Some(DEFAULT_OPENAI_BASE_URL),
@@ -121,6 +247,11 @@ pub fn is_openai_compatible_provider(provider: &str) -> bool {
     provider_default_base_url(&normalized).is_some()
 }
 
+pub fn supports_model_discovery(provider: &str) -> bool {
+    let normalized = normalize_provider(Some(provider));
+    normalized == "anthropic" || is_openai_compatible_provider(&normalized)
+}
+
 #[cfg(test)]
 mod provider_preset_tests {
     use super::*;
@@ -135,6 +266,28 @@ mod provider_preset_tests {
                 assert_eq!(provider_default_base_url(provider), Some(*url));
             }
         }
+    }
+
+    #[test]
+    fn model_candidates_merge_case_insensitively_and_sync_responses_mode() {
+        let presets = vec![model_candidate_for("openai_compatible", "gpt-6.2-sol", "preset")];
+        let merged = merge_model_candidates(
+            "openai_compatible",
+            presets,
+            ["GPT-6.2-SOL".to_string(), "custom-model".to_string()],
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].source, "preset+remote");
+        assert_eq!(merged[0].api_mode, "responses");
+        assert_eq!(merged[0].tool_call_mode, "freeform_call");
+        assert_eq!(merged[1].tool_call_mode, "function_call");
+    }
+
+    #[test]
+    fn openrouter_gpt_stays_on_chat_completions() {
+        let candidate = model_candidate_for("openrouter", "openai/gpt-5.5", "preset");
+        assert_eq!(candidate.api_mode, "chat_completions");
+        assert_eq!(candidate.tool_call_mode, "function_call");
     }
 }
 
@@ -196,19 +349,42 @@ fn should_default_to_responses_api(config: &LlmModelConfig) -> bool {
 
 pub(super) fn is_openai_responses_model(model: Option<&str>) -> bool {
     let lowered = model.unwrap_or_default().trim().to_ascii_lowercase();
-    lowered.starts_with("gpt-5")
-        || is_gpt6_model(&lowered)
-        || lowered.starts_with("o1")
-        || lowered.starts_with("o3")
-        || lowered.starts_with("o4")
+    let model = lowered
+        .rsplit_once('/')
+        .map(|(_, value)| value)
+        .unwrap_or(&lowered)
+        .strip_prefix("openai.")
+        .unwrap_or_else(|| {
+            lowered
+                .strip_prefix("openai/")
+                .unwrap_or(&lowered)
+                .strip_prefix("openai.")
+                .unwrap_or(&lowered)
+        });
+    model.starts_with("gpt-5")
+        || model.starts_with("gpt5")
+        || is_gpt6_model(model)
+        || model.starts_with("o1")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
 }
 
 pub(super) fn is_gpt6_model(model: &str) -> bool {
-    model
+    let model = model
         .strip_prefix("openai.")
-        .unwrap_or(model)
-        .strip_prefix("gpt-6")
-        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['-', '.']))
+        .or_else(|| model.strip_prefix("openai/"))
+        .unwrap_or(model);
+    if let Some(suffix) = model.strip_prefix("gpt-6") {
+        return suffix.is_empty()
+            || suffix.starts_with(['-', '.', '_'])
+            || suffix.chars().next().is_some_and(|ch| ch.is_ascii_digit());
+    }
+    if let Some(suffix) = model.strip_prefix("gpt6") {
+        return suffix.is_empty()
+            || suffix.starts_with(['-', '.', '_'])
+            || suffix.chars().next().is_some_and(|ch| ch.is_ascii_digit());
+    }
+    false
 }
 
 pub(super) fn build_openai_resource_endpoint(base_url: &str, resource: &str) -> Option<String> {
@@ -337,7 +513,7 @@ pub fn normalize_openai_api_mode(value: Option<&str>) -> OpenAiApiMode {
     }
 }
 
-fn normalize_anthropic_base_url(base_url: &str) -> Option<String> {
+pub(super) fn normalize_anthropic_base_url(base_url: &str) -> Option<String> {
     let (parsed, cleaned_fallback) = parse_or_clean_base_url(base_url)?;
     if let Some(mut parsed) = parsed {
         let mut segments = collect_path_segments(parsed.path());
@@ -378,7 +554,8 @@ fn normalize_anthropic_base_url(base_url: &str) -> Option<String> {
 mod tests {
     use super::{
         build_openai_resource_endpoint, is_openai_compatible_provider,
-        normalize_anthropic_base_url, normalize_base_url, normalize_provider,
+        is_openai_responses_model, normalize_anthropic_base_url, normalize_base_url,
+        normalize_provider,
         should_strip_openai_tool_schema,
     };
     use crate::services::llm::CHAT_COMPLETIONS_RESOURCE;
@@ -468,5 +645,28 @@ mod tests {
                 .iter()
                 .any(|(provider, _)| *provider == crate::services::cloud::CLOUD_PROVIDER)
         );
+    }
+
+    #[test]
+    fn responses_model_detection_accepts_namespaced_and_compact_gpt_names() {
+        for model in [
+            "gpt-6.2-sol",
+            "gpt6.2sol",
+            "openai.gpt-6.2-sol",
+            "openai/gpt-6.2-sol",
+            "proxy/openai.gpt6.2sol",
+            "gpt-5.5",
+            "o3-mini",
+        ] {
+            assert!(is_openai_responses_model(Some(model)), "{model}");
+        }
+        assert!(!is_openai_responses_model(Some("gpt-4.1")));
+        assert!(!is_openai_responses_model(Some("custom-gpt6ish")));
+    }
+
+    #[test]
+    fn anthropic_supports_model_discovery_without_openai_compatibility() {
+        assert!(super::supports_model_discovery("anthropic"));
+        assert!(!is_openai_compatible_provider("anthropic"));
     }
 }

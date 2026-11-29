@@ -252,6 +252,7 @@ export global I18n {
     out property <string> model_key_placeholder: zh ? "输入模型配置键" : "Enter a model config key";
     out property <string> model_provider_label: zh ? "提供方预设" : "Provider preset";
     out property <string> model_name_label: zh ? "模型名称" : "Model name";
+    out property <string> model_candidate_label: zh ? "候选" : "Options";
     out property <string> model_name_placeholder: zh ? "输入上游模型名称" : "Enter the upstream model name";
     out property <string> model_base_url_label: zh ? "服务地址" : "Base URL";
     out property <string> model_base_url_placeholder: zh ? "输入服务地址" : "Enter the service URL";
@@ -392,6 +393,9 @@ export global I18n {
     out property <string> cx_item_reminder: zh ? "提醒" : "Reminders";
     out property <string> cx_item_tool: zh ? "工具定义" : "Tool definition";
     public pure function cx_image(count: string) -> string { return zh ? "图片 ×" + count + "" : "Images ×" + count + ""; }
+    public pure function cx_result(name: string, count: string) -> string {
+        return (name == "" ? (zh ? "结果" : "Results") : name + " · " + (zh ? "结果" : "Results")) + " #" + count;
+    }
     public pure function cx_turn(count: string) -> string { return zh ? "第 " + count + " 轮" : "Turn " + count + ""; }
     out property <string> cx_item_other: zh ? "内容" : "Content";
     out property <string> cx_part_system: zh ? "系统" : "System";
@@ -471,6 +475,7 @@ export global I18n {
     out property <string> st_model_hearing: zh ? "支持听觉" : "Audio";
     out property <string> st_model_stream_usage: zh ? "流式返回 usage" : "Stream usage";
     out property <string> st_model_tool_call_mode: zh ? "工具调用方式" : "Tool call mode";
+    out property <string> st_model_api_mode: zh ? "API 模式" : "API mode";
     out property <string> st_model_video_frames: zh ? "总帧数" : "Frame count";
     out property <string> st_model_video_interpolation: zh ? "启用补帧" : "Frame interpolation";
     out property <string> st_model_video_sync_mode: zh ? "同步模式" : "Sync mode";

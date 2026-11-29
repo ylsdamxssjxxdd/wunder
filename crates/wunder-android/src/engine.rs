@@ -205,6 +205,12 @@ pub enum Command {
         card: ModelCard,
         secret: String,
     },
+    ProbeModelCandidates {
+        model_key: String,
+        provider: String,
+        base_url: String,
+        secret: String,
+    },
     DeleteModel(String),
     RefreshUbuntu,
     InstallUbuntu,
@@ -773,6 +779,7 @@ pub struct ModelEditor {
     pub probe_message: String,
     pub probing: bool,
     pub saving: bool,
+    pub candidate_options: Vec<String>,
 }
 
 /// Phone projection of the tool manager. `browse_*` only describes the
@@ -2728,6 +2735,16 @@ fn run(
                     state.touch();
                 }
                 probe_model(desktop.clone(), shared.clone(), card, secret, original_key);
+            }
+            Command::ProbeModelCandidates {
+                model_key,
+                provider,
+                base_url,
+                secret,
+            } => {
+                probe_model_candidates(
+                    desktop.clone(), shared.clone(), model_key, provider, base_url, secret,
+                );
             }
             Command::DeleteModel(key) => match desktop.delete_model(&key) {
                 Ok(settings) => {
@@ -8445,6 +8462,7 @@ fn open_model_editor(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, key: 
                 probe_message: String::new(),
                 probing: false,
                 saving: false,
+                candidate_options: Vec::new(),
             }
         }
         None => ModelEditor {
@@ -8455,6 +8473,7 @@ fn open_model_editor(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, key: 
             probe_message: String::new(),
             probing: false,
             saving: false,
+            candidate_options: Vec::new(),
         },
     };
     if let Ok(mut state) = shared.lock() {
@@ -8517,6 +8536,60 @@ fn probe_model(
         .ok();
 }
 
+fn probe_model_candidates(
+    desktop: Arc<NativeDesktop>,
+    shared: Arc<Mutex<Shared>>,
+    model_key: String,
+    provider: String,
+    base_url: String,
+    secret: String,
+) {
+    if let Ok(mut state) = shared.lock() {
+        if let Some(editor) = state.editor.as_mut() {
+            editor.probing = true;
+            editor.probe_message.clear();
+        }
+        state.editor_rev = state.editor_rev.wrapping_add(1);
+        state.touch();
+    }
+    thread::Builder::new()
+        .name("wunder-android-model-candidates".into())
+        .spawn(move || {
+            let token = (!secret.trim().is_empty()).then_some(secret.as_str());
+            let result = desktop.probe_model_candidates_for_model(
+                Some(&model_key),
+                &provider,
+                &base_url,
+                token,
+            );
+            if let Ok(mut state) = shared.lock() {
+                if let Some(editor) = state.editor.as_mut() {
+                    editor.probing = false;
+                    match result {
+                        Ok(candidates) => {
+                            let current = editor.card.model.to_string();
+                            if let Some(candidate) = candidates.iter().find(|candidate| {
+                                candidate.model.eq_ignore_ascii_case(current.trim())
+                            }) {
+                                editor.card.api_mode = candidate.api_mode.clone().into();
+                                editor.card.tool_call_mode = candidate.tool_call_mode.clone().into();
+                            }
+                            editor.candidate_options = candidates.into_iter().map(|candidate| candidate.model).collect();
+                            editor.probe_message = "已获取模型候选".into();
+                        }
+                        Err(error) => {
+                            editor.candidate_options.clear();
+                            editor.probe_message = format!("获取模型候选失败：{error:#}");
+                        }
+                    }
+                }
+                state.editor_rev = state.editor_rev.wrapping_add(1);
+                state.touch();
+            }
+        })
+        .ok();
+}
+
 fn model_edit<'a>(card: &'a ModelCard, secret: &'a str, original_key: &'a str) -> ModelEdit<'a> {
     ModelEdit {
         key: card.key.as_str(),
@@ -8538,7 +8611,12 @@ fn model_edit<'a>(card: &'a ModelCard, secret: &'a str, original_key: &'a str) -
         support_vision: card.support_vision,
         support_hearing: card.support_hearing,
         stream_include_usage: card.stream_include_usage,
-        tool_call_mode: card.tool_call_mode.as_str(),
+        api_mode: card.api_mode.as_str(),
+        tool_call_mode: if card.api_mode.eq_ignore_ascii_case("responses") {
+            "freeform_call"
+        } else {
+            "function_call"
+        },
         tts_voice: card.tts_voice.as_str(),
         tts_response_format: card.tts_response_format.as_str(),
         tts_speed: card.tts_speed.as_str(),
@@ -8590,6 +8668,7 @@ fn new_model_card() -> ModelCard {
         support_vision: true,
         support_hearing: false,
         stream_include_usage: true,
+        api_mode: "chat_completions".into(),
         tool_call_mode: "function_call".into(),
         tts_voice: "".into(),
         tts_response_format: "".into(),
@@ -8642,7 +8721,12 @@ fn model_card(record: &wunder_desktop::ModelRecord) -> ModelCard {
         support_vision: record.support_vision,
         support_hearing: record.support_hearing,
         stream_include_usage: record.stream_include_usage,
-        tool_call_mode: record.tool_call_mode.as_str().into(),
+        api_mode: record.api_mode.as_str().into(),
+        tool_call_mode: if record.api_mode.eq_ignore_ascii_case("responses") {
+            "freeform_call".into()
+        } else {
+            "function_call".into()
+        },
         tts_voice: record.tts_voice.as_str().into(),
         tts_response_format: record.tts_response_format.as_str().into(),
         tts_speed: record.tts_speed.as_str().into(),

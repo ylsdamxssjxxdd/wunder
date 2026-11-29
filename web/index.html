@@ -2826,12 +2826,22 @@
                     </div>
                     <div class="form-row">
                       <label for="llmModel" data-i18n="llm.field.model">model</label>
-                      <input
-                        id="llmModel"
-                        type="text"
-                        placeholder="例如：gpt-4.1"
-                        data-i18n-placeholder="llm.placeholder.model"
-                      />
+                      <div class="form-row-inline llm-model-input-row">
+                        <input
+                          id="llmModel"
+                          type="text"
+                          list="llmModelOptions"
+                          placeholder="例如：gpt-4.1"
+                          data-i18n-placeholder="llm.placeholder.model"
+                        />
+                        <button id="llmModelOptionsBtn" class="secondary btn-with-icon" type="button">
+                          <i class="fa-solid fa-list"></i><span data-i18n="llm.action.modelOptions">候选</span>
+                        </button>
+                      </div>
+                      <datalist id="llmModelOptions"></datalist>
+                      <div id="llmModelOptionsHint" class="tips" data-i18n="llm.modelOptions.hint">
+                        点击候选可自动检测端点模型；选择预置模型会同步接口模式和工具调用方式。
+                      </div>
                     </div>
                   </div>
                   <div class="form-row">
@@ -3123,6 +3133,13 @@
                         <span data-i18n="llm.option.streamUsage">流式返回 usage</span>
                       </label>
                     </div>
+                  </div>
+                  <div class="form-row">
+                    <label for="llmApiMode" data-i18n="llm.field.apiMode">API 模式</label>
+                    <select id="llmApiMode">
+                      <option value="chat_completions" data-i18n="llm.apiMode.chat">Chat Completions</option>
+                      <option value="responses" data-i18n="llm.apiMode.responses">Responses</option>
+                    </select>
                   </div>
                   <div class="form-row">
                     <label for="llmToolCallMode" data-i18n="llm.field.toolCallMode">工具调用方式</label>

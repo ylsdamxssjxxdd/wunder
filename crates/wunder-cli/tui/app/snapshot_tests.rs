@@ -1664,7 +1664,7 @@ fn context_treemap_view(is_zh: bool) -> crate::tui::context_window::ContextWindo
                 name: "read_file".to_string(),
                 count: 1,
                 order: 3,
-                label: name("read_file · Result", "read_file · 结果"),
+                label: name("read_file · Result #1", "read_file · 结果 #1"),
                 tokens_text: "860".to_string(),
                 tokens: 860,
             },

@@ -138,7 +138,7 @@ fn action_help(prefix: &str, action: &str) -> Option<(&'static str, &'static [&'
         ("browser", "console") => ("Read browser console messages.", &[]),
         ("browser", "resize") => ("Set the browser viewport size in pixels.", &["width", "height"]),
         ("browser", "file_upload") => ("Provide workspace files to a browser file input.", &["files"]),
-        ("browser", "dialog") => ("Handle a pending browser dialog: accept=true confirms it; false dismisses it.", &["accept"]),
+        ("browser", "dialog") => ("Answer a page dialog: accept=true confirms it, false dismisses it. With no dialog open the answer is armed for the next one (a dialog blocks the renderer, so arm before the action that opens it).", &["accept"]),
         ("browser", "network") => ("Inspect recent browser network activity.", &[]),
         ("memory", "list") => ("List long-term memory indexes without loading their full content.", &[]),
         ("memory", "search") => ("Search long-term memory indexes; use memory_get for complete content.", &["query"]),

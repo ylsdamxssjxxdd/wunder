@@ -4523,12 +4523,15 @@ component ModelEditorPage inherits Rectangle {
     in property <string> error: "";
     in property <string> probe: "";
     in property <bool> probing: false;
+    in property <[string]> candidate-options: [];
     in-out property <string> secret: "";
     in-out property <ModelCard> draft;
     private property <bool> advanced-open: false;
     callback back();
     callback save(ModelCard, string);
     callback probe-model(ModelCard, string);
+    callback probe-model-candidates();
+    callback select-model-candidate(string);
     callback remove(string);
     callback ask-delete();
     callback open-picker(int, string, string);
@@ -4653,6 +4656,21 @@ component ModelEditorPage inherits Rectangle {
                         label: I18n.model_name_label;
                         placeholder: I18n.model_name_placeholder;
                         text <=> root.draft.model;
+                        focus-changed(focused) => { if focused { root.probe-model-candidates(); } }
+                    }
+                    SettingRow {
+                        label: I18n.model_candidate_label;
+                        note: "预置模型与服务端自动检测结果去重合并";
+                        PickerField {
+                            text: root.draft.model == "" ? "选择模型候选" : root.draft.model;
+                            picked => {
+                                if root.candidate-options.length == 0 {
+                                    root.probe-model-candidates();
+                                } else {
+                                    root.open-picker(22, I18n.model_candidate_label, root.draft.model);
+                                }
+                            }
+                        }
                     }
                     MobileFormField {
                         label: I18n.model_base_url_label;
@@ -4761,6 +4779,13 @@ component ModelEditorPage inherits Rectangle {
                             PickerField {
                                 text: root.speed-label(root.draft.simulation-speed);
                                 picked => { root.open-picker(7, I18n.st_param_simulation_speed, root.draft.simulation-speed); }
+                            }
+                        }
+                        SettingRow {
+                            label: I18n.st_model_api_mode;
+                            PickerField {
+                                text: root.draft.api-mode == "responses" ? "Responses" : "Chat Completions";
+                                picked => { root.open-picker(21, I18n.st_model_api_mode, root.draft.api-mode); }
                             }
                         }
                         SettingRow {
@@ -5481,6 +5506,7 @@ export component MobileSettings inherits Rectangle {
     in property <string> editor-probe: "";
     in property <bool> editor-probing: false;
     in property <string> editor-probed-context: "";
+    in property <[string]> editor-candidate-options: [];
     in-out property <ModelCard> draft;
     in-out property <string> secret: "";
 
@@ -5518,6 +5544,8 @@ export component MobileSettings inherits Rectangle {
     callback close-model-editor();
     callback save-model(ModelCard, string);
     callback probe-model(ModelCard, string);
+    callback probe-model-candidates();
+    callback select-model-candidate(string);
     callback delete-model(string);
     callback restore-archived(string);
     callback delete-archived(string);
@@ -5627,6 +5655,12 @@ export component MobileSettings inherits Rectangle {
         } else if (id == 8) {
             root.picker-options = ["tool_call", "function_call", "freeform_call"];
             root.picker-values = ["tool_call", "function_call", "freeform_call"];
+        } else if (id == 21) {
+            root.picker-options = ["Chat Completions", "Responses"];
+            root.picker-values = ["chat_completions", "responses"];
+        } else if (id == 22) {
+            root.picker-options = root.editor-candidate-options;
+            root.picker-values = root.editor-candidate-options;
         } else if (id == 9) {
             root.picker-options = [I18n.st_param_default_option, "json", "text", "verbose_json", "srt", "vtt"];
             root.picker-values = ["", "json", "text", "verbose_json", "srt", "vtt"];
@@ -5702,6 +5736,13 @@ export component MobileSettings inherits Rectangle {
         else if (id == 6) { root.draft.reasoning-effort = value; }
         else if (id == 7) { root.draft.simulation-speed = value; }
         else if (id == 8) { root.draft.tool-call-mode = value; }
+        else if (id == 21) {
+            root.draft.api-mode = value;
+            root.draft.tool-call-mode = value == "responses" ? "freeform_call" : "function_call";
+        }
+        else if (id == 22) {
+            root.select-model-candidate(value);
+        }
         else if (id == 9) { root.draft.asr-response-format = value; }
         else if (id == 10) { root.draft.tts-response-format = value; }
         else if (id == 11) { root.draft.image-output-format = value; }
@@ -5738,6 +5779,11 @@ export component MobileSettings inherits Rectangle {
     changed editor-probed-context => {
         if (root.editor-probed-context != "") {
             root.draft.max-context = root.editor-probed-context;
+        }
+    }
+    changed editor-candidate-options => {
+        if root.editor-open && !root.editor-probing && root.editor-candidate-options.length > 0 {
+            root.show-picker(22, I18n.model_candidate_label, root.draft.model);
         }
     }
     changed page => {
@@ -6123,11 +6169,14 @@ export component MobileSettings inherits Rectangle {
             error: root.editor-error;
             probe: root.editor-probe;
             probing: root.editor-probing;
+            candidate-options: root.editor-candidate-options;
             secret <=> root.secret;
             draft <=> root.draft;
             back() => { root.close-model-editor(); }
             save(card, token) => { root.save-model(card, token); }
             probe-model(card, token) => { root.probe-model(card, token); }
+            probe-model-candidates => { root.probe-model-candidates(); }
+            select-model-candidate(value) => { root.select-model-candidate(value); }
             remove(key) => { root.delete-model(key); }
             ask-delete() => { root.confirm-delete = true; }
             open-picker(id, title, value) => {

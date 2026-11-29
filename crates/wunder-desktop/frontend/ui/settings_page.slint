@@ -746,6 +746,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> model-support-vision-draft;
     in-out property <bool> model-support-hearing-draft;
     in-out property <bool> model-stream-include-usage-draft;
+    in-out property <string> model-api-mode-draft: "chat_completions";
     in-out property <string> model-tool-call-mode-draft;
     in-out property <string> model-tts-voice-draft;
     in-out property <string> model-tts-format-draft;
@@ -775,9 +776,12 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> model-video-sync-mode-draft;
     // 提供方下拉只列当前类型可用的预设（与管理端 PROVIDER_PRESETS_BY_TYPE 一致）。
     property <[string]> model-provider-options: ModelPresets.for-type(root.model-type-draft);
+    in property <[string]> model-candidate-options: [];
     in property <[string]> model-type-presets;
     in property <[string]> virtual-replay-logs;
     callback probe-model-context();
+    callback probe-model-candidates();
+    callback select-model-candidate(string);
     callback probe-model-voices();
     callback refresh();
     callback save-runtime();
@@ -1901,7 +1905,27 @@ export component SettingsPage inherits Rectangle {
                                                         root.model-base-url-draft = provider == "virtual_replay" ? "" : ModelPresets.base-url(provider);
                                                     }
                                                 }
-                                                FormField { horizontal-stretch: 1; label: I18n.model_name_label; placeholder: I18n.model_name_placeholder; read-only: root.cloud-locked; text <=> root.model-name-draft; }
+                                                FormField {
+                                                    horizontal-stretch: 1;
+                                                    label: I18n.model_name_label;
+                                                    placeholder: I18n.model_name_placeholder;
+                                                    read-only: root.cloud-locked;
+                                                    text <=> root.model-name-draft;
+                                                    focus-changed(focused) => { if focused { root.probe-model-candidates(); } }
+                                                }
+                                                Action {
+                                                    width: 76px; height: 36px; y: 26px;
+                                                    label: I18n.model_candidate_label; show-label: true;
+                                                    enabled: !root.saving && !root.cloud-locked;
+                                                    clicked => { root.probe-model-candidates(); }
+                                                }
+                                            }
+                                            if root.model-candidate-options.length > 0 : FormCombo {
+                                                label: I18n.model_candidate_label;
+                                                enabled: !root.cloud-locked && !root.saving;
+                                                items: root.model-candidate-options;
+                                                value: "";
+                                                selected(candidate) => { root.select-model-candidate(candidate); }
                                             }
                                             FormField { label: I18n.model_base_url_label; placeholder: I18n.model_base_url_placeholder; read-only: root.cloud-locked; text <=> root.model-base-url-draft; }
                                             FormField { label: I18n.model_token_label; placeholder: I18n.model_token_placeholder; secret: true; read-only: root.cloud-locked; text <=> root.model-token-draft; }
@@ -1954,6 +1978,12 @@ export component SettingsPage inherits Rectangle {
                                                     ThemeCheck { text: "支持视觉"; checked: root.model-support-vision-draft; toggled => { root.model-support-vision-draft = !root.model-support-vision-draft; } }
                                                     ThemeCheck { text: "支持听觉"; checked: root.model-support-hearing-draft; toggled => { root.model-support-hearing-draft = !root.model-support-hearing-draft; } }
                                                     ThemeCheck { text: "流式返回 usage"; checked: root.model-stream-include-usage-draft; toggled => { root.model-stream-include-usage-draft = !root.model-stream-include-usage-draft; } }
+                                                }
+                                                FormCombo {
+                                                    label: I18n.st_model_api_mode;
+                                                    items: ["Chat Completions", "Responses"];
+                                                    values: ["chat_completions", "responses"];
+                                                    value <=> root.model-api-mode-draft;
                                                 }
                                                 FormCombo { label: "工具调用方式"; items: ["tool_call", "function_call", "freeform_call"]; value <=> root.model-tool-call-mode-draft; }
                                             }

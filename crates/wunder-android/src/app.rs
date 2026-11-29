@@ -1386,6 +1386,42 @@ fn wire_callbacks(
     });
 
     let sender = commands.clone();
+    let weak = ui.as_weak();
+    ui.on_probe_model_candidates(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let card = ui.get_editor_draft();
+        let secret = ui.get_editor_secret().to_string();
+        let _ = sender.send(Command::ProbeModelCandidates {
+            model_key: card.key.to_string(),
+            provider: card.provider.to_string(),
+            base_url: card.base_url.to_string(),
+            secret,
+        });
+    });
+
+    let weak = ui.as_weak();
+    ui.on_select_model_candidate(move |model| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut draft = ui.get_editor_draft();
+        let model = model.to_string();
+        let metadata = wunder_desktop::model_candidate_for(
+            draft.provider.as_str(),
+            &model,
+            "picker",
+        );
+        draft.model = model.into();
+        draft.api_mode = metadata.api_mode.into();
+        draft.tool_call_mode = metadata.tool_call_mode.into();
+        if let Some(effort) = metadata.reasoning_effort {
+            draft.reasoning_effort = effort.into();
+        }
+        if metadata.support_vision {
+            draft.support_vision = true;
+        }
+        ui.set_editor_draft(draft);
+    });
+
+    let sender = commands.clone();
     ui.on_delete_model(move |key| {
         let _ = sender.send(Command::DeleteModel(key.to_string()));
     });
@@ -3895,6 +3931,13 @@ fn start_tick(
                 ui.set_editor_probe(editor.probe_message.as_str().into());
                 ui.set_editor_probing(editor.probing);
                 ui.set_editor_saving(editor.saving);
+                ui.set_settings_editor_candidate_options(ModelRc::from(Rc::new(VecModel::from(
+                    editor
+                        .candidate_options
+                        .iter()
+                        .map(|value| value.as_str().into())
+                        .collect::<Vec<slint::SharedString>>(),
+                ))));
                 if !editor_was_open {
                     // Seed exactly once per opening. Later revisions carry a
                     // save error or a probe result and must never overwrite

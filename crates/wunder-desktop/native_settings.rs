@@ -30,6 +30,7 @@ pub struct ModelRecord {
     pub support_vision: bool,
     pub support_hearing: bool,
     pub stream_include_usage: bool,
+    pub api_mode: String,
     pub tool_call_mode: String,
     pub tts_voice: String,
     pub tts_response_format: String,
@@ -133,6 +134,7 @@ pub struct ModelEdit<'a> {
     pub support_vision: bool,
     pub support_hearing: bool,
     pub stream_include_usage: bool,
+    pub api_mode: &'a str,
     pub tool_call_mode: &'a str,
     pub tts_voice: &'a str,
     pub tts_response_format: &'a str,
@@ -538,6 +540,11 @@ impl NativeDesktop {
             "工具调用方式",
             &["tool_call", "function_call", "freeform_call"],
         )?;
+        let api_mode = optional_choice(
+            edit.api_mode,
+            "API 模式",
+            &["chat_completions", "responses"],
+        )?;
         let tts_voice = optional_text(edit.tts_voice, 256)?;
         let tts_response_format =
             optional_choice(edit.tts_response_format, "音频格式", &TTS_FORMATS)?;
@@ -613,6 +620,7 @@ impl NativeDesktop {
             entry.support_vision = Some(edit.support_vision);
             entry.support_hearing = Some(edit.support_hearing);
             entry.stream_include_usage = Some(edit.stream_include_usage);
+            entry.api_mode = api_mode.clone();
             entry.tool_call_mode = tool_call_mode.clone();
             entry.tts_voice = tts_voice.clone();
             entry.tts_response_format = tts_response_format.clone();
@@ -1362,6 +1370,7 @@ fn project(
                 support_vision: value.support_vision.unwrap_or(false),
                 support_hearing: value.support_hearing.unwrap_or(false),
                 stream_include_usage: value.stream_include_usage.unwrap_or(false),
+                api_mode: value.api_mode.clone().unwrap_or_else(|| "chat_completions".into()),
                 tool_call_mode: value.tool_call_mode.clone().unwrap_or_default(),
                 tts_voice: optional_string(value.tts_voice.as_deref()),
                 tts_response_format: optional_string(value.tts_response_format.as_deref()),
@@ -1458,6 +1467,8 @@ pub struct ModelProbeOutcome {
     pub max_context: Option<u32>,
     pub message: String,
 }
+
+pub type ModelCandidate = wunder_server::llm::ModelCandidate;
 
 impl NativeDesktop {
     fn resolve_probe_target(
@@ -1567,6 +1578,58 @@ impl NativeDesktop {
                 message: format!("探测失败：{error}"),
             }),
         }
+    }
+
+    /// Return provider presets merged with the remote OpenAI-compatible model
+    /// list. The result contains no credentials and is safe to project into a
+    /// settings picker.
+    pub fn probe_model_candidates(
+        &self,
+        provider: &str,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<ModelCandidate>> {
+        self.probe_model_candidates_for_model(None, provider, base_url, api_key)
+    }
+
+    pub fn probe_model_candidates_for_model(
+        &self,
+        model_key: Option<&str>,
+        provider: &str,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<ModelCandidate>> {
+        let provider = wunder_server::llm::normalize_provider(Some(provider));
+        let base_url = self.effective_probe_base_url(&provider, base_url)?;
+        let presets = wunder_server::llm::model_candidates_for_provider(&provider);
+        if !wunder_server::llm::supports_model_discovery(&provider) {
+            return Ok(presets);
+        }
+        let secret = Self::probe_secret(api_key)
+            .or_else(|| self.stored_probe_secret(model_key))
+            .unwrap_or_default();
+        let remote = self.runtime.block_on(wunder_server::llm::discover_provider_models(
+            &provider, &base_url, &secret, 15,
+        ))?;
+        Ok(wunder_server::llm::merge_model_candidates(
+            &provider,
+            presets,
+            remote,
+        ))
+    }
+
+    fn stored_probe_secret(&self, model_key: Option<&str>) -> Option<String> {
+        let key = model_key?.trim();
+        if key.is_empty() {
+            return None;
+        }
+        self.runtime
+            .block_on(self.state().config_store.get())
+            .llm
+            .models
+            .get(key)
+            .and_then(|model| model.api_key.clone())
+            .filter(|value| !value.trim().is_empty())
     }
 
     /// Probe the voice list of one configured TTS model.

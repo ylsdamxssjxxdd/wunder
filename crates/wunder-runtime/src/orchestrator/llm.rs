@@ -810,12 +810,17 @@ impl Orchestrator {
         // accounted as they are actually sent. Internal summary calls
         // (`emit_events == false`) must never overwrite the user's thread view.
         if emit_events {
+            // Keep the raw request beside the wire messages so the card can
+            // tell a person's turn from an observation or an internal image
+            // re-read; both would otherwise look like new turns.
+            let user_kinds = crate::context_window::classify_request_messages(&request_messages);
             let snapshot = crate::context_window::ContextWindowSnapshot::build(
                 effective_config.provider.as_deref().unwrap_or_default(),
                 effective_config.model.as_deref().unwrap_or_default(),
                 i64::from(effective_config.effective_max_context()),
                 &chat_messages.messages,
                 tools,
+                Some(&user_kinds),
             );
             self.workspace
                 .remember_context_texts(user_id, session_id, &snapshot);

@@ -2386,6 +2386,11 @@
   "en": "Tool call mode"
  },
  {
+  "key": "st_model_api_mode",
+  "zh": "API 模式",
+  "en": "API mode"
+ },
+ {
   "key": "st_model_video_frames",
   "zh": "总帧数",
   "en": "Frame count"

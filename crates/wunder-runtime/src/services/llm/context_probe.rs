@@ -1,13 +1,33 @@
 use anyhow::Result;
+use futures::StreamExt;
 use reqwest::Client;
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use url::form_urlencoded::byte_serialize;
 
+const MAX_MODEL_DISCOVERY_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DISCOVERED_MODELS: usize = 200;
+
 use super::provider::{
-    collect_path_segments, is_version_segment, normalize_base_url, parse_url_without_query_fragment,
+    collect_path_segments, is_version_segment, normalize_anthropic_base_url, normalize_base_url,
+    normalize_provider, parse_url_without_query_fragment,
 };
+
+const MODEL_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(300);
+const MODEL_DISCOVERY_CACHE_LIMIT: usize = 32;
+
+#[derive(Clone)]
+struct ModelDiscoveryCacheEntry {
+    models: Vec<String>,
+    stored_at: std::time::Instant,
+}
+
+static MODEL_DISCOVERY_CACHE: LazyLock<Mutex<HashMap<String, ModelDiscoveryCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const PRIMARY_CONTEXT_KEYS: [&str; 10] = [
     "context_length",
@@ -93,6 +113,67 @@ pub async fn probe_openai_context_window(
     Ok(None)
 }
 
+/// Discover model ids from an OpenAI-compatible `/models` endpoint.
+///
+/// Providers do not all use the same envelope, so this accepts the common
+/// `data`, `models`, `result`, and bare-array forms. The response is bounded
+/// before parsing because model discovery is a settings helper, not a general
+/// purpose JSON ingestion endpoint.
+pub async fn discover_openai_models(
+    base_url: &str,
+    api_key: &str,
+    timeout_s: u64,
+) -> Result<Vec<String>> {
+    discover_provider_models("openai_compatible", base_url, api_key, timeout_s).await
+}
+
+pub async fn discover_provider_models(
+    provider: &str,
+    base_url: &str,
+    api_key: &str,
+    timeout_s: u64,
+) -> Result<Vec<String>> {
+    let provider = normalize_provider(Some(provider));
+    let endpoint = if provider == "anthropic" {
+        normalize_anthropic_base_url(base_url)
+    } else {
+        normalize_base_url(base_url)
+    }
+    .unwrap_or_default();
+    if endpoint.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cache_key = model_discovery_cache_key(&provider, &endpoint, api_key);
+    if let Some(models) = cached_models(&cache_key, false) {
+        return Ok(models);
+    }
+    let timeout = Duration::from_secs(timeout_s.max(5));
+    let client = Client::builder().timeout(timeout).build()?;
+    let headers = build_model_discovery_headers(&provider, api_key);
+    let Some(payload) = fetch_json_limited(
+        &client,
+        &headers,
+        &format!("{endpoint}/models"),
+    )
+    .await
+    else {
+        return Ok(cached_models(&cache_key, true).unwrap_or_default());
+    };
+
+    let mut models = Vec::new();
+    collect_model_ids(&payload, &mut models);
+    models.sort_by_key(|value| value.to_ascii_lowercase());
+    models.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    models.truncate(MAX_DISCOVERED_MODELS);
+    if models.is_empty() {
+        return Ok(cached_models(&cache_key, true).unwrap_or_default());
+    }
+    if !models.is_empty() {
+        store_cached_models(cache_key, models.clone());
+    }
+    Ok(models)
+}
+
 fn encode_path_component(value: &str) -> String {
     byte_serialize(value.as_bytes()).collect::<String>()
 }
@@ -168,12 +249,127 @@ pub(super) fn build_headers(api_key: &str) -> HeaderMap {
     headers
 }
 
+fn build_model_discovery_headers(provider: &str, api_key: &str) -> HeaderMap {
+    if provider != "anthropic" {
+        return build_headers(api_key);
+    }
+    let mut headers = HeaderMap::new();
+    let Some(token) = normalize_api_key_token(api_key) else {
+        return headers;
+    };
+    if let Ok(value) = HeaderValue::from_str(token) {
+        headers.insert("x-api-key", value);
+    }
+    headers.insert(
+        "anthropic-version",
+        HeaderValue::from_static("2023-06-01"),
+    );
+    headers
+}
+
+fn model_discovery_cache_key(provider: &str, endpoint: &str, api_key: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(normalize_api_key_token(api_key).unwrap_or_default().as_bytes());
+    format!("{provider}|{endpoint}|{:x}", digest.finalize())
+}
+
+fn cached_models(key: &str, allow_stale: bool) -> Option<Vec<String>> {
+    let cache = MODEL_DISCOVERY_CACHE.lock().ok()?;
+    let entry = cache.get(key)?;
+    if allow_stale || entry.stored_at.elapsed() <= MODEL_DISCOVERY_CACHE_TTL {
+        Some(entry.models.clone())
+    } else {
+        None
+    }
+}
+
+fn store_cached_models(key: String, models: Vec<String>) {
+    let Ok(mut cache) = MODEL_DISCOVERY_CACHE.lock() else {
+        return;
+    };
+    if cache.len() >= MODEL_DISCOVERY_CACHE_LIMIT && !cache.contains_key(&key) {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.stored_at)
+            .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(
+        key,
+        ModelDiscoveryCacheEntry {
+            models,
+            stored_at: std::time::Instant::now(),
+        },
+    );
+}
+
 async fn fetch_json(client: &Client, headers: &HeaderMap, url: &str) -> Option<Value> {
     let response = client.get(url).headers(headers.clone()).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
     response.json::<Value>().await.ok()
+}
+
+async fn fetch_json_limited(client: &Client, headers: &HeaderMap, url: &str) -> Option<Value> {
+    let response = client.get(url).headers(headers.clone()).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_MODEL_DISCOVERY_BODY_BYTES as u64)
+    {
+        return None;
+    }
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_MODEL_DISCOVERY_BODY_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn collect_model_ids(payload: &Value, output: &mut Vec<String>) {
+    if output.len() >= MAX_DISCOVERED_MODELS {
+        return;
+    }
+    match payload {
+        Value::Array(items) => {
+            for item in items {
+                collect_model_ids(item, output);
+                if output.len() >= MAX_DISCOVERED_MODELS {
+                    break;
+                }
+            }
+        }
+        Value::Object(map) => {
+            for key in ["id", "name", "model"] {
+                if let Some(value) = map.get(key).and_then(Value::as_str) {
+                    let value = value.trim();
+                    if !value.is_empty() && value.len() <= 256 {
+                        output.push(value.to_string());
+                        return;
+                    }
+                }
+            }
+            for key in ["data", "models", "result"] {
+                if let Some(value) = map.get(key) {
+                    collect_model_ids(value, output);
+                    if output.len() >= MAX_DISCOVERED_MODELS {
+                        return;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn find_context_value(payload: &Value, keys: &[&str]) -> Option<u32> {
@@ -225,4 +421,34 @@ fn select_model_entry<'a>(payload: &'a Value, model: &str) -> Option<&'a Value> 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_model_discovery_headers, collect_model_ids};
+    use serde_json::json;
+
+    #[test]
+    fn model_discovery_accepts_common_envelopes_and_deduplicates_later() {
+        let payload = json!({
+            "result": [
+                {"name": "alpha"},
+                {"id": "Beta"},
+                {"model": "alpha"}
+            ]
+        });
+        let mut models = Vec::new();
+        collect_model_ids(&payload, &mut models);
+        models.sort_by_key(|value| value.to_ascii_lowercase());
+        models.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+        assert_eq!(models, ["alpha", "Beta"]);
+    }
+
+    #[test]
+    fn anthropic_discovery_uses_native_auth_headers() {
+        let headers = build_model_discovery_headers("anthropic", "sk-test");
+        assert_eq!(headers.get("x-api-key").and_then(|value| value.to_str().ok()), Some("sk-test"));
+        assert_eq!(headers.get("anthropic-version").and_then(|value| value.to_str().ok()), Some("2023-06-01"));
+        assert!(headers.get("authorization").is_none());
+    }
 }

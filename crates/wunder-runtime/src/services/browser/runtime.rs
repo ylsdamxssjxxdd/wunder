@@ -190,6 +190,10 @@ impl BrowserControlService {
             "act" => self.act(scope, args).await,
             "screenshot" => self.screenshot(scope, args).await,
             "read_page" => self.read_page(scope, args).await,
+            "resize" => self.resize(scope, args).await,
+            "file_upload" => self.file_upload(scope, args).await,
+            "dialog" => self.dialog(scope, args).await,
+            "network" => self.network(scope, args).await,
             "click" | "type" | "press" | "hover" | "wait" => {
                 self.shortcut_act(scope, &normalized, args).await
             }
@@ -511,6 +515,111 @@ impl BrowserControlService {
             )
             .await?;
         self.extract_data(response, "Browser page read failed", "read_page")
+    }
+
+    /// Viewport resize. Both dimensions are validated by the action contract,
+    /// but a direct call can still arrive without them, so the values are
+    /// re-checked here before they reach the bridge.
+    async fn resize(&self, scope: &BrowserSessionScope, args: &Value) -> Result<Value> {
+        self.ensure_available()?;
+        let session_key = scope.session_key()?;
+        let width = optional_u64(args, "width")
+            .ok_or_else(|| anyhow!("Missing browser parameter 'width'"))?;
+        let height = optional_u64(args, "height")
+            .ok_or_else(|| anyhow!("Missing browser parameter 'height'"))?;
+        let response = self
+            .command(
+                &session_key,
+                "resize",
+                args,
+                json!({
+                    "action": "resize",
+                    "target_id": optional_string(args, "target_id"),
+                    "width": width,
+                    "height": height,
+                }),
+            )
+            .await?;
+        self.extract_data(response, "Browser resize failed", "resize")
+    }
+
+    /// Attach workspace files to a file input or to the pending file chooser.
+    /// The provider resolves relative paths against the workspace before this
+    /// call, so the bridge only ever receives absolute local paths.
+    async fn file_upload(&self, scope: &BrowserSessionScope, args: &Value) -> Result<Value> {
+        self.ensure_available()?;
+        let session_key = scope.session_key()?;
+        let files = args
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|files| !files.is_empty())
+            .ok_or_else(|| anyhow!("Missing browser parameter 'files'"))?;
+        let response = self
+            .command(
+                &session_key,
+                "file_upload",
+                args,
+                json!({
+                    "action": "file_upload",
+                    "target_id": optional_string(args, "target_id"),
+                    "ref": optional_string(args, "ref"),
+                    "selector": optional_string(args, "selector"),
+                    "files": files,
+                    "timeout_ms": optional_timeout_ms(args, self.config.timeout_secs),
+                }),
+            )
+            .await?;
+        self.extract_data(response, "Browser file upload failed", "file_upload")
+    }
+
+    /// Answer a page dialog. With no dialog open the answer is armed for the
+    /// next one: a `confirm()` blocks the renderer, so the only workable order
+    /// is "arm first, then trigger the action that opens it".
+    async fn dialog(&self, scope: &BrowserSessionScope, args: &Value) -> Result<Value> {
+        self.ensure_available()?;
+        let session_key = scope.session_key()?;
+        let response = self
+            .command(
+                &session_key,
+                "dialog",
+                args,
+                json!({
+                    "action": "dialog",
+                    "target_id": optional_string(args, "target_id"),
+                    "accept": optional_bool(args, "accept").unwrap_or(true),
+                    "prompt_text": optional_string(args, "prompt_text"),
+                }),
+            )
+            .await?;
+        self.extract_data(response, "Browser dialog handling failed", "dialog")
+    }
+
+    /// Recent network activity for one tab, optionally draining the buffer.
+    async fn network(&self, scope: &BrowserSessionScope, args: &Value) -> Result<Value> {
+        self.ensure_available()?;
+        let session_key = scope.session_key()?;
+        let response = self
+            .command(
+                &session_key,
+                "network",
+                args,
+                json!({
+                    "action": "network",
+                    "target_id": optional_string(args, "target_id"),
+                    "clear": optional_bool(args, "clear").unwrap_or(false),
+                }),
+            )
+            .await?;
+        self.extract_data(response, "Browser network read failed", "network")
     }
 
     /// Text payloads never exceed the configured character budget, whatever the
@@ -1298,5 +1407,46 @@ mod tests {
                 .and_then(serde_json::Value::as_bool),
             Some(true)
         );
+    }
+
+    /// resize/file_upload/dialog/network used to fall through the dispatch table
+    /// and fail with "Unknown browser action" even though the tool schema and
+    /// the bridge both supported them. With the browser disabled they must
+    /// report "disabled" instead — proof the branch exists.
+    #[tokio::test]
+    async fn every_model_facing_action_reaches_its_implementation() {
+        let mut config = Config::default();
+        config.browser.enabled = false;
+        config.tools.browser.enabled = false;
+        let effective = effective_browser_config(&config);
+        assert!(!effective.enabled);
+        let service = BrowserControlService::new(effective);
+        let scope = crate::services::browser::model::BrowserSessionScope {
+            user_id: "fixture-user".to_string(),
+            session_id: "fixture-session".to_string(),
+            ..Default::default()
+        };
+        let mut checked = Vec::new();
+        for action in [
+            "resize",
+            "file_upload",
+            "dialog",
+            "network",
+            "navigate",
+            "screenshot",
+            "read_page",
+        ] {
+            let error = service
+                .execute(&scope, action, &json!({}))
+                .await
+                .expect_err("disabled browser must refuse");
+            let message = error.to_string();
+            assert!(
+                message.contains("disabled"),
+                "{action} did not reach its implementation: {message}"
+            );
+            checked.push(action);
+        }
+        assert_eq!(checked.len(), 7);
     }
 }

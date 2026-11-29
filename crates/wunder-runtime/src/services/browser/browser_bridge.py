@@ -611,6 +611,8 @@ CONSOLE_LIMIT = 200
 CONSOLE_TEXT_LIMIT = 400
 NETWORK_LIMIT = 200
 NETWORK_URL_LIMIT = 500
+# 一次动作里最多记录几个对话框事件；超出的对话框仍会被处理，只是不再回报。
+DIALOG_EVENT_LIMIT = 8
 # 回读与随动作附带的数量上限：够定位第一个报错，又不会把上下文灌满。
 CONSOLE_REPORT_LIMIT = 40
 CONSOLE_SAMPLE_LIMIT = 5
@@ -1119,6 +1121,11 @@ class BridgeSession:
         self.network_logs = {}
         self.dialogs = {}
         self.file_choosers = {}
+        # 预置的对话框应答：模型先 arm、再触发打开对话框的动作。页面用
+        # confirm()/prompt() 同步阻塞渲染线程，点击要等对话框被处理才返回，
+        # 所以「事后补答」只会把整条命令拖到超时。
+        self.dialog_answers = {}
+        self.dialog_events = {}
         self.preview_root = None
         self.preview_route_installed = False
         # Cursor signatures bind a window to this one bridge process.  They are
@@ -1304,6 +1311,8 @@ class BridgeSession:
         self.network_logs[target_id] = deque(maxlen=NETWORK_LIMIT)
         self.dialogs[target_id] = None
         self.file_choosers[target_id] = None
+        self.dialog_answers[target_id] = None
+        self.dialog_events[target_id] = deque(maxlen=DIALOG_EVENT_LIMIT)
         self._watch_console(target_id, page)
         self._watch_events(target_id, page)
         if self.preview_root:
@@ -1362,8 +1371,12 @@ class BridgeSession:
                 buffer.append({"type": "info", "text": "console capture unavailable"})
 
     def _watch_events(self, target_id, page):
-        """Record network activity and keep dialogs/file choosers pending for
-        the corresponding browser actions instead of auto-accepting them."""
+        """Record network activity, pending file choosers and page dialogs.
+
+        A dialog blocks the renderer, so it is answered in place: accepted when
+        the caller pre-armed an answer, dismissed otherwise. Both cases are
+        reported back with the action result.
+        """
 
         def record_network(entry):
             current = self.network_logs.get(target_id)
@@ -1410,7 +1423,40 @@ class BridgeSession:
                 return
 
         def on_dialog(dialog):
-            self.dialogs[target_id] = dialog
+            # 对话框必须在这里就地处理：渲染线程正被同步 JS 阻塞，任何
+            # 等待模型补充指令的做法都会让当前动作一直挂到超时。
+            record = {
+                "type": str(getattr(dialog, "type", "") or "dialog"),
+                "message": _short(str(getattr(dialog, "message", "") or ""), 400),
+            }
+            answer = self.dialog_answers.get(target_id)
+            self.dialog_answers[target_id] = None
+            record["armed"] = answer is not None
+            if answer is None:
+                accepted = False
+            else:
+                accepted = bool(answer.get("accept", True))
+            try:
+                if accepted:
+                    if record["type"].lower() == "prompt":
+                        dialog.accept(
+                            ""
+                            if answer.get("prompt_text") is None
+                            else str(answer["prompt_text"])
+                        )
+                    else:
+                        dialog.accept()
+                    record["handled"] = "accepted"
+                else:
+                    dialog.dismiss()
+                    record["handled"] = "dismissed"
+            except Exception:
+                # 处理失败就留作待处理，交给 dialog 动作兜底。
+                self.dialogs[target_id] = dialog
+                record["handled"] = "pending"
+            events = self.dialog_events.get(target_id)
+            if events is not None:
+                events.append(record)
 
         def on_file_chooser(chooser):
             self.file_choosers[target_id] = chooser
@@ -1585,6 +1631,51 @@ class BridgeSession:
             pass
         self._stop_spawned_browser()
 
+    def _attach_dialog_notice(self, result):
+        """把本命令期间出现的对话框写回结果。
+
+        弹框会阻塞渲染线程，模型看不到就会以为点击/输入没生效。这里把
+        「弹了什么、怎么处理了」直接附在结果文本上；默认丢弃时再补一句
+        下一句该怎么写，避免模型反复重试同一个动作。
+        """
+        if not isinstance(result, dict) or not result.get("success"):
+            return result
+        data = result.get("data")
+        if not isinstance(data, dict):
+            return result
+        target_id = data.get("target_id")
+        events = self.dialog_events.get(target_id) if isinstance(target_id, str) else None
+        if not events:
+            return result
+        records = list(events)
+        events.clear()
+        data["dialogs"] = records
+        parts = []
+        dropped = False
+        for record in records:
+            kind = record.get("type", "dialog")
+            message = record.get("message", "")
+            handled = record.get("handled")
+            if handled == "accepted":
+                parts.append('%s dialog "%s" was accepted.' % (kind, message))
+            elif handled == "dismissed":
+                parts.append('%s dialog "%s" was dismissed.' % (kind, message))
+                dropped = dropped or not record.get("armed")
+            else:
+                parts.append(
+                    '%s dialog "%s" is still open; call action=dialog to answer it.'
+                    % (kind, message)
+                )
+        notice = " ".join(parts)
+        if dropped:
+            notice += (
+                " Page dialogs are dismissed unless pre-answered: call action=dialog"
+                " with accept=true (plus prompt_text for prompts) before the action"
+                " that opens one."
+            )
+        data["notice"] = notice
+        return result
+
     def handle(self, raw):
         try:
             result = self._handle(raw)
@@ -1635,11 +1726,18 @@ class BridgeSession:
                 page, _ = self._resolve_page(snapshot["target_id"])
                 verdict = self._final_url_verdict(page)
                 if verdict is not None:
-                    return verdict
+                    return self._attach_dialog_notice(verdict)
             except Exception as exc:
                 # The action has already succeeded: a failed observation must
                 # not invite repeating a submitted form.
                 data["snapshot_error"] = "Snapshot unavailable (%s)" % type(exc).__name__
+        result = self._attach_dialog_notice(result)
+        # 预置应答只对紧随其后的那条命令生效：页面没弹框就作废，免得几轮
+        # 之后一个无关的对话框被悄悄确认掉。
+        action = str(raw.get("action", "")).strip().lower()
+        if action != "dialog":
+            for key in list(self.dialog_answers):
+                self.dialog_answers[key] = None
         return result
 
     def _handle(self, raw):
@@ -1792,13 +1890,27 @@ class BridgeSession:
     def handle_dialog(self, accept=True, prompt_text=None, target_id=None):
         page, target_id = self._resolve_page(target_id)
         dialog = self.dialogs.get(target_id)
+        accepted = bool(accept)
         if dialog is None:
+            # 没有待处理的对话框：把这次应答预置给下一个对话框。页面在同步
+            # 事件里弹框时渲染线程被占住，动作要等框被处理才返回，所以
+            # 「先 arm 再触发」是不拖死会话的唯一用法。
+            self.dialog_answers[target_id] = {
+                "accept": accepted,
+                "prompt_text": prompt_text,
+            }
             return {
-                "success": False,
-                "error": "No pending dialog. Trigger the page action that opens it first.",
+                "success": True,
+                "data": {
+                    "target_id": target_id,
+                    "armed": True,
+                    "accepted": accepted,
+                    "text": "Armed: the next page dialog will be %s automatically."
+                    % ("accepted" if accepted else "dismissed"),
+                    "url": safe_page_url(page),
+                },
             }
         self.dialogs[target_id] = None
-        accepted = bool(accept)
         try:
             if accepted:
                 if str(getattr(dialog, "type", "")).lower() == "prompt":

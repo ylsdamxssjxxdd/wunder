@@ -17,6 +17,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
     crate::pet_settings::install(app, api.clone());
     bind_agents(app, api.clone());
     bind_model_probes(app, api.clone());
+    bind_model_candidates(app, api.clone());
     bind_preferences(app, api.clone());
     crate::tools_ui::install(app, api.clone());
     bind_settings(app, api.clone());
@@ -30,6 +31,91 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
     app.invoke_refresh_agents();
     app.invoke_refresh_tools();
     app.invoke_refresh_settings();
+}
+
+fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {
+    let weak = app.as_weak();
+    app.on_probe_model_candidates(move || {
+        let Some(app) = weak.upgrade() else { return };
+        if app.get_saving() || app.get_model_type_draft() != "llm" {
+            return;
+        }
+        let provider = app.get_model_provider_draft().trim().to_string();
+        let base_url = app.get_model_base_url_draft().trim().to_string();
+        let model_key = app.get_model_key_draft().trim().to_string();
+        let token = app.get_model_token_draft().trim().to_string();
+        let token = (!token.is_empty()).then_some(token);
+        let weak = app.as_weak();
+        app.set_status("正在获取模型候选…".into());
+        run_background(move || {
+            let result = api.probe_model_candidates_for_model(
+                Some(&model_key),
+                &provider,
+                &base_url,
+                token.as_deref(),
+            );
+            let _ = weak.upgrade_in_event_loop(move |app| match result {
+                Ok(candidates) => {
+                    let selected = candidates
+                        .iter()
+                        .find(|candidate| {
+                            candidate
+                                .model
+                                .eq_ignore_ascii_case(app.get_model_name_draft().trim())
+                        })
+                        .map(|candidate| {
+                            (
+                                candidate.api_mode.clone(),
+                                candidate.tool_call_mode.clone(),
+                                candidate.reasoning_effort.clone(),
+                                candidate.support_vision,
+                            )
+                        });
+                    let values = candidates
+                        .into_iter()
+                        .map(|candidate| candidate.model.into())
+                        .collect::<Vec<slint::SharedString>>();
+                    app.set_model_candidate_options(crate::model_from(values));
+                    if let Some((api_mode, tool_call_mode, reasoning_effort, support_vision)) = selected {
+                        app.set_model_api_mode_draft(api_mode.into());
+                        app.set_model_tool_call_mode_draft(tool_call_mode.into());
+                        if let Some(reasoning_effort) = reasoning_effort {
+                            app.set_model_reasoning_effort_draft(reasoning_effort.into());
+                        }
+                        if support_vision {
+                            app.set_model_support_vision_draft(true);
+                        }
+                    }
+                    app.set_status("已获取模型候选".into());
+                }
+                Err(error) => show_error(&app, format!("无法获取模型候选：{error}")),
+            });
+        });
+    });
+
+    let weak = app.as_weak();
+    app.on_select_model_candidate(move |model| {
+        let Some(app) = weak.upgrade() else { return };
+        let model = model.to_string();
+        if model.trim().is_empty() {
+            return;
+        }
+        app.set_model_name_draft(model.clone().into());
+        let metadata = wunder_server::llm::model_candidate_for(
+            &app.get_model_provider_draft(),
+            &model,
+            "manual",
+        );
+        app.set_model_api_mode_draft(metadata.api_mode.into());
+        app.set_model_tool_call_mode_draft(metadata.tool_call_mode.into());
+        if let Some(reasoning_effort) = metadata.reasoning_effort {
+            app.set_model_reasoning_effort_draft(reasoning_effort.into());
+        }
+        if metadata.support_vision {
+            app.set_model_support_vision_draft(true);
+        }
+        app.set_status("已应用模型预置".into());
+    });
 }
 
 fn bind_model_probes(app: &MainWindow, api: Arc<NativeDesktop>) {
@@ -1200,6 +1286,7 @@ fn to_model_card(model: wunder_desktop::ModelRecord) -> crate::ModelCard {
         support_vision: model.support_vision,
         support_hearing: model.support_hearing,
         stream_include_usage: model.stream_include_usage,
+        api_mode: model.api_mode.into(),
         tool_call_mode: model.tool_call_mode.into(),
         tts_voice: model.tts_voice.into(),
         tts_response_format: model.tts_response_format.into(),

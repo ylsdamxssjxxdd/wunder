@@ -505,6 +505,9 @@ export component MainWindow inherits Window {
     // Read-only mirror of the timeline viewport offset; the native smoke checks
     // use it to prove the view does not jump while the user reads back.
     out property <length> scroll-y: follow_view.scroll-y;
+    // Mirrors the transcript's "back to latest" button, so the smoke checks can
+    // prove the reader is offered the way back — not just that follow is off.
+    out property <bool> back-to-latest-visible: follow_view.back-to-latest;
     // Threads of all workspaces, newest activity first; the sidebar tree and
     // the active-thread summary are projections of this bounded list.
     in-out property <[Conversation]> conversations: [];
@@ -1040,6 +1043,10 @@ export component MainWindow inherits Window {
     changed model-support-vision-draft => { root.model-edited(); }
     changed model-support-hearing-draft => { root.model-edited(); }
     changed model-stream-include-usage-draft => { root.model-edited(); }
+    changed model-api-mode-draft => {
+        root.model-tool-call-mode-draft = root.model-api-mode-draft == "responses" ? "freeform_call" : "function_call";
+        root.model-edited();
+    }
     changed model-tool-call-mode-draft => { root.model-edited(); }
     changed model-tts-voice-draft => { root.model-edited(); }
     changed model-tts-format-draft => { root.model-edited(); }
@@ -1070,6 +1077,7 @@ export component MainWindow inherits Window {
     in-out property <string> model-key-draft;
     in-out property <string> model-provider-draft;
     in-out property <string> model-name-draft;
+    in-out property <[string]> model-candidate-options: [];
     in-out property <string> model-base-url-draft;
     in-out property <string> model-token-draft;
     in-out property <string> model-type-draft: "llm";
@@ -1111,6 +1119,7 @@ export component MainWindow inherits Window {
     in-out property <bool> model-support-vision-draft;
     in-out property <bool> model-support-hearing-draft;
     in-out property <bool> model-stream-include-usage-draft;
+    in-out property <string> model-api-mode-draft: "chat_completions";
     in-out property <string> model-tool-call-mode-draft;
     in property <[string]> model-type-presets: ["llm", "embedding", "asr", "tts", "image", "video"];
     in-out property <[string]> virtual-replay-logs: [];
@@ -1238,6 +1247,8 @@ export component MainWindow inherits Window {
     callback toggle-cron(string, bool);
     callback delete-cron(string);
     callback probe-model-context();
+    callback probe-model-candidates();
+    callback select-model-candidate(string);
     callback probe-model-voices();
     callback save-preferences();
     callback open-prompt-preview();
@@ -1508,6 +1519,7 @@ export component MainWindow inherits Window {
                         follow_view := Rectangle {
                             vertical-stretch: 1;
                             out property <length> scroll-y: timeline_view.scroll-y;
+                            out property <bool> back-to-latest: timeline_view.back-to-latest;
                             public function scroll-to-end() { timeline_view.scroll-to-end(); }
                             timeline_view := TimelineView {
                                 visible: true;
@@ -2279,6 +2291,7 @@ export component MainWindow inherits Window {
         model-save-error: root.model-save-error;
         model-key-draft <=> root.model-key-draft;
         model-provider-draft <=> root.model-provider-draft;
+        model-candidate-options: root.model-candidate-options;
         model-type-presets: root.model-type-presets;
         virtual-replay-logs: root.virtual-replay-logs;
         model-name-draft <=> root.model-name-draft;
@@ -2297,6 +2310,7 @@ export component MainWindow inherits Window {
         model-support-vision-draft <=> root.model-support-vision-draft;
         model-support-hearing-draft <=> root.model-support-hearing-draft;
         model-stream-include-usage-draft <=> root.model-stream-include-usage-draft;
+        model-api-mode-draft <=> root.model-api-mode-draft;
         model-tool-call-mode-draft <=> root.model-tool-call-mode-draft;
         model-tts-voice-draft <=> root.model-tts-voice-draft;
         model-tts-format-draft <=> root.model-tts-format-draft;
@@ -2325,6 +2339,8 @@ export component MainWindow inherits Window {
         model-video-frame-interpolation-draft <=> root.model-video-frame-interpolation-draft;
         model-video-sync-mode-draft <=> root.model-video-sync-mode-draft;
         probe-model-context => { root.probe-model-context(); }
+        probe-model-candidates => { root.probe-model-candidates(); }
+        select-model-candidate(value) => { root.select-model-candidate(value); }
         probe-model-voices => { root.probe-model-voices(); }
         theme <=> root.runtime-theme;
         send-key <=> root.runtime-send-key;

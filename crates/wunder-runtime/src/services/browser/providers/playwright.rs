@@ -132,7 +132,7 @@ pub fn playwright_tool_specs() -> Vec<ToolSpec> {
     vec![ToolSpec {
         name: TOOL_BROWSER.to_string(),
         title: None,
-        description: "Built-in browser automation, already bundled — no install. Usual flow: navigate -> observe_refs -> click/type -> observe_text or screenshot, re-observing after changes. click/hover take one of ref, selector or visible text; type needs text (overwrites); select needs value (an option value or its visible label); press needs key. drag: from_ref+to_ref, or from_x/from_y/to_x/to_y for canvas orbit; scroll scrolls by delta_x/delta_y and also dispatches a wheel event at x/y so canvas pages receive it; console reads the tab's console output and uncaught errors; network lists recent requests (Playwright also records responses and failures); resize sets a logical CSS viewport (width/height are CSS pixels, the same unit as scroll deltas and click coordinates — screenshot images are rasterized at the device pixel ratio and may be scaled, so convert through the reported CSS viewport instead of subtracting scroll deltas from image pixels); file_upload takes workspace-relative files and either a ref/selector or a pending file chooser; dialog accepts/dismisses an alert/confirm/prompt (prompt_text fills prompt). timeout_ms defaults to 5s; wait needs wait_ms or a selector/text/url/load_state condition. navigate takes an absolute url, or path (workspace-relative) to preview a file through the internal wunder.preview origin with no server; a relative path passed as url is opened as a preview when that file exists, otherwise it errors with the url/path split. tabs_* manage tabs; target_id picks one. screenshot attaches a PNG plus a frame summary (blank/colors/luma). Observations default to 12000 chars.".to_string(),
+        description: "Built-in browser automation, already bundled — no install. Usual flow: navigate -> observe_refs -> click/type -> observe_text or screenshot, re-observing after changes. click/hover take one of ref, selector or visible text; type needs text (overwrites); select needs value (an option value or its visible label); press needs key. drag: from_ref+to_ref, or from_x/from_y/to_x/to_y for canvas orbit; scroll scrolls by delta_x/delta_y and also dispatches a wheel event at x/y so canvas pages receive it; console reads the tab's console output and uncaught errors; network lists recent requests (Playwright also records responses and failures); resize sets a logical CSS viewport (width/height are CSS pixels, the same unit as scroll deltas and click coordinates — screenshot images are rasterized at the device pixel ratio and may be scaled, so convert through the reported CSS viewport instead of subtracting scroll deltas from image pixels); file_upload takes workspace-relative files and either a ref/selector or a pending file chooser; dialog answers an alert/confirm/prompt (prompt_text fills prompt): a page dialog blocks the renderer, so a click that opens one cannot wait for a second call — with no dialog open, dialog ARMS the answer for the next one (accept=true/false), and a dialog opened by an action without an armed answer is dismissed and reported in that action's result; arm first, then repeat the action to accept it. timeout_ms defaults to 5s; wait needs wait_ms or a selector/text/url/load_state condition. navigate takes an absolute url, or path (workspace-relative) to preview a file through the internal wunder.preview origin with no server; a relative path passed as url is opened as a preview when that file exists, otherwise it errors with the url/path split. tabs_* manage tabs; target_id picks one. screenshot attaches a PNG plus a frame summary (blank/colors/luma). Observations default to 12000 chars.".to_string(),
         input_schema: json!({
             "type":"object",
             "$defs": defs,
@@ -234,7 +234,33 @@ async fn dispatch(context: &ToolContext<'_>, tool: &str, args: &Value) -> Result
         "batch" => dispatch_operation(context, OP_BATCH, args).await,
         _ => unreachable!("validated browser action"),
     }?;
-    Ok(stamp_browser_action(outcome, &action))
+    Ok(attach_dialog_notice(stamp_browser_action(outcome, &action)))
+}
+
+/// Surface dialogs the page opened while the action ran. The bridge answers
+/// them in place (a blocking `confirm()` cannot wait for a second round trip),
+/// so the model only learns about them here; without this the click looks like
+/// it did nothing.
+fn attach_dialog_notice(mut outcome: ProviderOutcome) -> ProviderOutcome {
+    let notice = outcome
+        .structured
+        .as_ref()
+        .and_then(|data| data.get("notice"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let Some(notice) = notice.filter(|text| !text.trim().is_empty()) else {
+        return outcome;
+    };
+    match outcome.blocks.last_mut() {
+        Some(ContentBlock::Text { text }) => {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&notice);
+        }
+        _ => outcome.blocks.push(ContentBlock::text(notice)),
+    }
+    outcome
 }
 
 fn with_internal_action(args: &Value, operation: &str) -> Value {
@@ -706,12 +732,33 @@ fn normalize_image_mime(format: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        copy_snapshot_args, normalize_image_mime, truncate_chars, PlaywrightProvider, TOOL_BROWSER,
-        TOOL_NAMES,
+        attach_dialog_notice, copy_snapshot_args, normalize_image_mime, truncate_chars,
+        PlaywrightProvider, TOOL_BROWSER, TOOL_NAMES,
     };
-    use crate::services::browser::provider::BrowserProvider;
+    use crate::services::browser::provider::{BrowserProvider, ContentBlock, ProviderOutcome};
     use crate::services::browser::providers::preview::{has_url_scheme, workspace_relative_path};
     use serde_json::{json, Value};
+
+    #[test]
+    fn dialog_notice_is_appended_to_the_result_text() {
+        let outcome = ProviderOutcome::text("Clicked the element.").with_structured(json!({
+            "notice": "confirm dialog \"continue?\" was dismissed.",
+        }));
+        let outcome = attach_dialog_notice(outcome);
+        match outcome.blocks.last() {
+            Some(ContentBlock::Text { text }) => assert_eq!(
+                text,
+                "Clicked the element. confirm dialog \"continue?\" was dismissed."
+            ),
+            other => panic!("expected one text block, got {other:?}"),
+        }
+        // No notice, no change.
+        let plain = attach_dialog_notice(ProviderOutcome::text("Clicked the element."));
+        match plain.blocks.last() {
+            Some(ContentBlock::Text { text }) => assert_eq!(text, "Clicked the element."),
+            other => panic!("expected one text block, got {other:?}"),
+        }
+    }
 
     #[test]
     fn provider_exposes_only_the_single_browser_tool() {

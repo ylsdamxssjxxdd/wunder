@@ -100,14 +100,14 @@ export global ContextText {
     }
     public pure function item(tag: string, name: string, count: int) -> string {
         // 工具定义与工具结果同名，各补一个部位后缀，免得把「定义」当成
-        // 本次请求真的调用过这个工具。
+        // 本次请求真的调用过这个工具。结果按调用次序编号，点哪条看哪次。
         return tag == "tool" && name != "" ? name + " · " + I18n.cx_item_tool
-            : tag == "result" && name != "" ? name + " · " + I18n.cx_part_results
+            : tag == "result" ? I18n.cx_result(name, count)
             : tag == "turn" ? I18n.cx_turn(count)
             : name != "" ? name
             : tag == "prompt" ? I18n.cx_item_prompt
             : tag == "reminder" ? I18n.cx_item_reminder
-            : tag == "image" ? I18n.cx_image(count)
+            : tag == "image" ? (count <= 1 ? I18n.cx_part_files : I18n.cx_image(count))
             : I18n.cx_item_other;
     }
 }

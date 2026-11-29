@@ -13,6 +13,11 @@ let ttsVoiceProbeInFlight = false;
 let pendingTtsVoiceProbe = false;
 let lastTtsVoiceProbeKey = "";
 let lastTtsVoiceOptions = [];
+let modelCandidateInFlight = false;
+let modelCandidateCacheKey = "";
+let modelCandidateCacheAt = 0;
+let modelCandidates = [];
+const MODEL_CANDIDATE_CACHE_MS = 60_000;
 const FLOAT_INPUT_PRECISION = 7;
 const DEFAULT_PROVIDER_ID = "openai_compatible";
 const VIRTUAL_REPLAY_PROVIDER_ID = "virtual_replay";
@@ -112,6 +117,152 @@ const getProviderPresetsForType = (modelType) =>
 
 const resolveDefaultToolCallMode = (provider) =>
   normalizeProviderId(provider) === "openai" ? "freeform_call" : "function_call";
+
+const normalizeApiMode = (value) => {
+  const normalized = String(value || "").trim().toLowerCase().replace(/[\s/-]+/g, "_");
+  return ["responses", "response", "response_api", "v1_responses"].includes(normalized)
+    ? "responses"
+    : "chat_completions";
+};
+
+const toolCallModeForApiMode = (value) =>
+  normalizeApiMode(value) === "responses" ? "freeform_call" : "function_call";
+
+const syncToolCallModeForApiMode = () => {
+  if (elements.llmApiMode && elements.llmToolCallMode) {
+    elements.llmToolCallMode.value = toolCallModeForApiMode(elements.llmApiMode.value);
+  }
+};
+
+const normalizeModelCandidate = (candidate) => {
+  const model = String(candidate?.model || candidate?.id || "").trim();
+  if (!model) {
+    return null;
+  }
+  const apiMode = normalizeApiMode(candidate?.api_mode);
+  return {
+    model,
+    label: String(candidate?.label || model).trim() || model,
+    source: String(candidate?.source || "remote").trim() || "remote",
+    api_mode: apiMode,
+    tool_call_mode: toolCallModeForApiMode(apiMode),
+    reasoning_effort: String(candidate?.reasoning_effort || "").trim(),
+    support_vision: candidate?.support_vision !== false,
+  };
+};
+
+const modelCandidateKey = (model) => String(model || "").trim().toLowerCase();
+
+const renderModelCandidates = (candidates) => {
+  modelCandidates = (Array.isArray(candidates) ? candidates : [])
+    .map(normalizeModelCandidate)
+    .filter(Boolean);
+  if (!elements.llmModelOptions) {
+    return;
+  }
+  elements.llmModelOptions.textContent = "";
+  modelCandidates.forEach((candidate) => {
+    const option = document.createElement("option");
+    option.value = candidate.model;
+    option.label = candidate.source === "remote" ? `${candidate.label} · 端点` : candidate.label;
+    elements.llmModelOptions.appendChild(option);
+  });
+};
+
+const buildModelDiscoveryPayload = () => {
+  const provider = normalizeProviderId(elements.llmProvider?.value || DEFAULT_PROVIDER_ID);
+  if (isVirtualReplayProvider(provider)) {
+    return null;
+  }
+  const baseUrl = elements.llmBaseUrl?.value.trim() || resolveProviderBaseUrl(provider);
+  if (!baseUrl) {
+    return null;
+  }
+  return {
+    provider,
+    base_url: baseUrl,
+    api_key: elements.llmApiKey?.value.trim() || "",
+    timeout_s: 15,
+  };
+};
+
+const applyModelCandidate = (candidate) => {
+  const selected = normalizeModelCandidate(candidate);
+  if (!selected || !elements.llmModel) {
+    return;
+  }
+  elements.llmModel.value = selected.model;
+  if (elements.llmApiMode) {
+    elements.llmApiMode.value = selected.api_mode;
+  }
+  syncToolCallModeForApiMode();
+  if (elements.llmReasoningEffort && selected.reasoning_effort) {
+    elements.llmReasoningEffort.value = selected.reasoning_effort;
+  }
+  if (elements.llmVision && selected.support_vision) {
+    elements.llmVision.checked = true;
+  }
+  const source = selected.source === "remote" ? "端点检测" : "预置模型";
+  if (elements.llmModelOptionsHint) {
+    elements.llmModelOptionsHint.textContent = `${source}：${selected.model} · ${selected.api_mode === "responses" ? "Responses + freeform" : "Chat Completions + function calling"}`;
+  }
+  scheduleTtsVoiceProbe();
+};
+
+const requestModelCandidates = async ({ force = false } = {}) => {
+  if (modelCandidateInFlight) {
+    return;
+  }
+  const payload = buildModelDiscoveryPayload();
+  if (!payload) {
+    if (elements.llmModelOptionsHint) {
+      elements.llmModelOptionsHint.textContent = t("llm.modelOptions.missing");
+    }
+    return;
+  }
+  const key = `${payload.provider}|${payload.base_url}|${payload.api_key ? 1 : 0}`;
+  if (!force && key === modelCandidateCacheKey && Date.now() - modelCandidateCacheAt < MODEL_CANDIDATE_CACHE_MS) {
+    return;
+  }
+  modelCandidateInFlight = true;
+  if (elements.llmModelOptionsHint) {
+    elements.llmModelOptionsHint.textContent = t("llm.modelOptions.loading");
+  }
+  try {
+    const response = await fetch(`${getWunderBase()}/admin/llm/models`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      throw new Error(t("common.requestFailed", { status: response.status }));
+    }
+    const result = await response.json();
+    renderModelCandidates(result.models || []);
+    modelCandidateCacheKey = key;
+    modelCandidateCacheAt = Date.now();
+    const warning = Array.isArray(result.warnings) ? result.warnings.filter(Boolean)[0] : "";
+    if (elements.llmModelOptionsHint) {
+      elements.llmModelOptionsHint.textContent = warning || t("llm.modelOptions.ready", { count: modelCandidates.length });
+    }
+  } catch (error) {
+    renderModelCandidates([]);
+    if (elements.llmModelOptionsHint) {
+      elements.llmModelOptionsHint.textContent = t("llm.modelOptions.failed", { message: error.message });
+    }
+  } finally {
+    modelCandidateInFlight = false;
+  }
+};
+
+const handleModelCandidateInput = () => {
+  const selected = modelCandidates.find((candidate) =>
+    modelCandidateKey(candidate.model) === modelCandidateKey(elements.llmModel?.value),
+  );
+  if (selected) {
+    applyModelCandidate(selected);
+  }
+};
 
 const TOOL_CALL_MODE_OPTIONS = new Set(["tool_call", "function_call", "freeform_call"]);
 const normalizeToolCallMode = (value, provider) => {
@@ -585,6 +736,7 @@ const normalizeLlmConfig = (raw) => {
     support_hearing: raw?.support_hearing === true,
     stream: raw?.stream === true,
     stream_include_usage: raw?.stream_include_usage !== false,
+    api_mode: normalizeApiMode(raw?.api_mode),
     tool_call_mode: normalizeToolCallMode(raw?.tool_call_mode, provider),
     reasoning_effort: normalizeReasoningEffort(raw?.reasoning_effort),
     history_compaction_ratio:
@@ -753,8 +905,11 @@ const clearLlmForm = () => {
   elements.llmVision.checked = false;
   elements.llmHearing.checked = false;
   elements.llmStreamIncludeUsage.checked = true;
+  if (elements.llmApiMode) {
+    elements.llmApiMode.value = "chat_completions";
+  }
   if (elements.llmToolCallMode) {
-    elements.llmToolCallMode.value = resolveDefaultToolCallMode(defaultProvider);
+    elements.llmToolCallMode.value = "function_call";
   }
   if (elements.llmReasoningEffort) {
     elements.llmReasoningEffort.value = "";
@@ -880,8 +1035,11 @@ const applyLlmConfigToForm = (name, config) => {
   elements.llmVision.checked = llm.support_vision;
   elements.llmHearing.checked = llm.support_hearing;
   elements.llmStreamIncludeUsage.checked = llm.stream_include_usage === true;
+  if (elements.llmApiMode) {
+    elements.llmApiMode.value = normalizeApiMode(llm.api_mode);
+  }
   if (elements.llmToolCallMode) {
-    elements.llmToolCallMode.value = normalizeToolCallMode(llm.tool_call_mode, llm.provider);
+    elements.llmToolCallMode.value = toolCallModeForApiMode(llm.api_mode);
   }
   if (elements.llmReasoningEffort) {
     elements.llmReasoningEffort.value = normalizeReasoningEffort(llm.reasoning_effort);
@@ -1210,8 +1368,9 @@ const buildLlmConfigFromForm = (baseConfig) => {
     support_hearing: elements.llmHearing.checked,
     stream: base.stream,
     stream_include_usage: elements.llmStreamIncludeUsage.checked,
+    api_mode: normalizeApiMode(elements.llmApiMode?.value || base.api_mode),
     tool_call_mode: normalizeToolCallMode(
-      elements.llmToolCallMode?.value || base.tool_call_mode,
+      toolCallModeForApiMode(elements.llmApiMode?.value || base.api_mode),
       provider
     ),
     reasoning_effort: reasoningEffort || null,
@@ -2144,6 +2303,12 @@ export const initLlmPanel = () => {
     handleModelTypeChange();
     scheduleTtsVoiceProbe();
   });
+  elements.llmApiMode?.addEventListener("change", syncToolCallModeForApiMode);
+  elements.llmModelOptionsBtn?.addEventListener("click", () => requestModelCandidates({ force: true }));
+  elements.llmModel?.addEventListener("focus", () => requestModelCandidates());
+  elements.llmModel?.addEventListener("click", () => requestModelCandidates());
+  elements.llmModel?.addEventListener("change", handleModelCandidateInput);
+  elements.llmModel?.addEventListener("input", handleModelCandidateInput);
   elements.llmProbeContextBtn?.addEventListener("click", () => {
     // 手动触发最大上下文探测，缺少必要字段时给出提示
     if (!buildContextProbePayload()) {
@@ -2194,7 +2359,16 @@ export const initLlmPanel = () => {
     applyProviderDefaults(nextProvider, { previousProvider: lastProviderSelection });
     lastProviderSelection = nextProvider;
     updateVirtualReplayVisibility();
+    modelCandidateCacheKey = "";
+    renderModelCandidates([]);
     scheduleTtsVoiceProbe();
+  });
+  elements.llmBaseUrl.addEventListener("input", () => {
+    modelCandidateCacheKey = "";
+    renderModelCandidates([]);
+  });
+  elements.llmApiKey.addEventListener("input", () => {
+    modelCandidateCacheKey = "";
   });
   elements.llmBaseUrl.addEventListener("blur", () => requestTtsVoices(true));
   elements.llmModel.addEventListener("blur", () => requestTtsVoices(true));

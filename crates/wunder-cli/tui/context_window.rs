@@ -281,8 +281,9 @@ pub(crate) fn part_label(kind: &str, is_zh: bool) -> &'static str {
 }
 
 /// Row wording, aligned with the desktop `ContextText.item(tag, name, count)`
-/// mapping. `count` is the turn ordinal for `turn`, the result count for
-/// `result`, the image count for `image`; `turn`'s name is always empty.
+/// mapping. `count` is the turn ordinal for `turn`, that tool's result ordinal
+/// for `result`, the image count for an unnamed `image`; named images carry
+/// their file name in `name`.
 pub(crate) fn item_label(tag: &str, name: &str, count: i64, is_zh: bool) -> String {
     match tag {
         "tool" if !name.is_empty() => format!(
@@ -293,8 +294,13 @@ pub(crate) fn item_label(tag: &str, name: &str, count: i64, is_zh: bool) -> Stri
                 "Tool definition"
             }
         ),
-        "result" if !name.is_empty() => {
-            format!("{name} · {}", if is_zh { "结果" } else { "Result" })
+        "result" => {
+            let label = if is_zh { "结果" } else { "Result" };
+            if name.is_empty() {
+                format!("{label} #{count}")
+            } else {
+                format!("{name} · {label} #{count}")
+            }
         }
         "turn" => {
             if is_zh {
@@ -303,11 +309,13 @@ pub(crate) fn item_label(tag: &str, name: &str, count: i64, is_zh: bool) -> Stri
                 format!("Turn {count}")
             }
         }
+        "image" if !name.is_empty() => name.to_string(),
         "image" => {
-            if is_zh {
-                format!("图片 ×{count}")
+            let label = if is_zh { "图片" } else { "Images" };
+            if count > 1 {
+                format!("{label} ×{count}")
             } else {
-                format!("Images ×{count}")
+                label.to_string()
             }
         }
         _ if !name.is_empty() => name.to_string(),
@@ -579,10 +587,13 @@ mod tests {
         );
         assert_eq!(
             item_label("result", "read_file", 3, true),
-            "read_file · 结果"
+            "read_file · 结果 #3"
         );
+        assert_eq!(item_label("result", "", 3, true), "结果 #3");
         assert_eq!(item_label("turn", "", 2, true), "第 2 轮");
         assert_eq!(item_label("image", "", 4, true), "图片 ×4");
+        assert_eq!(item_label("image", "", 1, true), "图片");
+        assert_eq!(item_label("image", "a.png", 1, true), "a.png");
         assert_eq!(item_label("prompt", "", 0, true), "提示词");
         assert_eq!(item_label("reminder", "", 0, true), "提醒");
         assert_eq!(item_label("turn", "", 2, false), "Turn 2");

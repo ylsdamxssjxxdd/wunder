@@ -632,6 +632,18 @@ fn run_scroll_follow_probe(
     let failure = Rc::new(RefCell::new(None::<String>));
     let start = Rc::new(RefCell::new(0.0f32));
     let frames = Rc::new(RefCell::new(0u32));
+    let delta = std::env::var("WUNDER_SCROLL_FOLLOW_DELTA")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        // A high-resolution wheel (libinput "High Resolution Wheel Scroll")
+        // reports a detent as a few small deltas, not one 60px step: the whole
+        // gesture lands well under the old 40px button window.
+        .unwrap_or(8.0);
+    let notches = std::env::var("WUNDER_SCROLL_FOLLOW_NOTCHES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(4);
+    let streaming = std::env::var("WUNDER_SCROLL_FOLLOW_STREAM").is_ok();
     let timer = Rc::new(slint::Timer::default());
     let timer_weak = Rc::downgrade(&timer);
     let weak = app.as_weak();
@@ -650,6 +662,17 @@ fn run_scroll_follow_probe(
             };
             *frames_cb.borrow_mut() += 1;
             let frame = *frames_cb.borrow();
+            if streaming && frame >= 10 {
+                app.set_stream_updates(app.get_stream_updates().wrapping_add(1));
+            }
+            if frame % 10 == 0 && frame >= 10 && frame <= 90 {
+                report_cb.borrow_mut().push(format!(
+                    "frame {frame} y={:.1} follow={} button={}",
+                    app.get_scroll_y(),
+                    app.get_follow_output(),
+                    app.get_back_to_latest_visible()
+                ));
+            }
             if frame == 15 {
                 let y = app.get_scroll_y();
                 *start_cb.borrow_mut() = y;
@@ -668,12 +691,12 @@ fn run_scroll_follow_probe(
             if frame == 16 {
                 use i_slint_core::input::{BackendMouseEvent, TouchPhase};
                 use i_slint_core::lengths::LogicalPoint;
-                for _ in 0..1 {
+                for _ in 0..notches {
                     let _ = app.window().dispatch_event_with_result(
                         slint::platform::WindowEvent::internal(BackendMouseEvent::Wheel {
                             position: LogicalPoint::new(600.0, 400.0),
                             delta_x: 0.0,
-                            delta_y: 120.0,
+                            delta_y: delta,
                             phase: TouchPhase::Moved,
                         }),
                     );
@@ -683,10 +706,11 @@ fn run_scroll_follow_probe(
                 let y = app.get_scroll_y();
                 let start = *start_cb.borrow();
                 let follow = app.get_follow_output();
-                report_cb
-                    .borrow_mut()
-                    .push(format!("after wheel up y={y:.1} follow={follow}"));
-                if y - start < 50.0 {
+                let button = app.get_back_to_latest_visible();
+                report_cb.borrow_mut().push(format!(
+                    "after wheel up y={y:.1} follow={follow} button={button}"
+                ));
+                if y - start < (delta * notches as f32 * 0.4).max(5.0) {
                     *failure_cb.borrow_mut() = Some(format!(
                         "wheel up did not move the viewport ({start:.1} -> {y:.1})"
                     ));
@@ -695,6 +719,15 @@ fn run_scroll_follow_probe(
                     *failure_cb.borrow_mut() =
                         Some("wheel up left follow-output on, so the jump-to-bottom button stays hidden".into());
                 }
+                // The flag alone is not enough: a dead zone between the follow
+                // threshold and the button threshold hid the way back even
+                // though following had already stopped.
+                if !button {
+                    *failure_cb.borrow_mut() = Some(format!(
+                        "wheel up left the transcript {:.1}px above its tail without the jump-to-bottom button",
+                        y - start
+                    ));
+                }
                 let _ = snapshot(&app, &dir_cb.join("scroll-follow-after.png"));
             }
             // Wheel back down to the tail: following must re-arm, otherwise a
@@ -702,12 +735,12 @@ fn run_scroll_follow_probe(
             if frame == 90 {
                 use i_slint_core::input::{BackendMouseEvent, TouchPhase};
                 use i_slint_core::lengths::LogicalPoint;
-                for _ in 0..3 {
+                for _ in 0..(notches * 4) {
                     let _ = app.window().dispatch_event_with_result(
                         slint::platform::WindowEvent::internal(BackendMouseEvent::Wheel {
                             position: LogicalPoint::new(600.0, 400.0),
                             delta_x: 0.0,
-                            delta_y: -120.0,
+                            delta_y: -delta,
                             phase: TouchPhase::Moved,
                         }),
                     );
@@ -717,9 +750,10 @@ fn run_scroll_follow_probe(
                 let y = app.get_scroll_y();
                 let start = *start_cb.borrow();
                 let follow = app.get_follow_output();
-                report_cb
-                    .borrow_mut()
-                    .push(format!("back at tail y={y:.1} follow={follow}"));
+                let button = app.get_back_to_latest_visible();
+                report_cb.borrow_mut().push(format!(
+                    "back at tail y={y:.1} follow={follow} button={button}"
+                ));
                 if (y - start).abs() > 50.0 {
                     *failure_cb.borrow_mut() = Some(format!(
                         "wheel down did not return to the tail ({start:.1} -> {y:.1})"
@@ -728,6 +762,10 @@ fn run_scroll_follow_probe(
                 if !follow {
                     *failure_cb.borrow_mut() =
                         Some("wheel back to the tail did not re-arm follow-output".into());
+                }
+                if button {
+                    *failure_cb.borrow_mut() =
+                        Some("jump-to-bottom button stayed visible at the tail".into());
                 }
                 if let Some(timer) = timer_weak.upgrade() {
                     timer.stop();

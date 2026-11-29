@@ -28,7 +28,6 @@
             ></i>
             <span class="cx-part-row-dot" :style="{ background: paletteFor(row.slot).ink }"></span>
             <span class="cx-part-row-label">{{ row.label }}</span>
-            <span v-if="showCount(row)" class="cx-part-row-count">×{{ row.count }}</span>
             <span class="cx-part-row-bar">
               <span class="cx-part-row-bar-fill" :style="{ width: barWidth(row) }"></span>
             </span>
@@ -73,9 +72,6 @@ const cardStyle = computed(() => {
   const height = Math.min(520, Math.max(260, byRows));
   return { height: `${height}px` };
 });
-
-const showCount = (row: ContextDetailRow): boolean =>
-  row.count > 1 && (row.tag === 'tool' || row.tag === 'result');
 
 const barWidth = (row: ContextDetailRow): string => `${Math.max(2, Math.round(72 * row.ratio))}px`;
 </script>
@@ -216,12 +212,6 @@ const barWidth = (row: ContextDetailRow): string => `${Math.max(2, Math.round(72
   white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
-}
-
-.cx-part-row-count {
-  flex: 0 0 auto;
-  color: var(--mz-text-muted, #8a8f99);
-  font-size: 12px;
 }
 
 .cx-part-row-bar {

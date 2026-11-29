@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
 pub const MIN_EVERY_MS: i64 = 1_000;
 pub const MAX_EVERY_MS: i64 = 86_400_000;
@@ -15,6 +15,9 @@ pub enum ParsedScheduleText {
     /// `3 分钟后` / `in 30 minutes`. The caller converts it into an absolute
     /// `at` time, so the parser itself stays clock-free.
     AfterMs(i64),
+    /// One-shot absolute time already normalized to RFC 3339 in UTC, e.g.
+    /// `2027-06-01T09:00:00+08:00` or `2027-06-01 09:00` (local time).
+    At(String),
 }
 
 pub fn parse_schedule_text(input: &str) -> Result<ParsedScheduleText> {
@@ -38,6 +41,12 @@ pub fn parse_schedule_text(input: &str) -> Result<ParsedScheduleText> {
         return Ok(ParsedScheduleText::AfterMs(ms));
     }
 
+    // Absolute one-shot time: ISO 8601 with or without an offset, plus the
+    // local `YYYY-MM-DD HH:MM[:SS]` spelling people actually type.
+    if let Some(at) = parse_absolute_time(effective) {
+        return Ok(ParsedScheduleText::At(at));
+    }
+
     if let Some(parsed) = parse_every_expression(&lowered)? {
         return Ok(ParsedScheduleText::EveryMs(parsed));
     }
@@ -51,8 +60,51 @@ pub fn parse_schedule_text(input: &str) -> Result<ParsedScheduleText> {
     }
 
     Err(anyhow!(
-        "unsupported schedule text: {raw}. Recurring: 'every 5 minutes' / '每 5 分钟' / 'daily at 9am' / '每天 09:00' / '每周一 10:30' / '每月 5 日 09:00' / '每年 1 月 1 日 09:00' / cron such as '0 9 1 * *'. One-shot: '3 分钟后' / 'in 30 minutes' / schedule.at in ISO 8601"
+        "unsupported schedule text: {raw}. Recurring: 'every 5 minutes' / '每 5 分钟' / 'daily at 9am' / '每天 09:00' / '每周一 10:30' / '每月 5 日 09:00' / '每年 1 月 1 日 09:00' / cron such as '0 9 1 * *'. One-shot: '3 分钟后' / 'in 30 minutes' / an absolute time such as '2027-06-01T09:00:00Z' or '2027-06-01 09:00' (local)"
     ))
+}
+
+/// Parse an absolute one-shot time into RFC 3339 (UTC).
+///
+/// Accepts `2027-06-01T09:00:00Z`, any explicit offset, the naive
+/// `YYYY-MM-DDTHH:MM[:SS]` / `YYYY-MM-DD HH:MM[:SS]` spellings (read as local
+/// time, which is what a user means) and a bare date (midnight local).
+fn parse_absolute_time(input: &str) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(text) {
+        return Some(parsed.with_timezone(&Utc).to_rfc3339());
+    }
+    for format in [
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y/%m/%d %H:%M",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(text, format) {
+            return local_time_to_rfc3339(naive);
+        }
+    }
+    for format in ["%Y-%m-%d", "%Y/%m/%d"] {
+        if let Ok(date) = NaiveDate::parse_from_str(text, format) {
+            return date.and_hms_opt(0, 0, 0).and_then(local_time_to_rfc3339);
+        }
+    }
+    None
+}
+
+fn local_time_to_rfc3339(naive: NaiveDateTime) -> Option<String> {
+    match Local.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Some(dt.with_timezone(&Utc).to_rfc3339()),
+        // A DST fold maps one wall-clock time to two instants; the earlier one
+        // is the conventional pick.
+        LocalResult::Ambiguous(earlier, _) => Some(earlier.with_timezone(&Utc).to_rfc3339()),
+        LocalResult::None => None,
+    }
 }
 
 /// Parse a one-shot delay: `3 分钟后`, `2 小时之后`, `in 30 minutes`,
@@ -722,6 +774,39 @@ mod tests {
         assert_eq!(
             parse_schedule_text("every 5 minutes").unwrap(),
             ParsedScheduleText::EveryMs(300_000)
+        );
+    }
+
+    #[test]
+    fn test_parse_schedule_text_absolute_time() {
+        assert_eq!(
+            parse_schedule_text("2027-06-01T09:00:00Z").unwrap(),
+            ParsedScheduleText::At("2027-06-01T09:00:00+00:00".to_string())
+        );
+        assert_eq!(
+            parse_schedule_text("2027-06-01T09:00:00+08:00").unwrap(),
+            ParsedScheduleText::At("2027-06-01T01:00:00+00:00".to_string())
+        );
+        // Naive local spellings keep the wall-clock time and only convert zone.
+        let local = parse_schedule_text("2027-06-01 09:00").unwrap();
+        let ParsedScheduleText::At(at) = local else {
+            panic!("expected absolute time, got {local:?}");
+        };
+        let parsed = DateTime::parse_from_rfc3339(&at).unwrap();
+        assert_eq!(
+            parsed
+                .with_timezone(&Local)
+                .format("%Y-%m-%dT%H:%M")
+                .to_string(),
+            "2027-06-01T09:00"
+        );
+        assert!(parse_absolute_time("2027-06-01").is_some());
+        assert!(parse_absolute_time("tomorrow").is_none());
+        assert!(parse_absolute_time("0 9 1 6 *").is_none());
+        // Recurring wording must not be hijacked by the absolute parser.
+        assert_eq!(
+            parse_schedule_text("每天 09:00").unwrap(),
+            ParsedScheduleText::Cron("0 9 * * *".to_string())
         );
     }
 

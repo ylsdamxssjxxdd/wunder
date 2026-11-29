@@ -184,6 +184,7 @@ ENTRIES = [
     ("model_key_placeholder", "输入模型配置键", "Enter a model config key"),
     ("model_provider_label", "提供方预设", "Provider preset"),
     ("model_name_label", "模型名称", "Model name"),
+    ("model_candidate_label", "候选", "Options"),
     ("model_name_placeholder", "输入上游模型名称", "Enter the upstream model name"),
     ("model_base_url_label", "服务地址", "Base URL"),
     ("model_base_url_placeholder", "输入服务地址", "Enter the service URL"),

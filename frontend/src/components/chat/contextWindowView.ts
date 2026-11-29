@@ -156,8 +156,8 @@ export function partLabel(slot: number, t: TranslateFn): string {
 
 /**
  * Item label per the desktop `ContextText.item(tag, name, count)` rule.
- * `count` is overloaded by tag: turn = turn ordinal, result = aggregated
- * count, image = image count, otherwise 1.
+ * `count` is overloaded by tag: turn = turn ordinal, result = that tool's
+ * result ordinal, image = image count within one file, otherwise 1.
  */
 export function contextItemLabel(
   item: Pick<ContextWindowItemRow, 'tag' | 'name' | 'count'>,
@@ -165,12 +165,19 @@ export function contextItemLabel(
 ): string {
   const { tag, name, count } = item;
   if (tag === 'tool' && name) return `${name} · ${t('chat.contextWindow.itemTool')}`;
-  if (tag === 'result' && name) return `${name} · ${t('chat.contextWindow.itemResult')}`;
+  // Results are one row per call; the ordinal keeps two calls of the same
+  // tool apart and tells the row which answer it opens.
+  if (tag === 'result') {
+    const label = t('chat.contextWindow.itemResult');
+    return `${name ? `${name} · ` : ''}${label} #${count}`;
+  }
   if (tag === 'turn') return t('chat.contextWindow.turn', { count });
   if (name) return name;
   if (tag === 'prompt') return t('chat.contextWindow.itemPrompt');
   if (tag === 'reminder') return t('chat.contextWindow.itemReminder');
-  if (tag === 'image') return t('chat.contextWindow.image', { count });
+  if (tag === 'image') {
+    return count > 1 ? t('chat.contextWindow.image', { count }) : t('chat.contextWindow.partFiles');
+  }
   return t('chat.contextWindow.itemOther');
 }
 

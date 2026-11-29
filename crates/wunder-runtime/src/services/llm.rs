@@ -49,17 +49,21 @@ mod stream_decode;
 mod stream_tool;
 #[cfg(test)]
 use context_probe::normalize_root_url;
-pub use context_probe::probe_openai_context_window;
+pub use context_probe::{
+    discover_openai_models, discover_provider_models, probe_openai_context_window,
+};
 use context_probe::{build_headers, normalize_api_key_token};
 use payload::{
     build_responses_input, normalize_chat_tool_definition, normalize_responses_tool_definition,
     sanitize_chat_messages,
 };
 pub use provider::{
-    PROVIDER_PRESETS, build_model_auth_headers, build_openai_model_resource_endpoint,
+    ModelCandidate, PROVIDER_PRESETS, build_model_auth_headers,
+    build_openai_model_resource_endpoint,
+    model_candidates_for_provider, merge_model_candidates, model_candidate_for,
     is_openai_compatible_provider, normalize_openai_api_mode, normalize_provider,
     provider_default_base_url, resolve_model_base_url, resolve_openai_api_mode,
-    should_disable_streaming_for_native_tools,
+    should_disable_streaming_for_native_tools, supports_model_discovery,
 };
 use provider::{
     build_anthropic_messages_endpoint, build_openai_resource_endpoint, resolve_base_url,

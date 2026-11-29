@@ -12,6 +12,9 @@
 //! recorded parts to that counted total, so the split stays truthful and the
 //! card can say "measured" instead of "estimated".
 use crate::llm::ChatMessage;
+use crate::orchestrator_constants::OBSERVATION_PREFIX;
+use crate::services::chat_payload_sanitizer::image_path_marker_in_text;
+use crate::services::image_context::parts_are_internal_followup;
 use crate::token_utils::{
     approx_token_count, count_image_blocks, estimate_message_tokens, IMAGE_TOKEN_ESTIMATE,
 };
@@ -66,18 +69,20 @@ pub struct ContextPart {
     pub items: Vec<ContextItem>,
 }
 
-/// One row of a part: a tool definition, a turn of the conversation, a tool's
-/// gathered results or a set of images.
+/// One row of a part: a tool definition, a turn of the conversation, one tool
+/// result or one image.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContextItem {
     /// Stable kind for the shell's wording: `prompt`, `reminder`, `tool`,
     /// `turn`, `reply`, `result`, `image`. A tool's own name rides in `name`.
     pub tag: String,
-    /// Raw name the card shows as it is (a tool, a path); empty for tagged
-    /// items the shell words itself.
+    /// Raw name the card shows as it is (a tool, an image file name); empty
+    /// for tagged items the shell words itself.
     #[serde(default)]
     pub name: String,
-    /// How many of them this row stands for (results of one tool, images).
+    /// The row's ordinal within its tag and name: the turn number, the n-th
+    /// result of that tool, the n-th image with that file name. It keeps rows
+    /// addressable when a thread reads the same file or calls a tool twice.
     #[serde(default)]
     pub count: i64,
     #[serde(default)]
@@ -95,18 +100,100 @@ pub struct ContextItem {
     pub text: String,
 }
 
+/// What a user-role request message means for the card's turn rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContextUserKind {
+    /// A message a person typed; it opens a new turn row.
+    #[default]
+    Turn,
+    /// A tool result written as a user message when the provider has no native
+    /// tool ids; it belongs to the results part, not to a new turn.
+    ToolResult,
+    /// An engine-added follow-up inside the current turn (an image re-read or
+    /// a model notice); it never opens a turn of its own.
+    Internal,
+}
+
+impl ContextUserKind {
+    /// Classify one raw request message before it is converted to
+    /// [`ChatMessage`], where `meta` still tells engine-added messages apart.
+    pub fn of_request_message(message: &Value) -> Self {
+        if message.get("role").and_then(Value::as_str) != Some("user") {
+            return Self::Turn;
+        }
+        if is_internal_meta(message) {
+            return Self::Internal;
+        }
+        match message.get("content") {
+            Some(Value::String(text)) => {
+                if text.trim_start().starts_with(OBSERVATION_PREFIX) {
+                    Self::ToolResult
+                } else {
+                    Self::Turn
+                }
+            }
+            Some(content @ Value::Array(parts)) => {
+                // A path hint without text is how the engine re-reads an image,
+                // but a person can also send an image without typing anything:
+                // when the message still carries the image block, it is theirs.
+                if parts_are_internal_followup(parts) && count_image_blocks(content) == 0 {
+                    Self::Internal
+                } else {
+                    Self::Turn
+                }
+            }
+            _ => Self::Turn,
+        }
+    }
+
+    /// Fallback for callers that only kept the wire message and lost `meta`.
+    fn of_chat_message(message: &ChatMessage) -> Self {
+        if message.role != "user" {
+            return Self::Turn;
+        }
+        match &message.content {
+            Value::String(text) if text.trim_start().starts_with(OBSERVATION_PREFIX) => {
+                Self::ToolResult
+            }
+            Value::Array(parts) if parts_are_internal_followup(parts) => Self::Internal,
+            _ => Self::Turn,
+        }
+    }
+}
+
+/// Classify the normalized request messages that will be sent to the provider.
+/// The result is parallel to the converted `ChatMessage` list, which skips
+/// entries without a role exactly like this function does.
+pub fn classify_request_messages(messages: &[Value]) -> Vec<ContextUserKind> {
+    messages
+        .iter()
+        .filter(|message| message.get("role").and_then(Value::as_str).is_some())
+        .map(ContextUserKind::of_request_message)
+        .collect()
+}
+
+fn is_internal_meta(message: &Value) -> bool {
+    message
+        .pointer("/meta/type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind == "model_context_internal")
+}
+
 impl ContextWindowSnapshot {
     /// Split a request that is about to be sent into its parts.
     ///
     /// `messages` are the sanitized chat messages and `tools` the exact native
     /// tool definitions handed to the provider, so the card describes the
-    /// request rather than a re-derivation of the thread.
+    /// request rather than a re-derivation of the thread. `user_kinds`, when
+    /// the caller still has the raw request messages, marks which user-role
+    /// messages were typed by a person and which the engine injected.
     pub fn build(
         provider: &str,
         model: &str,
         window: i64,
         messages: &[ChatMessage],
         tools: Option<&[Value]>,
+        user_kinds: Option<&[ContextUserKind]>,
     ) -> Self {
         let mut system = ContextPart {
             kind: "system".into(),
@@ -128,7 +215,6 @@ impl ContextWindowSnapshot {
             kind: "chat".into(),
             ..Default::default()
         };
-        let mut images: i64 = 0;
 
         if let Some(tools) = tools {
             for tool in tools {
@@ -143,12 +229,16 @@ impl ContextWindowSnapshot {
             }
         }
 
-        // Tool results are named by the call that produced them, the way the
-        // card reads "web_run ×20" rather than twenty anonymous observations.
+        // One row per result and per image keeps the card itemised: clicking
+        // a row shows that call's answer or that image's path, never every
+        // answer of the same tool or an empty panel.
         let call_names = tool_call_names(messages);
+        let mut result_ordinals: HashMap<String, i64> = HashMap::new();
+        let mut image_ordinals: HashMap<String, i64> = HashMap::new();
+        let mut unnamed_images = 0_i64;
         let mut turn = 0_i64;
         let mut order = 0_i64;
-        for message in messages {
+        for (index, message) in messages.iter().enumerate() {
             order += 1;
             let role = message.role.as_str();
             // `ChatMessage` is what leaves the room; estimating its serialized
@@ -156,7 +246,6 @@ impl ContextWindowSnapshot {
             let mut tokens = estimate_message_tokens(&message_value(message));
             let carried = count_image_blocks(&message.content);
             if carried > 0 {
-                images += carried;
                 tokens = (tokens - carried * IMAGE_TOKEN_ESTIMATE).max(0);
             }
             let body = message_content_text(&message.content).unwrap_or_default();
@@ -175,7 +264,7 @@ impl ContextWindowSnapshot {
                         count: 1,
                         tokens,
                         order,
-                        text: message_content_text(&message.content).unwrap_or_default(),
+                        text: body.clone(),
                     });
                 }
                 "tool" => {
@@ -184,31 +273,123 @@ impl ContextWindowSnapshot {
                         .as_deref()
                         .and_then(|id| call_names.get(id).cloned())
                         .unwrap_or_default();
-                    merge_item(&mut results.items, "result", &name, tokens, &body, order);
+                    push_result(
+                        &mut results.items,
+                        &mut result_ordinals,
+                        &name,
+                        tokens,
+                        &body,
+                        order,
+                    );
                 }
                 "user" => {
-                    turn += 1;
-                    merge_item_counted(&mut chat.items, "turn", "", turn, tokens, &body, order);
+                    let kind = user_kinds
+                        .and_then(|kinds| kinds.get(index).copied())
+                        .unwrap_or_else(|| ContextUserKind::of_chat_message(message));
+                    match kind {
+                        ContextUserKind::Turn => {
+                            turn += 1;
+                            merge_item_counted(
+                                &mut chat.items,
+                                "turn",
+                                "",
+                                turn,
+                                tokens,
+                                &body,
+                                order,
+                            );
+                        }
+                        ContextUserKind::ToolResult => {
+                            // Providers without native tool ids send the result
+                            // back as a user message; it is evidence, not a turn.
+                            let payload = body
+                                .trim_start()
+                                .strip_prefix(OBSERVATION_PREFIX)
+                                .unwrap_or(&body)
+                                .trim_start();
+                            let name = observation_tool_name(payload);
+                            if name.is_empty() {
+                                if turn > 0 {
+                                    merge_item_counted(
+                                        &mut chat.items,
+                                        "turn",
+                                        "",
+                                        turn,
+                                        tokens,
+                                        &body,
+                                        order,
+                                    );
+                                }
+                            } else {
+                                push_result(
+                                    &mut results.items,
+                                    &mut result_ordinals,
+                                    &name,
+                                    tokens,
+                                    payload,
+                                    order,
+                                );
+                            }
+                        }
+                        ContextUserKind::Internal => {
+                            // Image re-reads and model notices live inside the
+                            // turn that caused them; they never open a row.
+                            if turn > 0 {
+                                merge_item_counted(
+                                    &mut chat.items,
+                                    "turn",
+                                    "",
+                                    turn,
+                                    tokens,
+                                    &body,
+                                    order,
+                                );
+                            }
+                        }
+                    }
                 }
                 "assistant" => {
                     // A turn's request and its answer are one row: the card
                     // reads "Turn 3", not a second anonymous row per reply.
-                    merge_item_counted(&mut chat.items, "turn", "", turn.max(1), tokens, &body, order);
+                    if turn > 0 {
+                        merge_item_counted(&mut chat.items, "turn", "", turn, tokens, &body, order);
+                    }
                 }
                 _ => {
-                    // An observation encoded as a user message and any unknown
-                    // role still belongs to the conversation it was sent in.
-                    merge_item_counted(&mut chat.items, "turn", "", turn.max(1), tokens, &body, order);
+                    if turn > 0 {
+                        merge_item_counted(&mut chat.items, "turn", "", turn, tokens, &body, order);
+                    }
+                }
+            }
+            if carried > 0 {
+                let paths = image_paths_in_message(&message.content);
+                for image_index in 0..carried as usize {
+                    let path = paths.get(image_index).map(String::as_str).unwrap_or("");
+                    if path.is_empty() {
+                        unnamed_images += 1;
+                        continue;
+                    }
+                    let name = image_display_name(path);
+                    let ordinal = image_ordinals.entry(name.clone()).or_insert(0);
+                    *ordinal += 1;
+                    files.items.push(ContextItem {
+                        tag: "image".into(),
+                        name,
+                        count: *ordinal,
+                        tokens: IMAGE_TOKEN_ESTIMATE,
+                        order: 0,
+                        text: path.to_string(),
+                    });
                 }
             }
         }
 
-        if images > 0 {
+        if unnamed_images > 0 {
             files.items.push(ContextItem {
                 tag: "image".into(),
                 name: String::new(),
-                count: images,
-                tokens: images * IMAGE_TOKEN_ESTIMATE,
+                count: unnamed_images,
+                tokens: unnamed_images * IMAGE_TOKEN_ESTIMATE,
                 order: 0,
                 text: String::new(),
             });
@@ -278,8 +459,8 @@ impl ContextWindowSnapshot {
 
     /// The memory-only text behind one card row. `slot` is the shell's 1-based
     /// palette index; tag, name and count identify the row exactly as the
-    /// snapshot recorded it. Counts matter for turns: every turn carries an
-    /// empty name, so the ordinal is what keeps "turn 1" and "turn 2" apart.
+    /// snapshot recorded it. Counts are per tag and name: the turn number, the
+    /// n-th result of a tool, the n-th image with that file name.
     pub fn item_text(&self, slot: i32, tag: &str, name: &str, count: i64) -> Option<String> {
         let kind = PART_KINDS.get(slot.checked_sub(1)? as usize)?;
         let part = self.part(kind)?;
@@ -458,35 +639,93 @@ fn message_value(message: &ChatMessage) -> Value {
     serde_json::to_value(message).unwrap_or(Value::Null)
 }
 
-/// Gather one result into a row per tool name.
-fn merge_item(
+/// Append one result row; `count` is that tool's ordinal, so two calls to the
+/// same tool stay separately addressable.
+fn push_result(
     items: &mut Vec<ContextItem>,
-    tag: &str,
+    ordinals: &mut HashMap<String, i64>,
     name: &str,
     tokens: i64,
     text: &str,
     order: i64,
 ) {
-    if let Some(item) = items
-        .iter_mut()
-        .find(|item| item.tag == tag && item.name == name)
-    {
-        item.count += 1;
-        item.tokens += tokens;
-        // The row stands for every call of this tool; keep it after the
-        // latest result so it cannot drift ahead of later turns.
-        item.order = item.order.max(order);
-        append_text(item, text);
-        return;
-    }
+    let ordinal = ordinals.entry(name.to_string()).or_insert(0);
+    *ordinal += 1;
     items.push(ContextItem {
-        tag: tag.into(),
-        name: name.into(),
-        count: 1,
+        tag: "result".into(),
+        name: name.to_string(),
+        count: *ordinal,
         tokens,
         order,
         text: text.to_string(),
     });
+}
+
+/// The tool a fallback observation came from, from its compact payload.
+fn observation_tool_name(payload: &str) -> String {
+    serde_json::from_str::<Value>(payload)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("tool")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .map(|name| name.trim().chars().take(96).collect())
+        .unwrap_or_default()
+}
+
+/// The file name an image row shows; the full path stays in the row's text.
+fn image_display_name(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(path)
+        .trim()
+        .to_string()
+}
+
+/// Path hints carried before each image, in image order. Empty strings stay
+/// for images the request gave no hint for (pasted images without a file).
+fn image_paths_in_message(content: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    collect_image_paths(content, &mut None, &mut paths);
+    paths
+}
+
+fn collect_image_paths(content: &Value, last_path: &mut Option<String>, out: &mut Vec<String>) {
+    match content {
+        Value::String(text) => {
+            if let Some(path) = image_path_marker_in_text(text) {
+                *last_path = Some(path);
+            }
+            let carried = count_image_blocks(&Value::String(text.clone()));
+            for _ in 0..carried {
+                out.push(last_path.clone().unwrap_or_default());
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_image_paths(item, last_path, out);
+            }
+        }
+        Value::Object(map) => {
+            let part_type = map
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase();
+            if part_type == "text" {
+                if let Some(text) = map.get("text").and_then(Value::as_str) {
+                    if let Some(path) = image_path_marker_in_text(text) {
+                        *last_path = Some(path);
+                    }
+                }
+            } else if part_type == "image_url" || map.contains_key("image_url") {
+                out.push(last_path.clone().unwrap_or_default());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Gather one message into the turn row it belongs to.
@@ -604,8 +843,14 @@ mod tests {
             json!({"type":"function","function":{"name":"read_file","description":"d"}}),
             json!({"type":"function","function":{"name":"goal","description":"g"}}),
         ];
-        let snapshot =
-            ContextWindowSnapshot::build("openai", "gpt-5.5", 128_000, &request(), Some(&tools));
+        let snapshot = ContextWindowSnapshot::build(
+            "openai",
+            "gpt-5.5",
+            128_000,
+            &request(),
+            Some(&tools),
+            None,
+        );
         assert_eq!(snapshot.model, "gpt-5.5");
         assert_eq!(snapshot.window, 128_000);
         assert!(!snapshot.measured);
@@ -635,7 +880,7 @@ mod tests {
             {"type":"text","text":"look"},
             {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
         ]);
-        let snapshot = ContextWindowSnapshot::build("p", "m", 0, &messages, None);
+        let snapshot = ContextWindowSnapshot::build("p", "m", 0, &messages, None, None);
         let files = snapshot.part("files").expect("files part");
         assert_eq!(files.items[0].count, 1);
         assert_eq!(files.items[0].tokens, IMAGE_TOKEN_ESTIMATE);
@@ -652,6 +897,7 @@ mod tests {
             8_000,
             &request(),
             Some(&[json!({"type":"function","function":{"name":"t","description":"d"}})]),
+            None,
         );
         snapshot.rescale(9_000);
         assert!(snapshot.measured);
@@ -668,7 +914,7 @@ mod tests {
 
     #[test]
     fn empty_requests_record_no_parts() {
-        let snapshot = ContextWindowSnapshot::build("p", "m", 4_000, &[], None);
+        let snapshot = ContextWindowSnapshot::build("p", "m", 4_000, &[], None, None);
         assert!(snapshot.is_empty());
         assert_eq!(snapshot.tokens, 0);
     }
@@ -681,6 +927,7 @@ mod tests {
             8_000,
             &request(),
             Some(&[json!({"type":"function","function":{"name":"read_file","description":"d"}})]),
+            None,
         );
         assert_eq!(
             snapshot.item_text(1, "prompt", "", 1),
@@ -700,7 +947,7 @@ mod tests {
 
     #[test]
     fn turn_text_uses_the_turn_ordinal() {
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &request(), None);
+        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &request(), None, None);
         let first = snapshot
             .item_text(5, "turn", "", 1)
             .expect("first turn text");
@@ -716,7 +963,7 @@ mod tests {
     fn long_item_text_is_kept_whole_in_memory() {
         let long = "x".repeat(256 * 1024);
         let messages = vec![text("system", &long)];
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None);
+        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
         let system = snapshot.part("system").expect("system part");
         assert_eq!(system.items[0].text.len(), long.len());
         assert_eq!(
@@ -726,11 +973,123 @@ mod tests {
     }
 
     #[test]
+    fn each_tool_result_is_its_own_row() {
+        let mut calls = text("assistant", "");
+        calls.content = Value::Null;
+        calls.tool_calls = Some(json!([
+            {"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}},
+            {"id":"c2","type":"function","function":{"name":"read_file","arguments":"{}"}}
+        ]));
+        let mut first = text("tool", "first body");
+        first.tool_call_id = Some("c1".into());
+        let mut second = text("tool", "second body");
+        second.tool_call_id = Some("c2".into());
+        let messages = vec![text("user", "read both"), calls, first, second];
+        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
+        let results = snapshot.part("results").expect("results part");
+        assert_eq!(results.items.len(), 2);
+        assert_eq!(results.items[0].name, "read_file");
+        assert_eq!(results.items[0].count, 1);
+        assert_eq!(results.items[1].name, "read_file");
+        assert_eq!(results.items[1].count, 2);
+        assert_eq!(
+            snapshot.item_text(4, "result", "read_file", 1),
+            Some("first body".to_string())
+        );
+        assert_eq!(
+            snapshot.item_text(4, "result", "read_file", 2),
+            Some("second body".to_string())
+        );
+    }
+
+    #[test]
+    fn observations_and_internal_followups_do_not_open_turns() {
+        let mut observation = text("user", "");
+        observation.content = Value::String(
+            "tool_response: {\"tool\":\"read_file\",\"ok\":true,\"result\":\"body\"}".into(),
+        );
+        let mut reread = text("user", "");
+        reread.content = json!([
+            {"type":"text","text":"[image_path:/tmp/a.png]"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
+        ]);
+        let messages = vec![
+            text("user", "question"),
+            text("assistant", "checking"),
+            observation,
+            text("assistant", "looks good"),
+            reread,
+            text("assistant", "done"),
+        ];
+        let kinds = vec![
+            ContextUserKind::Turn,
+            ContextUserKind::Turn,
+            ContextUserKind::ToolResult,
+            ContextUserKind::Turn,
+            ContextUserKind::Internal,
+            ContextUserKind::Turn,
+        ];
+        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, Some(&kinds));
+        assert_eq!(snapshot.turns, 1);
+        let chat = snapshot.part("chat").expect("chat part");
+        assert_eq!(chat.items.len(), 1);
+        // Intermediate model text stays in the one turn the person opened.
+        assert!(chat.items[0].text.contains("checking"));
+        assert!(chat.items[0].text.contains("looks good"));
+        assert!(!chat.items[0].text.contains("tool_response"));
+        let results = snapshot.part("results").expect("results part");
+        assert_eq!(results.items.len(), 1);
+        assert_eq!(results.items[0].name, "read_file");
+        assert_eq!(
+            snapshot.item_text(4, "result", "read_file", 1),
+            Some("{\"tool\":\"read_file\",\"ok\":true,\"result\":\"body\"}".to_string())
+        );
+        let files = snapshot.part("files").expect("files part");
+        assert_eq!(files.items[0].name, "a.png");
+        assert_eq!(files.items[0].text, "/tmp/a.png");
+    }
+
+    #[test]
+    fn raw_request_meta_separates_turns_from_engine_messages() {
+        let raw = vec![
+            json!({"role":"user","content":"hello"}),
+            json!({"role":"user","content":"tool_response: {\"tool\":\"read_file\"}"}),
+            json!({
+                "role":"user",
+                "content":[
+                    {"type":"text","text":"[image_path:/tmp/a.png]"},
+                    {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
+                ],
+                "meta":{"type":"model_context_internal"}
+            }),
+            json!({
+                "role":"user",
+                "content":[
+                    {"type":"text","text":"[image_path:/tmp/b.png]"},
+                    {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
+                ]
+            }),
+        ];
+        assert_eq!(
+            classify_request_messages(&raw),
+            vec![
+                ContextUserKind::Turn,
+                ContextUserKind::ToolResult,
+                ContextUserKind::Internal,
+                // An image-only message from a person keeps its own turn.
+                ContextUserKind::Turn
+            ]
+        );
+    }
+
+    #[test]
     fn text_cache_answers_by_row_and_forgets_the_session() {
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &request(), None);
+        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &request(), None, None);
         let cache = ContextTextCache::default();
         cache.put("u", "s", snapshot);
-        let text = cache.text("u", "s", 5, "turn", "", 1).expect("cached turn text");
+        let text = cache
+            .text("u", "s", 5, "turn", "", 1)
+            .expect("cached turn text");
         assert!(text.starts_with("first question"));
         cache.forget_session("u", "s");
         assert_eq!(cache.text("u", "s", 5, "turn", "", 1), None);
