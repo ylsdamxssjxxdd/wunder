@@ -6,7 +6,7 @@ use wunder_desktop::{AgentRecord, CloudStatusView, DesktopSettings, NativeDeskto
 
 thread_local! {
     static MODEL_PROVIDER_BASE_URLS: RefCell<HashMap<(String, String), String>> =
-        const { RefCell::new(HashMap::new()) };
+        RefCell::new(HashMap::new());
 }
 
 pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
@@ -78,6 +78,23 @@ fn bind_model_provider_cache(app: &MainWindow) {
                 app.set_model_base_url_draft(next_default.into());
             }
         });
+    });
+}
+
+pub(crate) fn seed_model_provider_cache(model_key: &str, provider: &str, base_url: &str) {
+    if model_key.trim().is_empty() || provider.trim().is_empty() {
+        return;
+    }
+    MODEL_PROVIDER_BASE_URLS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.insert(
+            (model_key.trim().to_string(), provider.trim().to_string()),
+            base_url.trim().to_string(),
+        );
+        cache.insert(
+            (model_key.trim().to_string(), "__current__".to_string()),
+            provider.trim().to_string(),
+        );
     });
 }
 

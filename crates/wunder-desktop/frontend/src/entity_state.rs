@@ -257,6 +257,11 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
     // key field means "keep the stored secret" on save).
     app.set_model_key_draft(model.key.clone());
     app.set_model_provider_draft(model.provider.clone());
+    crate::native_pages::seed_model_provider_cache(
+        model.key.as_str(),
+        model.provider.as_str(),
+        model.base_url.as_str(),
+    );
     app.set_model_candidate_options(slint::ModelRc::default());
     app.set_model_name_draft(model.model.clone());
     app.set_model_base_url_draft(model.base_url.clone());
