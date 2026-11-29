@@ -31,7 +31,7 @@ pub(crate) fn draft_model_card(app: &MainWindow, fallback_key: &str) -> ModelCar
         support_hearing: app.get_model_support_hearing_draft(),
         stream_include_usage: app.get_model_stream_include_usage_draft(),
         api_mode: app.get_model_api_mode_draft(),
-        tool_call_mode: tool_call_mode_for_api_mode(&app.get_model_api_mode_draft()),
+        tool_call_mode: tool_call_mode_for_api_mode(&app.get_model_api_mode_draft()).into(),
         tts_voice: app.get_model_tts_voice_draft(),
         tts_response_format: app.get_model_tts_format_draft(),
         tts_speed: app.get_model_tts_speed_draft(),
@@ -275,7 +275,7 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
     app.set_model_support_hearing_draft(model.support_hearing);
     app.set_model_stream_include_usage_draft(model.stream_include_usage);
     app.set_model_api_mode_draft(model.api_mode.clone());
-    app.set_model_tool_call_mode_draft(tool_call_mode_for_api_mode(&model.api_mode));
+    app.set_model_tool_call_mode_draft(tool_call_mode_for_api_mode(&model.api_mode).into());
     app.set_model_tts_voice_draft(model.tts_voice.clone());
     app.set_model_tts_format_draft(model.tts_response_format.clone());
     app.set_model_tts_speed_draft(model.tts_speed.clone());

@@ -6,7 +6,11 @@ use url::Url;
 
 use super::{
     DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_GROQ_BASE_URL,
-    DEFAULT_LMSTUDIO_BASE_URL, DEFAULT_MISTRAL_BASE_URL, DEFAULT_MOONSHOT_BASE_URL,
+    DEFAULT_CEREBRAS_BASE_URL, DEFAULT_DEEPINFRA_BASE_URL, DEFAULT_FIREWORKS_BASE_URL,
+    DEFAULT_GOOGLE_BASE_URL, DEFAULT_GOOGLE_VERTEX_BASE_URL, DEFAULT_LMSTUDIO_BASE_URL,
+    DEFAULT_MINIMAX_BASE_URL, DEFAULT_MISTRAL_BASE_URL, DEFAULT_MOONSHOT_BASE_URL,
+    DEFAULT_NVIDIA_BASE_URL, DEFAULT_PERPLEXITY_BASE_URL,
+    DEFAULT_ZAI_BASE_URL, DEFAULT_XAI_BASE_URL,
     DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
     DEFAULT_QWEN_BASE_URL, DEFAULT_SILICONFLOW_BASE_URL, DEFAULT_TOGETHER_BASE_URL,
     DEFAULT_VLLM_OMNI_BASE_URL, DEFAULT_WHISPER_CPP_BASE_URL, MESSAGES_RESOURCE,
@@ -25,6 +29,8 @@ pub fn normalize_provider(provider: Option<&str>) -> String {
         "openai" => "openai".to_string(),
         "openai_compatible" => "openai_compatible".to_string(),
         "anthropic" => "anthropic".to_string(),
+        "google_vertex" | "vertex" | "googlevertex" => "google_vertex".to_string(),
+        "google" | "gemini" => "google".to_string(),
         "claude" => "anthropic".to_string(),
         "anthropic_api" => "anthropic".to_string(),
         "openrouter" => "openrouter".to_string(),
@@ -38,6 +44,14 @@ pub fn normalize_provider(provider: Option<&str>) -> String {
         "groq" => "groq".to_string(),
         "mistral" => "mistral".to_string(),
         "together" => "together".to_string(),
+        "zai" | "zhipu" | "glm" => "zai".to_string(),
+        "minimax" => "minimax".to_string(),
+        "xai" | "grok" => "xai".to_string(),
+        "cerebras" => "cerebras".to_string(),
+        "deepinfra" => "deepinfra".to_string(),
+        "fireworks" | "fireworks_ai" => "fireworks".to_string(),
+        "nvidia" | "nvidia_nim" => "nvidia".to_string(),
+        "perplexity" => "perplexity".to_string(),
         "vllm_omni" => "vllm_omni".to_string(),
         "vllmomni" => "vllm_omni".to_string(),
         "vllm_omni_api" => "vllm_omni".to_string(),
@@ -70,6 +84,8 @@ pub(super) fn should_strip_openai_tool_schema(provider: Option<&str>) -> bool {
 pub const PROVIDER_PRESETS: &[(&str, &str)] = &[
     ("openai", DEFAULT_OPENAI_BASE_URL),
     ("anthropic", DEFAULT_ANTHROPIC_BASE_URL),
+    ("google", DEFAULT_GOOGLE_BASE_URL),
+    ("google_vertex", DEFAULT_GOOGLE_VERTEX_BASE_URL),
     ("openai_compatible", ""),
     ("openrouter", DEFAULT_OPENROUTER_BASE_URL),
     ("siliconflow", DEFAULT_SILICONFLOW_BASE_URL),
@@ -79,6 +95,14 @@ pub const PROVIDER_PRESETS: &[(&str, &str)] = &[
     ("groq", DEFAULT_GROQ_BASE_URL),
     ("mistral", DEFAULT_MISTRAL_BASE_URL),
     ("together", DEFAULT_TOGETHER_BASE_URL),
+    ("zai", DEFAULT_ZAI_BASE_URL),
+    ("minimax", DEFAULT_MINIMAX_BASE_URL),
+    ("xai", DEFAULT_XAI_BASE_URL),
+    ("cerebras", DEFAULT_CEREBRAS_BASE_URL),
+    ("deepinfra", DEFAULT_DEEPINFRA_BASE_URL),
+    ("fireworks", DEFAULT_FIREWORKS_BASE_URL),
+    ("nvidia", DEFAULT_NVIDIA_BASE_URL),
+    ("perplexity", DEFAULT_PERPLEXITY_BASE_URL),
     ("vllm_omni", DEFAULT_VLLM_OMNI_BASE_URL),
     ("whisper_cpp", DEFAULT_WHISPER_CPP_BASE_URL),
     ("ollama", DEFAULT_OLLAMA_BASE_URL),
@@ -99,48 +123,134 @@ pub struct ModelCandidate {
 }
 
 const OPENAI_MODELS: &[&str] = &[
+    "gpt-6.2-astra",
     "gpt-6.2-sol",
+    "gpt-6.1-terra",
     "gpt-6.1-sol",
-    "gpt-6.1",
+    "gpt-6-sol",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-6-cyber",
+    "gpt-5.6",
+    "gpt-5.6-terra",
+    "gpt-5.6-sol",
+    "gpt-5.6-luna",
+    "gpt-5.6-cyber",
+    "gpt-5.5-pro",
     "gpt-5.5",
+    "gpt-5.4-pro",
     "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.2-pro",
     "gpt-5.2",
-    "gpt-5.1",
-    "gpt-5-mini",
-    "o4-mini",
-    "o3",
-    "gpt-4.1",
-    "gpt-4o",
-    "gpt-4o-mini",
+    "chat-latest",
 ];
 const ANTHROPIC_MODELS: &[&str] = &[
-    "claude-opus-4-1",
-    "claude-sonnet-4-5",
-    "claude-sonnet-4-0",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5",
+    "claude-fable-5-1",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-fable-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-sonnet-4-6",
+    "claude-opus-4-6",
     "claude-haiku-4-5",
+    "claude-haiku-4-5-20251001",
 ];
 const OPENROUTER_MODELS: &[&str] = &[
-    "openai/gpt-5.2",
-    "anthropic/claude-sonnet-4.5",
-    "google/gemini-2.5-pro",
-    "deepseek/deepseek-v3.2",
-    "qwen/qwen3-max",
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "openai/gpt-6.1-terra",
+    "anthropic/claude-sonnet-5.5",
+    "google/gemini-4-neon",
+    "qwen/qwen4-max",
+    "deepseek/deepseek-v4.1-flash-1017",
+    "moonshotai/kimi-k3.1-pro",
 ];
-const DEEPSEEK_MODELS: &[&str] = &["deepseek-chat", "deepseek-reasoner", "deepseek-v3.2"];
-const QWEN_MODELS: &[&str] = &["qwen3-max", "qwen3.5-plus", "qwen-plus", "qwen-turbo"];
-const MOONSHOT_MODELS: &[&str] = &["kimi-k2-thinking", "kimi-k2", "moonshot-v1-128k"];
-const GROQ_MODELS: &[&str] = &["llama-4-scout-17b-16e-instruct", "llama-3.3-70b-versatile"];
-const MISTRAL_MODELS: &[&str] = &["mistral-large-latest", "codestral-latest", "ministral-3b-latest"];
+const DEEPSEEK_MODELS: &[&str] = &[
+    "deepseek-flash",
+    "deepseek-v4-pro",
+];
+const QWEN_MODELS: &[&str] = &[
+    "qwen4-max",
+    "qwen3.8-max",
+    "qwen3.8-flash",
+    "qwen3.8-omni-flash",
+    "qwen3.7-max",
+    "qwen3.7-flash",
+    "qwen3.7-plus",
+    "qwen3.6-flash",
+    "qwen3.6-plus",
+    "qwen3.5-flash",
+    "qwen3.5-122b-a10b",
+    "qwen-plus",
+    "qwen-flash",
+];
+const MOONSHOT_MODELS: &[&str] = &[
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-highspeed",
+    "kimi-k3",
+];
+const GROQ_MODELS: &[&str] = &[
+    "openai/gpt-oss-safeguard-20b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+];
+const MISTRAL_MODELS: &[&str] = &[
+    "mistral-large-4",
+    "mistral-small-2603",
+    "mistral-large-latest",
+    "mistral-small-latest",
+    "codestral-2508",
+    "codestral-latest",
+    "ministral-8b-latest",
+    "ministral-14b-latest",
+    "ministral-3b-latest",
+];
 const TOGETHER_MODELS: &[&str] = &[
-    "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
-    "Qwen/Qwen3-235B-A22B-fp8-tput",
+    "Qwen/Qwen4-Max",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast",
+    "moonshotai/Kimi-K3.1-Pro",
+    "Qwen/Qwen3.8-Flash",
+    "zai-org/GLM-5.3-Flash",
 ];
 const SILICONFLOW_MODELS: &[&str] = &[
-    "Qwen/Qwen3-235B-A22B",
-    "deepseek-ai/DeepSeek-V3.2",
-    "THUDM/GLM-4.5",
+    "deepseek-ai/DeepSeek-V4-Pro",
+    "deepseek-ai/DeepSeek-V4-Flash",
+    "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
+    "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "Qwen/Qwen3.8-2.4T-A95B",
+    "Qwen/Qwen3.6-35B-A3B",
+    "Qwen/Qwen3.6-27B",
+    "zai-org/GLM-5.3-Flash",
+    "zai-org/GLM-5.3",
+    "moonshotai/Kimi-K3",
 ];
-const OLLAMA_MODELS: &[&str] = &["qwen3", "llama3.3", "deepseek-r1"];
+const OLLAMA_MODELS: &[&str] = &[
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash:1017",
+    "kimi-k3.1-pro",
+    "glm-5.3-flash",
+    "glm-5.3",
+    "mistral-large-4",
+    "gpt-oss:120b",
+    "gpt-oss:20b",
+];
+const GOOGLE_MODELS: &[&str] = &["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash"];
+const ZAI_MODELS: &[&str] = &["glm-5.3-flashx-legal", "glm-5.3-flashx", "glm-5.3-flash", "glm-5.3"];
+const MINIMAX_MODELS: &[&str] = &["MiniMax-M3.1-Flash", "MiniMax-M3"];
+const XAI_MODELS: &[&str] = &["grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"];
+const CEREBRAS_MODELS: &[&str] = &["qwen-3.8-27b", "gpt-oss-120b"];
+const DEEPINFRA_MODELS: &[&str] = &["Qwen/Qwen4-Max", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "moonshotai/Kimi-K3.1-Pro"];
+const FIREWORKS_MODELS: &[&str] = &[];
+const NVIDIA_MODELS: &[&str] = &["nvidia/nemotron-3.5-super-vl-120b-a12b", "minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash"];
+const PERPLEXITY_MODELS: &[&str] = &[];
 
 pub fn model_candidates_for_provider(provider: &str) -> Vec<ModelCandidate> {
     let provider = normalize_provider(Some(provider));
@@ -156,6 +266,15 @@ pub fn model_candidates_for_provider(provider: &str) -> Vec<ModelCandidate> {
         "together" => TOGETHER_MODELS,
         "siliconflow" => SILICONFLOW_MODELS,
         "ollama" => OLLAMA_MODELS,
+        "google" | "google_vertex" => GOOGLE_MODELS,
+        "zai" => ZAI_MODELS,
+        "minimax" => MINIMAX_MODELS,
+        "xai" => XAI_MODELS,
+        "cerebras" => CEREBRAS_MODELS,
+        "deepinfra" => DEEPINFRA_MODELS,
+        "fireworks" => FIREWORKS_MODELS,
+        "nvidia" => NVIDIA_MODELS,
+        "perplexity" => PERPLEXITY_MODELS,
         _ => &[],
     };
     models
@@ -226,6 +345,16 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "whisper_cpp" => Some(DEFAULT_WHISPER_CPP_BASE_URL),
         "ollama" => Some(DEFAULT_OLLAMA_BASE_URL),
         "lmstudio" => Some(DEFAULT_LMSTUDIO_BASE_URL),
+        "google" => Some(DEFAULT_GOOGLE_BASE_URL),
+        "google_vertex" => Some(DEFAULT_GOOGLE_VERTEX_BASE_URL),
+        "zai" => Some(DEFAULT_ZAI_BASE_URL),
+        "minimax" => Some(DEFAULT_MINIMAX_BASE_URL),
+        "xai" => Some(DEFAULT_XAI_BASE_URL),
+        "cerebras" => Some(DEFAULT_CEREBRAS_BASE_URL),
+        "deepinfra" => Some(DEFAULT_DEEPINFRA_BASE_URL),
+        "fireworks" => Some(DEFAULT_FIREWORKS_BASE_URL),
+        "nvidia" => Some(DEFAULT_NVIDIA_BASE_URL),
+        "perplexity" => Some(DEFAULT_PERPLEXITY_BASE_URL),
         _ => None,
     }
 }
@@ -288,6 +417,53 @@ mod provider_preset_tests {
         let candidate = model_candidate_for("openrouter", "openai/gpt-5.5", "preset");
         assert_eq!(candidate.api_mode, "chat_completions");
         assert_eq!(candidate.tool_call_mode, "function_call");
+    }
+
+    #[test]
+    fn current_provider_presets_include_new_deepseek_and_qwen_models() {
+        let deepseek = model_candidates_for_provider("deepseek");
+        assert!(deepseek.iter().any(|item| item.model == "deepseek-flash"));
+        assert!(deepseek.iter().any(|item| item.model == "deepseek-v4-pro"));
+
+        let qwen = model_candidates_for_provider("qwen");
+        assert!(qwen.iter().any(|item| item.model == "qwen4-max"));
+        assert!(qwen.iter().any(|item| item.model == "qwen3.8-flash"));
+    }
+
+    #[test]
+    fn current_presets_include_astra_and_latest_anthropic_families() {
+        let openai = model_candidates_for_provider("openai");
+        assert!(openai.iter().any(|item| item.model == "gpt-6-astra"));
+        assert!(openai.iter().any(|item| item.model == "gpt-6.2-astra"));
+        assert!(openai.iter().all(|item| item.api_mode == "responses"));
+
+        let anthropic = model_candidates_for_provider("anthropic");
+        assert!(anthropic.iter().any(|item| item.model == "claude-sonnet-5.5"));
+        assert!(anthropic.iter().any(|item| item.model == "claude-fable-5-2"));
+        assert!(!anthropic.iter().any(|item| item.model == "claude-sonnet-4-5"));
+    }
+
+    #[test]
+    fn deprecated_provider_aliases_are_not_presets() {
+        for provider in [
+            "openai",
+            "anthropic",
+            "deepseek",
+            "qwen",
+            "moonshot",
+            "groq",
+            "mistral",
+            "together",
+            "siliconflow",
+            "ollama",
+        ] {
+            for candidate in model_candidates_for_provider(provider) {
+                assert!(!candidate.model.contains("llama-3.3-70b-versatile"));
+                assert!(!candidate.model.eq_ignore_ascii_case("qwen3.5-plus"));
+                assert!(!candidate.model.eq_ignore_ascii_case("kimi-k2.6"));
+                assert!(!candidate.model.eq_ignore_ascii_case("deepseek-r1"));
+            }
+        }
     }
 }
 

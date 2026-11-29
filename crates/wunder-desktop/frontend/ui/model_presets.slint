@@ -5,7 +5,7 @@
 // dropdown only offers the providers that can actually serve that model type,
 // so an image/video/tts model cannot be pointed at a chat provider.
 export global ModelPresets {
-    out property <[string]> llm-presets: ["virtual_replay", "openai_compatible", "openai", "anthropic", "openrouter", "siliconflow", "deepseek", "moonshot", "qwen", "groq", "mistral", "together", "ollama", "lmstudio"];
+    out property <[string]> llm-presets: ["virtual_replay", "openai_compatible", "openai", "anthropic", "google", "google_vertex", "openrouter", "siliconflow", "deepseek", "moonshot", "qwen", "groq", "mistral", "together", "zai", "minimax", "xai", "cerebras", "deepinfra", "fireworks", "nvidia", "perplexity", "ollama", "lmstudio"];
     out property <[string]> embedding-presets: ["vllm_omni", "openai_compatible", "siliconflow", "qwen", "ollama", "lmstudio"];
     out property <[string]> asr-presets: ["vllm_omni", "whisper_cpp"];
     out property <[string]> tts-presets: ["vllm_omni"];
@@ -29,6 +29,8 @@ export global ModelPresets {
     public pure function base-url(name: string) -> string {
         name == "openai" ? "https://api.openai.com/v1" :
         name == "anthropic" ? "https://api.anthropic.com/v1" :
+        name == "google" ? "https://generativelanguage.googleapis.com/v1beta/openai" :
+        name == "google_vertex" ? "https://aiplatform.googleapis.com/v1" :
         name == "openrouter" ? "https://openrouter.ai/api/v1" :
         name == "siliconflow" ? "https://api.siliconflow.cn/v1" :
         name == "deepseek" ? "https://api.deepseek.com/v1" :
@@ -37,6 +39,14 @@ export global ModelPresets {
         name == "groq" ? "https://api.groq.com/openai/v1" :
         name == "mistral" ? "https://api.mistral.ai/v1" :
         name == "together" ? "https://api.together.xyz/v1" :
+        name == "zai" ? "https://api.z.ai/api/paas/v4" :
+        name == "minimax" ? "https://api.minimax.io/v1" :
+        name == "xai" ? "https://api.x.ai/v1" :
+        name == "cerebras" ? "https://api.cerebras.ai/v1" :
+        name == "deepinfra" ? "https://api.deepinfra.com/v1/openai" :
+        name == "fireworks" ? "https://api.fireworks.ai/inference/v1" :
+        name == "nvidia" ? "https://integrate.api.nvidia.com/v1" :
+        name == "perplexity" ? "https://api.perplexity.ai" :
         name == "vllm_omni" ? "http://127.0.0.1:8000/v1" :
         name == "whisper_cpp" ? "http://127.0.0.1:8080/v1" :
         name == "ollama" ? "http://127.0.0.1:11434/v1" :

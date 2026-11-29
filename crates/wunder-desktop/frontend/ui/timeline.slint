@@ -1120,6 +1120,16 @@ export component TimelineView inherits Rectangle {
     // False until the rearmed follow has scrolled once; only then may the
     // timer trust "already at the tail" and stop early.
     private property <bool> follow-scrolled: false;
+    // The offset the follow machinery last wrote (always the tail at that
+    // moment). Every other way of moving the viewport — wheel animation,
+    // selection auto-scroll, touch drag, programmatic jump — is compared
+    // against it, so content growth (which moves the tail, not the viewport)
+    // never looks like a reader gesture.
+    private property <length> follow-y: 0px;
+    // Mirror of the viewport offset: `changed` needs a plain identifier (a
+    // hyphenated element path parses as a subtraction), and this is the value
+    // the follow logic watches for scrolls that never fire `scrolled`.
+    private property <length> viewport-y: rows-scroll.content-y;
     pure function tail-y() -> length {
         min(0px, rows-scroll.visible-height - rows-scroll.content-height)
     }
@@ -1141,8 +1151,11 @@ export component TimelineView inherits Rectangle {
     }
     // Push the viewport to the newest content on request; the projection calls
     // this when it follows the stream, and the "back to latest" action does too.
+    // The anchor is written first: the offset change handler below runs with it
+    // already on the tail, so a follow correction never reads as a gesture.
     public function scroll-to-end() {
-        rows-scroll.content-y = root.tail-y();
+        root.follow-y = root.tail-y();
+        rows-scroll.content-y = root.follow-y;
     }
     public function scroll-to-top() {
         root.follow-output = false;
@@ -1294,6 +1307,32 @@ export component TimelineView inherits Rectangle {
             root.follow-passes = 2;
             root.follow-pending = true;
             root.follow-scrolled = false;
+        }
+    }
+    // Not every way of moving the viewport comes through the wheel: dragging a
+    // text selection past the viewport edge scrolls with the selection
+    // auto-scroll timer, which writes `content-y` directly and never fires
+    // `scrolled`. Without this hook the transcript sits far above the tail with
+    // follow still on, so the way back is never offered (only the jump-to-top
+    // button, which clears the flag itself, brought it out).
+    changed viewport-y => {
+        if !root.restore-pending {
+            if root.follow-output {
+                if root.viewport-y <= root.follow-y {
+                    // Toward the tail (a follow correction, a clamp after the
+                    // content shrank): the anchor follows the viewport down.
+                    // Upward steps must NOT move it, or a fine-grained wheel
+                    // would re-base every few pixels and never accumulate.
+                    root.follow-y = root.viewport-y;
+                } else if root.viewport-y - root.follow-y > root.follow-slack
+                    && root.viewport-y - rows-scroll.visible-height
+                        + rows-scroll.content-height > root.follow-slack {
+                    root.follow-output = false;
+                }
+            } else if root.viewport-y - rows-scroll.visible-height
+                + rows-scroll.content-height <= root.follow-slack {
+                root.follow-output = true;
+            }
         }
     }
     rows-scroll := ScrollView {

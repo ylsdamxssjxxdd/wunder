@@ -140,6 +140,21 @@ export default defineConfig(({ mode }) => {
       }
     },
     resolve: {
+      // CodeMirror 靠 instanceof 识别扩展、用对象标识匹配 facet/tag。只要
+      // node_modules 里出现第二份 @codemirror/*（例如嵌套安装、另一个
+      // node_modules 根），编辑器创建时就会抛 “Unrecognized extension value”。
+      // 强制这些包只解析到同一份实例，避免同一 bundle 里打进两套编辑器内核。
+      dedupe: [
+        '@codemirror/state',
+        '@codemirror/view',
+        '@codemirror/language',
+        '@codemirror/commands',
+        '@codemirror/search',
+        '@codemirror/autocomplete',
+        '@lezer/common',
+        '@lezer/highlight',
+        '@lezer/lr'
+      ],
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url))
       }

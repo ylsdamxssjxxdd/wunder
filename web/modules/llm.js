@@ -28,6 +28,8 @@ const PROVIDER_PRESETS_BY_TYPE = {
     { id: "openai_compatible", label: "openai_compatible", baseUrl: "" },
     { id: "openai", label: "openai", baseUrl: "https://api.openai.com/v1" },
     { id: "anthropic", label: "anthropic", baseUrl: "https://api.anthropic.com/v1" },
+    { id: "google", label: "google", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+    { id: "google_vertex", label: "google_vertex", baseUrl: "https://aiplatform.googleapis.com/v1" },
     { id: "openrouter", label: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
     { id: "siliconflow", label: "siliconflow", baseUrl: "https://api.siliconflow.cn/v1" },
     { id: "deepseek", label: "deepseek", baseUrl: "https://api.deepseek.com" },
@@ -36,6 +38,14 @@ const PROVIDER_PRESETS_BY_TYPE = {
     { id: "groq", label: "groq", baseUrl: "https://api.groq.com/openai/v1" },
     { id: "mistral", label: "mistral", baseUrl: "https://api.mistral.ai/v1" },
     { id: "together", label: "together", baseUrl: "https://api.together.xyz/v1" },
+    { id: "zai", label: "zai", baseUrl: "https://api.z.ai/api/paas/v4" },
+    { id: "minimax", label: "minimax", baseUrl: "https://api.minimax.io/v1" },
+    { id: "xai", label: "xai", baseUrl: "https://api.x.ai/v1" },
+    { id: "cerebras", label: "cerebras", baseUrl: "https://api.cerebras.ai/v1" },
+    { id: "deepinfra", label: "deepinfra", baseUrl: "https://api.deepinfra.com/v1/openai" },
+    { id: "fireworks", label: "fireworks", baseUrl: "https://api.fireworks.ai/inference/v1" },
+    { id: "nvidia", label: "nvidia", baseUrl: "https://integrate.api.nvidia.com/v1" },
+    { id: "perplexity", label: "perplexity", baseUrl: "https://api.perplexity.ai" },
     { id: "ollama", label: "ollama", baseUrl: "http://127.0.0.1:11434/v1" },
     { id: "lmstudio", label: "lmstudio", baseUrl: "http://127.0.0.1:1234/v1" },
   ],
@@ -66,6 +76,65 @@ const PROVIDER_PRESET_MAP = new Map(
     .flat()
     .map((item) => [item.id, item]),
 );
+const PROVIDER_BADGES = {
+  openai: ["OA", "provider-badge-openai"], openai_compatible: ["<>", "provider-badge-compatible"],
+  anthropic: ["AN", "provider-badge-anthropic"], google: ["G", "provider-badge-google"], google_vertex: ["GV", "provider-badge-google"],
+  deepseek: ["DS", "provider-badge-deepseek"], qwen: ["Q", "provider-badge-qwen"], moonshot: ["K", "provider-badge-moonshot"],
+  groq: ["GR", "provider-badge-groq"], mistral: ["MI", "provider-badge-mistral"], together: ["TO", "provider-badge-together"],
+  zai: ["GLM", "provider-badge-zai"], minimax: ["MM", "provider-badge-minimax"], xai: ["X", "provider-badge-xai"],
+  cerebras: ["CB", "provider-badge-cerebras"], deepinfra: ["DI", "provider-badge-deepinfra"], fireworks: ["FW", "provider-badge-fireworks"],
+  nvidia: ["NV", "provider-badge-nvidia"], perplexity: ["PP", "provider-badge-perplexity"], ollama: ["OL", "provider-badge-ollama"], lmstudio: ["LS", "provider-badge-lmstudio"],
+};
+const PROVIDER_ICONS = {
+  openai: "openai.svg", openai_compatible: "compatible.svg", anthropic: "anthropic.svg", google: "google.svg", google_vertex: "google-vertex.svg",
+  deepseek: "deepseek.svg", qwen: "qwen.svg", moonshot: "moonshotai.svg", groq: "groq.svg", mistral: "mistral.svg", together: "togetherai.svg",
+  zai: "zai.svg", minimax: "minimax.svg", xai: "xai.svg", cerebras: "cerebras.svg", deepinfra: "deepinfra.svg", fireworks: "fireworks-ai.svg",
+  nvidia: "nvidia.svg", perplexity: "perplexity.svg", ollama: "ollama.svg", lmstudio: "lmstudio.svg", openrouter: "openrouter.svg", siliconflow: "siliconflow.svg",
+};
+const providerBadge = (provider) => PROVIDER_BADGES[normalizeProviderId(provider)] || ["AI", "provider-badge-default"];
+const providerIcon = (provider) => PROVIDER_ICONS[normalizeProviderId(provider)] || "compatible.svg";
+
+const renderProviderPicker = () => {
+  const select = elements.llmProvider;
+  const menu = elements.llmProviderMenu;
+  if (!select || !menu) return;
+  const current = normalizeProviderId(select.value);
+  const [mark, className] = providerBadge(current);
+  if (elements.llmProviderBadge) {
+    elements.llmProviderBadge.textContent = "";
+    elements.llmProviderBadge.className = `provider-badge ${className}`;
+    const image = document.createElement("img");
+    image.src = `/assets/provider-icons/${providerIcon(current)}`;
+    image.alt = mark;
+    elements.llmProviderBadge.appendChild(image);
+  }
+  if (elements.llmProviderLabel) elements.llmProviderLabel.textContent = select.selectedOptions[0]?.textContent || current;
+  menu.textContent = "";
+  Array.from(select.options).forEach((option) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "provider-picker-option";
+    item.setAttribute("role", "option");
+    const [optionMark, optionClass] = providerBadge(option.value);
+    const badge = document.createElement("span");
+    badge.className = `provider-badge ${optionClass}`;
+    const image = document.createElement("img");
+    image.src = `/assets/provider-icons/${providerIcon(option.value)}`;
+    image.alt = optionMark;
+    badge.appendChild(image);
+    const label = document.createElement("span");
+    label.textContent = option.textContent;
+    item.append(badge, label);
+    if (normalizeProviderId(option.value) === current) item.classList.add("selected");
+    item.addEventListener("click", () => {
+      select.value = option.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      menu.hidden = true;
+      elements.llmProviderButton?.setAttribute("aria-expanded", "false");
+    });
+    menu.appendChild(item);
+  });
+};
 const DEFAULT_BASE_URL_PLACEHOLDER =
   elements.llmBaseUrl?.getAttribute("placeholder") || "https://api.example.com";
 let lastProviderSelection = DEFAULT_PROVIDER_ID;
@@ -154,9 +223,31 @@ const normalizeModelCandidate = (candidate) => {
 const modelCandidateKey = (model) => String(model || "").trim().toLowerCase();
 
 const renderModelCandidates = (candidates) => {
-  modelCandidates = (Array.isArray(candidates) ? candidates : [])
+  const normalized = (Array.isArray(candidates) ? candidates : [])
     .map(normalizeModelCandidate)
     .filter(Boolean);
+  const current = modelCandidateKey(elements.llmModel?.value);
+  if (current && !normalized.some((candidate) => modelCandidateKey(candidate.model) === current)) {
+    normalized.unshift({
+      model: String(elements.llmModel.value).trim(),
+      label: String(elements.llmModel.value).trim(),
+      source: "current",
+      api_mode: normalizeApiMode(elements.llmApiMode?.value),
+      tool_call_mode: toolCallModeForApiMode(elements.llmApiMode?.value),
+      reasoning_effort: String(elements.llmReasoningEffort?.value || "").trim(),
+      support_vision: elements.llmVision?.checked !== false,
+    });
+  }
+  normalized.sort((left, right) => {
+    const leftCurrent = modelCandidateKey(left.model) === current ? 0 : 1;
+    const rightCurrent = modelCandidateKey(right.model) === current ? 0 : 1;
+    if (leftCurrent !== rightCurrent) return leftCurrent - rightCurrent;
+    const leftPreset = left.source === "preset" ? 0 : 1;
+    const rightPreset = right.source === "preset" ? 0 : 1;
+    return leftPreset - rightPreset || left.model.localeCompare(right.model);
+  });
+  modelCandidates = normalized;
+  renderModelCandidateMenu();
   if (!elements.llmModelOptions) {
     return;
   }
@@ -167,6 +258,37 @@ const renderModelCandidates = (candidates) => {
     option.label = candidate.source === "remote" ? `${candidate.label} · 端点` : candidate.label;
     elements.llmModelOptions.appendChild(option);
   });
+};
+
+const renderModelCandidateMenu = () => {
+  const menu = elements.llmModelCandidateMenu;
+  if (!menu) return;
+  menu.textContent = "";
+  modelCandidates.forEach((candidate) => {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "llm-model-candidate-option";
+    option.setAttribute("role", "option");
+    option.dataset.model = candidate.model;
+    const label = document.createElement("span");
+    label.textContent = candidate.label;
+    const source = document.createElement("small");
+    source.textContent = candidate.source === "remote" ? "端点" : candidate.source === "current" ? "当前" : "预置";
+    option.append(label, source);
+    option.addEventListener("mousedown", (event) => event.preventDefault());
+    option.addEventListener("click", () => {
+      applyModelCandidate(candidate);
+      menu.hidden = true;
+    });
+    menu.appendChild(option);
+  });
+  menu.hidden = modelCandidates.length === 0;
+};
+
+const showModelCandidateMenu = () => {
+  if (modelCandidates.length > 0 && elements.llmModelCandidateMenu) {
+    elements.llmModelCandidateMenu.hidden = false;
+  }
 };
 
 const buildModelDiscoveryPayload = () => {
@@ -441,6 +563,7 @@ const renderProviderOptions = (activeProvider) => {
   } else {
     elements.llmProvider.value = DEFAULT_PROVIDER_ID;
   }
+  renderProviderPicker();
 };
 
 const updateBaseUrlPlaceholder = (provider) => {
@@ -2303,12 +2426,29 @@ export const initLlmPanel = () => {
     handleModelTypeChange();
     scheduleTtsVoiceProbe();
   });
+  elements.llmProviderButton?.addEventListener("click", () => {
+    const menu = elements.llmProviderMenu;
+    if (!menu) return;
+    menu.hidden = !menu.hidden;
+    elements.llmProviderButton.setAttribute("aria-expanded", String(!menu.hidden));
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest?.(".provider-picker")) {
+      if (elements.llmProviderMenu) elements.llmProviderMenu.hidden = true;
+      elements.llmProviderButton?.setAttribute("aria-expanded", "false");
+    }
+  });
   elements.llmApiMode?.addEventListener("change", syncToolCallModeForApiMode);
   elements.llmModelOptionsBtn?.addEventListener("click", () => requestModelCandidates({ force: true }));
-  elements.llmModel?.addEventListener("focus", () => requestModelCandidates());
-  elements.llmModel?.addEventListener("click", () => requestModelCandidates());
+  elements.llmModel?.addEventListener("focus", () => { showModelCandidateMenu(); requestModelCandidates(); });
+  elements.llmModel?.addEventListener("click", () => { showModelCandidateMenu(); requestModelCandidates(); });
   elements.llmModel?.addEventListener("change", handleModelCandidateInput);
   elements.llmModel?.addEventListener("input", handleModelCandidateInput);
+  elements.llmModel?.addEventListener("blur", () => {
+    window.setTimeout(() => {
+      if (elements.llmModelCandidateMenu) elements.llmModelCandidateMenu.hidden = true;
+    }, 120);
+  });
   elements.llmProbeContextBtn?.addEventListener("click", () => {
     // 手动触发最大上下文探测，缺少必要字段时给出提示
     if (!buildContextProbePayload()) {

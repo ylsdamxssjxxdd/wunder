@@ -767,6 +767,60 @@ fn run_scroll_follow_probe(
                     *failure_cb.borrow_mut() =
                         Some("jump-to-bottom button stayed visible at the tail".into());
                 }
+            }
+            // Cross-block text selection scrolls with the selection
+            // auto-scroll timer: it writes content-y directly and never fires
+            // `scrolled`, so the wheel gesture path cannot see it. Hold a press
+            // above the viewport's top edge until the transcript has moved, then
+            // release and require the way back like any other scroll.
+            if frame == 165 {
+                use slint::platform::{PointerEventButton, WindowEvent};
+                let _ = app.window().dispatch_event_with_result(
+                    WindowEvent::PointerPressed {
+                        position: slint::LogicalPosition::new(600.0, 300.0),
+                        button: PointerEventButton::Left,
+                    },
+                );
+                let _ = app.window().dispatch_event_with_result(
+                    WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(600.0, 6.0),
+                    },
+                );
+            }
+            if frame == 205 {
+                let _ = app.window().dispatch_event_with_result(
+                    slint::platform::WindowEvent::PointerReleased {
+                        position: slint::LogicalPosition::new(600.0, 6.0),
+                        button: slint::platform::PointerEventButton::Left,
+                    },
+                );
+            }
+            if frame == 240 {
+                let y = app.get_scroll_y();
+                let start = *start_cb.borrow();
+                let follow = app.get_follow_output();
+                let button = app.get_back_to_latest_visible();
+                report_cb.borrow_mut().push(format!(
+                    "after selection drag y={y:.1} follow={follow} button={button}"
+                ));
+                if y - start > -8.0 {
+                    *failure_cb.borrow_mut() = Some(format!(
+                        "selection drag did not scroll the transcript ({start:.1} -> {y:.1})"
+                    ));
+                }
+                if follow {
+                    *failure_cb.borrow_mut() = Some(
+                        "selection drag left follow-output on, so the jump-to-bottom button stays hidden"
+                            .into(),
+                    );
+                }
+                if !button {
+                    *failure_cb.borrow_mut() = Some(
+                        "selection drag left the transcript above its tail without the jump-to-bottom button"
+                            .into(),
+                    );
+                }
+                let _ = snapshot(&app, &dir_cb.join("scroll-follow-selection.png"));
                 if let Some(timer) = timer_weak.upgrade() {
                     timer.stop();
                 }

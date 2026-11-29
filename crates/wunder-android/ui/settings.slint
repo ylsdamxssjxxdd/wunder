@@ -5,6 +5,7 @@
 // MobileFormField is that same FormField with its touch branch switched on.
 
 import { Theme, ModelCard, MdBlock } from "../../../crates/wunder-desktop/frontend/ui/theme.slint";
+import { ProviderBadge } from "../../../crates/wunder-desktop/frontend/ui/provider_badge.slint";
 import { I18n } from "../../../crates/wunder-desktop/frontend/ui/i18n.slint";
 import { BlockView } from "../../../crates/wunder-desktop/frontend/ui/markdown-rich.slint";
 import { MobileHelpRow } from "help_model.slint";
@@ -215,6 +216,7 @@ component SettingRow inherits Rectangle {
 component PickerField inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    in property <bool> provider-badge: false;
     callback picked();
     width: 168px;
     height: 34px;
@@ -223,14 +225,20 @@ component PickerField inherits Rectangle {
     border-width: 1px;
     border-color: Theme.input-border;
     Text {
-        x: 10px;
-        width: parent.width - 34px;
+        x: root.provider-badge ? 42px : 10px;
+        width: parent.width - (root.provider-badge ? 66px : 34px);
         height: parent.height;
         text: root.text;
         color: root.enabled ? Theme.text : Theme.muted;
         font-size: Theme.font-sm;
         vertical-alignment: center;
         overflow: elide;
+    }
+    if root.provider-badge : ProviderBadge {
+        x: 10px;
+        y: (parent.height - 22px) / 2;
+        provider: root.text;
+        size: 22px;
     }
     Image {
         x: parent.width - 24px;
@@ -4648,6 +4656,7 @@ component ModelEditorPage inherits Rectangle {
                     SettingRow {
                         label: I18n.model_provider_label;
                         PickerField {
+                            provider-badge: true;
                             text: root.draft.provider;
                             picked => { root.open-picker(5, I18n.model_provider_label, root.draft.provider); }
                         }
@@ -6246,6 +6255,12 @@ export component MobileSettings inherits Rectangle {
                             padding-right: 20px;
                             spacing: 10px;
                             cross-axis-alignment: center;
+                            if root.picker == 5 : ProviderBadge {
+                                width: 22px;
+                                height: 22px;
+                                provider: root.picker-values[index];
+                                size: 22px;
+                            }
                             Text {
                                 horizontal-stretch: 1;
                                 text: option;

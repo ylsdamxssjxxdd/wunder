@@ -634,7 +634,7 @@
                 <div class="preset-agent-subsection">
                   <div class="preset-agent-subsection-title" data-i18n="presetAgents.cron.formTitle">新增 / 编辑任务</div>
                   <div class="form-section">
-                    <div class="form-row">
+                    <div class="form-row llm-model-form-row">
                       <label for="presetCronJobId" data-i18n="presetAgents.cron.jobId">任务 ID</label>
                       <input id="presetCronJobId" type="text" placeholder="为空表示新增" />
                     </div>
@@ -2820,9 +2820,17 @@
                   <div class="grid">
                     <div class="form-row">
                       <label for="llmProvider" data-i18n="llm.field.provider">Provider preset</label>
-                      <select id="llmProvider">
-                        <option value="openai_compatible">openai_compatible</option>
-                      </select>
+                      <div class="provider-picker">
+                        <button id="llmProviderButton" class="provider-picker-button" type="button" aria-haspopup="listbox" aria-expanded="false">
+                          <span id="llmProviderBadge" class="provider-badge provider-badge-compatible">&lt;&gt;</span>
+                          <span id="llmProviderLabel">openai_compatible</span>
+                          <span class="provider-picker-chevron">⌄</span>
+                        </button>
+                        <div id="llmProviderMenu" class="provider-picker-menu" role="listbox" hidden></div>
+                        <select id="llmProvider" hidden>
+                          <option value="openai_compatible">openai_compatible</option>
+                        </select>
+                      </div>
                     </div>
                     <div class="form-row">
                       <label for="llmModel" data-i18n="llm.field.model">model</label>
@@ -2830,7 +2838,6 @@
                         <input
                           id="llmModel"
                           type="text"
-                          list="llmModelOptions"
                           placeholder="例如：gpt-4.1"
                           data-i18n-placeholder="llm.placeholder.model"
                         />
@@ -2838,7 +2845,8 @@
                           <i class="fa-solid fa-list"></i><span data-i18n="llm.action.modelOptions">候选</span>
                         </button>
                       </div>
-                      <datalist id="llmModelOptions"></datalist>
+                      <div id="llmModelCandidateMenu" class="llm-model-candidate-menu" role="listbox" hidden></div>
+                      <datalist id="llmModelOptions" hidden></datalist>
                       <div id="llmModelOptionsHint" class="tips" data-i18n="llm.modelOptions.hint">
                         点击候选可自动检测端点模型；选择预置模型会同步接口模式和工具调用方式。
                       </div>

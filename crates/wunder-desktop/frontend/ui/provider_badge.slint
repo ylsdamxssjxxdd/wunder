@@ -1,0 +1,121 @@
+// Offline provider mark shared by desktop and Android settings.
+import { Theme } from "theme.slint";
+export component ProviderBadge inherits Rectangle {
+    in property <string> provider;
+    in property <length> size: 22px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: provider-color(root.provider);
+
+    pure function provider-id(value: string) -> string {
+        return value.to_lowercase();
+    }
+
+    pure function has-provider-icon(value: string) -> bool {
+        let id = provider-id(value);
+        id == "openai" || id == "openai_compatible" || id == "openai_compat" ||
+        id == "anthropic" || id == "google" || id == "google_vertex" ||
+        id == "deepseek" || id == "qwen" || id == "moonshot" ||
+        id == "groq" || id == "mistral" || id == "together" ||
+        id == "zai" || id == "minimax" || id == "xai" ||
+        id == "cerebras" || id == "deepinfra" || id == "fireworks" ||
+        id == "nvidia" || id == "perplexity" || id == "ollama" || id == "lmstudio" ||
+        id == "openrouter" || id == "siliconflow"
+    }
+
+    pure function provider-label(value: string) -> string {
+        let id = provider-id(value);
+        id == "openai" ? "OA" :
+        id == "openai_compatible" ? "<>" :
+        id == "anthropic" ? "AN" :
+        id == "google" ? "G" :
+        id == "google_vertex" ? "GV" :
+        id == "deepseek" ? "DS" :
+        id == "qwen" ? "Q" :
+        id == "moonshot" ? "K" :
+        id == "groq" ? "GR" :
+        id == "mistral" ? "MI" :
+        id == "together" ? "TO" :
+        id == "zai" ? "GLM" :
+        id == "minimax" ? "MM" :
+        id == "xai" ? "X" :
+        id == "cerebras" ? "CB" :
+        id == "deepinfra" ? "DI" :
+        id == "fireworks" ? "FW" :
+        id == "nvidia" ? "NV" :
+        id == "perplexity" ? "PP" :
+        id == "ollama" ? "OL" :
+        id == "lmstudio" ? "LS" : "AI"
+    }
+
+    pure function provider-color(value: string) -> color {
+        let id = provider-id(value);
+        id == "openai" ? #2f7d62 :
+        id == "openai_compatible" ? #64748b :
+        id == "anthropic" ? #b56b4a :
+        id == "google" || id == "google_vertex" ? #4285f4 :
+        id == "deepseek" ? #3568d4 :
+        id == "qwen" ? #6d4aff :
+        id == "moonshot" ? #28324a :
+        id == "groq" ? #e06b2f :
+        id == "mistral" ? #e2a72e :
+        id == "together" ? #171717 :
+        id == "zai" ? #3155b5 :
+        id == "minimax" ? #c94c48 :
+        id == "xai" ? #111827 :
+        id == "cerebras" ? #5265d8 :
+        id == "deepinfra" ? #4b5563 :
+        id == "fireworks" ? #d34c68 :
+        id == "nvidia" ? #6aa52d :
+        id == "perplexity" ? #208b83 :
+        id == "ollama" ? #4b5563 :
+        id == "lmstudio" ? #8b5cf6 : #64748b
+    }
+
+    if has-provider-icon(root.provider) : Image {
+        width: parent.width;
+        height: parent.height;
+        source: {
+            let id = provider-id(root.provider);
+            id == "openai" ? @image-url("../assets/provider-icons/openai.svg") :
+            id == "openai_compatible" || id == "openai_compat" ? @image-url("../assets/provider-icons/compatible.svg") :
+            id == "anthropic" ? @image-url("../assets/provider-icons/anthropic.svg") :
+            id == "google" ? @image-url("../assets/provider-icons/google.svg") :
+            id == "google_vertex" ? @image-url("../assets/provider-icons/google-vertex.svg") :
+            id == "deepseek" ? @image-url("../assets/provider-icons/deepseek.svg") :
+            id == "qwen" ? @image-url("../assets/provider-icons/qwen.svg") :
+            id == "moonshot" ? @image-url("../assets/provider-icons/moonshotai.svg") :
+            id == "groq" ? @image-url("../assets/provider-icons/groq.svg") :
+            id == "mistral" ? @image-url("../assets/provider-icons/mistral.svg") :
+            id == "together" ? @image-url("../assets/provider-icons/togetherai.svg") :
+            id == "zai" ? @image-url("../assets/provider-icons/zai.svg") :
+            id == "minimax" ? @image-url("../assets/provider-icons/minimax.svg") :
+            id == "xai" ? @image-url("../assets/provider-icons/xai.svg") :
+            id == "cerebras" ? @image-url("../assets/provider-icons/cerebras.svg") :
+            id == "deepinfra" ? @image-url("../assets/provider-icons/deepinfra.svg") :
+            id == "fireworks" ? @image-url("../assets/provider-icons/fireworks-ai.svg") :
+            id == "nvidia" ? @image-url("../assets/provider-icons/nvidia.svg") :
+            id == "perplexity" ? @image-url("../assets/provider-icons/perplexity.svg") :
+            id == "ollama" ? @image-url("../assets/provider-icons/ollama.svg") :
+            id == "lmstudio" ? @image-url("../assets/provider-icons/lmstudio.svg") :
+            id == "openrouter" ? @image-url("../assets/provider-icons/openrouter.svg") :
+            @image-url("../assets/provider-icons/siliconflow.svg")
+        }
+        colorize: provider-color(root.provider);
+        image-fit: contain;
+    }
+    if !has-provider-icon(root.provider) : Text {
+        width: parent.width;
+        height: parent.height;
+        text: provider-label(root.provider);
+        color: provider-color(root.provider);
+        font-size: max(7px, root.size * 0.34);
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

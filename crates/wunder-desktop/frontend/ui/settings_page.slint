@@ -13,6 +13,7 @@ import { ChannelsPage } from "channels_page.slint";
 import { ToolsPage, ToolResource } from "tools_page.slint";
 import { ExpertData, MemoryCard, ArchiveCard, RuntimePoint } from "expert_data.slint";
 import { PetSettingsState } from "pet_settings.slint";
+import { ProviderBadge } from "provider_badge.slint";
 
 // Web-style settings navigation entry: circular icon badge and one title row.
 // The category note that used to sit under the label is gone, so the column
@@ -237,6 +238,7 @@ component ThemeComboBox inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     in property <int> max-visible-items: 8;
+    in property <bool> show-provider-badge: false;
     callback pick(int);
     out property <bool> has-focus: base.has-focus;
 
@@ -258,8 +260,8 @@ component ThemeComboBox inherits Rectangle {
         border-radius: Theme.radius-sm;
     }
     Text {
-        x: 8px;
-        width: parent.width - 28px;
+        x: root.show-provider-badge ? 36px : 8px;
+        width: parent.width - (root.show-provider-badge ? 56px : 28px);
         height: parent.height;
         text: root.text;
         color: root.enabled ? Theme.text : Theme.input-readonly-text;
@@ -267,6 +269,12 @@ component ThemeComboBox inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
+    }
+    if root.show-provider-badge : ProviderBadge {
+        x: 8px;
+        y: (parent.height - 22px) / 2;
+        provider: root.text;
+        size: 22px;
     }
     Path {
         x: parent.width - 20px;
@@ -358,9 +366,15 @@ component ThemeComboBox inherits Rectangle {
                         horizontal-stretch: 1;
                         background: root.popup-hover-index == index ? Theme.hover
                             : index == base.current-index ? Theme.accent-soft : transparent;
+                        if root.show-provider-badge : ProviderBadge {
+                            x: 8px;
+                            y: (parent.height - 20px) / 2;
+                            provider: option;
+                            size: 20px;
+                        }
                         Text {
-                            x: 10px;
-                            width: parent.width - 16px;
+                            x: root.show-provider-badge ? 36px : 10px;
+                            width: parent.width - (root.show-provider-badge ? 44px : 16px);
                             height: parent.height;
                             text: option;
                             color: index == base.current-index ? Theme.accent-deep : Theme.text;
@@ -406,6 +420,7 @@ component FormCombo inherits VerticalLayout {
     // Locked forms (cloud model entries) disable the dropdown without
     // hiding the current selection.
     in property <bool> enabled: true;
+    in property <bool> provider-badges: false;
     callback selected(string);
     // 与 FormField 同节奏：标题 18px + 3px + 控件 36px + 5px 留白 = 62px，
     // 两行并排时标题和控件都能对齐。
@@ -427,6 +442,7 @@ component FormCombo inherits VerticalLayout {
         options: root.items;
         current-index: root.value-index;
         enabled: root.enabled;
+        show-provider-badge: root.provider-badges;
         text: root.label-for(root.value);
         pick(index) => {
             let raw = root.raw-at(index);
@@ -1900,6 +1916,7 @@ export component SettingsPage inherits Rectangle {
                                                     label: I18n.model_provider_label;
                                                     enabled: !root.cloud-locked;
                                                     items: root.model-provider-options;
+                                                    provider-badges: true;
                                                     value <=> root.model-provider-draft;
                                                     selected(provider) => {
                                                         root.model-base-url-draft = provider == "virtual_replay" ? "" : ModelPresets.base-url(provider);

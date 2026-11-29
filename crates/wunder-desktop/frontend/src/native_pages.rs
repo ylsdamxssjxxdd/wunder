@@ -47,6 +47,7 @@ fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {
         let token = (!token.is_empty()).then_some(token);
         let weak = app.as_weak();
         app.set_status("正在获取模型候选…".into());
+        let api = api.clone();
         run_background(move || {
             let result = api.probe_model_candidates_for_model(
                 Some(&model_key),
@@ -75,7 +76,7 @@ fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {
                         .into_iter()
                         .map(|candidate| candidate.model.into())
                         .collect::<Vec<slint::SharedString>>();
-                    app.set_model_candidate_options(crate::model_from(values));
+                    app.set_model_candidate_options(model_from(values));
                     if let Some((api_mode, tool_call_mode, reasoning_effort, support_vision)) = selected {
                         app.set_model_api_mode_draft(api_mode.into());
                         app.set_model_tool_call_mode_draft(tool_call_mode.into());
