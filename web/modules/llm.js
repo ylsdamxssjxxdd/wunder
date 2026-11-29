@@ -2511,6 +2511,7 @@ export const initLlmPanel = () => {
     const nextProvider = normalizeProviderId(elements.llmProvider.value);
     const previousProvider = lastProviderSelection;
     elements.llmProvider.value = nextProvider;
+    renderProviderPicker();
     syncToolCallModeForProvider(nextProvider, previousProvider);
     applyProviderDefaults(nextProvider, { previousProvider: lastProviderSelection });
     lastProviderSelection = nextProvider;
