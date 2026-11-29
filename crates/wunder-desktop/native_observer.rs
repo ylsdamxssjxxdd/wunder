@@ -70,8 +70,7 @@ impl NativeThreadWatch {
 }
 
 impl NativeDesktop {
-    /// Start watching a thread which the caller has already opened with
-    /// `open_chat_snapshot` or `open_session`. A selection can pass the turns
+    /// Watch a thread owned by the current user. A selection can pass the turns
     /// it already loaded so a slow disk is read only once; this method does
     /// not issue a duplicate lease heartbeat on its own.
     pub fn watch_chat_with_initial(
@@ -82,7 +81,7 @@ impl NativeDesktop {
         self.watch_chat_with_initial_cursor(session, initial, None)
     }
 
-    /// Start an already-opened thread watcher with an optional cursor captured
+    /// Start a passive thread watcher with an optional cursor captured
     /// before its initial snapshot. Keeping this cursor with the snapshot
     /// closes the HDD race where a write lands between two independent reads.
     pub fn watch_chat_with_initial_cursor(
@@ -138,8 +137,10 @@ async fn observe(
             // concurrent roots is harmless because identities are stable;
             // starting after them would lose a commit that races a slow disk
             // history read. A cold watcher likewise reads before history.
-            let cursor =
-                snapshot_cursor.unwrap_or(db.storage.latest_thread_change_seq_by_session(&target)?);
+            let cursor = match snapshot_cursor {
+                Some(cursor) => cursor,
+                None => db.storage.latest_thread_change_seq_by_session(&target)?,
+            };
             let turns = match initial_turns {
                 Some(turns) => turns,
                 None => chat_turns::load_turn_headers(&db, &owner, &target)?,

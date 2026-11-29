@@ -22,7 +22,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.PowerManager;
-import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -77,7 +76,7 @@ public final class UiBridge {
     private static final int VOICE_MAX_SECONDS = 120;
     private static final int KEEP_VOICE_FILES = 2;
 
-    private static WeakReference<Activity> activity = new WeakReference<>(null);
+    private static volatile WeakReference<Activity> activity = new WeakReference<>(null);
     private static volatile Consumer<Boolean> handlesSuppression;
     private static String pendingSaveSource;
     private static String pendingSaveName;
@@ -93,11 +92,6 @@ public final class UiBridge {
     private static String saveResult; // null or "1|name" / "0|name"
     private static final ArrayList<String> voiceEvents = new ArrayList<>();
     private static final Object voiceLock = new Object();
-    // Back presses are counted here for the Rust render tick. The activity
-    // consumes the key so the framework never finishes it directly; Rust
-    // closes the topmost page and only exits after a second Back at the root.
-    private static int backRequests;
-    private static long lastBackRequestMs;
     // Final status of the last package-install session, drained by the Rust
     // tick so the update card can offer a retry after a cancel or failure.
     private static String installResult;
@@ -117,8 +111,18 @@ public final class UiBridge {
 
     private UiBridge() {}
 
-    public static void attach(Activity current) {
-        activity = new WeakReference<>(current);
+    static void attach(Activity current) {
+        if (current != activity.get()) {
+            activity = new WeakReference<>(current);
+            BackNavigation.reset();
+        }
+    }
+
+    static void detach(Activity current) {
+        if (activity.get() == current) {
+            activity = new WeakReference<>(null);
+            BackNavigation.reset();
+        }
     }
 
     public static void registerHandlesSuppression(Consumer<Boolean> controller) {
@@ -140,6 +144,10 @@ public final class UiBridge {
             return;
         }
         current.runOnUiThread(() -> {
+            if (Build.VERSION.SDK_INT >= 30 && current.getWindow().getInsetsController() != null) {
+                current.getWindow().getInsetsController().hide(android.view.WindowInsets.Type.ime());
+                return;
+            }
             InputMethodManager imm = (InputMethodManager) current.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm == null) {
                 return;
@@ -209,23 +217,19 @@ public final class UiBridge {
      * both on some ROMs, so presses within 40 ms collapse into one.
      */
     public static void requestBack() {
-        synchronized (queueLock) {
-            long now = SystemClock.uptimeMillis();
-            if (now - lastBackRequestMs < 40) {
-                return;
-            }
-            lastBackRequestMs = now;
-            backRequests++;
+        Activity current = activity.get();
+        if (current != null) {
+            current.runOnUiThread(() -> {
+                if (current == activity.get()) {
+                    BackNavigation.request(current);
+                }
+            });
         }
     }
 
-    /** Drain Back presses. Rust processes them from its 33 ms render tick. */
+    /** Drain only navigation requests. Keyboard dismissal runs on the Android UI thread. */
     public static int takeBackRequests() {
-        synchronized (queueLock) {
-            int count = backRequests;
-            backRequests = 0;
-            return count;
-        }
+        return BackNavigation.drain();
     }
 
     /** Close the visible activity after the shell accepted a Back-to-exit. */

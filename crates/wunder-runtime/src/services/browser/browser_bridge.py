@@ -1636,36 +1636,54 @@ class BridgeSession:
 
         弹框会阻塞渲染线程，模型看不到就会以为点击/输入没生效。这里把
         「弹了什么、怎么处理了」直接附在结果文本上；默认丢弃时再补一句
-        下一句该怎么写，避免模型反复重试同一个动作。
+        下一句该怎么写，避免模型反复重试同一个动作。失败结果同样要带上：
+        被丢弃的 beforeunload 会让导航直接 ERR_ABORTED，不解释清楚模型只会
+        原样重试。
         """
-        if not isinstance(result, dict) or not result.get("success"):
+        if not isinstance(result, dict):
             return result
         data = result.get("data")
         if not isinstance(data, dict):
-            return result
-        target_id = data.get("target_id")
+            if result.get("success"):
+                return result
+            data = {}
+            result["data"] = data
+        target_id = data.get("target_id") or self.active_target_id
         events = self.dialog_events.get(target_id) if isinstance(target_id, str) else None
         if not events:
             return result
         records = list(events)
         events.clear()
         data["dialogs"] = records
+        # 浏览器每次尝试导航都会重新弹一次 beforeunload，同一批里重复的
+        # 完全相同的记录合并成一条，避免 5 条一样的告警灌满上下文。
+        grouped = []
+        for record in records:
+            key = (
+                record.get("type"),
+                record.get("message"),
+                record.get("handled"),
+                record.get("armed"),
+            )
+            for entry in grouped:
+                if entry[0] == key:
+                    entry[1] += 1
+                    break
+            else:
+                grouped.append([key, 1])
         parts = []
         dropped = False
-        for record in records:
-            kind = record.get("type", "dialog")
-            message = record.get("message", "")
-            handled = record.get("handled")
+        for (kind, message, handled, armed), count in grouped:
+            label = '%s dialog "%s"' % (kind, message) if message else "%s dialog" % kind
+            if count > 1:
+                label += " (x%d)" % count
             if handled == "accepted":
-                parts.append('%s dialog "%s" was accepted.' % (kind, message))
+                parts.append("%s was accepted." % label)
             elif handled == "dismissed":
-                parts.append('%s dialog "%s" was dismissed.' % (kind, message))
-                dropped = dropped or not record.get("armed")
+                parts.append("%s was dismissed." % label)
+                dropped = dropped or not armed
             else:
-                parts.append(
-                    '%s dialog "%s" is still open; call action=dialog to answer it.'
-                    % (kind, message)
-                )
+                parts.append("%s is still open; call action=dialog to answer it." % label)
         notice = " ".join(parts)
         if dropped:
             notice += (
@@ -1674,6 +1692,21 @@ class BridgeSession:
                 " that opens one."
             )
         data["notice"] = notice
+        if not result.get("success"):
+            error = str(result.get("error") or "").strip()
+            if (
+                "ERR_ABORTED" in error
+                and any(kind == "beforeunload" and handled == "dismissed"
+                        for (kind, _msg, handled, _armed), _count in grouped)
+            ):
+                notice = (
+                    "Navigation cancelled: the page's beforeunload dialog was dismissed"
+                    " (unsaved changes). Call action=dialog with accept=true, then navigate"
+                    " again."
+                )
+                data["notice"] = notice
+            if notice:
+                result["error"] = ("%s %s" % (error, notice)).strip()
         return result
 
     def handle(self, raw):

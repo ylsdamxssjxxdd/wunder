@@ -983,6 +983,20 @@ pub struct PendingDraft {
     pub from_voice: bool,
 }
 
+/// 发送后等待清空的草稿。
+///
+/// 发送瞬间就清空的话，输入卡先塌陷、用户行下一帧才进入时间线：对话区会先
+/// 因为视口变高往下顿一次，再因为新行往上弹一次。把清空推迟到用户行投影
+/// 出来的那一拍，两次布局合并成一次，页面就不动了。`text` 用于确认用户没有
+/// 在等待期间接着打字；`*_rev` 是发送时的时间线坐标。
+pub struct PendingDraftClear {
+    pub text: String,
+    pub rows_rev: u64,
+    pub live_rev: u64,
+    pub cloud_rev: u64,
+    pub at: Instant,
+}
+
 /// Everything the UI tick reads. Revisions keep the tick cheap: scalar state
 /// and the two row segments are copied only when the engine actually changed
 /// them, so a streaming token never rebuilds the whole transcript model.
@@ -995,6 +1009,8 @@ pub struct Shared {
     pub patch_rev: u64,
     pub patch_row: Option<usize>,
     pub sessions_rev: u64,
+    /// 发送后待清空的草稿，见 `PendingDraftClear`。
+    pub draft_clear: Option<PendingDraftClear>,
     pub archived_rev: u64,
     pub models_rev: u64,
     pub settings_rev: u64,
@@ -1426,12 +1442,6 @@ fn run(
     crate::companion::install(desktop.clone(), shared.clone());
     #[cfg(target_os = "android")]
     configure_browser_runtime();
-    // A killed turn leaves its session execution lock behind for minutes.
-    // The Android sandbox has no second local client, so every lock at this
-    // point is stale; clear it before the first open.
-    if let Err(error) = desktop.clear_stale_session_locks() {
-        log::warn!("clear stale session locks failed: {error:#}");
-    }
     {
         let mut state = shared.lock().unwrap();
         state.loading = true;
@@ -1470,14 +1480,12 @@ fn run(
 
     let generation = Arc::new(AtomicU64::new(1));
     let mut watch_cancel: Option<NativeThreadWatchCancel> = None;
-    select_session(
-        &desktop,
-        &shared,
-        &session,
-        &generation,
-        &mut watch_cancel,
-        true,
-    )?;
+    if let Err(error) = select_session(&desktop, &shared, &session, &generation, &mut watch_cancel) {
+        let mut state = shared.lock().unwrap();
+        state.loading = false;
+        state.notify(format!("无法打开会话：{error}"));
+        state.touch();
+    }
 
     for command in commands {
         match command {
@@ -1488,7 +1496,6 @@ fn run(
                     &id,
                     &generation,
                     &mut watch_cancel,
-                    false,
                 ) {
                     notify(&shared, format!("无法打开会话：{error}"));
                 }
@@ -1515,7 +1522,6 @@ fn run(
                             &created.id,
                             &generation,
                             &mut watch_cancel,
-                            false,
                         ) {
                             notify(&shared, format!("无法打开分叉会话：{error}"));
                         } else {
@@ -1583,7 +1589,6 @@ fn run(
                                     &next,
                                     &generation,
                                     &mut watch_cancel,
-                                    false,
                                 ) {
                                     notify(&shared, format!("无法打开会话：{error}"));
                                 }
@@ -1722,7 +1727,6 @@ fn run(
                                     &session,
                                     &generation,
                                     &mut watch_cancel,
-                                    false,
                                 ),
                                 None => open_thread_in_workspace(
                                     &desktop,
@@ -3992,43 +3996,17 @@ fn select_session(
     session: &str,
     generation: &Arc<AtomicU64>,
     watch_cancel: &mut Option<NativeThreadWatchCancel>,
-    wait_for_lease: bool,
 ) -> anyhow::Result<()> {
-    if let Some(cancel) = watch_cancel.take() {
-        cancel.cancel();
+    // A recreated window shares the engine and its observer. Re-selecting the
+    // same thread must keep the live tail, pending approval and attachments.
+    if watch_cancel
+        .as_ref()
+        .is_some_and(|watch| !watch.is_cancelled())
+        && shared.lock().unwrap().session_id == session
+    {
+        return Ok(());
     }
-    // A switch must not reuse the previous thread's gauge while the new
-    // snapshot is being read.
-    reset_context_usage(shared);
-    reset_context_window(shared);
-    // The Android app is single-process, so a desktop lease owned by another
-    // instance id belongs to a process the system already killed. Drop it
-    // instead of letting the first open wait out its 15 s TTL.
-    if let Err(error) = desktop.reclaim_previous_process_lease(session) {
-        log::warn!("reclaim previous thread lease failed: {error:#}");
-    }
-    let snapshot = if wait_for_lease {
-        // A process killed by the system (swipe-away, low memory) leaves its
-        // thread-open lease in SQLite until the 15 s TTL lapses; the next
-        // launch would otherwise greet the user with a false "another
-        // instance owns this thread" error. Only the first open after startup
-        // waits that window out; later user-driven switches report a genuine
-        // conflict immediately.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(18);
-        loop {
-            match desktop.open_chat_snapshot(session) {
-                Err(error)
-                    if error.to_string().contains("THREAD_IN_USE")
-                        && std::time::Instant::now() < deadline =>
-                {
-                    thread::sleep(std::time::Duration::from_millis(300));
-                }
-                other => break other?,
-            }
-        }
-    } else {
-        desktop.open_chat_snapshot(session)?
-    };
+    let snapshot = desktop.read_chat_snapshot(session)?;
     // The compact thread-open snapshot deliberately carries no rounds, so it
     // cannot feed the inline work-process rows the phone renders. Seed the
     // transcript from the detailed projection and keep the compact copy only
@@ -4037,13 +4015,19 @@ fn select_session(
         .load_chat_turns(session)
         .ok()
         .filter(|turns| !turns.is_empty())
-        .unwrap_or_else(|| snapshot.turns.clone());
+        .unwrap_or(snapshot.turns);
     let running_tasks = desktop.running_command_tasks(session);
     let activity = crate::activity::project(
         &running_tasks,
         &initial_turns,
         crate::activity::now_epoch_seconds(),
     );
+    if let Some(cancel) = watch_cancel.take() {
+        cancel.cancel();
+    }
+    let epoch = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    reset_context_usage(shared);
+    reset_context_window(shared);
     {
         let mut state = shared.lock().unwrap();
         state.session_id = snapshot.session.id.clone();
@@ -4128,12 +4112,15 @@ fn select_session(
     // 用户切回一个有等待消息、而引擎已空闲的线程：这些消息不该再等下去。
     release_next_waiting(desktop, shared, session);
 
-    let epoch = generation.fetch_add(1, Ordering::SeqCst) + 1;
     let desktop = desktop.clone();
     let shared = shared.clone();
     let session = session.to_owned();
     let generation = generation.clone();
-    let watch = desktop.watch_chat_with_initial(&session, Some(initial_turns));
+    let watch = desktop.watch_chat_with_initial_cursor(
+        &session,
+        Some(initial_turns),
+        Some(snapshot.change_cursor),
+    );
     *watch_cancel = Some(watch.cancel_handle());
     thread::Builder::new()
         .name("wunder-android-watch".into())
@@ -4152,7 +4139,7 @@ fn select_session(
                         publish_durable(&desktop, &shared, &session, turns);
                     }
                     Some(NativeThreadUpdate::Goal(goal)) => {
-                        update_goal(&shared, &goal);
+                        update_goal(&shared, &session, &goal);
                     }
                     // Same source as 桌面版's observer: the runtime publishes
                     // context occupancy at every model admission and response,
@@ -4178,10 +4165,13 @@ fn select_session(
 }
 
 /// 目标更新：objective 变化或从非活跃变为活跃时重置本地计时。
-fn update_goal(shared: &Arc<Mutex<Shared>>, goal: &NativeGoal) {
+fn update_goal(shared: &Arc<Mutex<Shared>>, session: &str, goal: &NativeGoal) {
     let Ok(mut state) = shared.lock() else {
         return;
     };
+    if state.session_id != session {
+        return;
+    }
     let objective_changed = state.goal.objective != goal.objective;
     let was_active = state.goal.active();
     state.goal.objective = goal.objective.clone();
@@ -6650,7 +6640,7 @@ fn delete_workspace(
                     let active = shared.lock().unwrap().session_id.clone();
                     refresh_sessions(desktop, shared, Some(&active));
                     if let Err(error) =
-                        select_session(desktop, shared, &session, generation, watch_cancel, false)
+                        select_session(desktop, shared, &session, generation, watch_cancel)
                     {
                         notify(shared, format!("无法打开会话：{error}"));
                     }
@@ -6720,7 +6710,7 @@ fn open_thread_in_workspace(
         None => desktop.create_session(workspace_arg)?.id,
     };
     refresh_sessions(desktop, shared, Some(&target));
-    select_session(desktop, shared, &target, generation, watch_cancel, false)
+    select_session(desktop, shared, &target, generation, watch_cancel)
 }
 
 /// The browsing root for the phone's 工作目录. Prefer the workspace the user
@@ -7932,9 +7922,7 @@ fn export_trajectory_log(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
     }
 }
 
-/// Bounded, read-only trajectory projection for the phone page. The active
-/// thread is already leased; any other thread is opened for the read and
-/// released immediately so the chosen transcript keeps its lease.
+/// Read the trajectory without disturbing a running turn or its lease.
 fn load_trajectory(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, id: &str, title: &str) {
     {
         let Ok(mut state) = shared.lock() else {
@@ -7952,14 +7940,7 @@ fn load_trajectory(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, id: &st
         state.trajectory_rev = state.trajectory_rev.wrapping_add(1);
         state.touch();
     }
-    let active = shared
-        .lock()
-        .map(|state| state.session_id.clone())
-        .unwrap_or_default();
-    let result = desktop.thread_trajectory_page(id, None, 160);
-    if active != id {
-        let _ = desktop.close_session(id);
-    }
+    let result = desktop.read_thread_trajectory_page(id, None, None, 160);
     let Ok(mut state) = shared.lock() else {
         return;
     };
@@ -9305,7 +9286,7 @@ fn start_stream_with_id(
             // The compact post-finish snapshot carries no rounds, so it must
             // not overwrite the durable projection: load the detailed turns so
             // the settled turn keeps its work-process rows.
-            let snapshot = desktop.open_chat_snapshot(&session).ok();
+            let snapshot = desktop.read_chat_snapshot(&session).ok();
             let title = snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.session.title.clone())
@@ -10150,6 +10131,9 @@ fn command_tail(output: &str) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod session_tests;
 
 #[cfg(test)]
 mod tests {
@@ -11128,41 +11112,12 @@ mod tests {
         assert!(!mobile_workspace(&record, false).active);
     }
 
-    // Runtime startup projects process-wide state; keep this fixture
-    // serialized and isolated under its own WUNDER_HOME.
     #[test]
     fn a_created_workspace_owns_its_folder_and_new_threads() {
-        static FIXTURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = FIXTURE_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let root = std::env::temp_dir().join(format!(
-            "wunder-android-workspace-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let config = root.join("runtime/config");
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(config.join("wunder.yaml"), "{}\n").unwrap();
-        let settings = serde_json::json!({
-            "workspace_root": "", "desktop_token": "", "updated_at": 0,
-            "lan_mesh": {"enabled": false},
-            "llm": {"default": "test-model", "models": {
-                "test-model": {"provider": "openai", "model": "test-model", "model_type": "llm",
-                               "base_url": "http://127.0.0.1:9/v1", "timeout_s": 5,
-                               "support_vision": false}}}
-        });
-        std::fs::write(
-            config.join("desktop.settings.json"),
-            serde_json::to_vec(&settings).unwrap(),
-        )
-        .unwrap();
-        std::env::set_var("WUNDER_HOME", root.join("runtime"));
-        let mut args = wunder_desktop::args::DesktopArgs::native_defaults();
-        args.temp_root = Some(root.join("runtime").canonicalize().unwrap());
-        args.workspace = Some(root.join("workspace"));
-        let desktop = NativeDesktop::start_with_args(args).expect("isolated runtime");
+        super::session_tests::with_test_desktop(check_workspace);
+    }
+
+    fn check_workspace(desktop: Arc<NativeDesktop>, root: &std::path::Path) {
         let shared = Arc::new(Mutex::new(Shared::default()));
 
         let workspace = create_managed_workspace(&desktop, "测试 工作区", "flask", "teal", "")
@@ -11282,8 +11237,5 @@ mod tests {
         assert_eq!(gif.frames.len(), 3);
         assert_eq!(gif.delays, vec![120, 120, 120]);
         assert_eq!((gif.width, gif.height), (8, 6));
-
-        drop(desktop);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

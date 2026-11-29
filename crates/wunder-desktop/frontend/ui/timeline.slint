@@ -1312,8 +1312,16 @@ export component TimelineView inherits Rectangle {
                         + rows-scroll.content-height > root.follow-slack {
                     root.follow-output = false;
                 }
-            } else if root.viewport-y - rows-scroll.visible-height
-                + rows-scroll.content-height <= root.follow-slack {
+            } else if root.gesture-frames > 0
+                && root.viewport-y - rows-scroll.visible-height
+                    + rows-scroll.content-height <= root.follow-slack {
+                // Re-arming needs a real reader gesture. The viewport also
+                // moves when the composer or the keyboard resizes the pane or
+                // when rows above the tail change height; those clamps can
+                // land within the slack while the reader is still looking at
+                // history, and re-arming there yanked the page back to the
+                // tail on the next layout change (visible as an up/down shake
+                // right after sending).
                 root.follow-output = true;
             }
         }

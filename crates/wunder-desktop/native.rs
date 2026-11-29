@@ -515,7 +515,7 @@ pub struct NativeDesktop {
     /// Last successful ownership confirmation. Reopening a thread during this
     /// short healthy interval is pure in-memory work; after it expires we
     /// verify the fencing token before trusting the cached projection.
-    lease_confirmed: Arc<Mutex<HashMap<String, Instant>>>,
+    lease_confirmed: Arc<Mutex<HashMap<String, SystemTime>>>,
     /// Close requests issued while a model run is still active are deferred;
     /// dropping the UI lease at that boundary made A -> B -> A fail because
     /// the runtime execution lock correctly prevented a new owner.
@@ -998,6 +998,7 @@ impl NativeDesktop {
                         // Confirmation is published under the lock only if the
                         // fencing token is still current, so a close/reopen
                         // transition still retires this snapshot.
+                        let touched_at = SystemTime::now();
                         if !heartbeat_storage
                             .touch_thread_open_lease(
                                 &session,
@@ -1020,7 +1021,7 @@ impl NativeDesktop {
                             continue;
                         }
                         if let Ok(mut confirmed) = heartbeat_confirmed.lock() {
-                            confirmed.insert(session, Instant::now());
+                            confirmed.insert(session, touched_at);
                         }
                     }
                 }
@@ -1089,15 +1090,17 @@ impl NativeDesktop {
                 .ok()
                 .and_then(|confirmed| confirmed.get(session_id).copied())
                 // The durable lease expires after 15 seconds. Keep the local
-                // fast path shorter than that window so a stalled heartbeat
-                // cannot make us trust an expired ownership token.
-                .is_some_and(|confirmed| confirmed.elapsed() < LOCAL_THREAD_LEASE_CONFIRM_WINDOW);
+                // fast path shorter and use wall time like SQLite: Android
+                // monotonic time can stand still throughout deep sleep.
+                .and_then(|confirmed| confirmed.elapsed().ok())
+                .is_some_and(|elapsed| elapsed < LOCAL_THREAD_LEASE_CONFIRM_WINDOW);
             if recently_confirmed {
                 // The heartbeat refreshes durable TTLs. Returning during its
                 // healthy window avoids SQLite work on the interaction path.
                 self.mark_thread_lease_used(session_id);
                 return Ok(());
             }
+            let touched_at = SystemTime::now();
             if self.state().storage.touch_thread_open_lease(
                 session_id,
                 &self.instance_id,
@@ -1105,7 +1108,7 @@ impl NativeDesktop {
                 LOCAL_THREAD_LEASE_TTL.as_secs_f64(),
             )? {
                 if let Ok(mut confirmed) = self.lease_confirmed.lock() {
-                    confirmed.insert(session_id.to_string(), Instant::now());
+                    confirmed.insert(session_id.to_string(), touched_at);
                 }
                 self.mark_thread_lease_used(session_id);
                 self.settle_orphans_best_effort(session_id);
@@ -1131,6 +1134,7 @@ impl NativeDesktop {
         // window used to fail with a raw "database is locked" and no way back.
         // One short retry rides out a maintenance commit; a genuine second
         // owner still reports Busy immediately.
+        let acquired_at = SystemTime::now();
         let mut status = None;
         for attempt in 0..3u32 {
             match self.state().storage.try_acquire_thread_open_lease(
@@ -1160,7 +1164,7 @@ impl NativeDesktop {
                 leases.insert(session_id.to_string(), fencing_token);
                 drop(leases);
                 if let Ok(mut confirmed) = self.lease_confirmed.lock() {
-                    confirmed.insert(session_id.to_string(), Instant::now());
+                    confirmed.insert(session_id.to_string(), acquired_at);
                 }
                 self.mark_thread_lease_used(session_id);
                 // Start (or keep) the durable heartbeat now that the open set
@@ -1184,7 +1188,7 @@ impl NativeDesktop {
                         leases.insert(session_id.to_string(), fencing_token);
                         drop(leases);
                         if let Ok(mut confirmed) = self.lease_confirmed.lock() {
-                            confirmed.insert(session_id.to_string(), Instant::now());
+                            confirmed.insert(session_id.to_string(), acquired_at);
                         }
                         self.mark_thread_lease_used(session_id);
                         self.wake_lease_heartbeat();
@@ -1260,46 +1264,6 @@ impl NativeDesktop {
 
     pub fn open_session(&self, session_id: &str) -> Result<()> {
         self.ensure_thread_open(session_id)
-    }
-
-    /// Drop a thread lease left by an earlier process of a single-process
-    /// shell (安卓版). A hard kill leaves the lease behind until its 15 s TTL
-    /// lapses, and the next launch would wait that window out before showing
-    /// any messages. A desktop-kind lease from another instance id cannot be
-    /// alive in the same app process, so it is safe to release immediately.
-    /// Leases owned by another client kind (命令行 sharing the same home) stay.
-    pub fn reclaim_previous_process_lease(&self, session_id: &str) -> Result<bool> {
-        let session_id = session_id.trim();
-        if session_id.is_empty() {
-            return Ok(false);
-        }
-        let Some(lease) = self
-            .state()
-            .storage
-            .get_thread_open_lease(session_id, self.user_id())?
-        else {
-            return Ok(false);
-        };
-        if lease.client_kind != "desktop" || lease.owner_instance_id == self.instance_id {
-            return Ok(false);
-        }
-        self.state().storage.release_thread_open_lease(
-            session_id,
-            &lease.owner_instance_id,
-            lease.fencing_token,
-        )
-    }
-
-    /// 安卓版 sandboxes its own `WUNDER_HOME`, so no second local client can share
-    /// it. Every durable session execution lock present at startup therefore
-    /// belongs to a process the system already killed. A lock left by a
-    /// killed turn stays valid for minutes and makes the first open return
-    /// `THREAD_IN_USE` until it expires, which the shell shows as an endless
-    /// "loading runtime" screen. Clear them before the first open.
-    pub fn clear_stale_session_locks(&self) -> Result<i64> {
-        self.state()
-            .storage
-            .delete_session_locks_by_user(self.user_id())
     }
 
     /// Control entry for stop and goal commands. A turn this very process is
@@ -2032,6 +1996,15 @@ impl NativeDesktop {
         if let Some(snapshot) = self.cached_chat_snapshot(session_id) {
             return Ok(snapshot);
         }
+        let snapshot = self.read_chat_snapshot(session_id)?;
+        self.store_chat_snapshot(session_id, snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// Read the current user's transcript and replay cursor without taking a
+    /// writer lease. Android reattaches this way while a background turn runs.
+    pub fn read_chat_snapshot(&self, session_id: &str) -> Result<NativeChatSnapshot> {
+        let session_id = session_id.trim();
         let record = self
             .state()
             .user_store
@@ -2042,15 +2015,13 @@ impl NativeDesktop {
         let session = self.session_with_stats(record, &workspaces, &live, None);
         let (turns, history_before, history_has_more, change_cursor) =
             chat_turns::load_turn_header_snapshot(self.state(), self.user_id(), session_id, None)?;
-        let snapshot = NativeChatSnapshot {
+        Ok(NativeChatSnapshot {
             session,
             turns,
             history_before,
             history_has_more,
             change_cursor,
-        };
-        self.store_chat_snapshot(session_id, snapshot.clone());
-        Ok(snapshot)
+        })
     }
 
     fn cached_chat_snapshot(&self, session_id: &str) -> Option<NativeChatSnapshot> {

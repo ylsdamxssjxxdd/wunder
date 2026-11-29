@@ -10,6 +10,7 @@ export { I18n }
 import { DeviceScale, Theme, TimelineRow, ChatAttachment, ModelCard, MdBlock, MdCell, Conversation, TurnStatMetric, InquiryQuestion, CommandTask, SubagentItem, TurnMark, PlanStep, QueueTurn } from "../../../crates/wunder-desktop/frontend/ui/theme.slint";
 export { DeviceScale, Theme, TimelineRow, ChatAttachment, ModelCard, MdBlock, MdCell, Conversation, TurnStatMetric, InquiryQuestion }
 import { TimelineView } from "../../../crates/wunder-desktop/frontend/ui/timeline.slint";
+import { RuntimeStatus } from "../../../crates/wunder-desktop/frontend/ui/runtime_status.slint";
 import { Composer, GoalBanner, InquiryPanel, ModelSetupBanner, StatusDock } from "../../../crates/wunder-desktop/frontend/ui/composer.slint";
 import { Action, ConfirmDialog } from "../../../crates/wunder-desktop/frontend/ui/components.slint";
 import { MobileFormField } from "form_field.slint";
@@ -36,6 +37,23 @@ import {
     ContextWindowPage, CtxPartRow, CtxItemRow, ContextTile,
 } from "context_window.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
+
+
+// 线程状态点：抽屉里的 status 是运行时的状态短语（`finished`、`任务完成`、
+// `后台运行中`…），和桌面侧栏一样先归一成状态机再用色，不能只比对 "running"，
+// 否则正常跑完的线程会落进最后的灰色分支。
+component ThreadStateDot inherits Rectangle {
+    in property <string> status: "";
+    private property <string> state: RuntimeStatus.normalize(root.status);
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.state == "error" ? Theme.danger
+        : root.state == "done" ? Theme.success
+        : root.state == "running" ? Theme.accent
+        : root.state == "pending" ? Theme.warning
+        : Theme.border-strong;
+}
 
 // One row of the mobile thread drawer. The projection lives in Rust; this is
 // a flat, bounded card so a long thread list stays cheap to scroll.
@@ -517,6 +535,16 @@ export component MobileWindow inherits Window {
     // ---- settings sheet ---------------------------------------------
     in-out property <bool> settings-open: false;
     in-out property <int> settings-page: 0;
+    // 设置页里的选项浮层（类型 / 提供方 / 参数等共用一张选择器），-1 为关闭。
+    // 宿主的返回键需要先收起它，否则会越过它退到设置首页。
+    in-out property <int> settings-picker: -1;
+    // 设置面板关掉时顺手收起浮层：`picker` 存在面板内部，被重建后选项是空的，
+    // 残留的 id 会在下次打开设置时显示一张空列表。
+    changed settings-open => {
+        if (!root.settings-open) {
+            root.settings-picker = -1;
+        }
+    }
     in property <string> settings-theme: "terracotta";
     in property <int> settings-font-size: 16;
     in property <string> settings-language: "zh-CN";
@@ -1800,15 +1828,10 @@ export component MobileWindow inherits Window {
                             spacing: 6px;
                             cross-axis-alignment: center;
 
-                            // Status dot mirrors the sidebar's running/idle signal.
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: session.status == "running" ? Theme.accent
-                                    : session.status == "failed" ? Theme.danger
-                                    : session.status == "queued" ? Theme.warning
-                                    : Theme.border-strong;
+                            // Status dot mirrors the sidebar's state machine
+                            // (done / running / pending / error / idle).
+                            ThreadStateDot {
+                                status: session.status;
                             }
 
                             VerticalLayout {
@@ -2047,6 +2070,7 @@ export component MobileWindow inherits Window {
             inset-bottom: root.inset-bottom;
             ime-height: root.ime-height;
             page <=> root.settings-page;
+            picker <=> root.settings-picker;
             theme: root.settings-theme;
             font-size: root.settings-font-size;
             language: root.settings-language;

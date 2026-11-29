@@ -64,15 +64,14 @@ pub enum PickedFiles {
 /// own, and it is only used synchronously here; the process-scoped host keeps
 /// the application context instead.
 pub fn install(activity: *mut std::ffi::c_void) {
-    if let Err(first) = try_install(activity) {
+    if let Err(first) = try_install() {
         // A fresh process can hit a window where ART reports a pending
         // exception with no exception object behind it; one retry has been
         // enough to get past it on first launch.
-        if let Err(error) = try_install(activity) {
+        if let Err(error) = try_install() {
             log::error!("android runtime host unavailable: {error:#} (first attempt: {first:#})");
         }
     }
-    attach_activity(activity);
     // The service may have stopped itself when the task was removed while
     // idle; a fresh activity must bring it back even though the host is
     // already initialized.
@@ -80,24 +79,14 @@ pub fn install(activity: *mut std::ffi::c_void) {
     request_notification_permission(activity);
 }
 
-/// Forget the previous activity and register the one that just started.
-fn attach_activity(activity: *mut std::ffi::c_void) {
-    let Some(host) = HOST.get() else {
-        return;
-    };
-    let Ok(mut env) = host.vm.attach_current_thread() else {
-        return;
-    };
-    // SAFETY: borrowed from AndroidApp for this synchronous call.
-    let activity = unsafe { JObject::from_raw(activity.cast()) };
-    let result = env.call_static_method(
-        &host.ui_bridge,
-        "attach",
-        "(Landroid/app/Activity;)V",
-        &[JValue::Object(&activity)],
-    );
-    if result.is_err() {
-        clear_java_exception(&mut env);
+/// Retry process-scoped services using the Application. The Java activity
+/// lifecycle binds the current window independently of JNI initialization.
+pub fn ensure_installed() {
+    if HOST.get().is_none() {
+        match try_install() {
+            Ok(()) => start_service(),
+            Err(error) => log::warn!("android runtime host retry failed: {error:#}"),
+        }
     }
 }
 
@@ -153,19 +142,26 @@ pub fn set_input_overlay_open(open: bool) {
     }
 }
 
-/// Back 走 Slint 按键派发时记下的次数（`MobileWindow.back-requested`）。
-///
-/// 系统手势由 Activity 与 Slint 的 Java 回调统一送入 `UiBridge.requestBack`；
-/// 旧版本与硬件返回键还可能从 android-activity 的输入队列转成 `Key.Back`。
-/// 后者在这里单独攒一份，和 Java 计数器一起由渲染 tick 消费。
+// Retain native-key navigation even during early host initialization.
 static SLINT_BACK_REQUESTS: AtomicI32 = AtomicI32::new(0);
 
-/// Record one Back press that arrived through Slint's key pipeline.
+/// Native key and predictive gesture deliveries use the same IME check and
+/// duplicate filter on the Android UI thread.
 pub fn request_back() {
-    SLINT_BACK_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    if let Some(host) = HOST.get() {
+        if let Ok(mut env) = host.vm.attach_current_thread() {
+            if env
+                .call_static_method(&host.ui_bridge, "requestBack", "()V", &[])
+                .is_ok()
+            {
+                return;
+            }
+            clear_java_exception(&mut env);
+        }
+    }
+    SLINT_BACK_REQUESTS.store(1, Ordering::Relaxed);
 }
 
-/// Drain the Back presses recorded by the Slint key handler.
 pub fn take_slint_back_requests() -> i32 {
     SLINT_BACK_REQUESTS.swap(0, Ordering::Relaxed)
 }
@@ -897,7 +893,7 @@ pub fn set_installing(installing: bool) {
     }
 }
 
-fn try_install(activity: *mut std::ffi::c_void) -> Result<()> {
+fn try_install() -> Result<()> {
     if HOST.get().is_some() {
         return Ok(());
     }
@@ -905,7 +901,7 @@ fn try_install(activity: *mut std::ffi::c_void) -> Result<()> {
     // SAFETY: android-activity initialized the process JVM before android_main.
     let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.context("wrap the Android JavaVM")?;
     let mut env = vm.attach_current_thread()?;
-    let outcome = install_with_env(&mut env, activity);
+    let outcome = install_with_env(&mut env, context.context());
     if outcome.is_err() {
         clear_java_exception(&mut env);
     }
@@ -923,20 +919,11 @@ fn try_install(activity: *mut std::ffi::c_void) -> Result<()> {
 
 fn install_with_env(
     env: &mut JNIEnv<'_>,
-    activity: *mut std::ffi::c_void,
+    application: *mut std::ffi::c_void,
 ) -> Result<(GlobalRef, GlobalRef, GlobalRef)> {
-    // SAFETY: borrowed from AndroidApp; valid for this synchronous call.
-    let activity = unsafe { JObject::from_raw(activity.cast()) };
-    let app = env
-        .call_method(
-            &activity,
-            "getApplicationContext",
-            "()Landroid/content/Context;",
-            &[],
-        )
-        .and_then(|value| value.l())
-        .context("read the application context")?;
-    let app = env.new_global_ref(app)?;
+    // android-activity publishes the process Application in ndk_context.
+    let application = unsafe { JObject::from_raw(application.cast()) };
+    let app = env.new_global_ref(&application)?;
 
     let loader = env
         .call_method(

@@ -33,10 +33,12 @@ public class WunderActivity extends NativeActivity {
     // Kept as Object so class loading on API 26-32 never resolves the
     // API 33+ callback type. Casts only happen inside the guarded path.
     private Object backCallback;
+    private Object backDispatcher;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        UiBridge.attach(this);
         // Install before any UI work: a failure in the first frame should still
         // leave a report behind. The handler only appends a file and then
         // delegates, so the platform's own crash flow is unchanged.
@@ -72,9 +74,7 @@ public class WunderActivity extends NativeActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        // Re-register on every resume so this callback stays the most recent
-        // one for the dispatcher; Slint's window helper registers its own
-        // default-priority callback while the native window is created.
+        UiBridge.attach(this);
         registerBackCallback();
         applyLightSystemBars();
         ScreenCaptureBridge.attach(this);
@@ -84,10 +84,6 @@ public class WunderActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
-            // On API 33 both callbacks share PRIORITY_DEFAULT and the last
-            // registration wins. The native window (and Slint's callback) is
-            // created asynchronously, so register again once the window is
-            // focused; on newer versions the overlay priority already wins.
             registerBackCallback();
             applyLightSystemBars();
         }
@@ -108,47 +104,46 @@ public class WunderActivity extends NativeActivity {
             return;
         }
         OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
-        if (dispatcher == null) {
+        if (dispatcher == null || (dispatcher == backDispatcher && backCallback != null)) {
             return;
         }
-        if (backCallback != null) {
-            try {
-                dispatcher.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
-            } catch (RuntimeException ignored) {
-                // The window may have replaced the dispatcher; registration
-                // below is what matters, so a stale entry is harmless.
-            }
+        unregisterBackCallback();
+        OnBackInvokedCallback callback = UiBridge::requestBack;
+        try {
+            // The IME receives system Back first while visible. The activity
+            // owns one callback per window for navigation beneath it.
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            backDispatcher = dispatcher;
+            backCallback = callback;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "could not register window Back callback", error);
         }
-        OnBackInvokedCallback callback = () -> UiBridge.requestBack();
-        // PRIORITY_OVERLAY keeps the shell ahead of the backend's own
-        // default-priority callback. Both callbacks feed the same app queue,
-        // so registration order cannot change page navigation. It is a hint:
-        // when the platform refuses it, fall back to default instead of
-        // leaving the app without any callback.
-        boolean registered = false;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            registered = tryRegisterBackCallback(
-                    dispatcher, OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback);
-        }
-        if (!registered) {
-            registered = tryRegisterBackCallback(
-                    dispatcher, OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
-        }
-        backCallback = registered ? callback : null;
     }
 
-    private boolean tryRegisterBackCallback(
-            OnBackInvokedDispatcher dispatcher, int priority, OnBackInvokedCallback callback) {
-        try {
-            dispatcher.registerOnBackInvokedCallback(priority, callback);
-            return true;
-        } catch (RuntimeException error) {
-            // OEM dispatchers and platforms with predictive back disabled can
-            // reject a registration outright; the shell still owns Back
-            // through the Slint key pipeline, so a rejection is not fatal.
-            Log.w(TAG, "back callback rejected at priority " + priority, error);
-            return false;
+    private void unregisterBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            try {
+                ((OnBackInvokedDispatcher) backDispatcher)
+                        .unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "window Back callback already detached", error);
+            }
+            backCallback = null;
+            backDispatcher = null;
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        unregisterBackCallback();
+        UiBridge.detach(this);
+        super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        UiBridge.requestBack();
     }
 
     @Override

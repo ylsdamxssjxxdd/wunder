@@ -40,10 +40,9 @@ import android.view.inputmethod.BaseInputConnection;
 import android.os.Build;
 import android.os.Looper;
 import android.util.Log;
-import android.window.OnBackInvokedCallback;
-import android.window.OnBackInvokedDispatcher;
 
 import dev.wunder.android.UiBridge;
+import dev.wunder.android.BackNavigation;
 
 class InputHandle extends ImageView {
     private PopupWindow mPopupWindow;
@@ -440,7 +439,6 @@ class SlintInputView extends View {
 public class SlintAndroidJavaHelper {
     Activity mActivity;
     SlintInputView mInputView;
-    private OnBackInvokedCallback mBackCallback;
 
     public SlintAndroidJavaHelper(Activity activity) {
         this.mActivity = activity;
@@ -470,13 +468,6 @@ public class SlintAndroidJavaHelper {
                                 }
                             });
                 }
-                // Keep the same app-owned queue as WunderActivity regardless of
-                // which default-priority callback was registered last.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && mBackCallback == null) {
-                    mBackCallback = () -> UiBridge.requestBack();
-                    mActivity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                            OnBackInvokedDispatcher.PRIORITY_DEFAULT, mBackCallback);
-                }
             }
         });
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -495,39 +486,15 @@ public class SlintAndroidJavaHelper {
                                     Rect visibleRect = new Rect();
                                     mActivity.getWindow().getDecorView().getRootView()
                                             .getWindowVisibleDisplayFrame(visibleRect);
-                                    int keyboardBottom = windowRect.bottom - visibleRect.bottom;
-                                    int keyboardLeft = windowRect.left - visibleRect.left;
-                                    int keyboardTop = windowRect.top - visibleRect.top;
-                                    int keyboardRight = windowRect.right - visibleRect.right;
-                                    int max = Math.max(keyboardBottom, Math.max(keyboardLeft,
-                                            Math.max(keyboardTop, keyboardRight)));
-
-                                    // only take the largest value (it's probably always going to be bottom)
-                                    if (max == keyboardBottom) {
-                                        keyboardTop = 0;
-                                        keyboardLeft = 0;
-                                        keyboardRight = 0;
-                                    } else if (max == keyboardLeft) {
-                                        keyboardTop = 0;
-                                        keyboardRight = 0;
-                                        keyboardBottom = 0;
-                                    } else if (max == keyboardTop) {
-                                        keyboardLeft = 0;
-                                        keyboardRight = 0;
-                                        keyboardBottom = 0;
-                                    } else {
-                                        keyboardTop = 0;
-                                        keyboardLeft = 0;
-                                        keyboardBottom = 0;
-                                    }
+                                    int keyboardBottom = BackNavigation.legacyImeBottom(
+                                            windowRect.bottom, visibleRect.bottom, safeAreaRect.bottom);
 
                                     SlintAndroidJavaHelper.setInsets(
                                             windowRect.top, windowRect.left,
                                             windowRect.bottom, windowRect.right,
                                             safeAreaRect.top, safeAreaRect.left,
                                             safeAreaRect.bottom, safeAreaRect.right,
-                                            keyboardTop, keyboardLeft,
-                                            keyboardBottom, keyboardRight);
+                                            0, 0, keyboardBottom, 0);
                                 }
                             });
                         }

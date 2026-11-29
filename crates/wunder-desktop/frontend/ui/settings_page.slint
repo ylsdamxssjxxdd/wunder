@@ -467,6 +467,13 @@ component ModelNameCandidateField inherits Rectangle {
     callback probe();
     callback selected(string);
     private property <bool> field-focused: false;
+    // A PopupWindow hands focus back to the field as it closes, which fires the
+    // focus handler again. Without this guard the handler would reopen the list
+    // immediately, so every click outside just closed and reopened it and the
+    // page looked frozen. Closing also moves focus off the field afterwards, so
+    // the next click on the field is a real focus gain that opens the list.
+    private property <bool> closing-popup: false;
+    private property <bool> popup-open: popup.is-open;
     width: 240px;
     height: field.height;
 
@@ -479,7 +486,7 @@ component ModelNameCandidateField inherits Rectangle {
         text <=> root.text;
         focus-changed(focused) => {
             root.field-focused = focused;
-            if focused {
+            if focused && !root.closing-popup {
                 if root.options.length > 0 {
                     popup.show();
                 } else {
@@ -490,8 +497,15 @@ component ModelNameCandidateField inherits Rectangle {
     }
 
     changed options => {
-        if root.field-focused && root.options.length > 0 {
+        if root.field-focused && !root.closing-popup && !root.popup-open && root.options.length > 0 {
             popup.show();
+        }
+    }
+
+    changed popup-open => {
+        if !root.popup-open {
+            root.closing-popup = true;
+            blur-timer.start();
         }
     }
 
@@ -539,6 +553,17 @@ component ModelNameCandidateField inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // Declared last in the component so Tab from here continues to the next
+    // control, not back into the field (which would reopen the list).
+    blur-target := FocusScope { width: 0px; height: 0px; }
+    blur-timer := Timer {
+        interval: 1ms;
+        triggered => {
+            blur-target.focus();
+            root.closing-popup = false;
         }
     }
 }

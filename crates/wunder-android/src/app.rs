@@ -5,7 +5,7 @@
 //! Slint row model, caching each row by content signature so a streaming token
 //! only re-projects the live tail.
 
-use crate::engine::{self, Command, Shared};
+use crate::engine::{self, Command, PendingDraftClear, Shared};
 use crate::md::MarkdownRenderer;
 use crate::project::{self, RowData};
 use crate::{
@@ -582,7 +582,8 @@ fn preview_sessions() -> Vec<MobileSession> {
             title: "整理运行时补充包".into(),
             workspace: "心舰".into(),
             time: "11-04 21:08".into(),
-            status: "idle".into(),
+            // A finished run keeps its green mark, like the desktop sidebar.
+            status: "finished".into(),
             active: false,
         },
     ]
@@ -1101,6 +1102,7 @@ fn wire_callbacks(
 
     let sender = commands.clone();
     let weak = ui.as_weak();
+    let shared_for_send = shared.clone();
     ui.on_send(move || {
         let Some(ui) = weak.upgrade() else { return };
         // 安卓的英文会停在输入法的组合区（屏幕上带下划线），直到遇到分隔符才
@@ -1114,12 +1116,42 @@ fn wire_callbacks(
         if draft.is_empty() && ui.get_attachments().row_count() == 0 {
             return;
         }
-        if ui.get_settings_chat_target() == 1 {
-            let _ = sender.send(Command::CloudSend(draft));
-        } else {
-            let _ = sender.send(Command::Send(draft));
+        // 发送前记下时间线的坐标：用户行只要在发送之后投影出来，revision 就会
+        // 变化，tick 据此把「输入卡塌陷」和这一行合并到同一帧。
+        let (rows_rev, live_rev, cloud_rev, duplicate) = match shared_for_send.lock() {
+            Ok(state) => (
+                state.rows_rev,
+                state.live_rev,
+                state.cloud_active_rev,
+                state
+                    .draft_clear
+                    .as_ref()
+                    .is_some_and(|pending| pending.text == draft),
+            ),
+            Err(_) => (0, 0, 0, false),
+        };
+        // 尚未落地的清空还压着同一段文字时，不能把它再发一次。
+        if duplicate {
+            return;
         }
-        ui.set_draft("".into());
+        if ui.get_settings_chat_target() == 1 {
+            let _ = sender.send(Command::CloudSend(draft.clone()));
+        } else {
+            let _ = sender.send(Command::Send(draft.clone()));
+        }
+        // 只有附件时正文是空的，输入卡本来就不会变矮，立即清空；有正文时把清空
+        // 推迟到 tick 里，等用户行落下来再一起布局。
+        if draft.is_empty() {
+            ui.set_draft("".into());
+        } else if let Ok(mut state) = shared_for_send.lock() {
+            state.draft_clear = Some(PendingDraftClear {
+                text: draft,
+                rows_rev,
+                live_rev,
+                cloud_rev,
+                at: Instant::now(),
+            });
+        }
     });
 
     let sender = commands.clone();
@@ -2586,6 +2618,14 @@ fn start_tick(
                 let _ = commands.send(Command::RefreshTasks { deep: true });
             }
         }
+        // The process host is installed once in `android_main`; a cold start
+        // after an update can lose both attempts and then every Java-backed
+        // behaviour (Back gestures included) stays dead until the app is
+        // killed. Retry once a second while it is missing.
+        #[cfg(target_os = "android")]
+        if host_ticks % 30 == 0 {
+            crate::android_host::ensure_installed();
+        }
         if host_ticks % 30 == 0 {
             let _ = commands.send(Command::RefreshTasks { deep: model_sheet });
             // 目标横幅的本地秒表：只在目标真正执行时前进。
@@ -2792,7 +2832,7 @@ fn start_tick(
                     let _ = commands.send(Command::VoiceCancel);
                     continue;
                 }
-                if !handle_back(&ui, &shared, &mut last_back, ime) {
+                if !handle_back(&ui, &shared, &mut last_back) {
                     crate::android_host::finish_activity();
                     break;
                 }
@@ -2865,7 +2905,7 @@ fn start_tick(
         if host_ticks % 1800 == 0 && ui.get_settings_cloud_logged_in() {
             let _ = commands.send(Command::RefreshCloudRemote);
         }
-        let Ok(state) = shared.lock() else { return };
+        let Ok(mut state) = shared.lock() else { return };
 
         // 运行中键入的消息只停在输入框上沿：对话里不会有第二条气泡，也
         // 不会出现用户没要求的「排队中」状态。待发条属于本机会话，切到
@@ -4080,6 +4120,22 @@ fn start_tick(
             last_patch = state.patch_rev;
         }
 
+        // 发送后的草稿清空：等用户行进入这一拍的时间线（或 150ms 超时）再清，
+        // 输入卡塌陷与行插入合并成同一次布局，发送瞬间不再先往下顿再弹回。
+        if let Some(pending) = state.draft_clear.take() {
+            let current = ui.get_draft().trim().to_string();
+            let projected = state.rows_rev != pending.rows_rev
+                || state.live_rev != pending.live_rev
+                || state.cloud_active_rev != pending.cloud_rev;
+            if current != pending.text {
+                // 用户已经接着打字：新草稿保留，只丢掉这次清空。
+            } else if projected || pending.at.elapsed() >= Duration::from_millis(150) {
+                ui.set_draft("".into());
+            } else {
+                state.draft_clear = Some(pending);
+            }
+        }
+
         // Markdown images: merge decoded thumbnails, patch the cached block
         // models in place, then ask the engine for the remaining sources in a
         // bounded batch. The engine owns the workspace boundary and decoder.
@@ -4159,24 +4215,15 @@ fn start_tick(
 /// Handle one Back press from the Android host. Every overlay is a level of
 /// its own: Back closes the topmost one and only the chat root offers the
 /// double-Back exit. Returns false when the activity should finish.
-#[cfg(target_os = "android")]
+///
+/// Platform-neutral on purpose: the phone calls it from the UI tick, the
+/// preview build exercises it in `settings_picker_takes_back_before_the_page_behind_it`.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn handle_back(
     ui: &MobileWindow,
     shared: &Arc<Mutex<Shared>>,
     last_back: &mut Option<Instant>,
-    ime_now: f32,
 ) -> bool {
-    // The IME owns the first Back while the keyboard is up, matching every
-    // Android input surface. The UI tick keeps `ime-height` current; the
-    // composer keeps Slint's text focus, so the next tap re-opens the keyboard
-    // through the backend's ensure-focus path. `ime_now` is the raw rect, so a
-    // Back pressed while the keyboard is still animating is claimed by the IME
-    // instead of arming the double-Back exit.
-    if ui.get_ime_height() > 0.5 || ime_now > 0.5 {
-        crate::android_host::hide_keyboard();
-        *last_back = None;
-        return true;
-    }
     // 首装部署引导：安装期间返回键不离开页面；只有失败态可以退回聊天。
     if ui.get_env_setup_open() {
         if ui.get_settings_ubuntu_state() == "error" {
@@ -4186,7 +4233,12 @@ fn handle_back(
         return true;
     }
     let mut closed = true;
-    if ui.get_file_rename_open() {
+    if ui.get_settings_open() && ui.get_settings_picker() >= 0 {
+        // 设置页的选项浮层（模型类型 / 提供方预设 / 参数等共用一张选择器）
+        // 叠在当前页面之上：返回键先收起它并停在原页，与点遮罩一致；否则
+        // 会越过浮层直接退一级，看起来像返回跑到了设置首页。
+        ui.set_settings_picker(-1);
+    } else if ui.get_file_rename_open() {
         ui.set_file_rename_open(false);
     } else if ui.get_file_delete_open() {
         ui.set_file_delete_open(false);
@@ -5788,6 +5840,30 @@ mod tests {
         assert_eq!(goal_elapsed(0), "0秒");
         assert_eq!(goal_elapsed(65), "1分5秒");
         assert_eq!(goal_elapsed(3725), "1小时2分5秒");
+    }
+
+    #[test]
+    // 建窗要一份可用字体集合（真机读 /system/fonts，工作机由 ANDROID_ROOT
+    // 指向 temp/android-root 的软链目录）。CI 上没有这份字体，默认跳过：
+    //   ANDROID_ROOT=temp/android-root cargo test -p wunder-android --lib \
+    //     settings_picker -- --ignored
+    #[ignore = "需要字体集合，见上方命令"]
+    fn settings_picker_takes_back_before_the_page_behind_it() {
+        // 模型编辑页里点开「提供方预设」= 设置页上的选项浮层。返回键只收起
+        // 浮层，编辑页与设置页都停在原处（以前会越过浮层退回设置首页）。
+        let ui = build_preview();
+        open_preview_page(&ui, "editor");
+        ui.set_settings_picker(5);
+        // Insets can lag the system keyboard after returning to a window.
+        // Android already classified this Back as page navigation.
+        ui.set_ime_height(48.0);
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut last_back = None;
+        assert!(handle_back(&ui, &shared, &mut last_back));
+        assert_eq!(ui.get_settings_picker(), -1);
+        assert!(ui.get_settings_open());
+        assert!(ui.get_editor_open());
+        assert_eq!(ui.get_settings_page(), 2);
     }
 
     #[test]

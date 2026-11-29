@@ -81,7 +81,7 @@ impl NativeDesktop {
         limit: usize,
     ) -> Result<Value> {
         self.open_session(session)?;
-        self.thread_trajectory_page_window(session, before, None, limit)
+        self.read_thread_trajectory_page(session, before, None, limit)
     }
 
     /// Read the next newer window after a bounded trajectory page.  Keeping
@@ -94,10 +94,11 @@ impl NativeDesktop {
         limit: usize,
     ) -> Result<Value> {
         self.open_session(session)?;
-        self.thread_trajectory_page_window(session, None, after, limit)
+        self.read_thread_trajectory_page(session, None, after, limit)
     }
 
-    fn thread_trajectory_page_window(
+    /// Read a trajectory without acquiring or releasing the thread's write lease.
+    pub fn read_thread_trajectory_page(
         &self,
         session: &str,
         before: Option<i64>,

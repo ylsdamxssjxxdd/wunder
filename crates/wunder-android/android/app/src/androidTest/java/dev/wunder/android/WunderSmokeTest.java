@@ -70,14 +70,23 @@ public class WunderSmokeTest {
     }
 
     @Test
-    public void duplicateBackCallbacksCollapseIntoOneRequest() {
-        UiBridge.takeBackRequests();
-        UiBridge.requestBack();
-        UiBridge.requestBack();
+    public void duplicateBackCallbacksCollapseIntoOneRequest() throws Exception {
+        try (ActivityScenario<WunderActivity> scenario = launchResumed()) {
+            scenario.onActivity(activity -> {
+                BackNavigation.reset();
+                UiBridge.requestBack();
+                UiBridge.requestBack();
+                assertEquals(1, UiBridge.takeBackRequests());
+                assertEquals(0, UiBridge.takeBackRequests());
+            });
+        }
+    }
 
-        assertEquals("both dispatcher callbacks must share one queue", 1,
-                UiBridge.takeBackRequests());
-        assertEquals("the drained request must not repeat", 0, UiBridge.takeBackRequests());
+    @Test
+    public void legacySystemBarsDoNotConsumeBackAsKeyboard() {
+        assertEquals(0, BackNavigation.legacyImeBottom(900, 852, 48));
+        assertEquals(0, BackNavigation.legacyImeBottom(900, 900, 48));
+        assertEquals(320, BackNavigation.legacyImeBottom(900, 580, 48));
     }
 
     /**
@@ -102,8 +111,7 @@ public class WunderSmokeTest {
 
     /**
      * The settings page reads one JSON object with every managed permission.
-     * UiBridge keeps the current activity in a WeakReference, so the test
-     * attaches a live activity before asking for the snapshot.
+     * A resumed window must be attached by its own lifecycle.
      */
     @Test
     public void permissionSnapshotListsManagedPermissions() throws Exception {
@@ -112,7 +120,6 @@ public class WunderSmokeTest {
             scenario.onActivity(holder::set);
             WunderActivity activity = holder.get();
             assertNotNull("activity should be available after RESUMED", activity);
-            UiBridge.attach(activity);
 
             JSONObject snapshot = new JSONObject(UiBridge.permissionSnapshot());
             assertTrue("permission snapshot should not be empty", snapshot.length() > 0);
