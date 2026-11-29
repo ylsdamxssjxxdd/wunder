@@ -17,6 +17,7 @@ let modelCandidateInFlight = false;
 let modelCandidateCacheKey = "";
 let modelCandidateCacheAt = 0;
 let modelCandidates = [];
+const providerBaseUrlDrafts = new Map();
 const MODEL_CANDIDATE_CACHE_MS = 60_000;
 const FLOAT_INPUT_PRECISION = 7;
 const DEFAULT_PROVIDER_ID = "openai_compatible";
@@ -574,6 +575,15 @@ const updateBaseUrlPlaceholder = (provider) => {
   elements.llmBaseUrl.placeholder = preset || DEFAULT_BASE_URL_PLACEHOLDER;
 };
 
+const providerDraftKey = (provider) =>
+  `${state.llm.activeName || ""}|${normalizeProviderId(provider)}`;
+
+const rememberProviderBaseUrl = (provider, value = elements.llmBaseUrl?.value) => {
+  const cleaned = String(value || "").trim();
+  if (!state.llm.activeName || !provider) return;
+  providerBaseUrlDrafts.set(providerDraftKey(provider), cleaned);
+};
+
 const applyProviderDefaults = (provider, options = {}) => {
   const normalized = normalizeProviderId(provider);
   if (isVirtualReplayProvider(normalized)) {
@@ -591,6 +601,13 @@ const applyProviderDefaults = (provider, options = {}) => {
   const forceBaseUrl = options.forceBaseUrl === true;
   updateBaseUrlPlaceholder(normalized);
   if (!presetBaseUrl || !elements.llmBaseUrl) {
+    return;
+  }
+  const remembered = providerBaseUrlDrafts.get(providerDraftKey(normalized));
+  if (options.providerSwitch === true) {
+    elements.llmBaseUrl.value = remembered ?? presetBaseUrl;
+    rememberProviderBaseUrl(normalized);
+    updateVirtualReplayVisibility();
     return;
   }
   const currentValue = elements.llmBaseUrl.value.trim();
@@ -1146,6 +1163,7 @@ const applyLlmConfigToForm = (name, config) => {
   elements.llmProvider.value = llm.provider;
   elements.llmModel.value = llm.model;
   elements.llmBaseUrl.value = llm.base_url;
+  rememberProviderBaseUrl(llm.provider, llm.base_url);
   elements.llmApiKey.value = llm.api_key;
   elements.llmTemperature.value = formatFloatForInput(llm.temperature, 0.7);
   elements.llmTimeout.value = llm.timeout_s;
@@ -2510,10 +2528,14 @@ export const initLlmPanel = () => {
   elements.llmProvider.addEventListener("change", () => {
     const nextProvider = normalizeProviderId(elements.llmProvider.value);
     const previousProvider = lastProviderSelection;
+    rememberProviderBaseUrl(previousProvider);
     elements.llmProvider.value = nextProvider;
     renderProviderPicker();
     syncToolCallModeForProvider(nextProvider, previousProvider);
-    applyProviderDefaults(nextProvider, { previousProvider: lastProviderSelection });
+    applyProviderDefaults(nextProvider, {
+      previousProvider,
+      providerSwitch: true,
+    });
     lastProviderSelection = nextProvider;
     updateVirtualReplayVisibility();
     modelCandidateCacheKey = "";
@@ -2521,6 +2543,7 @@ export const initLlmPanel = () => {
     scheduleTtsVoiceProbe();
   });
   elements.llmBaseUrl.addEventListener("input", () => {
+    rememberProviderBaseUrl(elements.llmProvider?.value);
     modelCandidateCacheKey = "";
     renderModelCandidates([]);
   });
