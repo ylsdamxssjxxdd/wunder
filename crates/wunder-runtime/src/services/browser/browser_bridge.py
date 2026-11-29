@@ -1126,6 +1126,9 @@ class BridgeSession:
         # 所以「事后补答」只会把整条命令拖到超时。
         self.dialog_answers = {}
         self.dialog_events = {}
+        # 当前正在执行的命令动作与起始时刻；用于识别「命令间隙冒出来的遗留弹框」。
+        self.current_action = ""
+        self.command_started_at = 0.0
         self.preview_root = None
         self.preview_route_installed = False
         # Cursor signatures bind a window to this one bridge process.  They are
@@ -1423,6 +1426,18 @@ class BridgeSession:
                 return
 
         def on_dialog(dialog):
+            # 事件回调跑在 Playwright 自己的派发线程上，可能跨越命令边界：
+            # 以「回调开始时刻」判断归属，早于当前命令的一律不记。
+            started_at = time.monotonic()
+            # arm 期间不发请求，此时冒出来的只可能是上一条命令遗留的
+            # beforeunload 重试；直接关掉，既不污染结果，也不会把刚装好的
+            # 应答提前消耗掉。
+            if self.current_action == "dialog":
+                try:
+                    dialog.dismiss()
+                except Exception:
+                    pass
+                return
             # 对话框必须在这里就地处理：渲染线程正被同步 JS 阻塞，任何
             # 等待模型补充指令的做法都会让当前动作一直挂到超时。
             record = {
@@ -1455,7 +1470,7 @@ class BridgeSession:
                 self.dialogs[target_id] = dialog
                 record["handled"] = "pending"
             events = self.dialog_events.get(target_id)
-            if events is not None:
+            if events is not None and started_at >= self.command_started_at:
                 events.append(record)
 
         def on_file_chooser(chooser):
@@ -1681,7 +1696,9 @@ class BridgeSession:
                 parts.append("%s was accepted." % label)
             elif handled == "dismissed":
                 parts.append("%s was dismissed." % label)
-                dropped = dropped or not armed
+                # beforeunload 的丢弃意味着"留在原页"，失败信息里已经解释过
+                # 一次；成功结果再补"记得先 arm"只会和实际情况打架。
+                dropped = dropped or (not armed and kind != "beforeunload")
             else:
                 parts.append("%s is still open; call action=dialog to answer it." % label)
         notice = " ".join(parts)
@@ -1710,6 +1727,13 @@ class BridgeSession:
         return result
 
     def handle(self, raw):
+        action = str(raw.get("action", "")).strip().lower()
+        self.current_action = action
+        self.command_started_at = time.monotonic()
+        # 上一条命令收尾后浏览器仍可能补发 beforeunload（每次重试导航都会再弹
+        # 一次），它们属于上一条命令，清掉以免混进这一条的结果里。
+        for events in self.dialog_events.values():
+            events.clear()
         try:
             result = self._handle(raw)
         except ValueError as exc:

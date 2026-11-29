@@ -20,6 +20,9 @@ const TILE_LOW_H: f64 = 46.0;
 const TILE_FLOOR: f64 = 700.0;
 const TILE_SIDE: f64 = 16.0;
 const TILE_MIN: f64 = 1500.0;
+/// The used band never goes below this many pixels along the long side; only
+/// an almost empty window reaches the floor, normal fills stay proportional.
+const MIN_USED_LEN: f64 = 36.0;
 const TILE_MAX_ITEMS: usize = 12;
 const TIP_ROWS: usize = 5;
 
@@ -341,11 +344,12 @@ pub fn layout(record: &Record, width: f64, height: f64, include_tips: bool) -> L
     let used = record.tokens as f64;
     let long = w.max(h);
     let across = w >= h;
-    // An almost empty window still keeps its parts readable: the used band is
-    // eased by share^0.35 (never less than 36px) and the free tile says its
-    // own share in words.
+    // The used band keeps its exact share of the long side, so the free block
+    // covers exactly the window's remaining share. Only a nearly empty window
+    // (below MIN_USED_LEN of the long side) gets that floor, just enough for
+    // its parts to stay visible; every normal fill stays proportional.
     let used_len = if used < scale {
-        (long * (used / scale).powf(0.35)).clamp(36.0_f64.min(long), long)
+        (long * (used / scale)).clamp(MIN_USED_LEN.min(long), long)
     } else {
         long
     };

@@ -8,10 +8,11 @@
 //!
 //! The map layout follows magpie's (Bruls/Huizing/van Wijk squarified
 //! treemap), solved for the map's real pixel size the shell reports: the used
-//! share takes a band along the long side — eased by `share^0.35` so an almost
-//! empty window still leaves its parts readable — and the free space takes the
-//! rest. A part lays its own items inside its rectangle; items too small to
-//! read gather into one "more" tile.
+//! share takes a band along the long side in proportion to its share of the
+//! window, so the free block's area is the window's real remainder; only an
+//! almost empty window gets a small pixel floor so its parts stay visible. A
+//! part lays its own items inside its rectangle; items too small to read
+//! gather into one "more" tile.
 use crate::{ContextItemRow, ContextPartRow, ContextTile, ContextTipRow, MainWindow};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};

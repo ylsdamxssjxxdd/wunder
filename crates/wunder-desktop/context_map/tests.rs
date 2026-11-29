@@ -237,7 +237,7 @@ fn token_counts_read_like_the_reference() {
 }
 
 #[test]
-fn a_nearly_empty_window_keeps_the_system_part_readable() {
+fn a_nearly_empty_window_keeps_its_band_floor_only() {
     let record = Record {
         window: 1_000_000,
         tokens: 8_300,
@@ -283,14 +283,59 @@ fn a_nearly_empty_window_keeps_the_system_part_readable() {
         ..Default::default()
     };
     let laid = layout(&record, 880.0, 232.0, true);
-    let system = laid
+    // 0.83% of a 1M window is under the pixel floor: the parts keep the 36px
+    // band and the free block keeps everything else, instead of the band being
+    // eased up to a fifth of the map.
+    let band = 36.0 / 880.0;
+    let free = laid
         .tiles
         .iter()
-        .find(|tile| tile.slot == 1)
-        .expect("system tile");
-    assert!(system.w * 880.0 > 100.0, "system tile width {}", system.w);
-    assert!(system.h * 232.0 > 40.0, "system tile height {}", system.h);
-    assert!(laid.tiles.iter().any(|tile| tile.kind == TileKind::Free));
+        .find(|tile| tile.kind == TileKind::Free)
+        .expect("free tile");
+    assert!(
+        (free.w as f64 - (1.0 - band)).abs() < 0.01,
+        "free width {}",
+        free.w
+    );
+    assert!(free.h > 0.99);
+    for tile in laid.tiles.iter().filter(|tile| tile.kind != TileKind::Free) {
+        assert!(
+            tile.x as f64 + tile.w as f64 <= band + 0.001,
+            "part outside the band: {} + {}",
+            tile.x,
+            tile.w
+        );
+    }
+}
+
+#[test]
+fn the_free_block_covers_the_windows_remaining_share() {
+    let record = Record {
+        window: 128_000,
+        tokens: 12_000,
+        parts: vec![PartRecord {
+            slot: 2,
+            tokens: 12_000,
+            items: vec![],
+        }],
+        ..Default::default()
+    };
+    let expected = 116_000.0 / 128_000.0;
+    // Landscape cuts the band off the width, portrait off the height; the free
+    // block's area is the remainder in both.
+    for (width, height) in [(880.0, 232.0), (296.0, 520.0)] {
+        let laid = layout(&record, width, height, true);
+        let free = laid
+            .tiles
+            .iter()
+            .find(|tile| tile.kind == TileKind::Free)
+            .expect("free tile");
+        let area = free.w as f64 * free.h as f64;
+        assert!(
+            (area - expected).abs() < 0.01,
+            "{width}x{height}: free area {area}, remaining {expected}"
+        );
+    }
 }
 
 #[test]
