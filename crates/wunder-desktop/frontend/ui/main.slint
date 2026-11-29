@@ -1055,6 +1055,8 @@ export component MainWindow inherits Window {
     changed model-support-vision-draft => { root.model-edited(); }
     changed model-support-hearing-draft => { root.model-edited(); }
     changed model-stream-include-usage-draft => { root.model-edited(); }
+    changed model-subagent-enabled-draft => { root.model-edited(); }
+    changed model-subagent-max-draft => { root.model-edited(); }
     changed model-api-mode-draft => {
         root.model-tool-call-mode-draft = root.model-api-mode-draft == "responses" ? "freeform_call" : "function_call";
         root.model-edited();
@@ -1131,6 +1133,10 @@ export component MainWindow inherits Window {
     in-out property <bool> model-support-vision-draft;
     in-out property <bool> model-support-hearing-draft;
     in-out property <bool> model-stream-include-usage-draft;
+    // 子智能体能力组：默认子智能体（单一席位）与该线程的子智能体并发上限。
+    in-out property <bool> model-subagent-enabled-draft;
+    in-out property <string> model-subagent-max-draft: "4";
+    in property <string> model-subagent-max-error;
     in-out property <string> model-api-mode-draft: "chat_completions";
     in-out property <string> model-tool-call-mode-draft;
     in property <[string]> model-type-presets: ["llm", "embedding", "asr", "tts", "image", "video"];
@@ -2330,6 +2336,9 @@ export component MainWindow inherits Window {
         model-support-vision-draft <=> root.model-support-vision-draft;
         model-support-hearing-draft <=> root.model-support-hearing-draft;
         model-stream-include-usage-draft <=> root.model-stream-include-usage-draft;
+        model-subagent-enabled-draft <=> root.model-subagent-enabled-draft;
+        model-subagent-max-draft <=> root.model-subagent-max-draft;
+        model-subagent-max-error: root.model-subagent-max-error;
         model-api-mode-draft <=> root.model-api-mode-draft;
         model-tool-call-mode-draft <=> root.model-tool-call-mode-draft;
         model-tts-voice-draft <=> root.model-tts-voice-draft;

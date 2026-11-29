@@ -874,6 +874,11 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> model-support-vision-draft;
     in-out property <bool> model-support-hearing-draft;
     in-out property <bool> model-stream-include-usage-draft;
+    // 子智能体能力组：默认子智能体是全局单一席位，最大数目限制一条线程同时
+    // 运行的子智能体数量。校验在原生侧做（Rust 单点），这里只负责显示。
+    in-out property <bool> model-subagent-enabled-draft;
+    in-out property <string> model-subagent-max-draft: "4";
+    in property <string> model-subagent-max-error;
     in-out property <string> model-api-mode-draft: "chat_completions";
     in-out property <string> model-tool-call-mode-draft;
     in-out property <string> model-tts-voice-draft;
@@ -1972,7 +1977,8 @@ export component SettingsPage inherits Rectangle {
                                 Action {
                                     height: 32px; width: 76px; icon: @image-url("../assets/icons/save.svg");
                                     label: I18n.common_save; show-label: true; primary: true;
-                                    enabled: !root.loading && !root.saving && !root.cloud-locked;
+                                    enabled: !root.loading && !root.saving && !root.cloud-locked
+                                        && root.model-subagent-max-error == "";
                                     clicked => { root.save-model(); }
                                 }
                                 Action {
@@ -2104,6 +2110,16 @@ export component SettingsPage inherits Rectangle {
                                                     value <=> root.model-api-mode-draft;
                                                 }
                                                 FormCombo { label: "工具调用方式"; items: ["tool_call", "function_call", "freeform_call"]; value <=> root.model-tool-call-mode-draft; }
+                                                // 子智能体能力组：默认子智能体是全局单一席位（旧模型
+                                                // 默认关闭）；最大数目是该线程同时可运行的子智能体
+                                                // 数量，默认 4，校验在原生侧统一处理。
+                                                VerticalLayout { spacing: 8px;
+                                                    Rectangle { height: 1px; background: Theme.border; }
+                                                    Text { height: 18px; text: I18n.st_model_subagent_group; color: Theme.muted; font-size: Theme.font-2xs; font-weight: 600; vertical-alignment: center; }
+                                                    ThemeCheck { text: I18n.st_model_subagent_default; enabled: !root.cloud-locked; checked: root.model-subagent-enabled-draft; toggled => { root.model-subagent-enabled-draft = !root.model-subagent-enabled-draft; } }
+                                                    Text { height: 16px; text: I18n.st_model_subagent_hint; color: Theme.muted; font-size: Theme.font-2xs; vertical-alignment: center; overflow: elide; }
+                                                    FormField { label: I18n.st_model_subagent_max; placeholder: "4"; read-only: root.cloud-locked; text <=> root.model-subagent-max-draft; error: root.model-subagent-max-error; }
+                                                }
                                             }
                                             if root.model-type-draft == "asr" : VerticalLayout {
                                                 spacing: 12px;
@@ -2775,5 +2791,4 @@ export component SettingsPage inherits Rectangle {
         }
     }
 }
-
 

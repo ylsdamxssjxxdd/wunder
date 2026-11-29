@@ -939,6 +939,20 @@ async fn batch_spawn(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
     if parent_session_id.is_empty() {
         return Err(anyhow!(i18n::prompt_t("error.session_not_found")));
     }
+    // 整批先按当前模型配置校验：任何一个任务越过并发上限都不派发，避免
+    // “部分成功”把超限藏在半批结果里。
+    let dispatch_plan = crate::services::subagent_models::resolve_dispatch_plan(
+        context.config,
+        context.model_name,
+        payload.model.as_deref(),
+    )?;
+    crate::services::subagent_models::ensure_capacity(
+        context.storage.as_ref(),
+        context.user_id,
+        &parent_session_id,
+        dispatch_plan.max_concurrent,
+        tasks.len(),
+    )?;
 
     // Validate every context before dispatching any worker; failure cannot hide a partial batch.
     let mut prepared_tasks = Vec::with_capacity(tasks.len());
@@ -1676,6 +1690,7 @@ mod tests {
                 session_id,
                 workspace_id: "workspace-test",
                 agent_id: Some("agent_parent"),
+                model_name: None,
                 user_round: Some(1),
                 model_round: Some(1),
                 is_admin: false,

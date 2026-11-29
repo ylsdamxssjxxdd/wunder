@@ -82,6 +82,10 @@ pub struct ToolContext<'a> {
     pub session_id: &'a str,
     pub workspace_id: &'a str,
     pub agent_id: Option<&'a str>,
+    /// 本轮真正在跑的模型键（配置中的 `llm.models` 键）。子智能体派发读取它
+    /// 的能力块：并发上限、是否作为默认子智能体模型。`None` 表示调用方没有
+    /// 提供（如离线批处理），派发端回落到配置里的默认模型。
+    pub model_name: Option<&'a str>,
     pub user_round: Option<i64>,
     pub model_round: Option<i64>,
     pub is_admin: bool,
@@ -113,6 +117,7 @@ impl<'a> ToolContext<'a> {
             session_id: self.session_id,
             workspace_id: self.workspace_id,
             agent_id: self.agent_id,
+            model_name: self.model_name,
             user_round: self.user_round,
             model_round: self.model_round,
             is_admin: self.is_admin,
@@ -470,6 +475,7 @@ impl DetachedToolContext {
             session_id,
             workspace_id: scope,
             agent_id: None,
+            model_name: None,
             user_round: None,
             model_round: None,
             is_admin: true,

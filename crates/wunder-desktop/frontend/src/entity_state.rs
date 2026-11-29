@@ -58,6 +58,8 @@ pub(crate) fn draft_model_card(app: &MainWindow, fallback_key: &str) -> ModelCar
         video_flow_shift: app.get_model_video_flow_shift_draft(),
         video_frame_interpolation: app.get_model_video_frame_interpolation_draft(),
         video_sync_mode: app.get_model_video_sync_mode_draft(),
+        subagent_enabled: app.get_model_subagent_enabled_draft(),
+        subagent_max_concurrent: app.get_model_subagent_max_draft(),
         ..Default::default()
     }
 }
@@ -132,6 +134,7 @@ pub fn restore_agent(app: &MainWindow, id: &str) {
 /// draft are both projected from this value, so an earlier model selection
 /// cannot leak its provider or parameters into a new card.
 pub(crate) fn new_model_card(key: String) -> ModelCard {
+    let capability = crate::model_subagent::SubagentCapability::default();
     ModelCard {
         key: key.into(),
         provider: "openai_compatible".into(),
@@ -180,6 +183,10 @@ pub(crate) fn new_model_card(key: String) -> ModelCard {
         video_flow_shift: "".into(),
         video_frame_interpolation: false,
         video_sync_mode: false,
+        // 新模型的能力组从「未启用默认子智能体 / 4」起步，与旧模型的读取
+        // 回落值一致，用户可以在高级设置里改。
+        subagent_enabled: capability.enabled,
+        subagent_max_concurrent: capability.max_text().into(),
         ..Default::default()
     }
 }
@@ -307,6 +314,16 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
     app.set_model_video_flow_shift_draft(model.video_flow_shift.clone());
     app.set_model_video_frame_interpolation_draft(model.video_frame_interpolation);
     app.set_model_video_sync_mode_draft(model.video_sync_mode);
+    // 子智能体能力组：旧模型（存储里没有这一块）按「未启用 / 4」补齐，编辑器
+    // 里总能看到一个合法的上限值；校验结论紧接着刷新，避免切换模型后仍挂着
+    // 上一行的错误提示。
+    let subagent = crate::model_subagent::SubagentCapability::from_record(
+        model.subagent_enabled,
+        model.subagent_max_concurrent.as_str(),
+    );
+    app.set_model_subagent_enabled_draft(subagent.enabled);
+    app.set_model_subagent_max_draft(subagent.max_text().into());
+    crate::model_subagent::sync_error(app);
     crate::model_editor::rebase(app);
     app.set_model_projecting(projecting);
     // Settings selection is intentionally separate from the composer's
@@ -342,5 +359,8 @@ mod tests {
         assert!(card.stream_include_usage);
         assert!(card.support_vision);
         assert!(!card.support_hearing);
+        // 子智能体能力组：新模型从「未启用默认子智能体 / 4」起步。
+        assert!(!card.subagent_enabled);
+        assert_eq!(card.subagent_max_concurrent.as_str(), "4");
     }
 }

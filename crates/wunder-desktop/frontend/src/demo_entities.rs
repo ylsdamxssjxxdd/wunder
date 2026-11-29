@@ -319,6 +319,9 @@ pub fn install(app: &MainWindow) {
             base_url: base_url.into(),
             model_type: kind.into(),
             is_default: index.is_some_and(|i| models[i].is_default),
+            // 演示目录同样保留子智能体能力组，切换模型再回来不会丢。
+            subagent_enabled: app.get_model_subagent_enabled_draft(),
+            subagent_max_concurrent: app.get_model_subagent_max_draft(),
             ..Default::default()
         };
         if let Some(index) = index {

@@ -210,9 +210,15 @@ pub(crate) fn prepare_child_session(
         &parent_tool_names,
         child_agent_record.as_ref(),
     );
-    // Keep the first spawned child turn aligned with the same effective model
-    // resolution used by the normal chat entrypoint.
-    let resolved_model_name = model_name.or_else(|| {
+    // 子智能体模型：工具参数 > 模型配置里的“默认子智能体”能力块 > 智能体模型 >
+    // 全局默认模型。参数里的模型在这里被校验为已配置的对话模型；能力块同时
+    // 决定这条线程的并发上限（旧配置即默认 4）。
+    let dispatch_plan = crate::services::subagent_models::resolve_dispatch_plan(
+        context.config,
+        context.model_name,
+        model_name.as_deref(),
+    )?;
+    let resolved_model_name = dispatch_plan.model_name.clone().or_else(|| {
         resolve_effective_agent_model_name(context.config, child_agent_record.as_ref())
     });
     let agent_prompt = {
@@ -252,11 +258,26 @@ pub(crate) fn prepare_child_session(
         spawned_by: Some("model".to_string()),
     };
     context.storage.upsert_chat_session(&child_record)?;
-    let run_metadata = build_prepared_child_run_metadata(
+    let mut run_metadata = build_prepared_child_run_metadata(
         context,
         cleaned_parent_session_id,
         &parent_tool_names,
         parent_turn_ref.as_deref(),
+    );
+    insert_run_metadata_field(
+        &mut run_metadata,
+        "subagent_model_name",
+        json!(resolved_model_name),
+    );
+    insert_run_metadata_field(
+        &mut run_metadata,
+        "subagent_model_source",
+        json!(dispatch_plan.model_source.as_str()),
+    );
+    insert_run_metadata_field(
+        &mut run_metadata,
+        "subagent_max_concurrent",
+        json!(dispatch_plan.max_concurrent),
     );
 
     Ok(PreparedChildSession {

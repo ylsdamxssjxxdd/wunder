@@ -553,7 +553,7 @@ impl Orchestrator {
             emitter.emit("progress", start_payload).await;
 
             let config = request_config.clone();
-            let (_llm_name, llm_config) =
+            let (llm_name, llm_config) =
                 self.resolve_llm_config(&config, prepared.model_name.as_deref())?;
             let skills = if prepared.config_overrides.is_some() {
                 Arc::new(RwLock::new(load_skills(&config, true, true, true)))
@@ -1659,6 +1659,7 @@ impl Orchestrator {
                     session_id: &session_id,
                     workspace_id: &prepared.workspace_id,
                     agent_id: prepared.agent_id.as_deref(),
+                    model_name: Some(llm_name.as_str()),
                     user_round: round_info.user_round,
                     model_round: round_info.model_round,
                     is_admin,

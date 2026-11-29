@@ -55,6 +55,7 @@ pub mod skill_archive;
 pub mod skills;
 pub mod stream_events;
 pub mod stress_thread;
+pub(crate) mod subagent_models;
 pub mod subagents;
 pub mod thread_catalog;
 pub mod thread_change_feeder;

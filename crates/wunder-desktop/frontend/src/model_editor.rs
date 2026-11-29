@@ -21,14 +21,31 @@ impl Draft {
         }
     }
 
-    fn ready(&self) -> bool {
+    /// 基础字段是否可保存。子智能体能力组的校验单独走 [`Self::subagent_ready`]，
+    /// 这样「保存」被拦下时能说清是哪一处不合法。
+    fn fields_ready(&self) -> bool {
         !self.card.key.trim().is_empty()
             && !self.card.provider.trim().is_empty()
             && !self.card.model.trim().is_empty()
             && !self.card.key.starts_with("cloud/")
     }
 
+    /// 子智能体最大数目：只接受 `1..=64` 的十进制正整数。
+    fn subagent_ready(&self) -> bool {
+        crate::model_subagent::SubagentCapability::parse_max(
+            self.card.subagent_max_concurrent.as_str(),
+        )
+        .is_some()
+    }
+
+    fn ready(&self) -> bool {
+        self.fields_ready() && self.subagent_ready()
+    }
+
     fn edit(&self, renaming: bool) -> ModelEdit<'_> {
+        // 子智能体能力组走同一份强类型投影（上限按编辑器原样文本提交，
+        // facade 用引擎常量再校验一次，避免两层各说一套）。
+        let subagent = crate::model_subagent::SubagentCapability::from_card(&self.card);
         let key = if renaming || self.original_key.is_empty() {
             self.card.key.as_str()
         } else {
@@ -84,6 +101,10 @@ impl Draft {
             video_flow_shift: &self.card.video_flow_shift,
             video_frame_interpolation: self.card.video_frame_interpolation,
             video_sync_mode: self.card.video_sync_mode,
+            // 子智能体能力组：上限已在展示层校验过（非法输入到不了这里），
+            // facade 的 `save_model` 仍会用引擎常量再校验一次。
+            subagent_enabled: subagent.enabled,
+            subagent_max_concurrent: self.card.subagent_max_concurrent.as_str(),
         }
     }
 }
@@ -313,8 +334,14 @@ fn run_save(app: &MainWindow, api: &Arc<NativeDesktop>) {
     if !draft.ready() {
         // 配置一落库就合法；用户清空了必填项时，显式保存要说清缺什么。
         if has_unsaved(app) {
-            app.set_model_save_error("请补全模型标识、提供方和模型名称".into());
+            if !draft.fields_ready() {
+                app.set_model_save_error("请补全模型标识、提供方和模型名称".into());
+            } else {
+                let message = crate::model_subagent::max_error_text(app);
+                app.set_model_save_error(message.as_str().into());
+            }
         }
+        crate::model_subagent::sync_error(app);
         return;
     }
     if !has_unsaved(app) {
@@ -421,8 +448,9 @@ pub(crate) fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             return;
         }
         // 模型配置只在显式保存时落库（防抖自动保存已移除）；输入过程中
-        // 只清掉上一次的错误提示。
+        // 只清掉上一次的错误提示，并刷新子智能体能力组的行内校验。
         app.set_model_save_error("".into());
+        crate::model_subagent::sync_error(&app);
     });
     let save_api = api.clone();
     let weak = app.as_weak();

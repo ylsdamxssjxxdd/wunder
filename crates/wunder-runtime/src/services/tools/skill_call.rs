@@ -927,6 +927,7 @@ mod tests {
             session_id: "sess_skill",
             workspace_id: "alice",
             agent_id: None,
+            model_name: None,
             user_round: None,
             model_round: None,
             is_admin: false,

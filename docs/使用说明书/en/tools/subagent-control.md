@@ -51,6 +51,15 @@ When a child thread is running its current turn and its mailbox is open, a messa
 
 An interrupt only requests cancellation of the run and does not change session state; a close sets the session state to closed and cancels the run along with it, and can also cascade to its descendants; a resume sets the state back to active.
 
+## Subagent models and concurrency caps
+
+Under Settings → Models → Advanced → Subagents, every conversational model exposes two capabilities:
+
+- Set as default subagent: off by default. Checking it makes that model the single default subagent model (checking another one clears the previous mark); when nothing is checked, subagents use the global default chat model.
+- Max subagents: how many subagents may run at once under one parent thread, 4 by default, editable from 1 to 64. Queued, running, and waiting child threads all occupy a slot, and a dispatch beyond the cap is rejected outright without leaving an empty session behind.
+
+Passing `model` explicitly at dispatch time overrides the default subagent, and the cap then comes from that model's own configuration. Non-conversational models (embedding, speech recognition, speech synthesis, image, video) do not offer this group.
+
 ## Target resolution and caps
 
 - A single call can select at most 200 targets; beyond that it reports that there are too many targets.

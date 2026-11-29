@@ -442,7 +442,11 @@ export struct ModelCard { key: string, provider: string, model: string, base-url
     image-default-size: string, image-max-size: string, image-output-format: string, image-steps: string, image-guidance-scale: string, image-negative-prompt: string,
     video-size: string, video-seconds: string, video-fps: string, video-num-frames: string, video-negative-prompt: string,
     video-steps: string, video-guidance-scale: string, video-guidance-scale-2: string, video-boundary-ratio: string, video-flow-shift: string,
-    video-frame-interpolation: bool, video-sync-mode: bool }
+    video-frame-interpolation: bool, video-sync-mode: bool,
+    // 子智能体能力组：`subagent-enabled` 表示本模型是默认子智能体（全局单一
+    // 席位），`subagent-max-concurrent` 是该线程同时可运行的子智能体上限。
+    // 旧模型没有这一块，投影时按「未启用 / 4」补齐。
+    subagent-enabled: bool, subagent-max-concurrent: string }
 // `avatar-color` stays the raw `#rrggbb` preference; `avatar-brush` is the same
 // value resolved natively, because Slint has no string→color cast. Avatar
 // surfaces (the sidebar settings button) paint the brush and print the glyph.

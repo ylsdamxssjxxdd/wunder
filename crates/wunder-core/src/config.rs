@@ -481,6 +481,75 @@ impl Default for I18nConfig {
     }
 }
 
+/// 子智能体并发上限的缺省值：模型能力块未声明时，一条线程同时最多派生 4 个子智能体。
+pub const DEFAULT_SUBAGENT_MAX_CONCURRENT: usize = 4;
+/// 子智能体并发上限的硬上限，避免配置把运行环境拖进无界并发。
+pub const MAX_SUBAGENT_MAX_CONCURRENT: usize = 64;
+
+/// 单个模型配置的子智能体能力块，持久化在 `llm.models.<key>.subagent`。
+///
+/// 旧配置没有这一块（`LlmModelConfig::subagent == None`），读取时按
+/// `enabled = false`、`max_concurrent = 4`、无子模型处理，行为保持不变。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentCapabilityConfig {
+    /// 把该模型设为默认子智能体模型。子智能体派发在模型未显式指定时使用它。
+    #[serde(default, deserialize_with = "deserialize_bool_from_any")]
+    pub enabled: bool,
+    /// 该模型所在线程同时可运行的子智能体数量上限。
+    #[serde(
+        default = "default_subagent_max_concurrent",
+        deserialize_with = "deserialize_usize_from_any"
+    )]
+    pub max_concurrent: usize,
+    /// 子智能体实际使用的模型；空值表示沿用本模型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_model: Option<String>,
+}
+
+impl Default for SubagentCapabilityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_concurrent: DEFAULT_SUBAGENT_MAX_CONCURRENT,
+            child_model: None,
+        }
+    }
+}
+
+fn default_subagent_max_concurrent() -> usize {
+    DEFAULT_SUBAGENT_MAX_CONCURRENT
+}
+
+impl SubagentCapabilityConfig {
+    /// 空白子模型视为“沿用本模型”，并发数收敛到 `1..=MAX`。
+    pub fn normalized(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            max_concurrent: self.effective_max_concurrent(),
+            child_model: self
+                .child_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+        }
+    }
+
+    /// 真正生效的并发上限：0 与超限值都被收敛，绝不返回 0。
+    pub fn effective_max_concurrent(&self) -> usize {
+        self.max_concurrent
+            .clamp(1, MAX_SUBAGENT_MAX_CONCURRENT)
+    }
+
+    /// 子模型键（已去空白）。
+    pub fn child_model_key(&self) -> Option<&str> {
+        self.child_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LlmConfig {
     #[serde(default)]
@@ -499,6 +568,107 @@ pub struct LlmConfig {
     pub models: HashMap<String, LlmModelConfig>,
     #[serde(default)]
     pub virtual_replay: VirtualLlmConfig,
+}
+
+impl LlmConfig {
+    /// 该模型的子智能体能力块；未声明时返回带默认值的块（旧配置兼容）。
+    pub fn subagent_capability(&self, model_key: Option<&str>) -> SubagentCapabilityConfig {
+        model_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(|key| self.models.get(key))
+            .and_then(|model| model.subagent.as_ref())
+            .map(SubagentCapabilityConfig::normalized)
+            .unwrap_or_default()
+    }
+
+    /// 被显式标记为“默认子智能体”的模型键，按字典序稳定排序。
+    ///
+    /// 允许配置里出现多个标记（例如手工编辑 YAML），派发端始终取第一个，
+    /// 保证同一份配置给出同一个结果；写入口会保证只有一个是标记态。
+    pub fn subagent_default_models(&self) -> Vec<String> {
+        let mut keys = self
+            .models
+            .iter()
+            .filter(|(_, model)| {
+                model
+                    .subagent
+                    .as_ref()
+                    .is_some_and(|capability| capability.enabled)
+            })
+            .map(|(key, _)| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+            .collect::<Vec<_>>();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    /// 默认子智能体模型的键；没有标记时返回 `None`（派发端回落到默认模型）。
+    pub fn subagent_default_model(&self) -> Option<String> {
+        self.subagent_default_models().into_iter().next()
+    }
+
+    /// 设置或清除“默认子智能体”标记，返回该模型是否存在。
+    ///
+    /// 默认子智能体是单一席位：开启一个会清掉其它模型的同名标记。
+    pub fn set_subagent_default_model(&mut self, model_key: &str, enabled: bool) -> bool {
+        let key = model_key.trim();
+        if !self.models.contains_key(key) {
+            return false;
+        }
+        for (name, model) in self.models.iter_mut() {
+            let keep = enabled && name == key;
+            match model.subagent.as_mut() {
+                Some(capability) => capability.enabled = keep,
+                None if keep => {
+                    model.subagent = Some(SubagentCapabilityConfig {
+                        enabled: true,
+                        ..SubagentCapabilityConfig::default()
+                    })
+                }
+                None => {}
+            }
+        }
+        true
+    }
+
+    /// 改名或删除模型后修正子智能体引用：`new_key == None` 表示模型被移除。
+    ///
+    /// 删除时清掉标记与指向它的子模型，避免派发端命中一个不存在的模型。
+    pub fn retarget_subagent_references(&mut self, old_key: &str, new_key: Option<&str>) {
+        let old_key = old_key.trim();
+        if old_key.is_empty() {
+            return;
+        }
+        let new_key = new_key.map(str::trim).filter(|value| !value.is_empty());
+        if new_key.is_none() {
+            // 模型被移除时连同默认子智能体席位一起释放。
+            if let Some(capability) = self
+                .models
+                .get_mut(old_key)
+                .and_then(|model| model.subagent.as_mut())
+            {
+                capability.enabled = false;
+            }
+        }
+        for (name, model) in self.models.iter_mut() {
+            let Some(capability) = model.subagent.as_mut() else {
+                continue;
+            };
+            if !capability
+                .child_model_key()
+                .is_some_and(|value| value == old_key)
+            {
+                continue;
+            }
+            // 改名后跟随新键；删除或改名后指向自身则不再需要覆盖。
+            capability.child_model = match new_key {
+                Some(key) if key != name.as_str() => Some(key.to_string()),
+                _ => None,
+            };
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -743,6 +913,10 @@ fn default_user_agent_presets() -> Vec<UserAgentPresetConfig> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LlmModelConfig {
+    /// 子智能体能力：是否作为默认子智能体模型、并发上限与可选子模型。
+    /// 旧配置没有这一块，读取端按 `SubagentCapabilityConfig::default()` 处理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<SubagentCapabilityConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simulation_speed: Option<crate::virtual_model::VirtualModelSpeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -895,6 +1069,14 @@ impl LlmModelConfig {
         self.max_context
             .filter(|value| *value > 0)
             .unwrap_or(DEFAULT_MODEL_CONTEXT_TOKENS)
+    }
+
+    /// 该模型声明的子智能体能力块；未声明时返回默认块（旧配置兼容）。
+    pub fn subagent_capability(&self) -> SubagentCapabilityConfig {
+        self.subagent
+            .as_ref()
+            .map(SubagentCapabilityConfig::normalized)
+            .unwrap_or_default()
     }
 }
 
@@ -3648,5 +3830,148 @@ storage:
         assert_eq!(log_level, Some("DEBUG"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn a_legacy_model_reads_the_defaulted_subagent_capability() {
+        // 旧配置没有 subagent 块：不占默认席位、默认并发 4、没有子模型。
+        let model: LlmModelConfig =
+            serde_json::from_value(serde_json::json!({"model": "m"})).expect("legacy model");
+        assert!(model.subagent.is_none());
+        let capability = model.subagent_capability();
+        assert!(!capability.enabled);
+        assert_eq!(capability.max_concurrent, DEFAULT_SUBAGENT_MAX_CONCURRENT);
+        assert_eq!(capability.child_model, None);
+        // 重新序列化不凭空写出空块。
+        let value = serde_json::to_value(&model).expect("serialize legacy model");
+        assert!(value.get("subagent").is_none());
+    }
+
+    #[test]
+    fn a_declared_subagent_block_reads_string_booleans_and_numbers() {
+        let model: LlmModelConfig = serde_json::from_value(serde_json::json!({
+            "model": "m",
+            "subagent": {"enabled": "true", "max_concurrent": "6", "child_model": " child "}
+        }))
+        .expect("subagent block");
+        let capability = model.subagent_capability();
+        assert!(capability.enabled);
+        assert_eq!(capability.max_concurrent, 6);
+        assert_eq!(capability.child_model_key(), Some("child"));
+        // 空白子模型等价于“沿用本模型”。
+        let blank: LlmModelConfig = serde_json::from_value(serde_json::json!({
+            "subagent": {"child_model": "   "}
+        }))
+        .expect("blank child model");
+        assert_eq!(blank.subagent_capability().child_model, None);
+    }
+
+    #[test]
+    fn the_subagent_concurrency_ceiling_is_bounded() {
+        let capability = SubagentCapabilityConfig {
+            max_concurrent: 0,
+            ..Default::default()
+        };
+        assert_eq!(capability.effective_max_concurrent(), 1);
+        let capability = SubagentCapabilityConfig {
+            max_concurrent: MAX_SUBAGENT_MAX_CONCURRENT + 10,
+            ..Default::default()
+        };
+        assert_eq!(
+            capability.effective_max_concurrent(),
+            MAX_SUBAGENT_MAX_CONCURRENT
+        );
+    }
+
+    fn llm_fixture(keys: &[&str]) -> LlmConfig {
+        let mut models = HashMap::new();
+        for key in keys {
+            models.insert(
+                (*key).to_string(),
+                LlmModelConfig {
+                    model: Some((*key).to_string()),
+                    ..Default::default()
+                },
+            );
+        }
+        LlmConfig {
+            default: keys.first().map(|key| (*key).to_string()).unwrap_or_default(),
+            models,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_one_model_holds_the_default_subagent_seat() {
+        let mut llm = llm_fixture(&["alpha", "beta"]);
+        assert!(llm.subagent_default_models().is_empty());
+        assert_eq!(llm.subagent_default_model(), None);
+
+        assert!(llm.set_subagent_default_model("alpha", true));
+        assert_eq!(llm.subagent_default_model().as_deref(), Some("alpha"));
+        assert!(llm.set_subagent_default_model("beta", true));
+        // 单一席位：开启 beta 会清掉 alpha 的标记。
+        assert_eq!(llm.subagent_default_models(), vec!["beta".to_string()]);
+
+        // 关闭标记不删除模型，其它能力字段保持不变。
+        llm.models.get_mut("beta").expect("beta").subagent = Some(SubagentCapabilityConfig {
+            enabled: true,
+            max_concurrent: 9,
+            child_model: Some("alpha".to_string()),
+        });
+        assert!(llm.set_subagent_default_model("beta", false));
+        assert!(llm.subagent_default_models().is_empty());
+        let kept = llm.subagent_capability(Some("beta"));
+        assert_eq!(kept.max_concurrent, 9);
+        assert_eq!(kept.child_model_key(), Some("alpha"));
+        // 未知模型不会被凭空创建。
+        assert!(!llm.set_subagent_default_model("gamma", true));
+        assert!(!llm.models.contains_key("gamma"));
+    }
+
+    #[test]
+    fn the_default_subagent_scan_is_deterministic() {
+        let mut llm = llm_fixture(&["zeta", "alpha", "middle"]);
+        for key in ["zeta", "alpha"] {
+            llm.models.get_mut(key).expect(key).subagent = Some(SubagentCapabilityConfig {
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        // 手工编辑出多个标记时按字典序取第一个，同一份配置永远同一个结果。
+        assert_eq!(
+            llm.subagent_default_models(),
+            vec!["alpha".to_string(), "zeta".to_string()]
+        );
+        assert_eq!(llm.subagent_default_model().as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn renaming_a_model_moves_the_subagent_references() {
+        let mut llm = llm_fixture(&["alpha", "beta"]);
+        llm.models.get_mut("beta").expect("beta").subagent = Some(SubagentCapabilityConfig {
+            enabled: true,
+            max_concurrent: 4,
+            child_model: Some("alpha".to_string()),
+        });
+        llm.retarget_subagent_references("alpha", Some("gamma"));
+        assert_eq!(
+            llm.subagent_capability(Some("beta")).child_model_key(),
+            Some("gamma")
+        );
+    }
+
+    #[test]
+    fn removing_a_model_clears_the_subagent_references() {
+        let mut llm = llm_fixture(&["alpha", "beta"]);
+        llm.models.get_mut("beta").expect("beta").subagent = Some(SubagentCapabilityConfig {
+            enabled: true,
+            max_concurrent: 4,
+            child_model: Some("alpha".to_string()),
+        });
+        llm.retarget_subagent_references("alpha", None);
+        let beta = llm.subagent_capability(Some("beta"));
+        assert_eq!(beta.child_model, None);
+        // beta 自己仍是默认子智能体模型。
+        assert!(beta.enabled);
     }
 }

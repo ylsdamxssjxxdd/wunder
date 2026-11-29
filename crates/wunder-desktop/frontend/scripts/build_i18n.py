@@ -22,6 +22,18 @@ CATALOG_DIR = os.path.join(HERE, "catalog")
 ROOT = os.path.dirname(HERE)
 SKIP_FILES = {"design_tokens.slint", "i18n.slint"}
 
+# Formatters whose body is not a plain `{}` template (a conditional prefix, for
+# instance) are written out verbatim. Keyed by catalog key; the catalog still
+# owns the key so dangling-reference validation sees it. Entries here are not
+# declared in scripts/catalog.
+RAW_FORMATTERS = {
+    "cx_result": (
+        ["name", "count"],
+        '(name == "" ? "结果" : name + " · 结果") + " #" + count',
+        '(name == "" ? "Results" : name + " · Results") + " #" + count',
+    ),
+}
+
 
 def slint_literal(text):
     # Slint string literals need embedded quotes escaped. Without this, a catalog
@@ -92,7 +104,11 @@ def main():
         for zh in missing:
             print(f"  [{ui_strings[zh]}] {zh!r}")
         sys.exit(1)
-    keys = {key for key, _zh, _en, _params in entries} | {"zh"}
+    keys = (
+        {key for key, _zh, _en, _params in entries}
+        | set(RAW_FORMATTERS)
+        | {"zh"}
+    )
     references = slint_references()
     dangling = sorted(key for key in references if key not in keys)
     if dangling:
@@ -125,6 +141,13 @@ def main():
         lines.append(
             f'    public pure function {key}({signature}) -> string '
             f'{{ return zh ? "{body_zh}" : "{body_en}"; }}'
+        )
+    # Verbatim formatters last: their bodies are expressions, not templates.
+    for key, (params, zh_body, en_body) in RAW_FORMATTERS.items():
+        signature = ", ".join(f"{name}: string" for name in params)
+        lines.append(
+            f'    public pure function {key}({signature}) -> string '
+            f'{{ return zh ? {zh_body} : {en_body}; }}'
         )
     lines.append("}")
     out_path = os.path.join(ROOT, "ui", "i18n.slint")

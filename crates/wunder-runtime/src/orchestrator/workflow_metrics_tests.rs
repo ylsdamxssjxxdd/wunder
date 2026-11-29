@@ -35,6 +35,7 @@ async fn workflow_metrics_preserve_parallel_success_failure_and_cancellation() {
         session_id: "session_1",
         workspace_id: "user_1",
         agent_id: None,
+        model_name: None,
         user_round: Some(1),
         model_round: Some(1),
         is_admin: true,

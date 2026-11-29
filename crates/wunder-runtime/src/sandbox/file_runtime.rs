@@ -225,6 +225,7 @@ async fn execute_with_runtime(
         session_id: &request.session_id,
         workspace_id: &workspace_id,
         agent_id: None,
+        model_name: None,
         user_round: None,
         model_round: None,
         is_admin: false,

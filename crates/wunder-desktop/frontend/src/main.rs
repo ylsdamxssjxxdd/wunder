@@ -37,6 +37,7 @@ mod message_blocks;
 mod model_editor;
 mod model_editor_smoke;
 mod model_setup_smoke;
+mod model_subagent;
 mod native_chat;
 
 mod command_probe;

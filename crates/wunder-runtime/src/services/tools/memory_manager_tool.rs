@@ -928,6 +928,7 @@ mod tests {
                 session_id,
                 workspace_id: "workspace-test",
                 agent_id,
+                model_name: None,
                 user_round: None,
                 model_round: None,
                 is_admin: false,

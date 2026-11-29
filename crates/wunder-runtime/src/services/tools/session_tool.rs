@@ -364,6 +364,20 @@ pub(crate) async fn sessions_spawn(context: &ToolContext<'_>, args: &Value) -> R
     let payload: SessionSpawnArgs =
         serde_json::from_value(args.clone()).map_err(|err| anyhow!(err.to_string()))?;
     let parent_session_id = context.session_id.trim().to_string();
+    // 派发前按当前模型配置校验：模型必须已配置，并发不得越过能力块上限。
+    // 校验失败连子线程都不创建，避免留下空壳会话。
+    let dispatch_plan = crate::services::subagent_models::resolve_dispatch_plan(
+        context.config,
+        context.model_name,
+        payload.model.as_deref(),
+    )?;
+    crate::services::subagent_models::ensure_capacity(
+        context.storage.as_ref(),
+        context.user_id,
+        &parent_session_id,
+        dispatch_plan.max_concurrent,
+        1,
+    )?;
     let options = serde_json::from_value::<subagents::context::ContextOptions>(args.clone())?;
     let store = context.storage.clone();
     let user = context.user_id.to_string();

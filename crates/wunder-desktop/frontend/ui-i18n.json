@@ -1253,6 +1253,11 @@
   "en": "Model name"
  },
  {
+  "key": "model_candidate_label",
+  "zh": "候选",
+  "en": "Options"
+ },
+ {
   "key": "model_name_placeholder",
   "zh": "输入上游模型名称",
   "en": "Enter the upstream model name"
@@ -5814,6 +5819,31 @@
   "key": "st_model_advanced_hint",
   "zh": "温度、输出、能力与类型专属参数",
   "en": "Temperature, limits, capabilities and type-specific options"
+ },
+ {
+  "key": "st_model_subagent_group",
+  "zh": "子智能体",
+  "en": "Subagents"
+ },
+ {
+  "key": "st_model_subagent_default",
+  "zh": "设为默认子智能体",
+  "en": "Default subagent model"
+ },
+ {
+  "key": "st_model_subagent_hint",
+  "zh": "未勾选时使用默认模型；最大数目限制同一线程同时运行的数量。",
+  "en": "When unchecked the default model is used; the maximum caps concurrent children per thread."
+ },
+ {
+  "key": "st_model_subagent_max",
+  "zh": "子智能体最大数目",
+  "en": "Max subagents"
+ },
+ {
+  "key": "st_model_subagent_max_invalid",
+  "zh": "最大数目必须是 1–64 的整数",
+  "en": "Max subagents must be an integer from 1 to 64"
  },
  {
   "key": "st_param_timeout",

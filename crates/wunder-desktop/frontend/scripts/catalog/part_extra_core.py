@@ -85,6 +85,7 @@ ENTRIES = [
     ("st_model_hearing", "支持听觉", "Audio"),
     ("st_model_stream_usage", "流式返回 usage", "Stream usage"),
     ("st_model_tool_call_mode", "工具调用方式", "Tool call mode"),
+    ("st_model_api_mode", "API 模式", "API mode"),
     ("st_model_video_frames", "总帧数", "Frame count"),
     ("st_model_video_interpolation", "启用补帧", "Frame interpolation"),
     ("st_model_video_sync_mode", "同步模式", "Sync mode"),

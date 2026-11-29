@@ -204,6 +204,12 @@ ENTRIES = [
     ("st_type_video", "视频生成", "Video generation"),
     ("st_model_advanced", "高级设置", "Advanced settings"),
     ("st_model_advanced_hint", "温度、输出、能力与类型专属参数", "Temperature, limits, capabilities and type-specific options"),
+    # 子智能体能力组：默认子智能体是全局单一席位，最大数目缺省 4、上限 64。
+    ("st_model_subagent_group", "子智能体", "Subagents"),
+    ("st_model_subagent_default", "设为默认子智能体", "Default subagent model"),
+    ("st_model_subagent_hint", "未勾选时使用默认模型；最大数目限制同一线程同时运行的数量。", "When unchecked the default model is used; the maximum caps concurrent children per thread."),
+    ("st_model_subagent_max", "子智能体最大数目", "Max subagents"),
+    ("st_model_subagent_max_invalid", "最大数目必须是 1–64 的整数", "Max subagents must be an integer from 1 to 64"),
     ("st_param_timeout", "超时（秒）", "Timeout (s)"),
     ("st_param_max_output", "最大输出 token", "Max output tokens"),
     ("st_param_thinking", "思考 token 预算", "Thinking token budget"),

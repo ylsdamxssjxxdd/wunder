@@ -393,9 +393,6 @@ export global I18n {
     out property <string> cx_item_reminder: zh ? "提醒" : "Reminders";
     out property <string> cx_item_tool: zh ? "工具定义" : "Tool definition";
     public pure function cx_image(count: string) -> string { return zh ? "图片 ×" + count + "" : "Images ×" + count + ""; }
-    public pure function cx_result(name: string, count: string) -> string {
-        return (name == "" ? (zh ? "结果" : "Results") : name + " · " + (zh ? "结果" : "Results")) + " #" + count;
-    }
     public pure function cx_turn(count: string) -> string { return zh ? "第 " + count + " 轮" : "Turn " + count + ""; }
     out property <string> cx_item_other: zh ? "内容" : "Content";
     out property <string> cx_part_system: zh ? "系统" : "System";
@@ -1158,6 +1155,11 @@ export global I18n {
     out property <string> st_type_video: zh ? "视频生成" : "Video generation";
     out property <string> st_model_advanced: zh ? "高级设置" : "Advanced settings";
     out property <string> st_model_advanced_hint: zh ? "温度、输出、能力与类型专属参数" : "Temperature, limits, capabilities and type-specific options";
+    out property <string> st_model_subagent_group: zh ? "子智能体" : "Subagents";
+    out property <string> st_model_subagent_default: zh ? "设为默认子智能体" : "Default subagent model";
+    out property <string> st_model_subagent_hint: zh ? "未勾选时使用默认模型；最大数目限制同一线程同时运行的数量。" : "When unchecked the default model is used; the maximum caps concurrent children per thread.";
+    out property <string> st_model_subagent_max: zh ? "子智能体最大数目" : "Max subagents";
+    out property <string> st_model_subagent_max_invalid: zh ? "最大数目必须是 1–64 的整数" : "Max subagents must be an integer from 1 to 64";
     out property <string> st_param_timeout: zh ? "超时（秒）" : "Timeout (s)";
     out property <string> st_param_max_output: zh ? "最大输出 token" : "Max output tokens";
     out property <string> st_param_thinking: zh ? "思考 token 预算" : "Thinking token budget";
@@ -1354,7 +1356,7 @@ export global I18n {
     out property <string> sub_stat_context: zh ? "上下文占用" : "Context used";
     out property <string> sub_interrupt: zh ? "中断" : "Interrupt";
     out property <string> sub_detail_title: zh ? "子智能体线程" : "Subagent thread";
-    public pure function sub_detail_model(name: string) -> string { return zh ? "模型：" + name : "Model: " + name; }
+    public pure function sub_detail_model(name: string) -> string { return zh ? "模型：" + name + "" : "Model: " + name + ""; }
     public pure function sub_detail_task_line(task: string) -> string { return zh ? "任务：" + task + "" : "Task: " + task + ""; }
     public pure function sub_detail_metrics(tools: string, requests: string) -> string { return zh ? "" + tools + " 次工具调用 · " + requests + " 次模型请求" : "" + tools + " tool calls · " + requests + " model requests"; }
     public pure function sub_detail_tokens(tokens: string) -> string { return zh ? "上下文 " + tokens + " tok" : "Context " + tokens + " tok"; }
@@ -1612,4 +1614,5 @@ export global I18n {
     out property <string> wf_cloud_confirm_body: zh ? "云端要求确认后才会执行此操作。" : "The cloud asks for confirmation before running this.";
     out property <string> wf_btn_exec: zh ? "确认执行" : "Confirm";
     out property <string> wf_drop_hint: zh ? "松开以放入工作目录" : "Release to place files in the workspace";
+    public pure function cx_result(name: string, count: string) -> string { return zh ? (name == "" ? "结果" : name + " · 结果") + " #" + count : (name == "" ? "Results" : name + " · Results") + " #" + count; }
 }

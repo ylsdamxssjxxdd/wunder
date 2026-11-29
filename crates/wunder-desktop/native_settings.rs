@@ -58,6 +58,11 @@ pub struct ModelRecord {
     pub video_flow_shift: String,
     pub video_frame_interpolation: bool,
     pub video_sync_mode: bool,
+    /// 本模型是否为默认子智能体（全局单一席位）。
+    pub subagent_enabled: bool,
+    /// 该线程同时可运行的子智能体上限，已收敛到 `1..=64`（旧模型按缺省 4
+    /// 投影，编辑器里不会出现空值）。
+    pub subagent_max_concurrent: String,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +167,10 @@ pub struct ModelEdit<'a> {
     pub video_flow_shift: &'a str,
     pub video_frame_interpolation: bool,
     pub video_sync_mode: bool,
+    /// 子智能体能力组：是否把本模型设为默认子智能体（单一席位），以及该线程
+    /// 同时可运行的子智能体上限。空串按缺省 4 处理，越界值直接报错。
+    pub subagent_enabled: bool,
+    pub subagent_max_concurrent: &'a str,
 }
 
 impl NativeDesktop {
@@ -573,6 +582,16 @@ impl NativeDesktop {
             parse_f32(edit.video_guidance_scale_2, "视频引导系数 2", 0.0, 20.0)?;
         let video_boundary_ratio = parse_f32(edit.video_boundary_ratio, "视频边界比例", 0.0, 1.0)?;
         let video_flow_shift = parse_f32(edit.video_flow_shift, "视频 flow shift", 0.0, f32::MAX)?;
+        // 子智能体上限：空串按缺省 4，越界或非整数直接报错；上界与引擎的
+        // `MAX_SUBAGENT_MAX_CONCURRENT` 共用同一个常量。
+        let subagent_max = parse_u32_range(
+            edit.subagent_max_concurrent,
+            "子智能体最大数目",
+            1,
+            wunder_server::config::MAX_SUBAGENT_MAX_CONCURRENT as u32,
+        )?
+        .unwrap_or(wunder_server::config::DEFAULT_SUBAGENT_MAX_CONCURRENT as u32)
+            as usize;
         let original_key = edit.original_key.trim().to_string();
         let new_key = edit.key.trim().to_string();
         let renaming = !original_key.is_empty() && original_key != new_key;
@@ -589,6 +608,9 @@ impl NativeDesktop {
                 };
                 config.llm.models.insert(key.clone(), entry);
                 retarget_model_default(&mut config.llm, &original_key, &key);
+                config
+                    .llm
+                    .retarget_subagent_references(&original_key, Some(&key));
             }
             if !config.llm.models.contains_key(&key) && config.llm.models.len() >= 200 {
                 bail!("模型配置已达到 200 项上限");
@@ -654,6 +676,31 @@ impl NativeDesktop {
                 entry.api_key = Some(edit.api_key.trim().into());
             }
             let enabled = entry.enable != Some(false);
+            // 子智能体能力组：默认子智能体是单一席位，开启时由
+            // `set_subagent_default_model` 顺手清掉其它模型的标记；子模型
+            // 本页暂不编辑，沿用已存值。能力块挂在模型配置上，重命名与删除
+            // 都随条目一起迁移/移除。
+            // Only conversational LLM configurations can run child agents.
+            // Saving an embedding/TTS/image entry must not create an irrelevant
+            // capability block or accidentally become a future default.
+            if kind.eq_ignore_ascii_case("llm") {
+                let child_model = entry
+                    .subagent
+                    .as_ref()
+                    .and_then(|capability| capability.child_model.clone());
+                entry.subagent = Some(wunder_server::config::SubagentCapabilityConfig {
+                    enabled: edit.subagent_enabled,
+                    max_concurrent: subagent_max,
+                    child_model,
+                });
+                if edit.subagent_enabled {
+                    config.llm.set_subagent_default_model(&key, true);
+                } else if let Some(capability) = entry.subagent.as_mut() {
+                    capability.enabled = false;
+                }
+            } else {
+                entry.subagent = None;
+            }
             // 首次配置模型时接管默认位。全新安装只有预置的「虚拟模型」，
             // 而它占着会话默认位，用户配好真实模型后每一条新线程仍然回放
             // 到虚拟模型，只能手动再点一次「设为默认」。这里让第一个真实
@@ -702,6 +749,8 @@ impl NativeDesktop {
                 .ok_or_else(|| anyhow!("模型不存在"))?;
             let kind = entry.model_type.as_deref().unwrap_or("llm");
             removed_kind = kind.to_string();
+            // 子智能体能力里的子模型/默认席位不能停留在已删除的模型上。
+            config.llm.retarget_subagent_references(key, None);
             if default_for(&config.llm, kind) == key {
                 if let Some(fallback) = fallback_default(&config.llm, kind) {
                     set_default(&mut config.llm, kind, fallback);
@@ -1425,6 +1474,18 @@ fn project(
                     .unwrap_or_default(),
                 video_frame_interpolation: value.video_enable_frame_interpolation.unwrap_or(false),
                 video_sync_mode: value.video_sync_mode.unwrap_or(false),
+                // 子智能体能力块：旧配置没有这一块，`subagent_capability`
+                // 已按「未启用 / 4」补齐，这里只负责投影。
+                subagent_enabled: value
+                    .subagent
+                    .as_ref()
+                    .is_some_and(|capability| capability.enabled),
+                subagent_max_concurrent: value
+                    .subagent
+                    .as_ref()
+                    .map(|capability| capability.effective_max_concurrent())
+                    .unwrap_or(wunder_server::config::DEFAULT_SUBAGENT_MAX_CONCURRENT)
+                    .to_string(),
             }
         })
         .collect::<Vec<_>>();

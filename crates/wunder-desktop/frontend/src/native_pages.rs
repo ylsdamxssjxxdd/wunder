@@ -1328,6 +1328,12 @@ pub(crate) fn apply_settings(app: &MainWindow, settings: DesktopSettings) {
 
 fn to_model_card(model: wunder_desktop::ModelRecord) -> crate::ModelCard {
     let is_cloud = model.key.starts_with("cloud/");
+    // 子智能体能力块：旧配置没有这一块，投影时按「未启用 / 4」补齐，编辑器
+    // 不会因为缺省值而显示空上限。
+    let subagent = crate::model_subagent::SubagentCapability::from_record(
+        model.subagent_enabled,
+        model.subagent_max_concurrent.as_str(),
+    );
     crate::ModelCard {
         key: model.key.into(),
         provider: model.provider.into(),
@@ -1380,6 +1386,8 @@ fn to_model_card(model: wunder_desktop::ModelRecord) -> crate::ModelCard {
         video_flow_shift: model.video_flow_shift.into(),
         video_frame_interpolation: model.video_frame_interpolation,
         video_sync_mode: model.video_sync_mode,
+        subagent_enabled: subagent.enabled,
+        subagent_max_concurrent: subagent.max_text().into(),
     }
 }
 
