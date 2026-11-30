@@ -67,6 +67,7 @@ impl ToolFixture {
             session_id: SESSION_ID,
             workspace_id: USER_ID,
             agent_id: None,
+            model_name: None,
             user_round: Some(1),
             model_round: Some(1),
             is_admin: false,

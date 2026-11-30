@@ -2852,13 +2852,6 @@ export component MobileWindow inherits Window {
                                         visible: model.provider != "" || model.model != "";
                                     }
                                 }
-                                if model.key == root.model-key : Image {
-                                    width: 16px;
-                                    height: 16px;
-                                    source: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/circle-check.svg");
-                                    colorize: Theme.accent;
-                                    image-fit: contain;
-                                }
                             }
                             model-touch := TouchArea {
                                 enabled: !model.disabled && (root.cloud-ready || !model.is-cloud);

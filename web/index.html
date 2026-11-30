@@ -3155,12 +3155,13 @@
                     </select>
                   </div>
                   <div id="llmSubagentRows">
-                    <div class="form-row checkbox-row">
-                      <input id="llmSubagentEnabled" type="checkbox" />
-                      <label for="llmSubagentEnabled" data-i18n="llm.field.subagentEnabled">设为默认子智能体</label>
-                    </div>
-                    <div class="form-row">
-                      <label for="llmSubagentMax" data-i18n="llm.field.subagentMax">子智能体最大数目</label>
+                    <!-- 勾选与上限同排：勾选框本身是带边框的胶囊，右侧紧跟数目。 -->
+                    <div class="form-row-inline llm-subagent-row">
+                      <label class="checkbox-row checkbox-compact" for="llmSubagentEnabled">
+                        <input id="llmSubagentEnabled" type="checkbox" />
+                        <span data-i18n="llm.field.subagentEnabled">设为默认子智能体</span>
+                      </label>
+                      <label class="llm-subagent-max-label" for="llmSubagentMax" data-i18n="llm.field.subagentMax">子智能体最大数目</label>
                       <input id="llmSubagentMax" type="number" min="1" max="64" step="1" placeholder="4" />
                     </div>
                     <div class="settings-field-hint" data-i18n="llm.field.subagentHint">

@@ -503,13 +503,6 @@ export component NarrowModelSheet inherits Rectangle {
                                 visible: model.provider != "" || model.model != "";
                             }
                         }
-                        if root.is-current(index) : Image {
-                            width: 16px;
-                            height: 16px;
-                            source: @image-url("../assets/icons/circle-check.svg");
-                            colorize: Theme.accent;
-                            image-fit: contain;
-                        }
                     }
                     row-touch := TouchArea {
                         width: parent.width;

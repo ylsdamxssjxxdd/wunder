@@ -36,9 +36,6 @@
           :disabled="busy"
           @click="emit('select', item.id)"
         >
-          <span class="composer-model-row-check" aria-hidden="true">
-            <i v-if="isActiveModel(item)" class="fa-solid fa-check"></i>
-          </span>
           <span
             class="composer-model-row-icon"
             :style="{
@@ -262,7 +259,13 @@ const resolveModelTags = (item: ComposerModelOption): Array<{
 }
 
 .composer-model-row.is-active {
+  /* 选中只做正常高亮：淡底 + 主色文字，不再额外放勾选符号。 */
   color: var(--mz-primary, var(--ui-accent-ink));
+  background: var(--mz-primary-tint, var(--ui-accent-soft));
+}
+
+.composer-model-row.is-active:hover:not(:disabled) {
+  background: var(--mz-primary-tint, var(--ui-accent-soft));
 }
 
 .composer-model-row:disabled {
@@ -273,16 +276,6 @@ const resolveModelTags = (item: ComposerModelOption): Array<{
 .composer-model-row:focus-visible {
   outline: 2px solid var(--mz-primary);
   outline-offset: -2px;
-}
-
-.composer-model-row-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 12px;
-  color: var(--mz-primary, var(--ui-accent-ink));
-  font-size: 10px;
 }
 
 .composer-model-row-icon {

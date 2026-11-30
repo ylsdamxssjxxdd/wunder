@@ -3923,6 +3923,7 @@ mod read_receipt_scope_tests {
             session_id: "fixture-read-receipts",
             workspace_id: "fixture-user",
             agent_id: None,
+            model_name: None,
             user_round: Some(1),
             model_round: Some(2),
             is_admin: true,

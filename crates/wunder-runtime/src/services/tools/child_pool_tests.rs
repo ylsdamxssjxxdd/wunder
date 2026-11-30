@@ -130,6 +130,7 @@ async fn run_child_pool_scenario(messaging: bool, postgres: Option<String>) {
         session_id: &parent_id,
         workspace_id: &user.user_id,
         agent_id: None,
+        model_name: None,
         user_round: Some(1),
         model_round: Some(1),
         is_admin: true,

@@ -52,6 +52,7 @@ impl Fixture {
             session_id: "thread",
             workspace_id: "workspace",
             agent_id: None,
+            model_name: None,
             user_round: None,
             model_round: None,
             is_admin: false,

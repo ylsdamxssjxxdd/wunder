@@ -2100,6 +2100,8 @@ pub(crate) async fn run_tool_outside_turn(
         session_id,
         workspace_id: runtime.workspace_id(),
         agent_id: None,
+        // 轮次外的直接调用不属于任何一个模型回合：子智能体派发回落默认模型。
+        model_name: None,
         user_round: None,
         model_round: None,
         is_admin: false,
