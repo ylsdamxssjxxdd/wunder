@@ -115,18 +115,21 @@ fn sample(compacted: bool) -> Record {
     record
 }
 
-/// The calls of the open row, named the way their results are. The second one
-/// is expanded and carries its arguments; the rest stay collapsed.
+/// The calls of the open row in request order: a tool call, the engine's
+/// receipt, the model's thinking, then one call nothing answered. Only the
+/// first row starts expanded, so the shot also shows the folded default.
 fn call_rows(count: usize) -> Vec<ContextCallRow> {
     let names = ["sample_reader", "execute_command", "sample_writer"];
     (0..count)
         .map(|index| {
-            let open = index == 1;
+            let open = index == 0;
             ContextCallRow {
+                kind: (match index { 1=>"tool_response", 2=>"thinking", _=>"call" }).into(),
+                before: (if index == 0 { DETAIL_TEXT } else { "" }).into(),
                 key: format!("call-{}", index + 1).into(),
                 name: names[index % names.len()].into(),
                 count: (index + 1) as i32,
-                matched: index % 3 != 2,
+                matched: index != 3,
                 open,
                 text: if open {
                     "{\n  \"command\": \"sample-tool --check\",\n  \"cwd\": \"/work/demo\"\n}"
@@ -161,7 +164,7 @@ fn apply(app: &MainWindow, shot: &Shot) {
         app.set_context_detail_count(6);
         app.set_context_detail_value("10.8K".into());
         app.set_context_detail_pct("31%".into());
-        app.set_context_detail_text(DETAIL_TEXT.into());
+        app.set_context_detail_text("已整理完成。".into());
         app.set_context_detail_row_open(-1);
         app.set_context_detail_row_text("".into());
         return;
@@ -203,7 +206,7 @@ fn apply(app: &MainWindow, shot: &Shot) {
     );
     app.set_context_detail_text("".into());
     app.set_context_detail_row_open(open_row);
-    app.set_context_detail_row_text(DETAIL_TEXT.into());
+    app.set_context_detail_row_text("已整理完成。".into());
 }
 
 fn write_png(path: &std::path::Path, pixels: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> std::io::Result<()> {

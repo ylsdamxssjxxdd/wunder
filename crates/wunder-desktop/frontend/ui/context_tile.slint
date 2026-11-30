@@ -29,6 +29,8 @@ export struct ContextTile {
 // `(name, count)` as the call's result row, so the two read as one pair even
 // when the provider answers parallel calls out of order.
 export struct ContextCallRow {
+    kind: string,
+    before: string,
     key: string,
     name: string,
     count: int,
@@ -144,7 +146,6 @@ export global ContextText {
 // 参数；超过一页的调用收在最后一行「另外 N 次调用」后面继续取，绝不静默
 // 丢掉后面的调用。条目详情与部位里展开的一行共用这一个列表。
 export component ContextCallList inherits VerticalLayout {
-    in property <string> title: "";
     in property <[ContextCallRow]> rows: [];
     in property <int> more: 0;
     // 手机上每一行要更好按：行高由外壳给，列表本身不猜。
@@ -156,19 +157,13 @@ export component ContextCallList inherits VerticalLayout {
     spacing: 0px;
     alignment: start;
 
-    if root.title != "" : Text {
-        width: 100%;
-        height: 18px;
-        text: root.title;
-        color: Theme.muted;
-        font-size: Theme.font-2xs;
-        font-weight: 600;
-        vertical-alignment: center;
-    }
-
     for call[i] in root.rows : VerticalLayout {
         width: 100%;
         spacing: 0px;
+        if call.before != "" : Text {
+            width: 100%; text: call.before; color: Theme.text;
+            font-size: Theme.font-xs; wrap: word-wrap;
+        }
         Rectangle {
             height: root.row-height;
             width: 100%;
@@ -188,9 +183,16 @@ export component ContextCallList inherits VerticalLayout {
                 }
                 Text {
                     horizontal-stretch: 1; min-width: 0px;
-                    text: I18n.cx_call_label(call.name, call.count);
+                    text: call.kind == "thinking" ? I18n.cx_fold_thinking : call.kind == "tool_response" ? I18n.cx_fold_response : I18n.cx_call_label(call.name, call.count);
                     color: Theme.text; font-size: Theme.font-xs;
                     vertical-alignment: center; wrap: no-wrap; overflow: elide;
+                }
+                // 只有真正没有结果的调用才标一句；有结果的不再提示去哪里找。
+                if call.kind == "call" && !call.matched : Text {
+                    text: I18n.cx_call_no_result;
+                    color: Theme.muted; font-size: Theme.font-2xs;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
                 }
             }
             call-hit := TouchArea {
@@ -218,20 +220,11 @@ export component ContextCallList inherits VerticalLayout {
                 }
                 if call.text == "" : Text {
                     width: 100%;
-                    text: I18n.cx_call_released;
+                    text: call.kind == "call" ? I18n.cx_call_released : I18n.cx_text_released;
                     color: Theme.muted; font-size: Theme.font-xs;
                     wrap: word-wrap;
                 }
-                // 有没有对应的结果由引擎按 (name, count) 判定；没有就不提，
-                // 绝不给一个空的结果入口。
-                Text {
-                    width: 100%;
-                    text: call.matched
-                        ? I18n.cx_call_has_result(call.count)
-                        : I18n.cx_call_no_result;
-                    color: Theme.muted; font-size: Theme.font-2xs;
-                    wrap: word-wrap;
-                }
+
             }
         }
     }

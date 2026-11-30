@@ -22,10 +22,11 @@
         <div v-else-if="state.unavailable" class="cx-detail-note">
           {{ t('chat.contextWindow.textReleased') }}
         </div>
-        <pre v-else-if="state.text" class="cx-detail-text">{{ state.text }}</pre>
+        <pre v-else-if="state.text && !state.calls.length" class="cx-detail-text">{{ state.text }}</pre>
         <ContextCallsPanel
           v-if="state.calls.length"
           :calls="state.calls"
+          :tail="state.text"
           :open-key="state.openCallKey"
           :text="state.callText"
           :loading="state.callLoading"

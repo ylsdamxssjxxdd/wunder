@@ -380,20 +380,40 @@ export function compactionTokenText(
 export function normalizeCallEntries(raw: unknown): ContextCallEntry[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .map((entry) => {
+    .map((entry): ContextCallEntry => {
       const record = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
       return {
+        kind: record.kind === 'thinking' || record.kind === 'tool_response' ? record.kind : 'call',
         key: asString(record.key),
         name: asString(record.name),
         count: asNumber(record.count),
-        matched: record.matched === true
+        matched: record.matched === true,
+        textOffset: typeof record.text_offset === 'number' ? record.text_offset : undefined
       };
     })
     .filter((entry) => entry.key !== '');
 }
 
+/** Offsets are UTF-8 bytes in the engine's original (untrimmed) body. */
+export function splitCallTimeline(text: string, raw: unknown) {
+  const calls = normalizeCallEntries(raw);
+  if (!calls.length) return { text, calls };
+  const bytes = new TextEncoder().encode(text);
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  let offset = 0;
+  for (const call of calls) {
+    const end = call.textOffset ?? bytes.length; // older runtime: text before calls
+    if (!Number.isSafeInteger(end) || end < offset || end > bytes.length || (end < bytes.length && (bytes[end]! & 0xc0) === 0x80)) continue;
+    call.before = decoder.decode(bytes.subarray(offset, end)).replace(/^\n\n/, '');
+    offset = end;
+  }
+  return { text: decoder.decode(bytes.subarray(offset)).replace(/^\n\n/, ''), calls };
+}
+
 /** Collapsed call row label; the same name/count used by the result row. */
 export function contextCallLabel(call: ContextCallEntry, t: TranslateFn): string {
+  if (call.kind === 'thinking') return t('chat.contextWindow.thinking');
+  if (call.kind === 'tool_response') return t('chat.contextWindow.toolResponse');
   const name = call.name || t('chat.contextWindow.callFallbackName');
   return `${name} #${call.count}`;
 }
@@ -908,6 +928,9 @@ export function tileTarget(record: ContextWindowRecord, tile: ContextTile): Cont
 
 /** One tool call recorded inside a turn/resumed item. */
 export type ContextCallEntry = {
+  kind?: 'call' | 'thinking' | 'tool_response';
+  before?: string;
+  textOffset?: number;
   key: string;
   name: string;
   count: number;

@@ -2588,7 +2588,8 @@ export component MainWindow inherits Window {
         detail-calls-hidden: root.context-detail-calls-hidden;
         detail-row-open: root.context-detail-row-open;
         detail-row-text: root.context-detail-row-text;
-        dismissed => { root.context-window-open = false; }
+        // 关掉卡片时连详情一起收起，下次打开才是一次全新的读取。
+        dismissed => { root.context-window-open = false; root.context-detail-dismissed(); }
         tile-hover(index) => { root.context-tile-hover(index); }
         tile-leave => { root.context-tile-leave(); }
         tile-open(index) => { root.context-tile-open(index); }

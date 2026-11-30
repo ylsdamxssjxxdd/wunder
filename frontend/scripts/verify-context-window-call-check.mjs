@@ -124,22 +124,21 @@ const callsSnapshot = {
   }
 };
 
-// A pure-call turn: no prose at all, only what the model asked for.
-const itemDetail = {
-  data: {
-    text: '',
-    calls: [
-      { name: 'read_file', count: 1, key: 'req-a:1', matched: true },
-      { name: 'read_file', count: 2, key: 'req-a:2', matched: true },
-      { name: 'search_content', count: 1, key: 'req-a:3', matched: false }
-    ]
-  }
-};
-
+// The offsets are in the same UTF-8 byte unit as the engine's message boundaries.
+const firstText = '请核对样本数据。';
+const itemDetail = { data: {
+  text: firstText + '\n\n记录已核对。',
+  calls: [
+    { name:'read_file',count:1,key:'req-a:1',matched:true,kind:'call',text_offset:Buffer.byteLength(firstText) },
+    { name:'read_file',count:2,key:'req-a:2',matched:true,kind:'call',text_offset:Buffer.byteLength(firstText) },
+    { name:'search_content',count:1,key:'req-a:3',matched:false,kind:'call',text_offset:Buffer.byteLength(firstText) },
+    { name:'',count:0,key:'req-a:tool_response',matched:false,kind:'tool_response',text_offset:Buffer.byteLength(firstText) },
+    { name:'',count:0,key:'req-a:thinking',matched:false,kind:'thinking',text_offset:Buffer.byteLength(firstText) }
+  ]
+}};
 const callText = {
-  'req-a:1': '{"path":"first.txt"}',
-  'req-a:2': '{"path":"second.txt"}',
-  'req-a:3': '{"query":"未回答的检索"}'
+  'req-a:1':'{\"path\":\"first.txt\"}', 'req-a:2':'{\"path\":\"second.txt\"}', 'req-a:3':'{\"query\":\"未回答的检索\"}',
+  'req-a:tool_response':'tool_response: {\"kind\":\"completion\",\"message\":\"回执原文\"}', 'req-a:thinking':'本次核对过程'
 };
 
 const summaryText = {
@@ -405,10 +404,10 @@ try {
   results.folded = folded;
   check(
     JSON.stringify(folded.labels) ===
-      JSON.stringify(['read_file #1', 'read_file #2', 'search_content #1']),
+      JSON.stringify(['read_file #1', 'read_file #2', 'search_content #1', '工具回执', '思考']),
     `call rows must read tool_name #N, got ${JSON.stringify(folded.labels)}`
   );
-  check(folded.rows === 3, `every call keeps one row, got ${folded.rows}`);
+  check(folded.rows === 5, `every call keeps one row, got ${folded.rows}`);
   check(folded.bodies === 0 && folded.texts === 0, 'folded calls must render no argument DOM');
   check(
     folded.expanded.every((value) => value === 'false'),
@@ -423,6 +422,13 @@ try {
     'opening a call list must not request any call arguments'
   );
 
+  const order = await foldedPage.locator('.cx-timeline-prose,.cx-call-label').allTextContents();
+  check(JSON.stringify(order.map(x=>x.trim())) === JSON.stringify([firstText,...folded.labels,'记录已核对。']), 'prose and collapsed rows must follow the request timeline');
+  for(const kind of ['thinking','tool_response']) {
+    const row = foldedPage.locator(`[data-call-key="req-a:${kind}"]`); await row.click();
+    await foldedPage.waitForFunction(text => document.querySelector('.cx-call-text')?.textContent === text,callText[`req-a:${kind}`]);
+    await row.click();
+  }
   await foldedPage.screenshot({ path: resolve(outputDir, 'cloud-folded.png'), fullPage: false });
 
   // The item sheet forwards the same toggle: its rows really open arguments.
@@ -459,7 +465,7 @@ try {
     )
   }));
   results.partEntry = partEntry;
-  check(partEntry.rows === 3, 'the part row entry must list the same three calls');
+  check(partEntry.rows === 5, 'the part row entry must list the same three calls');
   check(
     partEntry.labels[1] === 'read_file #2',
     'the part row entry must keep the #N labels'
@@ -502,9 +508,9 @@ try {
   // #1 opens its own arguments.
   await rows.nth(0).click();
   await expandedPage.waitForSelector('.cx-call-text', { timeout: 10000 });
-  const firstText = await expandedPage.locator('.cx-call-text').innerText();
-  results.firstCall = firstText;
-  check(firstText.includes('first.txt'), `row #1 must show first.txt, got ${firstText}`);
+  const firstCallText = await expandedPage.locator('.cx-call-text').innerText();
+  results.firstCall = firstCallText;
+  check(firstCallText.includes('first.txt'), `row #1 must show first.txt, got ${firstCallText}`);
   await rows.nth(0).click();
   await sleep(150);
 

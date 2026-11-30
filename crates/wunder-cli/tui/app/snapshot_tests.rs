@@ -1598,7 +1598,7 @@ async fn context_card_call_rows_only_load_the_selected_arguments() {
     use wunder_server::context_window::{ContextCallEntry, ContextItem, ContextPart, ContextWindowSnapshot};
     let root = TempRoot::new("context_call_rows");
     let mut app = fixture_app(root.path()).await;
-    let snapshot = ContextWindowSnapshot { parts: vec![ContextPart {kind:"chat".into(),tokens:20,items:vec![ContextItem {tag:"turn".into(), count:1, tokens:20,text:"sample conversation".into(),calls:(1..=2).map(|count|ContextCallEntry {name:"sample".into(),count,key:format!("test-{count}"),matched:count==1}).collect(),call_args:vec!["argument-one".into(),"argument-two".into()], ..Default::default()}]}], ..Default::default()};
+    let snapshot = ContextWindowSnapshot { parts: vec![ContextPart {kind:"chat".into(),tokens:20,items:vec![ContextItem {tag:"turn".into(), count:1, tokens:20,text:"sample conversation".into(),calls:(1..=2).map(|count|ContextCallEntry {name:"sample".into(),count,key:format!("test-{count}"),kind:Default::default(),text_offset:19,matched:count==1}).collect(),call_args:vec!["argument-one".into(),"argument-two".into()], ..Default::default()}]}], ..Default::default()};
     app.runtime.state.workspace.remember_context_texts(&app.runtime.user_id,&app.session_id,&snapshot);
     app.context_panel = Some(crate::tui::app::context_panel::ContextPanelState {view:context_treemap_view(false),filter:5,selected:0,detail:None});
     app.handle_context_panel_key(key(KeyCode::Enter)).await.unwrap();

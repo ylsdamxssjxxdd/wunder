@@ -35,6 +35,8 @@ const DEFAULT_H: f64 = 232.0;
 /// One call of the open detail row: its identity, its label, and the argument
 /// text once it has been read. `None` means "not read yet" — never "empty".
 struct CallEntry {
+    kind: &'static str,
+    before: slint::SharedString,
     key: String,
     name: String,
     count: i64,
@@ -63,6 +65,12 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
     let weak = app.as_weak();
     app.on_load_context_window(move || {
         let Some(app) = weak.upgrade() else { return };
+        // 用户正看着某个块的详情：这一屏先不动。新数据留在引擎里，等这次查看
+        // 结束（详情关闭时会再读一次），否则图例、图块和详情会一起重排，把
+        // 正在读的那一行顶掉。
+        if app.get_context_detail_open() {
+            return;
+        }
         let session = app.get_active_session_id().to_string();
         let native = if session.trim().is_empty() {
             NativeContextWindow::default()
@@ -190,8 +198,9 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
                 calls: Vec::new(),
             });
         app.set_context_detail_row_open(index);
-        app.set_context_detail_row_text(detail.text.into());
-        set_calls(&app, detail.calls);
+        let (calls, tail) = detail.into_chronology();
+        app.set_context_detail_row_text(tail.into());
+        set_calls(&app, calls);
     });
 
     // One call at a time: opening reads its arguments, closing drops the text
@@ -251,6 +260,7 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         if let Some(app) = weak.upgrade() {
             clear_detail(&app);
             app.set_context_detail_open(false);
+            if app.get_context_window_open() { app.invoke_load_context_window(); }
         }
     });
 }
@@ -331,6 +341,8 @@ pub fn preview(app: &MainWindow, record: Record) {
             close_tip(&app);
         }
     });
+    clear_detail(app);
+    app.set_context_detail_open(false);
     project(app, &record);
     app.set_context_window_open(true);
 }
@@ -349,7 +361,7 @@ fn project(app: &MainWindow, record: &Record) {
     } else {
         "—".into()
     };
-    let used_text = if has_data { fmt_k(used) } else { "—".into() };
+    let used_text = if !has_data { "—".into() } else if record.measured { fmt_k(used) } else { format!("≈{}", fmt_k(used)) };
     let free_text = if window > 0 {
         fmt_k(free)
     } else {
@@ -370,8 +382,6 @@ fn project(app: &MainWindow, record: &Record) {
     let (width, height) = MAP.with(|size| size.get());
     project_tiles(app, record, width, height);
     close_tip(app);
-    clear_detail(app);
-    app.set_context_detail_open(false);
 }
 
 /// What the compaction detail needs: from which work it was folded, and how far
@@ -568,20 +578,23 @@ fn open_item_detail(
     app.set_context_detail_count(item.count.min(i32::MAX as i64) as i32);
     app.set_context_detail_value(fmt_k(item.tokens).into());
     app.set_context_detail_pct(pct(item.tokens, record.tokens).into());
-    app.set_context_detail_text(detail.text.into());
-    set_calls(app, detail.calls);
+    let (calls, tail) = detail.into_chronology();
+    app.set_context_detail_text(tail.into());
+    set_calls(app, calls);
     app.set_context_detail_rows(ModelRc::new(VecModel::from(Vec::<ContextItemRow>::new())));
     app.set_context_detail_open(true);
 }
 
 /// Keep the call list for the open row and publish it collapsed: labels only,
 /// so no argument text rides with the dialog until one row is opened.
-fn set_calls(app: &MainWindow, calls: Vec<ContextCallEntry>) {
+fn set_calls(app: &MainWindow, calls: Vec<(String, ContextCallEntry)>) {
     // Labels only, every call kept: the list is paged when published, so a row
     // that made many calls never loses the later ones.
     let kept: Vec<CallEntry> = calls
         .into_iter()
-        .map(|call| CallEntry {
+        .map(|(before,call)| CallEntry {
+            kind: call.kind.as_str(),
+            before: before.into(),
             key: call.key,
             name: call.name,
             count: call.count,
@@ -610,6 +623,8 @@ fn publish_calls(app: &MainWindow) {
             .map(|(index, call)| {
                 let here = open == index as i32;
                 ContextCallRow {
+                    kind: call.kind.into(),
+                    before: call.before.clone(),
                     key: call.key.as_str().into(),
                     name: call.name.as_str().into(),
                     count: call.count.clamp(0, i32::MAX as i64) as i32,

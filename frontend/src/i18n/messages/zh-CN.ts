@@ -2344,6 +2344,8 @@ export default {
   'chat.contextWindow.compactionNoResult': '本次压缩没有结果正文',
   'chat.contextWindow.compactionSummaryUnavailable': '当前无法取得本次压缩的完整摘要。',
   'chat.contextWindow.compactionSummaryFailed': '读取压缩结果失败',
+  'chat.contextWindow.thinking': '思考',
+  'chat.contextWindow.toolResponse': '工具回执',
   'chat.contextWindow.callsTitle': '工具调用',
   'chat.contextWindow.callFallbackName': '工具',
   'chat.contextWindow.callShow': '查看参数',

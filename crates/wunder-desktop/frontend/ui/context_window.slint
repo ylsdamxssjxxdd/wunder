@@ -584,7 +584,22 @@ export component ContextWindowPanel inherits Rectangle {
                 VerticalLayout {
                     spacing: 8px;
                     alignment: start;
-                    if root.detail-text != "" : Rectangle {
+                    if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
+                        width: 100%;
+                        rows: root.detail-calls;
+                        more: root.detail-calls-hidden;
+                        toggle(index) => { root.detail-call-toggle(index); }
+                        more-clicked => { root.detail-calls-more(); }
+                    }
+                    // 调用之后的剩余正文与开头正文同一样式，时间线才连贯。
+                    if root.detail-calls.length > 0 && root.detail-calls-hidden == 0 && root.detail-text != "" : Text {
+                        width: root.detail-text-width;
+                        text: root.detail-text;
+                        color: Theme.text;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                    }
+                    if root.detail-calls.length == 0 && root.detail-text != "" : Rectangle {
                         width: root.detail-text-width;
                         border-radius: 6px;
                         background: Theme.hover;
@@ -603,20 +618,13 @@ export component ContextWindowPanel inherits Rectangle {
                             }
                         }
                     }
-                    if root.detail-text == "" : Text {
+                    if root.detail-calls.length == 0 && root.detail-text == "" : Text {
                         width: root.detail-text-width;
                         text: I18n.cx_text_released;
                         color: Theme.muted; font-size: Theme.font-xs;
                         wrap: word-wrap;
                     }
-                    if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
-                        width: 100%;
-                        title: I18n.cx_calls_title;
-                        rows: root.detail-calls;
-                        more: root.detail-calls-hidden;
-                        toggle(index) => { root.detail-call-toggle(index); }
-                        more-clicked => { root.detail-calls-more(); }
-                    }
+
                 }
             }
             // 部位：列出条目；点一行展开它的正文/schema，再点收起。
@@ -687,7 +695,21 @@ export component ContextWindowPanel inherits Rectangle {
                                 padding-right: 10px;
                                 padding-top: 8px;
                                 padding-bottom: 8px;
-                                if root.detail-row-text != "" : Text {
+                                if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
+                                    width: 100%;
+                                    rows: root.detail-calls;
+                                    more: root.detail-calls-hidden;
+                                    toggle(index) => { root.detail-call-toggle(index); }
+                                    more-clicked => { root.detail-calls-more(); }
+                                }
+                                if root.detail-calls.length > 0 && root.detail-calls-hidden == 0 && root.detail-row-text != "" : Text {
+                                    width: 100%;
+                                    text: root.detail-row-text;
+                                    color: Theme.text;
+                                    font-size: Theme.font-xs;
+                                    wrap: word-wrap;
+                                }
+                                if root.detail-calls.length == 0 && root.detail-row-text != "" : Text {
                                     width: 100%;
                                     text: root.detail-row-text;
                                     color: Theme.text;
@@ -695,20 +717,11 @@ export component ContextWindowPanel inherits Rectangle {
                                     font-size: 11.5px;
                                     wrap: word-wrap;
                                 }
-                                if root.detail-row-text == "" : Text {
+                                if root.detail-calls.length == 0 && root.detail-row-text == "" : Text {
                                     width: 100%;
                                     text: I18n.cx_text_released;
                                     color: Theme.muted; font-size: Theme.font-xs;
                                     wrap: word-wrap;
-                                }
-                                // 这一行发起的调用：与条目详情同一个列表，从
-                                // 部位里展开也能点开每一次的参数。
-                                if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
-                                    width: 100%;
-                                    rows: root.detail-calls;
-                                    more: root.detail-calls-hidden;
-                                    toggle(index) => { root.detail-call-toggle(index); }
-                                    more-clicked => { root.detail-calls-more(); }
                                 }
                             }
                         }

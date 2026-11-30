@@ -9,6 +9,7 @@ import {
 
 const props = defineProps<{
   calls: ContextCallEntry[];
+  tail: string;
   openKey: string;
   text: string;
   loading: boolean;
@@ -37,7 +38,7 @@ const ariaLabel = (call: ContextCallEntry): string => {
   const action = props.openKey === call.key
     ? t('chat.contextWindow.callHide')
     : t('chat.contextWindow.callShow');
-  return call.matched
+  return call.kind !== 'call' || call.matched
     ? `${label} · ${action}`
     : `${label} · ${t('chat.contextWindow.callUnmatched')} · ${action}`;
 };
@@ -45,18 +46,14 @@ const ariaLabel = (call: ContextCallEntry): string => {
 
 <template>
   <section v-if="calls.length" class="cx-calls" :aria-label="t('chat.contextWindow.callsTitle')">
-    <div class="cx-calls-head">
-      <span class="cx-calls-title">{{ t('chat.contextWindow.callsTitle') }}</span>
-      <span class="cx-calls-count">{{ calls.length }}</span>
-    </div>
-
     <!-- Every call is one folded row keyed by `tool_name #N`, the same number
          its result row carries. A row opens its own arguments whether or not a
          result answered it; an unanswered call only adds 无对应结果. -->
     <div v-for="call in visibleCalls" :key="call.key" class="cx-call">
+      <pre v-if="call.before" class="cx-timeline-prose">{{ call.before }}</pre>
       <button
         class="cx-call-row"
-        :class="{ 'is-unmatched': !call.matched }"
+        :class="{ 'is-unmatched': call.kind === 'call' && !call.matched }"
         type="button"
         :data-call-key="call.key"
         :aria-expanded="openKey === call.key"
@@ -69,10 +66,10 @@ const ariaLabel = (call: ContextCallEntry): string => {
           aria-hidden="true"
         ></i>
         <span class="cx-call-label">{{ contextCallLabel(call, t) }}</span>
-        <span v-if="!call.matched" class="cx-call-badge">
+        <span v-if="call.kind === 'call' && !call.matched" class="cx-call-badge">
           {{ t('chat.contextWindow.callUnmatched') }}
         </span>
-        <span v-else class="cx-call-hint">
+        <span v-else-if="call.kind === 'call'" class="cx-call-hint">
           {{ openKey === call.key ? t('chat.contextWindow.callHide') : t('chat.contextWindow.callShow') }}
         </span>
       </button>
@@ -80,7 +77,7 @@ const ariaLabel = (call: ContextCallEntry): string => {
       <div v-if="openKey === call.key" class="cx-call-body" :data-call-body="call.key">
         <div v-if="loading" class="cx-call-note">{{ t('chat.contextWindow.callLoading') }}</div>
         <div v-else-if="unavailable" class="cx-call-note">
-          {{ t('chat.contextWindow.callUnavailable') }}
+          {{ t('chat.contextWindow.textReleased') }}
         </div>
         <pre v-else class="cx-call-text">{{ text }}</pre>
       </div>
@@ -94,6 +91,7 @@ const ariaLabel = (call: ContextCallEntry): string => {
     >
       {{ t('chat.contextWindow.callsMore', { count: remaining }) }}
     </button>
+    <pre v-if="!remaining && tail" class="cx-timeline-prose">{{ tail }}</pre>
   </section>
 </template>
 
@@ -107,31 +105,7 @@ const ariaLabel = (call: ContextCallEntry): string => {
   border-top: 1px solid var(--mz-border, #e8e6e3);
 }
 
-.cx-calls-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 18px;
-  color: var(--mz-text-muted, #8a8f99);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.cx-calls-count {
-  min-width: 16px;
-  padding: 0 5px;
-  border-radius: 8px;
-  background: var(--mz-hover, #f1efec);
-  color: var(--mz-text-muted, #8a8f99);
-  font-size: 10px;
-  line-height: 16px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
-.cx-call {
-  min-width: 0;
-}
+.cx-timeline-prose { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--mz-text, #222); }
 
 .cx-call-row {
   display: flex;

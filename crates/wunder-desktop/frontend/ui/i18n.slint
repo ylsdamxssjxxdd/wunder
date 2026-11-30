@@ -413,10 +413,11 @@ export global I18n {
     out property <string> cx_compact_open_empty: zh ? "查看上次压缩" : "View the last compaction";
     out property <string> cx_calls_title: zh ? "工具调用" : "Tool calls";
     public pure function cx_call_label(name: string, count: string) -> string { return zh ? "" + name + " #" + count + "" : "" + name + " #" + count + ""; }
-    public pure function cx_calls_more(count: string) -> string { return zh ? "另外 " + count + " 次调用" : "" + count + " more calls"; }
+    public pure function cx_calls_more(count: string) -> string { return zh ? "另外 " + count + " 个条目" : "" + count + " more entries"; }
     out property <string> cx_call_released: zh ? "参数只保留在当前进程内，重启或释放后不可查看。" : "Arguments live only in this process; they are gone after a restart or release.";
-    public pure function cx_call_has_result(count: string) -> string { return zh ? "对应结果 #" + count + " 在本次请求里" : "Result #" + count + " is in this request"; }
-    out property <string> cx_call_no_result: zh ? "本次请求没有这次调用的结果" : "This request has no result for this call";
+    out property <string> cx_fold_thinking: zh ? "思考" : "Thinking";
+    out property <string> cx_fold_response: zh ? "工具回执" : "Tool response";
+    out property <string> cx_call_no_result: zh ? "无对应结果" : "No matching result";
     out property <string> cx_item_summary: zh ? "压缩摘要" : "Summary";
     out property <string> cx_item_continuation: zh ? "续接" : "Continuation";
     out property <string> cx_item_resumed: zh ? "续接工作" : "Resumed work";

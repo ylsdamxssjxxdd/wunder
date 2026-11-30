@@ -32,7 +32,7 @@ pub(crate) struct DetailState {
     pub scroll: usize,
     /// `None` means the process released the text after restart/eviction.
     pub text: Option<String>,
-    calls: Vec<wunder_server::context_window::ContextCallEntry>,
+    calls: Vec<(String, wunder_server::context_window::ContextCallEntry)>,
     call_cursor: usize,
     open_args: Option<String>,
 }
@@ -95,7 +95,7 @@ impl super::TuiApp {
                 }
                 KeyCode::Enter if !detail.calls.is_empty() => {
                     if detail.open_args.take().is_none() {
-                        let call = &detail.calls[detail.call_cursor];
+                        let call = &detail.calls[detail.call_cursor].1;
                         detail.open_args = Some(
                             self.runtime
                                 .state
@@ -209,7 +209,7 @@ impl super::TuiApp {
             &row.name,
             row.count,
         );
-        let (text, calls) = detail.map(|d| (Some(d.text), d.calls)).unwrap_or_default();
+        let (calls, text) = detail.map(|d| { let (rows,tail) = d.into_chronology(); (rows,Some(tail)) }).unwrap_or_default();
         panel.detail = Some(DetailState {
             slot: row.slot,
             label: row.label.clone(),
@@ -881,52 +881,63 @@ fn detail_lines(
     lines.push(Line::default());
 
     let has_calls = !detail.calls.is_empty();
-    if has_calls {
-        let n = detail.calls.len();
-        let visible = n.min((height.saturating_sub(4) / 3).clamp(1, 5));
-        let start = detail.call_cursor.saturating_sub(visible - 1);
-        for (i, call) in detail.calls.iter().enumerate().skip(start).take(visible) {
-            let active = i == detail.call_cursor;
-            let arrow = if active && detail.open_args.is_some() {
-                "▾"
+    let room = height.saturating_sub(4).max(1);
+    let wrap = |text: &str| -> Vec<Line<'static>> {
+        textwrap::wrap(text, width.max(4))
+            .into_iter()
+            .map(|line| Line::from(line.into_owned()))
+            .collect()
+    };
+    // 正文与折叠行按请求顺序拼成一条时间线：正文 → 调用 → 回执 → 思考 → 正文。
+    let mut body: Vec<Line<'static>> = Vec::new();
+    let mut focus = 0usize;
+    for (index, (before, call)) in detail.calls.iter().enumerate() {
+        if !before.is_empty() {
+            body.extend(wrap(before));
+        }
+        let selected = index == detail.call_cursor;
+        let expanded = selected && detail.open_args.is_some();
+        // 滚动从选中行开始；第一行仍从正文开头读。
+        if selected && (index > 0 || expanded) {
+            focus = body.len();
+        }
+        let name = match call.kind.as_str() {
+            "thinking" => if is_zh { "思考" } else { "Thinking" }.to_owned(),
+            "tool_response" => if is_zh { "工具回执" } else { "Tool response" }.to_owned(),
+            _ => format!("{} #{}", call.name, call.count),
+        };
+        // 只有真正没有结果的调用才标一句。
+        let unpaired = call.kind == wunder_server::context_window::ContextFoldKind::Call
+            && !call.matched;
+        let label = match (expanded, unpaired) {
+            (true, _) => format!("▾ {name}"),
+            (false, true) => format!(
+                "▸ {name} · {}",
+                if is_zh { "无对应结果" } else { "no result" }
+            ),
+            (false, false) => format!("▸ {name}"),
+        };
+        body.push(Line::from(Span::styled(
+            clipped(&label, width),
+            if selected {
+                theme::picker_selected()
             } else {
-                "▸"
-            };
-            let suffix = if call.matched {
-                ""
-            } else if is_zh {
-                " · 未配对"
-            } else {
-                " · unpaired"
-            };
-            let label = format!("{arrow} {} #{}{suffix}", call.name, call.count);
-            lines.push(Line::from(Span::styled(
-                clipped(&label, width),
-                if active {
-                    theme::picker_selected()
-                } else {
-                    theme::secondary_text()
-                },
-            )));
+                theme::secondary_text()
+            },
+        )));
+        if expanded {
+            body.extend(wrap(detail.open_args.as_deref().unwrap_or_default()));
         }
     }
-    let body = detail.open_args.as_ref().or(detail.text.as_ref());
-    match body {
-        Some(text) if !text.is_empty() => {
-            let wrapped = textwrap::wrap(text, width.max(4));
-            let n = height.saturating_sub(lines.len() + 2).max(1);
-            let start = detail.scroll.min(wrapped.len().saturating_sub(n));
-            lines.extend(
-                wrapped
-                    .into_iter()
-                    .skip(start)
-                    .take(n)
-                    .map(|s| Line::from(s.into_owned())),
-            );
-        }
-        None => lines.push(Line::from(context_window::released_text(is_zh).to_string())),
-        _ => {}
+    match detail.text.as_deref() {
+        Some(tail) if !tail.is_empty() => body.extend(wrap(tail)),
+        Some(_) => {}
+        None => body.push(Line::from(context_window::released_text(is_zh).to_string())),
     }
+    let start = focus
+        .saturating_add(detail.scroll)
+        .min(body.len().saturating_sub(room));
+    lines.extend(body.into_iter().skip(start).take(room));
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
         if has_calls && is_zh {

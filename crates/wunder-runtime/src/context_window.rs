@@ -30,12 +30,13 @@ use std::collections::{HashMap, HashSet};
 use wunder_core::thread_view::message_content_text;
 
 mod calls;
+mod folds;
 mod classify;
 mod compaction;
 #[cfg(test)]
 mod tests;
 
-pub use calls::{ContextCallEntry, ContextItemDetail};
+pub use calls::{ContextCallEntry, ContextFoldKind, ContextItemDetail};
 pub use classify::{classify_request_messages, ContextUserKind};
 pub use compaction::{compaction_preview, CompactionDisplay};
 pub(crate) use compaction::{
@@ -375,13 +376,7 @@ impl ContextWindowSnapshot {
                                     .trim_start();
                                 let name = observation_tool_name(payload);
                                 if name.is_empty() {
-                                    merge_into_open_row(
-                                        &mut chat.items,
-                                        anchor,
-                                        tokens,
-                                        &body,
-                                        order,
-                                    );
+                                    folds::fold_into_row(&mut chat.items,anchor,tokens,order,ContextFoldKind::ToolResponse,body,plan.request_id());
                                 } else {
                                     // A user-role observation usually carries
                                     // no call id, so it is never forced onto a
@@ -409,6 +404,9 @@ impl ContextWindowSnapshot {
                                     }
                                 }
                             }
+                            ContextUserKind::Internal if body.trim_start().starts_with(OBSERVATION_PREFIX) => {
+                                folds::fold_into_row(&mut chat.items,anchor,tokens,order,ContextFoldKind::ToolResponse,body,plan.request_id());
+                            }
                             ContextUserKind::Internal => {
                                 // Image re-reads and model notices live inside
                                 // the row that caused them; they never open one.
@@ -425,52 +423,19 @@ impl ContextWindowSnapshot {
                             | ContextUserKind::CompactionContinuation => {}
                         }
                     }
-                    "assistant" => match anchor {
-                        // A turn's request and its answer are one row: the card
-                        // reads "Turn 3", not a second anonymous row per reply.
-                        Some(ChatAnchor::Turn(count)) => {
-                            merge_item_counted(
-                                &mut chat.items,
-                                "turn",
-                                "",
-                                count,
-                                tokens,
-                                &body,
-                                order,
-                            );
-                            plan.attach(&mut chat.items, "turn", "", count, index);
-                        }
-                        Some(ChatAnchor::Resumed(count)) => {
-                            merge_item_counted(
-                                &mut chat.items,
-                                RESUMED_TAG,
-                                "",
-                                count,
-                                tokens,
-                                &body,
-                                order,
-                            );
-                            plan.attach(&mut chat.items, RESUMED_TAG, "", count, index);
-                        }
-                        None if compaction_seen => {
-                            // Compaction removed the user message this output
-                            // answers. Calling it a turn would invent user
-                            // input; folding it into the preserved turn before
-                            // the summary would credit the wrong request.
+                    "assistant" => {
+                        if anchor.is_none() && compaction_seen {
                             resumed_count += 1;
                             anchor = Some(ChatAnchor::Resumed(resumed_count));
-                            merge_item_counted(
-                                &mut chat.items,
-                                RESUMED_TAG,
-                                "",
-                                resumed_count,
-                                tokens,
-                                &body,
-                                order,
-                            );
-                            plan.attach(&mut chat.items, RESUMED_TAG, "", resumed_count, index);
                         }
-                        None => {}
+                        if let Some(at) = anchor {
+                            if let Some(thought) = reasoning_text(message) {
+                                folds::fold_into_row(&mut chat.items,anchor,0,order,ContextFoldKind::Thinking,thought,plan.request_id());
+                            }
+                            merge_into_open_row(&mut chat.items, anchor, tokens, &body, order);
+                            let (tag,n) = match at {ChatAnchor::Turn(n)=>("turn",n),ChatAnchor::Resumed(n)=>(RESUMED_TAG,n)};
+                            plan.attach(&mut chat.items,tag,"",n,index);
+                        }
                     },
                     _ => merge_into_open_row(&mut chat.items, anchor, tokens, &body, order),
                 },
@@ -676,16 +641,34 @@ struct TextCacheEntry {
     tick: u64,
     bytes: usize,
     snapshot: ContextWindowSnapshot,
+    /// The request this entry replaced. An open detail reads its arguments by
+    /// key, and a key belongs to the request that made the call; keeping one
+    /// generation means the rows the reader is looking at still open while the
+    /// next request lands. Bytes are counted with the entry and dropped with
+    /// it, so the cache keeps the same bound.
+    previous: Option<Box<TextCacheEntry>>,
 }
 
 impl ContextTextCache {
     pub fn put(&self, user_id: &str, session_id: &str, snapshot: ContextWindowSnapshot) {
         let key = text_cache_key(user_id, session_id);
         let mut state = self.inner.lock();
-        if let Some(old) = state.entries.remove(&key) {
+        // The request being replaced stays readable for one generation: only
+        // its newest predecessor is kept, never a growing history.
+        let previous = state.entries.remove(&key).map(|old| {
             state.bytes = state.bytes.saturating_sub(old.bytes);
-        }
-        let bytes = snapshot.text_bytes();
+            (old.tick, old.snapshot)
+        });
+        let previous = previous.map(|(tick, snapshot)| {
+            let bytes = snapshot.text_bytes();
+            Box::new(TextCacheEntry {
+                tick,
+                bytes,
+                snapshot,
+                previous: None,
+            })
+        });
+        let bytes = snapshot.text_bytes() + previous.as_ref().map_or(0, |old| old.bytes);
         if bytes == 0 {
             return;
         }
@@ -698,6 +681,7 @@ impl ContextTextCache {
                 tick,
                 bytes,
                 snapshot,
+                previous,
             },
         );
         // Drop whole requests, never text inside one: the newest snapshot stays
@@ -743,7 +727,10 @@ impl ContextTextCache {
         let tick = state.tick;
         let entry = state.entries.get_mut(&key)?;
         entry.tick = tick;
-        entry.snapshot.item_text(slot, tag, name, count)
+        entry
+            .snapshot
+            .item_text(slot, tag, name, count)
+            .or_else(|| entry.previous.as_ref()?.snapshot.item_text(slot, tag, name, count))
     }
 
     /// One row's text and calls. Arguments stay out of it: a detail panel asks
@@ -763,7 +750,10 @@ impl ContextTextCache {
         let tick = state.tick;
         let entry = state.entries.get_mut(&key)?;
         entry.tick = tick;
-        entry.snapshot.item_detail(slot, tag, name, count)
+        entry
+            .snapshot
+            .item_detail(slot, tag, name, count)
+            .or_else(|| entry.previous.as_ref()?.snapshot.item_detail(slot, tag, name, count))
     }
 
     /// The full arguments of one call. `None` when this thread's cached request
@@ -776,7 +766,12 @@ impl ContextTextCache {
         let tick = state.tick;
         let entry = state.entries.get_mut(&cache_key)?;
         entry.tick = tick;
-        entry.snapshot.call_text(key)
+        // Keys carry the id of the request that issued them, so falling back to
+        // the previous generation can never resolve another call's arguments.
+        entry
+            .snapshot
+            .call_text(key)
+            .or_else(|| entry.previous.as_ref()?.snapshot.call_text(key))
     }
 
     pub fn forget_session(&self, user_id: &str, session_id: &str) {
@@ -1011,31 +1006,8 @@ fn merge_into_open_row(
     }
 }
 
-/// Everything one message adds to the request as *text*: its content and the
-/// thinking it carries. Tool calls are deliberately not here — their labels
-/// live in the row's `calls`, their arguments are read by call key, so a
-/// prompt-sized argument is never copied into a detail view.
 fn message_body_text(message: &ChatMessage) -> String {
-    let mut sections: Vec<String> = Vec::new();
-    if let Some(thinking) = reasoning_text(message) {
-        sections.push(section(
-            &crate::i18n::t("context_window.text.thinking"),
-            &thinking,
-        ));
-    }
-    if let Some(content) =
-        message_content_text(&message.content).filter(|text| !text.trim().is_empty())
-    {
-        sections.push(content);
-    }
-    // Tool calls are not text: their names and numbers live in the row's
-    // `calls`, their arguments are read by call key. Inlining them here would
-    // duplicate prompt-sized arguments into every detail view.
-    sections.join("\n\n")
-}
-
-fn section(label: &str, text: &str) -> String {
-    format!("[{label}]\n{}", text.trim_end())
+    message_content_text(&message.content).unwrap_or_default()
 }
 
 /// A message's thinking, whichever shape the provider replays: an OpenAI-style

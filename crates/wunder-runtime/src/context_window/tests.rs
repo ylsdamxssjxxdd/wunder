@@ -180,16 +180,17 @@ fn turn_text_carries_thinking_and_keeps_calls_out() {
     let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
     let text = snapshot.item_text(5, "turn", "", 1).expect("turn text");
     assert!(text.starts_with("question"), "{text}");
-    assert!(text.contains("weighed the options"), "{text}");
-    assert!(text.contains("checked the files"), "{text}");
-    assert!(text.contains("已加密"), "{text}");
+    assert!(!text.contains("weighed the options"), "{text}");
     assert!(text.contains("final answer"), "{text}");
     // A call is not prose: neither its name nor its arguments are inlined.
     assert!(!text.contains("read_file"), "{text}");
     assert!(!text.contains("a.txt"), "{text}");
     // It is a list entry with its own key, and the arguments are read on demand.
     let calls = turn_calls(&snapshot);
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    let thinking = snapshot.call_text(&calls[0].key).unwrap();
+    assert!(thinking.contains("weighed the options") && thinking.contains("checked the files") && thinking.contains("已加密"));
+    let calls = &calls[1..];
     assert_eq!(calls[0].name, "read_file");
     assert_eq!(
         snapshot.call_text(&calls[0].key).as_deref(),
@@ -1243,6 +1244,38 @@ fn the_bounded_cache_answers_details_and_forgets_them_with_the_session() {
 }
 
 #[test]
+fn a_detail_open_during_a_run_keeps_its_arguments_for_one_more_request() {
+    // 用户看着某一块的详情时，下一轮请求落定会替换缓存；那一屏的调用行还开在
+    // 屏幕上，参数必须仍读得到。再下一轮才允许随上一代一起丢掉。
+    let messages = || {
+        vec![
+            text("user", "go"),
+            with_calls(json!([call("c1", "read_file", "{\"args\":1}")])),
+            tool_result("c1", "body"),
+        ]
+    };
+    let first = ContextWindowSnapshot::build("p", "m", 128_000, &messages(), None, None);
+    let key = turn_calls(&first)[0].key.clone();
+    let cache = ContextTextCache::default();
+    cache.put("u", "s", first);
+    cache.put("u", "s", ContextWindowSnapshot::build("p", "m", 128_000, &messages(), None, None));
+    assert_eq!(
+        cache.call_text("u", "s", &key).as_deref(),
+        Some("{\"args\":1}"),
+        "the row on screen still reads its own arguments"
+    );
+    assert!(
+        cache.detail("u", "s", 5, "turn", "", 1).is_some(),
+        "the open row itself stays readable"
+    );
+    cache.put("u", "s", ContextWindowSnapshot::build("p", "m", 128_000, &messages(), None, None));
+    assert!(
+        cache.call_text("u", "s", &key).is_none(),
+        "only one replaced request is kept"
+    );
+}
+
+#[test]
 fn the_written_snapshot_never_carries_the_call_list() {
     let args = "{\"path\":\"/tmp/report.md\"}";
     let messages = vec![
@@ -1316,4 +1349,25 @@ fn an_observation_naming_another_tool_never_borrows_the_call_number() {
     // observation keeps the tool it names, numbered on its own.
     assert!(!turn_calls(&snapshot)[0].matched);
     assert_eq!(result_rows(&snapshot), vec![("write_file".to_string(), 1)]);
+}
+
+#[test]
+fn timeline_keeps_prose_calls_receipts_and_thinking_in_request_order() {
+    let receipt = format!("{OBSERVATION_PREFIX}{}", json!({"kind":"completion","message":"sample receipt"}));
+    let mut work = with_calls(json!([call("a","sample","{}") ]));
+    work.content = json!("查一下");
+    let mut answer = text("assistant", "结论");
+    answer.reasoning_content = Some("核对数据".into());
+    let messages = vec![text("user","问题"), work, text("user", &receipt),answer];
+    for internal in [ContextUserKind::ToolResult,ContextUserKind::Internal] {
+        let kinds = [ContextUserKind::Turn,ContextUserKind::Turn,internal,ContextUserKind::Turn];
+        let snap=ContextWindowSnapshot::build("p","m",8192,&messages,None,Some(&kinds));
+        let detail=snap.item_detail(5,"turn","",1).unwrap();
+        assert_eq!(detail.text,"问题\n\n查一下\n\n结论");
+        let (rows,tail)=detail.into_chronology();
+        assert_eq!(rows.iter().map(|(_,r)|r.kind).collect::<Vec<_>>(),[ContextFoldKind::Call,ContextFoldKind::ToolResponse,ContextFoldKind::Thinking]);
+        assert_eq!(rows[0].0,"问题\n\n查一下"); assert!(rows[1].0.is_empty() && rows[2].0.is_empty()); assert_eq!(tail,"结论");
+        assert_eq!(snap.call_text(&rows[1].1.key),Some(receipt.clone()));
+        assert_eq!(snap.call_text(&rows[2].1.key).as_deref(),Some("核对数据"));
+    }
 }

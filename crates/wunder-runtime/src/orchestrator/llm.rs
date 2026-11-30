@@ -816,7 +816,7 @@ impl Orchestrator {
         // gate, so system prompt, tool definitions, results and attachments are
         // accounted as they are actually sent. Internal summary calls
         // (`emit_events == false`) must never overwrite the user's thread view.
-        if emit_events {
+        let mut pending_window = if emit_events {
             // Keep the raw request beside the wire messages so the card can
             // tell a person's turn from an observation or an internal image
             // re-read; both would otherwise look like new turns.
@@ -829,12 +829,8 @@ impl Orchestrator {
                 tools,
                 Some(&user_kinds),
             );
-            self.workspace
-                .remember_context_texts(user_id, session_id, &snapshot);
-            self.workspace
-                .save_session_context_window_async(user_id, session_id, snapshot)
-                .await;
-        }
+            self.workspace.begin_context_window(user_id, session_id, snapshot).await
+        } else { None };
         let native_tools_attached = tools.is_some_and(|items| !items.is_empty());
         let stream_disabled_reason = crate::llm::should_disable_streaming_for_native_tools(
             &effective_config,
@@ -1190,6 +1186,8 @@ impl Orchestrator {
                     virtual_turn.finish_reason.clone(),
                     &usage,
                 );
+                self.workspace.confirm_context_window(user_id, session_id, pending_window.take(),
+                    super::usage_accounting::simulated_request_context_tokens(&usage)).await;
                 if emit_events {
                     let mut output_payload = json!({
                         "content": content,
@@ -1409,6 +1407,8 @@ impl Orchestrator {
                     output.transport_recovery_used = transport_recovery_used;
                     output.anthropic_thinking_blocks = anthropic_thinking_blocks;
                     output.responses_reasoning = responses_reasoning;
+                    self.workspace.confirm_context_window(user_id, session_id, pending_window.take(),
+                        super::usage_accounting::request_context_tokens(&usage)).await;
                     if emit_events {
                         let tool_calls_snapshot = tool_calls.clone();
                         let mut output_payload = json!({

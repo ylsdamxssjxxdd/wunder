@@ -2376,6 +2376,8 @@ export default {
   'chat.contextWindow.compactionNoResult': 'This compaction has no result text',
   'chat.contextWindow.compactionSummaryUnavailable': 'The full summary for this compaction is unavailable.',
   'chat.contextWindow.compactionSummaryFailed': 'Failed to read the compaction result',
+  'chat.contextWindow.thinking': 'Thinking',
+  'chat.contextWindow.toolResponse': 'Tool response',
   'chat.contextWindow.callsTitle': 'Tool calls',
   'chat.contextWindow.callFallbackName': 'Tool',
   'chat.contextWindow.callShow': 'Show arguments',

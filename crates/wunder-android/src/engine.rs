@@ -35,6 +35,8 @@ use wunder_desktop::{
 /// One tool call of the row the detail panel shows. `text` stays `None` until
 /// the row is opened: arguments are read per call, never with the list.
 struct CallEntry {
+    kind: &'static str,
+    before: slint::SharedString,
     key: String,
     name: String,
     count: i64,
@@ -1260,6 +1262,9 @@ pub struct Shared {
     pub ctx_map_h: f64,
     // 条目 / 部位详情面板的投影状态。
     pub ctx_detail_open: bool,
+    /// 详情开着的时候卡片被要求重读：先记下来，等这片说明看完再刷新，
+    /// 免得后台落定的一轮把图块在用户眼前重排。
+    pub ctx_refresh_pending: bool,
     pub ctx_detail_kind: String,
     pub ctx_detail_slot: i32,
     pub ctx_detail_tag: String,
@@ -1681,9 +1686,19 @@ fn run(
                 refresh_context_window(&desktop, &shared, &session);
             }
             Command::CloseContextWindow => {
-                if let Ok(mut state) = shared.lock() {
+                let pending = if let Ok(mut state) = shared.lock() {
                     clear_context_detail_locked(&mut state);
                     state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+                    std::mem::take(&mut state.ctx_refresh_pending)
+                } else {
+                    false
+                };
+                if pending {
+                    let session = shared
+                        .lock()
+                        .map(|state| state.session_id.clone())
+                        .unwrap_or_default();
+                    refresh_context_window(&desktop, &shared, &session);
                 }
             }
             Command::ContextLegendOpen(slot) => {
@@ -1725,9 +1740,20 @@ fn run(
                 toggle_context_detail_call(&desktop, &shared, index);
             }
             Command::ContextDetailDismissed => {
-                if let Ok(mut state) = shared.lock() {
+                // 这一片看完了：期间攒下的那次刷新现在补上。
+                let pending = if let Ok(mut state) = shared.lock() {
                     clear_context_detail_locked(&mut state);
                     state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+                    std::mem::take(&mut state.ctx_refresh_pending)
+                } else {
+                    false
+                };
+                if pending {
+                    let session = shared
+                        .lock()
+                        .map(|state| state.session_id.clone())
+                        .unwrap_or_default();
+                    refresh_context_window(&desktop, &shared, &session);
                 }
             }
             Command::LoadWorkspace { path } => load_workspace(&desktop, &shared, &path),
@@ -3876,6 +3902,7 @@ fn reset_context_window(shared: &Arc<Mutex<Shared>>) {
         state.ctx_turns_text.clear();
         state.ctx_compaction = wunder_desktop::context_map::CompactionView::default();
         clear_context_detail_locked(&mut state);
+        state.ctx_refresh_pending = false;
         state.ctx_rev = state.ctx_rev.wrapping_add(1);
         state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
     }
@@ -3943,11 +3970,20 @@ fn refresh_context_window(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, 
         return;
     }
     // 流或观察器属于已经离开的线程时，不把它的构成盖到当前线程上。
-    if !shared
-        .lock()
-        .map(|state| state.session_id == session)
-        .unwrap_or(false)
-    {
+    let detail_open = match shared.lock() {
+        Ok(mut state) => {
+            if state.session_id != session {
+                return;
+            }
+            if state.ctx_detail_open {
+                // 用户正在读某一块的详情：这一屏先不动，等详情收起再刷新。
+                state.ctx_refresh_pending = true;
+            }
+            state.ctx_detail_open
+        }
+        Err(_) => return,
+    };
+    if detail_open {
         return;
     }
     let native = match desktop.context_window(session) {
@@ -3994,7 +4030,7 @@ fn open_context_item_detail(
     // ——绝不从一段旧文本里拼出调用列表。
     let (detail_text, detail_calls) =
         match desktop.context_item_detail(&session, slot, tag, name, count) {
-            Some(detail) => (detail.text, detail.calls),
+            Some(detail) => { let (calls, tail) = detail.into_chronology(); (tail, calls) },
             None => (
                 desktop
                     .context_text(&session, slot, tag, name, count)
@@ -4027,7 +4063,9 @@ fn open_context_item_detail(
     state.ctx_detail_text = detail_text;
     state.ctx_calls = detail_calls
         .into_iter()
-        .map(|call| CallEntry {
+        .map(|(before,call)| CallEntry {
+            kind: call.kind.as_str(),
+            before: before.into(),
             key: call.key,
             name: call.name,
             count: call.count,
@@ -4054,6 +4092,8 @@ fn publish_call_rows(state: &mut Shared) {
         .map(|(index, call)| {
             let here = open == index as i32;
             ContextCallRow {
+                kind: call.kind.into(),
+                    before: call.before.clone(),
                 key: call.key.as_str().into(),
                 name: call.name.as_str().into(),
                 count: call.count.clamp(0, i32::MAX as i64) as i32,
@@ -4271,7 +4311,7 @@ fn toggle_context_detail_row(
     // 这一行的正文与它发起的调用一次读出：从部位里展开一行也要能点开每次
     // 调用的参数，不能只剩一段没有调用的正文。
     let (text, calls) = match desktop.context_item_detail(&session, slot, tag, name, count) {
-        Some(detail) => (detail.text, detail.calls),
+        Some(detail) => { let (calls, tail) = detail.into_chronology(); (tail, calls) },
         None => (
             desktop
                 .context_text(&session, slot, tag, name, count)
@@ -4289,7 +4329,9 @@ fn toggle_context_detail_row(
     state.ctx_detail_row_text = text;
     state.ctx_calls = calls
         .into_iter()
-        .map(|call| CallEntry {
+        .map(|(before,call)| CallEntry {
+            kind: call.kind.as_str(),
+            before: before.into(),
             key: call.key,
             name: call.name,
             count: call.count,

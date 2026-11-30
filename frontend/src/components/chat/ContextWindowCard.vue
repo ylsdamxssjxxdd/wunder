@@ -165,7 +165,7 @@ import {
   layoutTiles,
   legendRows,
   modelLabel,
-  normalizeCallEntries,
+  splitCallTimeline,
   normalizeContextWindow,
   paletteFor,
   partDetailRows,
@@ -625,8 +625,7 @@ const openItem = async (target: { slot: number; tag: string; name: string; count
       );
       if (controller.signal.aborted) return;
       const body = response.data?.data as { text?: unknown; calls?: unknown } | null | undefined;
-      const text = String(body?.text ?? '');
-      const calls = normalizeCallEntries(body?.calls);
+      const { text, calls } = splitCallTimeline(String(body?.text ?? ''), body?.calls);
       if (isCurrentItem(part.slot, item.tag, item.name, item.count)) {
         detail.value = {
           ...(detail.value as ItemDetailState),
@@ -734,8 +733,7 @@ const togglePartRow = async (row: ContextDetailRow): Promise<void> => {
       );
       if (controller.signal.aborted) return;
       const body = response.data?.data as { text?: unknown; calls?: unknown } | null | undefined;
-      const text = String(body?.text ?? '');
-      const calls = normalizeCallEntries(body?.calls);
+      const { text, calls } = splitCallTimeline(String(body?.text ?? ''), body?.calls);
       if (isCurrentRow(row)) {
         detail.value = {
           ...(detail.value as PartDetailState),

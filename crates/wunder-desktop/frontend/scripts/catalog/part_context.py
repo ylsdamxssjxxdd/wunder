@@ -62,23 +62,16 @@ ENTRIES = [
     ("cx_calls_title", "工具调用", "Tool calls"),
     ("cx_call_label", "{} #{}", "{} #{}", ["name", "count"]),
     # 一页之后还有调用：点这一行继续取，不把它们丢掉。
-    ("cx_calls_more", "另外 {} 次调用", "{} more calls", ["count"]),
+    ("cx_calls_more", "另外 {} 个条目", "{} more entries", ["count"]),
     (
         "cx_call_released",
         "参数只保留在当前进程内，重启或释放后不可查看。",
         "Arguments live only in this process; they are gone after a restart or release.",
     ),
-    (
-        "cx_call_has_result",
-        "对应结果 #{} 在本次请求里",
-        "Result #{} is in this request",
-        ["count"],
-    ),
-    (
-        "cx_call_no_result",
-        "本次请求没有这次调用的结果",
-        "This request has no result for this call",
-    ),
+    ("cx_fold_thinking", "思考", "Thinking"),
+    ("cx_fold_response", "工具回执", "Tool response"),
+    # 这一行没有对应的结果：只标一句，不引导去哪里找。
+    ("cx_call_no_result", "无对应结果", "No matching result"),
     ("cx_item_summary", "压缩摘要", "Summary"),
     ("cx_item_continuation", "续接", "Continuation"),
     ("cx_item_resumed", "续接工作", "Resumed work"),

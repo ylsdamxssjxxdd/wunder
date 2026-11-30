@@ -2111,8 +2111,8 @@
  },
  {
   "key": "cx_calls_more",
-  "zh": "另外 {} 次调用",
-  "en": "{} more calls",
+  "zh": "另外 {} 个条目",
+  "en": "{} more entries",
   "params": [
    "count"
   ]
@@ -2123,17 +2123,19 @@
   "en": "Arguments live only in this process; they are gone after a restart or release."
  },
  {
-  "key": "cx_call_has_result",
-  "zh": "对应结果 #{} 在本次请求里",
-  "en": "Result #{} is in this request",
-  "params": [
-   "count"
-  ]
+  "key": "cx_fold_thinking",
+  "zh": "思考",
+  "en": "Thinking"
+ },
+ {
+  "key": "cx_fold_response",
+  "zh": "工具回执",
+  "en": "Tool response"
  },
  {
   "key": "cx_call_no_result",
-  "zh": "本次请求没有这次调用的结果",
-  "en": "This request has no result for this call"
+  "zh": "无对应结果",
+  "en": "No matching result"
  },
  {
   "key": "cx_item_summary",

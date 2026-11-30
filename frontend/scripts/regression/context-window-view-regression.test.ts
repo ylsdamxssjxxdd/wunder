@@ -18,6 +18,7 @@ import {
   normalizeCompactionDisplay,
   normalizeContextWindow,
   partDetailRows,
+  splitCallTimeline,
   threadCompaction,
   tileTarget,
   type ContextWindowRecord
@@ -49,7 +50,10 @@ const t = (key: string, params: Record<string, unknown> = {}): string => {
     'chat.contextWindow.compactionSourceTools': '{count} 个工具',
     'chat.contextWindow.compactionTokensBoth': '压缩前实测 {before} → 估算后 {after}',
     'chat.contextWindow.compactionBefore': '压缩前实测 {before}',
-    'chat.contextWindow.compactionAfterEstimate': '估算后 {after}'
+    'chat.contextWindow.compactionAfterEstimate': '估算后 {after}',
+    'chat.contextWindow.thinking': '思考',
+    'chat.contextWindow.toolResponse': '工具回执',
+    'chat.contextWindow.callFallbackName': '工具'
   };
   const template = table[key] ?? key;
   return Object.entries(params).reduce(
@@ -466,4 +470,47 @@ test('every call row opens its own arguments; only an unmatched row says so', ()
   // a missing listener made the rows look clickable but stay silent.
   assert.equal((card.match(/@toggle-call="toggleCall"/g) ?? []).length, 2);
   assert.match(part, /import ContextCallsPanel from '@\/components\/chat\/ContextCallsPanel\.vue';/);
+});
+
+test('a turn reads as its timeline: prose, folded calls, receipts and thinking in order', () => {
+  const prose = '先核对样本。';
+  const detail = {
+    text: `${prose}\n\n${'记录已核对。'}`,
+    calls: [
+      { key: 'r:1', name: 'read_file', count: 1, matched: true, kind: 'call', text_offset: Buffer.byteLength(prose) },
+      { key: 'r:2', name: 'search_content', count: 1, matched: false, kind: 'call', text_offset: Buffer.byteLength(prose) },
+      { key: 'r:resp', name: '', count: 0, matched: false, kind: 'tool_response', text_offset: Buffer.byteLength(prose) },
+      { key: 'r:th', name: '', count: 0, matched: false, kind: 'thinking', text_offset: Buffer.byteLength(prose) }
+    ]
+  };
+  const { text, calls } = splitCallTimeline(detail.text, detail.calls);
+  // The head of the row hangs above the first folded row; the rest is the tail.
+  assert.equal(calls[0]?.before, prose);
+  assert.deepEqual(calls.slice(1).map((call) => call.before), ['', '', '']);
+  assert.equal(text, '记录已核对。');
+  assert.deepEqual(calls.map((call) => contextCallLabel(call, t)), [
+    'read_file #1', 'search_content #1', '工具回执', '思考'
+  ]);
+  // Only the call that nothing answered says 无对应结果.
+  assert.deepEqual(calls.map((call) => call.kind === 'call' && !call.matched), [false, true, false, false]);
+});
+
+test('a byte offset inside a multi-byte character never splits the text', () => {
+  const text = '甲乙丙';
+  const { text: tail, calls } = splitCallTimeline(text, [
+    { key: 'r:1', name: 'read_file', count: 1, matched: true, kind: 'call', text_offset: 4 }
+  ]);
+  // 4 bytes lands inside 乙; the offset is refused instead of cutting a glyph.
+  assert.equal(calls[0]?.before, undefined);
+  assert.equal(tail, '甲乙丙');
+});
+
+test('older payloads without offsets keep their prose above the call list', () => {
+  const { text, calls } = splitCallTimeline('整段正文', [
+    { key: 'r:1', name: 'read_file', count: 1, matched: true },
+    { key: 'r:2', name: 'read_file', count: 2, matched: true }
+  ]);
+  assert.equal(calls[0]?.before, '整段正文');
+  assert.equal(calls[1]?.before, '');
+  assert.equal(text, '');
 });

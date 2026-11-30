@@ -1317,12 +1317,6 @@ impl Orchestrator {
                     confirmed_context_occupancy_tokens = Some(tokens);
                     persisted_context_tokens = tokens;
                     self.workspace.save_session_context_tokens_async(&user_id, &session_id, tokens).await;
-                    // The card's split was measured from this request; the vendor
-                    // just counted its total. Stretch the parts to that count so
-                    // the card can say "measured" without inventing a ratio.
-                    self.workspace
-                        .rescale_session_context_window_async(&user_id, &session_id, tokens)
-                        .await;
                     // 上下文在两次请求之间大幅缩水但本轮没有本地压缩：把这次
                     // 缩水落成轨迹，避免模型“突然忘了”却无从解释。
                     if context_tokens_before_request > 0

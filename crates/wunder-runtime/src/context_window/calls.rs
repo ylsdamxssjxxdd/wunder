@@ -18,12 +18,20 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Folded timeline entry. Only real calls have a tool name and result ordinal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum ContextFoldKind { #[default] Call, Thinking, ToolResponse }
+impl ContextFoldKind { pub fn as_str(self) -> &'static str { match self { Self::Call => "call", Self::Thinking => "thinking", Self::ToolResponse => "tool_response" } } }
+
 /// One tool call an assistant message asked for.
 ///
 /// The label (`name`, `count`) is the same one the call's result row carries, so
 /// `read_file #2` and the row holding its answer read as one pair.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextCallEntry {
+    #[serde(default)]
+    pub kind: ContextFoldKind,
     /// Tool name as the model wrote it (never resolved, never shortened).
     pub name: String,
     /// Ordinal within `name` across this request.
@@ -38,6 +46,10 @@ pub struct ContextCallEntry {
     /// was used by more than one call, where pairing any of them would be a
     /// guess.
     pub matched: bool,
+    /// UTF-8 byte boundary in the parent row's text, immediately after the
+    /// assistant message which issued this call. Parallel calls share it.
+    #[serde(default)]
+    pub text_offset: usize,
 }
 
 /// One row's detail view: its own text and the calls it made.
@@ -49,6 +61,25 @@ pub struct ContextItemDetail {
     /// Calls this row made, in request order. Empty for results and non-model
     /// rows.
     pub calls: Vec<ContextCallEntry>,
+}
+
+impl ContextItemDetail {
+    /// Split once, at engine-recorded message boundaries; never parse headings
+    /// or tool-looking user text. The remainder belongs *after* the last call.
+    pub fn into_chronology(self) -> (Vec<(String, ContextCallEntry)>, String) {
+        if self.calls.is_empty() { return (Vec::new(), self.text); }
+        let mut start = 0;
+        let mut rows = Vec::with_capacity(self.calls.len());
+        for call in self.calls {
+            let end = call.text_offset;
+            let before = match self.text.get(start..end) {
+                Some(fragment) => { start = end; fragment.trim_start_matches('\n').to_owned() }
+                None => String::new(),
+            };
+            rows.push((before, call));
+        }
+        (rows, self.text[start..].trim_start_matches('\n').to_owned())
+    }
 }
 
 /// One call prepared for the request being recorded.
@@ -134,10 +165,12 @@ impl CallPlan {
                 }
                 planned.push(PlannedCall {
                     entry: ContextCallEntry {
+                        kind: ContextFoldKind::Call,
                         name,
                         count,
                         key: format!("{request_id}:{call_ordinal}"),
                         matched: false,
+                        text_offset: 0,
                     },
                     args,
                 });
@@ -231,12 +264,13 @@ impl CallPlan {
         // One message attaches once; numbering is per tool name across the
         // whole request, so two entries can never share a label.
         for call in entries {
-            item.calls.push(call.entry.clone());
+            let mut entry = call.entry.clone();
+            entry.text_offset = item.text.len();
+            item.calls.push(entry);
             item.call_args.push(call.args.clone());
         }
     }
 
-    #[cfg(test)]
     pub(super) fn request_id(&self) -> &str {
         &self.request_id
     }

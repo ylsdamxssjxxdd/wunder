@@ -1969,36 +1969,37 @@ impl WorkspaceManager {
         .unwrap_or(None)
     }
 
-    pub async fn save_session_context_window_async(
-        self: &Arc<Self>,
-        user_id: &str,
-        session_id: &str,
+    /// The last confirmed composition remains readable (including its item keys)
+    /// while the next request is in flight. An epoch with no confirmed count
+    /// (first use or post-compaction) can publish the estimate immediately.
+    pub(crate) async fn begin_context_window(self: &Arc<Self>, user: &str, session: &str,
         snapshot: crate::context_window::ContextWindowSnapshot,
-    ) {
-        let user_id = user_id.to_string();
-        let session_id = session_id.to_string();
-        let workspace = Arc::clone(self);
-        let _ = run_workspace_db("workspace.save_session_context_window", move || {
-            workspace.save_session_context_window(&user_id, &session_id, &snapshot);
-            Ok(())
-        })
-        .await;
+    ) -> Option<crate::context_window::ContextWindowSnapshot> {
+        let (ws, u, s) = (self.clone(), user.to_owned(), session.to_owned());
+        run_workspace_db("workspace.begin_context_window", move || {
+            if !ws.has_confirmed_window(&u, &s, &snapshot) {
+                ws.save_session_context_window(&u, &s, &snapshot);
+                ws.remember_context_texts(&u, &s, &snapshot);
+            }
+            Ok(snapshot)
+        }).await.ok()
     }
 
-    pub async fn rescale_session_context_window_async(
-        self: &Arc<Self>,
-        user_id: &str,
-        session_id: &str,
-        total_tokens: i64,
-    ) {
-        let user_id = user_id.to_string();
-        let session_id = session_id.to_string();
-        let workspace = Arc::clone(self);
-        let _ = run_workspace_db("workspace.rescale_session_context_window", move || {
-            workspace.rescale_session_context_window(&user_id, &session_id, total_tokens);
+    fn has_confirmed_window(&self, u: &str, s: &str, next: &crate::context_window::ContextWindowSnapshot) -> bool {
+        self.load_session_context_tokens(u,s) > 0 && self.load_session_context_window(u,s)
+            .is_some_and(|old| old.measured && old.model == next.model && old.provider == next.provider && old.window == next.window)
+    }
+
+    pub(crate) async fn confirm_context_window(self: &Arc<Self>, user: &str, session: &str,
+        pending: Option<crate::context_window::ContextWindowSnapshot>, total: Option<i64>) {
+        let (Some(mut snapshot), Some(total)) = (pending, total.filter(|n| *n > 0)) else {return};
+        let (ws, u, s) = (self.clone(), user.to_owned(), session.to_owned());
+        let _ = run_workspace_db("workspace.confirm_context_window", move || {
+            snapshot.rescale(total);
+            ws.save_session_context_window(&u,&s,&snapshot);
+            ws.context_texts.put(&u,&s,snapshot);
             Ok(())
-        })
-        .await;
+        }).await;
     }
 
     pub async fn load_session_compacted_async(
@@ -2426,22 +2427,6 @@ impl WorkspaceManager {
         };
         let key = self.session_context_window_key(user_id, session_id);
         let _ = self.storage.set_meta(&key, &serialized);
-    }
-
-    /// Stretch the recorded composition to the tokens the vendor counted for
-    /// the request it describes. Read and write happen in one call so two
-    /// rounds can never interleave into a half-scaled record.
-    pub fn rescale_session_context_window(
-        &self,
-        user_id: &str,
-        session_id: &str,
-        total_tokens: i64,
-    ) {
-        let Some(mut snapshot) = self.load_session_context_window(user_id, session_id) else {
-            return;
-        };
-        snapshot.rescale(total_tokens);
-        self.save_session_context_window(user_id, session_id, &snapshot);
     }
 
     /// Thread-local reasoning selection. `default` deliberately remains a
@@ -4364,6 +4349,33 @@ mod tests {
             &HashMap::new(),
         );
         (manager, dir)
+    }
+
+    #[tokio::test]
+    async fn confirmed_window_is_not_replaced_by_the_next_estimate() {
+        use crate::context_window::{ContextPart, ContextItem, ContextWindowSnapshot};
+        let (ws, _dir) = build_workspace_manager();
+        let ws = Arc::new(ws);
+        let make = |n, text: &str| ContextWindowSnapshot {model:"sample".into(), window:200_000,tokens:n,
+            parts:vec![ContextPart {kind:"chat".into(),tokens:n,items:vec![ContextItem {tag:"turn".into(),count:1,tokens:n,text:text.into(),..Default::default()}]}],..Default::default()};
+        let (u,s)=("owner","sample");
+        let first=ws.begin_context_window(u,s,make(130_000,"first")).await;
+        assert!(!ws.load_session_context_window(u,s).unwrap().measured);
+        ws.confirm_context_window(u,s,first,Some(120_000)).await;
+        ws.save_session_context_tokens(u,s,120_000);
+        let next=ws.begin_context_window(u,s,make(131_000,"second")).await;
+        assert_eq!(ws.load_session_context_window(u,s).unwrap().tokens,120_000);
+        assert_eq!(ws.context_text(u,s,5,"turn","",1).as_deref(),Some("first"));
+        ws.confirm_context_window(u,s,next,Some(119_000)).await;
+        assert_eq!(ws.load_session_context_window(u,s).unwrap().tokens,119_000);
+        assert_eq!(ws.context_text(u,s,5,"turn","",1).as_deref(),Some("second"));
+        let pending=ws.begin_context_window(u,s,make(140_000,"no usage")).await;
+        ws.confirm_context_window(u,s,pending,None).await;
+        assert_eq!(ws.load_session_context_window(u,s).unwrap().tokens,119_000);
+        ws.save_session_context_tokens(u,s,0); // compaction starts a new occupancy epoch
+        let _pending=ws.begin_context_window(u,s,make(12_000,"summary")).await;
+        let fresh=ws.load_session_context_window(u,s).unwrap();
+        assert_eq!((fresh.measured,fresh.tokens),(false,12_000));
     }
 
     fn seed_thread_context(

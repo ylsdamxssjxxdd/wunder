@@ -264,6 +264,8 @@ fn show_item(ui: &MobileWindow, record: &Record, slot: i32, item: &ItemRecord) {
 fn sample_calls() -> Vec<ContextCallRow> {
     vec![
         ContextCallRow {
+            kind: "call".into(),
+            before: "".into(),
             key: "call-1".into(),
             name: "sample_reader".into(),
             count: 1,
@@ -272,6 +274,8 @@ fn sample_calls() -> Vec<ContextCallRow> {
             text: "".into(),
         },
         ContextCallRow {
+            kind: "call".into(),
+            before: "".into(),
             key: "call-2".into(),
             name: "sample_filter".into(),
             count: 2,

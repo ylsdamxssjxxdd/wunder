@@ -6481,7 +6481,7 @@ fn apply_context_usage(app: &MainWindow, usage: wunder_desktop::NativeContextUsa
     app.set_context_counts(format!("{} / {} tokens", count(used), count(capacity)).into());
     // 卡片开着时，线程新的占用就重读一次构成：一轮落定后它立即跟上，
     // 而不是停在打开那一刻。
-    if app.get_context_window_open() {
+    if app.get_context_window_open() && !app.get_context_detail_open() {
         app.invoke_load_context_window();
     }
 }
