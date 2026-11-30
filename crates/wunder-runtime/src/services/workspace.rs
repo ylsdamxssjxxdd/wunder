@@ -831,6 +831,202 @@ impl WorkspaceManager {
             .set_meta(&key, if compacted { "1" } else { "0" });
     }
 
+    fn session_compaction_display_key(&self, user_id: &str, session_id: &str) -> String {
+        self.session_meta_key("session_compaction_display", user_id, session_id)
+    }
+
+    /// What this thread's current compaction really did, for a shell's
+    /// compaction block.
+    ///
+    /// The thread's newest committed checkpoint is the only thing consulted, so
+    /// the answer can never describe a checkpoint the thread no longer has: a
+    /// record that does not match it is stale (the thread was rewound, purged
+    /// or compacted again) and is not shown. A thread compacted before this
+    /// projection existed still reports its summary — with its input/output
+    /// figures and source counts unknown, because those lived in the compaction
+    /// pass and cannot be derived from the thread afterwards.
+    ///
+    /// The record is keyed by user *and* thread, so one thread's figures can
+    /// never be read under another.
+    pub fn load_compaction_display(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Option<crate::context_window::CompactionDisplay> {
+        // Fast path: a thread that has never committed a compaction has no
+        // checkpoint to look for, so nothing is read or scanned for it.
+        let compacted = self.load_session_compacted(user_id, session_id);
+        let record = self.load_compaction_record(user_id, session_id);
+        if !compacted && record.is_none() {
+            return None;
+        }
+        let checkpoint = self.latest_compaction_checkpoint(user_id, session_id)?;
+        let summary = checkpoint.summary;
+        let has_summary = checkpoint.has_summary;
+        let mut display = match record {
+            Some(record)
+                if record.matches_checkpoint(&checkpoint.turn_id, &summary, has_summary) =>
+            {
+                record.display()
+            }
+            // The record describes a checkpoint the thread no longer has (a
+            // rewind, a purged log, or a second compaction that changed the
+            // summary). Its figures would describe the wrong request, so the
+            // committed summary is still shown but the figures are unknown.
+            Some(_) => crate::context_window::display_from_checkpoint(&summary, has_summary),
+            // A thread compacted before this projection existed: same rule.
+            None => crate::context_window::display_from_checkpoint(&summary, has_summary),
+        };
+        // The summary itself always comes from the checkpoint: the block shows
+        // what the model received, never the pre-guard candidate text.
+        display.has_summary = has_summary;
+        display.summary_text = if has_summary { summary } else { String::new() };
+        display.summary_preview = if has_summary {
+            crate::context_window::compaction_preview(&display.summary_text)
+        } else {
+            String::new()
+        };
+        Some(display)
+    }
+
+    /// The committed summary text the model actually received for this thread's
+    /// current compaction.
+    ///
+    /// This is the one place the full summary is returned; the block carries a
+    /// bounded preview and a fingerprint instead, so an overview or snapshot
+    /// payload can never leak the whole text. `None` when the thread never
+    /// committed a checkpoint or when the context guard removed the summary
+    /// (the model never saw one, so none may be shown). The text is always the
+    /// checkpoint's own, whatever state a stale record is in.
+    pub fn load_compaction_summary_text(&self, user_id: &str, session_id: &str) -> Option<String> {
+        if !self.load_session_compacted(user_id, session_id) {
+            return None;
+        }
+        let checkpoint = self.latest_compaction_checkpoint(user_id, session_id)?;
+        if !checkpoint.has_summary {
+            return None;
+        }
+        Some(checkpoint.summary)
+    }
+
+    pub async fn load_compaction_display_async(
+        self: &Arc<Self>,
+        user_id: &str,
+        session_id: &str,
+    ) -> Option<crate::context_window::CompactionDisplay> {
+        let user_id = user_id.to_string();
+        let session_id = session_id.to_string();
+        let workspace = Arc::clone(self);
+        run_workspace_db("workspace.load_compaction_display", move || {
+            Ok(workspace.load_compaction_display(&user_id, &session_id))
+        })
+        .await
+        .unwrap_or(None)
+    }
+
+    pub async fn load_compaction_summary_text_async(
+        self: &Arc<Self>,
+        user_id: &str,
+        session_id: &str,
+    ) -> Option<String> {
+        let user_id = user_id.to_string();
+        let session_id = session_id.to_string();
+        let workspace = Arc::clone(self);
+        run_workspace_db("workspace.load_compaction_summary_text", move || {
+            Ok(workspace.load_compaction_summary_text(&user_id, &session_id))
+        })
+        .await
+        .unwrap_or(None)
+    }
+
+    /// Drop the compaction projection together with its thread. Called by the
+    /// purge paths; a stale record would otherwise describe a checkpoint that
+    /// no longer exists.
+    pub fn delete_compaction_display(&self, user_id: &str, session_id: &str) -> bool {
+        let key = self.session_compaction_display_key(user_id, session_id);
+        // Remove exactly this key: a prefix delete would also match a thread
+        // whose id merely starts with this one.
+        for _ in 0..2 {
+            let Ok(Some(current)) = self.storage.get_meta(&key) else {
+                return false;
+            };
+            match self
+                .storage
+                .compare_and_swap_meta(&key, Some(&current), None)
+            {
+                Ok(true) => return true,
+                Ok(false) => continue,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    fn load_compaction_record(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Option<crate::context_window::CompactionRecord> {
+        let key = self.session_compaction_display_key(user_id, session_id);
+        self.storage
+            .get_meta(&key)
+            .ok()
+            .flatten()
+            .and_then(|raw| {
+                serde_json::from_str::<crate::context_window::CompactionRecord>(raw.trim()).ok()
+            })
+    }
+
+    /// Publish what a compaction that has just committed did.
+    ///
+    /// Only the post-commit path may call this: a block must never describe a
+    /// compaction the thread does not have. The record stores numbers and
+    /// bounded excerpts, never the summary text.
+    pub(crate) fn save_compaction_display(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        record: &crate::context_window::CompactionRecord,
+    ) {
+        let Ok(serialized) = serde_json::to_string(record) else {
+            return;
+        };
+        let key = self.session_compaction_display_key(user_id, session_id);
+        let _ = self.storage.set_meta(&key, &serialized);
+    }
+
+    pub(crate) async fn save_compaction_display_async(
+        self: &Arc<Self>,
+        user_id: &str,
+        session_id: &str,
+        record: crate::context_window::CompactionRecord,
+    ) {
+        let user_id = user_id.to_string();
+        let session_id = session_id.to_string();
+        let workspace = Arc::clone(self);
+        let _ = run_workspace_db("workspace.save_compaction_display", move || {
+            workspace.save_compaction_display(&user_id, &session_id, &record);
+            Ok(())
+        })
+        .await;
+    }
+
+    /// The thread's newest committed compaction checkpoint, reduced to the
+    /// summary the model received plus its identity.
+    ///
+    /// One bounded storage read: no model context is loaded, so a thread whose
+    /// live input is huge or over its read budget still reports its summary.
+    fn latest_compaction_checkpoint(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Option<wunder_core::thread_store::LatestCompactionCheckpoint> {
+        self.storage
+            .latest_compaction_checkpoint(user_id, session_id)
+            .ok()
+            .flatten()
+    }
+
     fn session_reasoning_effort_key(&self, user_id: &str, session_id: &str) -> String {
         let safe_user = self.safe_user_id(user_id);
         let safe_session = session_id
@@ -2172,6 +2368,38 @@ impl WorkspaceManager {
         self.context_texts.forget_session(user_id, session_id);
     }
 
+    /// One row's detail view: its own text plus the tool calls it made.
+    ///
+    /// The text never inlines tool arguments; each call carries a `key` that
+    /// [`Self::context_call_text`] resolves. `None` after a restart, once the
+    /// bounded cache dropped the request, or when the row belongs to a request
+    /// this process no longer holds.
+    pub fn context_item_detail(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        slot: i32,
+        tag: &str,
+        name: &str,
+        count: i64,
+    ) -> Option<crate::context_window::ContextItemDetail> {
+        self.context_texts
+            .detail(user_id, session_id, slot, tag, name, count)
+    }
+
+    /// The full arguments of one tool call, byte for byte, or `{}` when the
+    /// call had none. `None` when this thread's cached request has no such
+    /// call: an old key, another thread, a restart or an evicted entry all read
+    /// as "not known here" instead of returning someone else's arguments.
+    pub fn context_call_text(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        key: &str,
+    ) -> Option<String> {
+        self.context_texts.call_text(user_id, session_id, key)
+    }
+
     /// The composition of this thread's last outgoing request, recorded at the
     /// request gate. `None` until the thread sends its first request.
     pub fn load_session_context_window(
@@ -2668,6 +2896,10 @@ impl WorkspaceManager {
         let _ = self.delete_session_context_overflow(cleaned_user, cleaned_session);
         let _ = self.delete_session_context_limit_hint(cleaned_user, cleaned_session);
         let _ = self.delete_session_compacted(cleaned_user, cleaned_session);
+        // The compaction projection describes a checkpoint inside this thread's
+        // log; without the log it would describe a compaction that no longer
+        // exists.
+        let _ = self.delete_compaction_display(cleaned_user, cleaned_session);
     }
 
     pub fn purge_session_logs(&self, user_id: &str, session_id: &str) -> Result<()> {
@@ -2681,6 +2913,8 @@ impl WorkspaceManager {
         let eligible_at = now_ts() - self.deleted_session_log_grace_hours().max(0) as f64 * 3600.0;
         self.storage
             .mark_deleted_session_log_grace(user_id, session_id, eligible_at)?;
+        // The checkpoint the projection describes is being purged with the log.
+        let _ = self.delete_compaction_display(user_id, session_id);
         purge_session_logs_with_storage(self.storage.as_ref(), user_id, session_id)?;
         self.storage
             .delete_deleted_session_log_grace(user_id, session_id)?;
@@ -4990,8 +5224,279 @@ mod tests {
         // Other threads are untouched.
         assert!(!workspace.load_session_compacted(user_id, "another-thread"));
 
+        // The flag alone can never be turned into input/output numbers: an
+        // older thread keeps the shell's memory-only fallback.
+        assert!(workspace
+            .load_compaction_display(user_id, session_id)
+            .is_none());
+
         workspace.purge_session_data(user_id, session_id);
         assert!(!workspace.load_session_compacted(user_id, session_id));
+    }
+
+    /// The compaction block may only describe a checkpoint that really
+    /// committed: the numbers come from that commit, the summary comes back from
+    /// the canonical model input, and deleting the thread takes both away.
+    #[test]
+    fn compaction_display_is_read_from_the_committed_checkpoint() {
+        let (workspace, dir) = build_workspace_manager();
+        let storage = workspace.storage.clone();
+        let user = "u-compaction";
+        let session = "s-compaction";
+        seed_thread_context(dir.path(), storage.as_ref(), user, session);
+        // A thread that never compacted shows nothing at all: no checkpoint is
+        // looked for, so a fresh thread costs no scan.
+        assert!(workspace.load_compaction_display(user, session).is_none());
+        assert!(workspace
+            .load_compaction_summary_text(user, session)
+            .is_none());
+
+        let prefix = crate::i18n::t("history.compaction_prefix");
+        let summary = format!("{prefix}\n## 当前进展\n- 已生成 out/report.md\n## 剩余待办\n- 复核数字");
+        let store = crate::storage::thread_store::LocalThreadStore::open(dir.path()).unwrap();
+        let turn = storage
+            .find_thread_turn_id(user, session, 1)
+            .unwrap()
+            .expect("seeded turn");
+        let checkpoint = json!({
+            "session_id": session,
+            "turn_id": turn,
+            "item_id": "checkpoint-1",
+            "role": "system",
+            "content": summary,
+            "status": "completed",
+            "meta": {
+                "type": crate::orchestrator_constants::COMPACTION_META_TYPE,
+                "compaction_id": "cid-1",
+                "replacement_history": [
+                    {"role":"user","content":summary,"compaction_kind":"summary"},
+                    {"role":"user","content":"next question","compaction_kind":"continuation"}
+                ]
+            }
+        });
+        crate::storage::canonical_thread_log::wait(store.append_chat_payload(user, &checkpoint))
+            .expect("checkpoint commit")
+            .expect("append checkpoint");
+        // The runtime marks the thread compacted right after the commit; the
+        // reader uses that flag to skip the checkpoint lookup entirely on
+        // threads that never compacted.
+        workspace.save_session_compacted(user, session, true);
+
+        let source = vec![
+            json!({"role":"system","content":"frozen prompt"}),
+            json!({"role":"user","content":"把导出流程修好"}),
+            json!({"role":"assistant","content":"reading the code"}),
+            json!({"role":"tool","tool_call_id":"c1","content":"body"}),
+        ];
+        let record = crate::context_window::CompactionRecord::new(
+            "cid-1",
+            &turn,
+            96_000,
+            7_200,
+            crate::context_window::compaction_source_counts(&source),
+            crate::context_window::compaction_source_preview(&source),
+            Some(&summary),
+        );
+        // A thread that never compacted shows nothing at all: no checkpoint is
+        // looked for, so a fresh thread costs no scan.
+        workspace.save_compaction_display(user, session, &record);
+
+        let display = workspace
+            .load_compaction_display(user, session)
+            .expect("committed display");
+        assert_eq!(display.before_tokens, 96_000);
+        assert_eq!(display.after_estimate_tokens, 7_200);
+        assert_eq!(
+            (
+                display.source_users,
+                display.source_assistants,
+                display.source_tools
+            ),
+            (1, 1, 1)
+        );
+        assert!(display.has_summary);
+        assert!(display.summary_preview.contains("已生成 out/report.md"));
+        assert!(display.source_preview.contains("把导出流程修好"));
+        // The full text is filled in memory only; it is never serialized into
+        // the block payload a shell sends around.
+        assert_eq!(display.summary_text, summary);
+        assert!(serde_json::to_value(&display)
+            .expect("serialize display")
+            .get("summary_text")
+            .is_none());
+        // Another thread never inherits it.
+        assert!(workspace
+            .load_compaction_display(user, "another-thread")
+            .is_none());
+
+        // The whole text is read back from the checkpoint the model received.
+        assert_eq!(
+            workspace
+                .load_compaction_summary_text(user, session)
+                .as_deref(),
+            Some(summary.as_str())
+        );
+
+        // A record whose summary fingerprint is not the committed one describes
+        // a checkpoint the thread no longer has. The canonical summary is still
+        // shown, but the figures are not: they would describe the wrong
+        // request.
+        let mut stale = record.clone();
+        stale.summary_id = format!("{}:0000000000000000", summary.chars().count());
+        workspace.save_compaction_display(user, session, &stale);
+        let canonical = workspace
+            .load_compaction_display(user, session)
+            .expect("canonical display");
+        assert_eq!(canonical.summary_text, summary);
+        assert!(canonical.summary_preview.contains("已生成 out/report.md"));
+        assert_eq!(canonical.before_tokens, 0);
+        assert_eq!(canonical.after_estimate_tokens, 0);
+        assert_eq!(canonical.source_users, -1);
+        assert!(canonical.source_preview.is_empty());
+        assert_eq!(
+            workspace
+                .load_compaction_summary_text(user, session)
+                .as_deref(),
+            Some(summary.as_str())
+        );
+
+        // A thread compacted before this projection existed has no record; its
+        // committed summary is still worth showing, with the figures unknown.
+        workspace.delete_compaction_display(user, session);
+        let legacy = workspace
+            .load_compaction_display(user, session)
+            .expect("legacy display");
+        assert!(legacy.has_summary);
+        assert_eq!(legacy.summary_text, summary);
+        assert!(legacy.summary_preview.contains("已生成 out/report.md"));
+        assert_eq!(legacy.before_tokens, 0);
+        assert_eq!(legacy.after_estimate_tokens, 0);
+        assert_eq!(legacy.source_users, -1);
+        assert_eq!(legacy.source_assistants, -1);
+        assert_eq!(legacy.source_tools, -1);
+        assert!(legacy.source_preview.is_empty());
+
+        // A summary the guard removed is reported as absent, never as input.
+        let removed_checkpoint = json!({
+            "session_id": session,
+            "turn_id": turn,
+            "item_id": "checkpoint-2",
+            "role": "system",
+            "content": "candidate summary the guard dropped",
+            "status": "completed",
+            "meta": {
+                "type": crate::orchestrator_constants::COMPACTION_META_TYPE,
+                "compaction_id": "cid-2",
+                "replacement_history": [
+                    {"role":"user","content":"next question","compaction_kind":"continuation"}
+                ]
+            }
+        });
+        crate::storage::canonical_thread_log::wait(
+            store.append_chat_payload(user, &removed_checkpoint),
+        )
+        .expect("checkpoint commit")
+        .expect("append second checkpoint");
+        let removed = crate::context_window::CompactionRecord::new(
+            "cid-2",
+            &turn,
+            0,
+            4_096,
+            (1, 1, 1),
+            String::new(),
+            None,
+        );
+        workspace.save_compaction_display(user, session, &removed);
+        let display = workspace
+            .load_compaction_display(user, session)
+            .expect("guard-removed display");
+        assert!(!display.has_summary);
+        assert!(display.summary_preview.is_empty());
+        assert!(display.summary_text.is_empty());
+        assert!(workspace
+            .load_compaction_summary_text(user, session)
+            .is_none());
+
+        // Deleting the thread drops the projection with it.
+        workspace.save_compaction_display(user, session, &removed);
+        assert!(workspace.load_compaction_display(user, session).is_some());
+        workspace.purge_session_data(user, session);
+        assert!(workspace.load_compaction_display(user, session).is_none());
+    }
+
+    /// A checkpoint is not the last thing a thread writes: the thread keeps
+    /// talking after it compacted, so the lookup must still find it behind a
+    /// long tail. The scan is bounded, but its bound may never be tighter than
+    /// the context the thread can still read, or a long-lived thread would lose
+    /// its summary (and its full text) while its history is still live.
+    #[test]
+    fn a_checkpoint_is_found_behind_a_long_live_tail() {
+        use wunder_core::thread_store::*;
+        let (workspace, dir) = build_workspace_manager();
+        let storage = workspace.storage.clone();
+        let user = "u-long-tail";
+        let session = "s-long-tail";
+        seed_thread_context(dir.path(), storage.as_ref(), user, session);
+        let prefix = crate::i18n::t("history.compaction_prefix");
+        let summary = format!("{prefix}\n## 当前进展\n- 已生成 out/report.md");
+        let store = crate::storage::thread_store::LocalThreadStore::open(dir.path()).unwrap();
+        let turn = storage
+            .find_thread_turn_id(user, session, 1)
+            .unwrap()
+            .expect("seeded turn");
+        let checkpoint = json!({
+            "session_id": session,
+            "turn_id": turn,
+            "item_id": "checkpoint-long-tail",
+            "role": "system",
+            "content": summary,
+            "status": "completed",
+            "meta": {
+                "type": crate::orchestrator_constants::COMPACTION_META_TYPE,
+                "compaction_id": "cid-long-tail",
+                "replacement_history": [
+                    {"role":"user","content":summary,"compaction_kind":"summary"}
+                ]
+            }
+        });
+        crate::storage::canonical_thread_log::wait(store.append_chat_payload(user, &checkpoint))
+            .expect("checkpoint commit")
+            .expect("append checkpoint");
+        workspace.save_session_compacted(user, session, true);
+
+        // Rows written after the checkpoint: more than one page of them, all
+        // still part of the thread's live context.
+        let turn_id = TurnId::new(turn.clone()).unwrap();
+        let tail: Vec<CanonicalRecord> = (0..2_400u32)
+            .map(|index| {
+                CanonicalRecord::ResponseItem(ResponseItem {
+                    item_id: ItemId::new(format!("tail-item-{index}")).unwrap(),
+                    turn_id: turn_id.clone(),
+                    root_turn_id: None,
+                    created_at_ms: 2,
+                    kind: CanonicalItemKind::AssistantMessage,
+                    payload: json!({"role":"assistant","content":"ack"}),
+                })
+            })
+            .collect();
+        crate::storage::canonical_thread_log::wait(store.append_canonical(
+            &ThreadId::new(session).unwrap(),
+            tail,
+        ))
+        .expect("tail commit")
+        .expect("append tail");
+
+        let display = workspace
+            .load_compaction_display(user, session)
+            .expect("checkpoint behind the tail");
+        assert!(display.has_summary);
+        assert_eq!(display.summary_text, summary);
+        assert_eq!(
+            workspace
+                .load_compaction_summary_text(user, session)
+                .as_deref(),
+            Some(summary.as_str())
+        );
     }
 
     #[test]

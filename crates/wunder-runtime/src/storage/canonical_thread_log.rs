@@ -1655,6 +1655,19 @@ impl ThreadLogStore for CanonicalThreadLog<'_> {
         }
         Ok(messages)
     }
+    fn latest_compaction_checkpoint(
+        &self,
+        u: &str,
+        s: &str,
+    ) -> Result<Option<LatestCompactionCheckpoint>> {
+        self.check(u, s)?;
+        match wait(self.threads.latest_compaction_checkpoint(&ThreadId::new(s)?))? {
+            Ok(checkpoint) => Ok(checkpoint),
+            // A thread without a rollout has no committed checkpoint.
+            Err(ThreadStoreError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
     fn list_thread_visible_messages(
         &self,
         u: &str,

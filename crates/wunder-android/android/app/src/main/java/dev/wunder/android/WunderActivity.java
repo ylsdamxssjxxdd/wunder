@@ -81,6 +81,14 @@ public class WunderActivity extends NativeActivity {
     }
 
     @Override
+    protected void onPause() {
+        // A toast raised just before the user left must not be waiting when
+        // the window comes back; the engine is process-scoped.
+        UiBridge.onHostPause();
+        super.onPause();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {

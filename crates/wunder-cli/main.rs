@@ -362,7 +362,8 @@ async fn maybe_print_context_window(
     .flatten()
     .map(i64::from)
     .unwrap_or(0);
-    let view = crate::tui::context_window::project(snapshot, capacity, false, is_zh);
+    let mut view = crate::tui::context_window::project(snapshot, capacity, false, is_zh);
+    crate::tui::context_compaction::populate(&mut view, &runtime.state.workspace, &runtime.user_id, &session).await;
     println!("{}", crate::tui::context_window::plain_text(&view, is_zh));
     Ok(true)
 }

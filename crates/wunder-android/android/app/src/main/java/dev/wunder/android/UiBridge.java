@@ -50,6 +50,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -230,6 +231,23 @@ public final class UiBridge {
     /** Drain only navigation requests. Keyboard dismissal runs on the Android UI thread. */
     public static int takeBackRequests() {
         return BackNavigation.drain();
+    }
+
+    /** Counts foreground departures for the shell's transient UI (toasts). */
+    private static final AtomicInteger hostPauseEvents = new AtomicInteger();
+
+    /**
+     * The window left the foreground. The engine is process-scoped, so the
+     * next window must not paint a toast the user already walked away from;
+     * the Rust tick polls this and clears the message.
+     */
+    public static void onHostPause() {
+        hostPauseEvents.incrementAndGet();
+    }
+
+    /** Drain pause events without losing a concurrent increment. */
+    public static int takeHostPauseEvents() {
+        return hostPauseEvents.getAndSet(0);
     }
 
     /** Close the visible activity after the shell accepted a Back-to-exit. */

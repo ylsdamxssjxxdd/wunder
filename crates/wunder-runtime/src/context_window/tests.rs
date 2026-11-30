@@ -162,7 +162,7 @@ fn turn_text_uses_the_turn_ordinal() {
 }
 
 #[test]
-fn turn_text_carries_thinking_and_tool_calls() {
+fn turn_text_carries_thinking_and_keeps_calls_out() {
     let mut assistant = text("assistant", "final answer");
     assistant.reasoning_content = Some("weighed the options".into());
     assistant.anthropic_thinking_blocks = Some(json!([
@@ -182,9 +182,21 @@ fn turn_text_carries_thinking_and_tool_calls() {
     assert!(text.starts_with("question"), "{text}");
     assert!(text.contains("weighed the options"), "{text}");
     assert!(text.contains("checked the files"), "{text}");
-    assert!(text.contains("read_file"), "{text}");
-    assert!(text.contains("a.txt"), "{text}");
+    assert!(text.contains("已加密"), "{text}");
     assert!(text.contains("final answer"), "{text}");
+    // A call is not prose: neither its name nor its arguments are inlined.
+    assert!(!text.contains("read_file"), "{text}");
+    assert!(!text.contains("a.txt"), "{text}");
+    // It is a list entry with its own key, and the arguments are read on demand.
+    let calls = turn_calls(&snapshot);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "read_file");
+    assert_eq!(
+        snapshot.call_text(&calls[0].key).as_deref(),
+        Some("{\"path\":\"a.txt\"}")
+    );
+    // The model asked and nothing answered: the row must say so.
+    assert!(!calls[0].matched);
 }
 
 #[test]
@@ -494,11 +506,23 @@ fn resumed_work_is_not_attributed_to_the_preserved_turn() {
     assert!(!turn.contains("resumed answer"), "{turn}");
     assert!(!turn.contains("continue the request"), "{turn}");
     let resumed = snapshot
-        .item_text(5, "resumed", "", 1)
-        .expect("resumed text");
-    assert!(resumed.contains("resumed answer"), "{resumed}");
-    assert!(resumed.contains("read_file"), "{resumed}");
-    assert!(!resumed.contains("kept question"), "{resumed}");
+        .item_detail(5, "resumed", "", 1)
+        .expect("resumed detail");
+    assert!(resumed.text.contains("resumed answer"), "{}", resumed.text);
+    assert!(!resumed.text.contains("kept question"), "{}", resumed.text);
+    // The call this output made belongs to this row, not to the preserved turn.
+    assert_eq!(
+        resumed
+            .calls
+            .iter()
+            .map(|call| (call.name.as_str(), call.matched))
+            .collect::<Vec<_>>(),
+        [("read_file", true)]
+    );
+    let preserved = snapshot
+        .item_detail(5, "turn", "", 1)
+        .expect("turn detail");
+    assert!(preserved.calls.is_empty());
     // The resumed row starts where the model's work starts.
     let resumed_item = chat.items.iter().find(|i| i.tag == "resumed").unwrap();
     assert_eq!(resumed_item.count, 1);
@@ -744,4 +768,552 @@ fn rescale_stretches_the_compaction_part_with_every_level_summing() {
     assert!(compaction.items.iter().all(|item| item.tokens > 0));
     assert_eq!(compaction.items.len(), 2);
     assert_eq!(snapshot.turns, 1);
+}
+
+// --- compaction block: what a committed compaction really did -------------
+
+fn committed_summary() -> String {
+    let prefix = crate::i18n::t("history.compaction_prefix");
+    format!(
+        "{prefix}\n## 当前进展\n- 已生成 out/report.md 并跑通 cargo test\n- 剩余两项待复核\n\n\
+         ## 关键发现 / 决策\n- 继续使用本地 SQLite\n\n\
+         ## 剩余待办\n- 补充回归用例\nresume_action: continue\n\
+         ## 关键引用\n- config/wunder.yaml"
+    )
+}
+
+#[test]
+fn compaction_preview_prefers_progress_and_drops_scaffolding() {
+    let preview = compaction_preview(&committed_summary());
+    assert!(preview.contains("已生成 out/report.md"), "{preview}");
+    // Headings, the summary prefix and the resume decision are not content.
+    assert!(!preview.contains("当前进展"), "{preview}");
+    assert!(!preview.contains("resume_action"), "{preview}");
+    assert!(!preview.contains("##"), "{preview}");
+    let prefix = crate::i18n::t("history.compaction_prefix");
+    assert!(!preview.contains(&prefix), "{preview}");
+    // One line, no bullets.
+    assert!(!preview.contains('\n'), "{preview}");
+    assert!(!preview.contains("- "), "{preview}");
+}
+
+#[test]
+fn compaction_preview_falls_back_to_the_first_content_and_stays_bounded() {
+    let prefix = crate::i18n::t("history.compaction_prefix");
+    let text = format!("{prefix}\n## 背景\n项目是一个桌面工作台。\n## 关键引用\n- a.md");
+    assert_eq!(compaction_preview(&text), "项目是一个桌面工作台。");
+
+    // Nothing to show: a bare prefix or blank text yields an empty preview.
+    assert_eq!(compaction_preview(&prefix), "");
+    assert_eq!(compaction_preview("  \n\n"), "");
+
+    let long = format!("## 进展\n{}", "甲".repeat(500));
+    let preview = compaction_preview(&long);
+    assert!(preview.chars().count() <= super::compaction::SUMMARY_PREVIEW_MAX_CHARS);
+    assert!(preview.ends_with('…'));
+}
+
+#[test]
+fn compaction_source_counts_follow_the_card_and_skip_engine_rows() {
+    let messages = vec![
+        json!({"role":"system","content":"frozen prompt"}),
+        json!({"role":"user","content":"first task"}),
+        json!({"role":"assistant","content":"answer"}),
+        json!({"role":"user","content":"tool_response: {\"tool\":\"read_file\"}"}),
+        json!({"role":"tool","tool_call_id":"c1","content":"body"}),
+        json!({"role":"user","content":"engine notice","internal_user":true}),
+        json!({"role":"user","content":"older summary","compaction_kind":"summary"}),
+    ];
+    assert_eq!(compaction_source_counts(&messages), (1, 1, 2));
+}
+
+#[test]
+fn compaction_source_preview_quotes_only_person_text() {
+    let messages = vec![
+        json!({"role":"system","content":"frozen prompt"}),
+        json!({"role":"user","content":"data:image/png;base64,AAAABBBBCCCC"}),
+        json!({"role":"user","content":[
+            {"type":"text","text":"修复导出失败的 bug"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,ZZZZ"}}
+        ]}),
+        json!({"role":"user","content":"顺便把报告重写一遍"}),
+        json!({"role":"assistant","content":"working on it"}),
+        json!({"role":"user","content":"tool_response: {\"tool\":\"read_file\"}"}),
+    ];
+    let preview = compaction_source_preview(&messages);
+    assert!(preview.contains("修复导出失败的 bug"), "{preview}");
+    assert!(preview.contains("顺便把报告重写一遍"), "{preview}");
+    assert!(!preview.contains("base64"), "{preview}");
+    assert!(!preview.contains("frozen prompt"), "{preview}");
+    assert!(!preview.contains("working on it"), "{preview}");
+    assert_eq!(preview.split(" / ").count(), 2);
+    assert!(preview.len() <= super::compaction::SOURCE_PREVIEW_MAX_BYTES);
+}
+
+#[test]
+fn effective_summary_ignores_a_summary_the_guard_removed() {
+    let retained = vec![
+        json!({"role":"user","content":"[Context Summary]\n## 当前进展\n做完了","compaction_kind":"summary"}),
+        json!({"role":"user","content":"next question","compaction_kind":"continuation"}),
+    ];
+    assert_eq!(
+        effective_summary_text(&retained).as_deref(),
+        Some("[Context Summary]\n## 当前进展\n做完了")
+    );
+
+    // The guard dropped the summary row: the model never saw one, so nothing
+    // may be reported as its input.
+    let retained = vec![
+        json!({"role":"user","content":"retained tail"}),
+        json!({"role":"user","content":"next question"}),
+    ];
+    assert!(effective_summary_text(&retained).is_none());
+}
+
+#[test]
+fn compaction_display_never_serializes_the_full_summary() {
+    let summary = committed_summary();
+    let record = CompactionRecord::new(
+        "cid-1",
+        "turn-7",
+        120_000,
+        8_400,
+        (3, 5, 9),
+        "修复导出 / 补充报告".to_string(),
+        Some(&summary),
+    );
+    assert!(record.has_summary);
+    assert_eq!(record.summary_chars, summary.chars().count() as i64);
+    assert!(!record.summary_id.is_empty());
+
+    let display = record.display();
+    assert_eq!(display.before_tokens, 120_000);
+    assert_eq!(display.after_estimate_tokens, 8_400);
+    assert_eq!(
+        (
+            display.source_users,
+            display.source_assistants,
+            display.source_tools
+        ),
+        (3, 5, 9)
+    );
+    assert!(display.summary_preview.contains("已生成 out/report.md"));
+    assert!(display.summary_text.is_empty());
+
+    let encoded = serde_json::to_value(&display).expect("serialize display");
+    assert!(encoded.get("summary_text").is_none());
+    assert!(encoded.get("summary_preview").is_some());
+    assert!(encoded.get("source_preview").is_some());
+
+    // Identity: the record describes exactly one checkpoint. A second
+    // compaction in the same turn keeps its turn id but changes the text, so
+    // the fingerprint is what separates them.
+    assert!(record.matches_checkpoint("turn-7", &summary, true));
+    assert!(!record.matches_checkpoint("turn-7", "另一份摘要", true));
+    assert!(!record.matches_checkpoint("turn-8", &summary, true));
+    // A summary the guard removed is a different checkpoint state.
+    assert!(!record.matches_checkpoint("turn-7", "", false));
+
+    // A display payload written before these fields existed reports "unknown",
+    // never 0, and can never carry text.
+    let legacy: CompactionDisplay = serde_json::from_value(json!({
+        "before_tokens": 10,
+        "has_summary": true,
+        "summary_preview": "x",
+        "summary_text": "y"
+    }))
+    .expect("legacy display");
+    assert_eq!(legacy.source_users, -1);
+    assert_eq!(legacy.source_assistants, -1);
+    assert_eq!(legacy.source_tools, -1);
+    assert!(legacy.summary_text.is_empty());
+}
+
+#[test]
+fn compaction_record_without_a_summary_reports_no_preview() {
+    let record = CompactionRecord::new("cid-2", "turn-1", 0, 4_096, (1, 0, 2), String::new(), None);
+    let display = record.display();
+    assert!(!display.has_summary);
+    assert_eq!(display.before_tokens, 0);
+    assert_eq!(display.source_tools, 2);
+    assert!(display.summary_preview.is_empty());
+    assert!(record.summary_id.is_empty());
+    // A checkpoint the guard stripped matches only its own state.
+    assert!(record.matches_checkpoint("turn-1", "", false));
+    assert!(!record.matches_checkpoint("turn-1", "摘要", true));
+
+    // Bytes are bounded on the way in, too.
+    let record = CompactionRecord::new(
+        "cid-3",
+        "",
+        0,
+        0,
+        (0, 0, 0),
+        "甲".repeat(1_000),
+        None,
+    );
+    assert!(record.source_preview.len() <= super::compaction::SOURCE_PREVIEW_MAX_BYTES);
+}
+
+#[test]
+fn a_thread_without_a_record_still_reports_its_committed_summary() {
+    let summary = committed_summary();
+    let display = display_from_checkpoint(&summary, true);
+    assert!(display.has_summary);
+    assert_eq!(display.summary_text, summary);
+    assert!(display.summary_preview.contains("已生成 out/report.md"));
+    // Nothing the compaction pass knew may be invented from the thread later.
+    assert_eq!(display.before_tokens, 0);
+    assert_eq!(display.after_estimate_tokens, 0);
+    assert_eq!(display.source_users, -1);
+    assert_eq!(display.source_assistants, -1);
+    assert_eq!(display.source_tools, -1);
+    assert!(display.source_preview.is_empty());
+
+    // Guard-removed: no summary, nothing to preview.
+    let display = display_from_checkpoint("", false);
+    assert!(!display.has_summary);
+    assert!(display.summary_text.is_empty());
+    assert!(display.summary_preview.is_empty());
+}
+
+// --- tool call folding: one label for a call and its answer ---------------
+
+fn call(id: &str, name: &str, args: &str) -> Value {
+    json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
+}
+
+fn with_calls(calls: Value) -> ChatMessage {
+    let mut message = text("assistant", "reading");
+    message.tool_calls = Some(calls);
+    message
+}
+
+fn tool_result(id: &str, body: &str) -> ChatMessage {
+    let mut message = text("tool", body);
+    message.tool_call_id = Some(id.into());
+    message
+}
+
+fn result_rows(snapshot: &ContextWindowSnapshot) -> Vec<(String, i64)> {
+    snapshot
+        .part("results")
+        .map(|part| {
+            part.items
+                .iter()
+                .map(|item| (item.name.clone(), item.count))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn turn_calls(snapshot: &ContextWindowSnapshot) -> Vec<ContextCallEntry> {
+    snapshot
+        .item_detail(5, "turn", "", 1)
+        .expect("turn detail")
+        .calls
+}
+
+#[test]
+fn parallel_calls_of_one_tool_keep_their_label_when_answered_out_of_order() {
+    let messages = vec![
+        text("system", "instructions"),
+        text("user", "read both files"),
+        with_calls(json!([
+            call("c1", "read_file", "{\"path\":\"a.md\"}"),
+            call("c2", "read_file", "{\"path\":\"b.md\"}")
+        ])),
+        tool_result("c2", "second file"),
+        tool_result("c1", "first file"),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+
+    let calls = turn_calls(&snapshot);
+    assert_eq!(
+        calls
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.count, entry.matched))
+            .collect::<Vec<_>>(),
+        vec![("read_file", 1, true), ("read_file", 2, true)]
+    );
+    // The answer to `c2` is labelled with the number of the call it answers,
+    // even though it arrived first.
+    assert_eq!(
+        result_rows(&snapshot),
+        vec![("read_file".to_string(), 2), ("read_file".to_string(), 1)]
+    );
+}
+
+#[test]
+fn a_call_no_result_answered_stays_unmatched() {
+    let messages = vec![
+        text("user", "read it"),
+        with_calls(json!([call("c1", "read_file", "{}")])),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+
+    let calls = turn_calls(&snapshot);
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].matched);
+    assert!(result_rows(&snapshot).is_empty());
+}
+
+#[test]
+fn different_tools_number_their_calls_independently() {
+    let messages = vec![
+        text("user", "do both"),
+        with_calls(json!([
+            call("c1", "read_file", "{}"),
+            call("c2", "write_file", "{}")
+        ])),
+        tool_result("c1", "body"),
+        tool_result("c2", "ok"),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+
+    assert_eq!(
+        turn_calls(&snapshot)
+            .iter()
+            .map(|entry| (entry.count, entry.matched))
+            .collect::<Vec<_>>(),
+        vec![(1, true), (1, true)]
+    );
+    assert_eq!(
+        result_rows(&snapshot),
+        vec![("read_file".to_string(), 1), ("write_file".to_string(), 1)]
+    );
+}
+
+#[test]
+fn duplicate_or_missing_ids_never_borrow_a_label() {
+    let messages = vec![
+        text("user", "go"),
+        // The second call repeats the first id: only the first call owns it.
+        with_calls(json!([
+            call("c1", "read_file", "{}"),
+            call("c1", "read_file", "{}")
+        ])),
+        tool_result("c1", "first answer"),
+        // A second answer claiming the same id is not that call's answer.
+        tool_result("c1", "duplicate answer"),
+        // No id at all: never paired.
+        tool_result("", "orphan answer"),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+
+    let calls = turn_calls(&snapshot);
+    // Neither call sharing the id is paired: which of them was answered is not
+    // knowable, so no answer is attributed to either.
+    assert_eq!(
+        calls
+            .iter()
+            .map(|entry| (entry.count, entry.matched))
+            .collect::<Vec<_>>(),
+        vec![(1, false), (2, false)]
+    );
+    // Both answers still carry the tool name and take fresh numbers past both
+    // calls; the id-less one has no tool to belong to.
+    assert_eq!(
+        result_rows(&snapshot),
+        vec![
+            ("read_file".to_string(), 3),
+            ("read_file".to_string(), 4),
+            ("".to_string(), 1)
+        ]
+    );
+}
+
+#[test]
+fn tool_looking_text_is_never_read_as_a_call() {
+    let messages = vec![
+        text(
+            "user",
+            "{\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"read_file\"}}]}",
+        ),
+        text(
+            "assistant",
+            "the model wrote tool_call_id c1 and read_file #2 in its answer",
+        ),
+        text("tool", "unrelated body"),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+
+    assert!(turn_calls(&snapshot).is_empty());
+    // The unpaired body keeps its own row and is not attributed to a call.
+    assert_eq!(result_rows(&snapshot), vec![("".to_string(), 1)]);
+}
+
+#[test]
+fn item_detail_keeps_arguments_out_of_the_text() {
+    let args = "{\"path\":\"/tmp/a b.md\",\"exact\":0.10000000000000001}";
+    let messages = vec![
+        text("user", "read it"),
+        with_calls(json!([call("c1", "read_file", args)])),
+        tool_result("c1", "file body"),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+
+    let detail = snapshot.item_detail(5, "turn", "", 1).expect("turn detail");
+    // A turn row is the question and the answer that followed it.
+    assert!(detail.text.contains("reading"), "{}", detail.text);
+    assert!(!detail.text.contains("path"), "{}", detail.text);
+    assert_eq!(detail.calls.len(), 1);
+    let entry = &detail.calls[0];
+    assert_eq!((entry.name.as_str(), entry.count), ("read_file", 1));
+    assert!(entry.matched);
+    // The key carries no arguments and resolves to them byte for byte.
+    assert!(!entry.key.contains("path"));
+    assert_eq!(snapshot.call_text(&entry.key).as_deref(), Some(args));
+
+    // A result row's detail is its answer, with no calls attached.
+    let result = snapshot
+        .item_detail(4, "result", "read_file", 1)
+        .expect("result detail");
+    assert_eq!(result.text, "file body");
+    assert!(result.calls.is_empty());
+}
+
+#[test]
+fn a_call_without_arguments_reads_as_an_empty_object() {
+    let messages = vec![
+        text("user", "go"),
+        with_calls(json!([call("c1", "now", "")])),
+        tool_result("c1", "done"),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+    let key = turn_calls(&snapshot)[0].key.clone();
+    assert_eq!(snapshot.call_text(&key).as_deref(), Some("{}"));
+    assert!(snapshot.call_text("no-such-key").is_none());
+}
+
+#[test]
+fn call_keys_follow_the_request_and_survive_a_rescale() {
+    let messages = vec![
+        text("user", "go"),
+        with_calls(json!([call("c1", "read_file", "{\"path\":\"a.md\"}")])),
+        tool_result("c1", "body"),
+    ];
+    let first = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+    let first_key = turn_calls(&first)[0].key.clone();
+    // A key names a position in one recorded request, never the work itself.
+    assert!(!first_key.contains("read_file"));
+    assert!(!first_key.contains("a.md"));
+
+    // Rescaling to the vendor count changes tokens, never the keys.
+    let mut rescaled = first;
+    rescaled.rescale(42_000);
+    assert_eq!(first_key, turn_calls(&rescaled)[0].key);
+    assert!(rescaled.measured);
+
+    // The same rows recorded again are a new request: a row kept from the older
+    // one can never resolve to its arguments.
+    let again = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+    assert_ne!(first_key, turn_calls(&again)[0].key);
+}
+
+#[test]
+fn the_bounded_cache_answers_details_and_forgets_them_with_the_session() {
+    let messages = vec![
+        text("user", "go"),
+        with_calls(json!([call("c1", "read_file", "{\"args\":1}")])),
+        tool_result("c1", "body"),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+    let key = turn_calls(&snapshot)[0].key.clone();
+    let cache = ContextTextCache::default();
+    cache.put("u", "s", snapshot);
+    assert_eq!(
+        cache
+            .detail("u", "s", 5, "turn", "", 1)
+            .expect("cached detail")
+            .calls
+            .len(),
+        1
+    );
+    assert_eq!(
+        cache.call_text("u", "s", &key).as_deref(),
+        Some("{\"args\":1}")
+    );
+    // Another thread, a stale key and a missing row all read as unknown.
+    assert!(cache.call_text("u", "other", &key).is_none());
+    assert!(cache.call_text("u", "s", "stale-key").is_none());
+    assert!(cache.detail("u", "s", 5, "turn", "", 9).is_none());
+    cache.forget_session("u", "s");
+    assert!(cache.call_text("u", "s", &key).is_none());
+}
+
+#[test]
+fn the_written_snapshot_never_carries_the_call_list() {
+    let args = "{\"path\":\"/tmp/report.md\"}";
+    let messages = vec![
+        text("user", "read it"),
+        with_calls(json!([call("c1", "read_file", args)])),
+        tool_result("c1", "body"),
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 128_000, &messages, None, None);
+    let written = serde_json::to_value(&snapshot).expect("snapshot serializes");
+    let text = written.to_string();
+    // Neither the call list nor any argument travels with the snapshot.
+    assert!(!text.contains("\"calls\""));
+    assert!(!text.contains("\"call_args\""));
+    assert!(!text.contains("report.md"));
+
+    // Reloading still describes the request: rows and their labels, no calls.
+    let restored: ContextWindowSnapshot =
+        serde_json::from_value(written).expect("snapshot reloads");
+    assert!(restored
+        .item(5, "turn", "", 1)
+        .expect("turn row")
+        .calls
+        .is_empty());
+    assert_eq!(result_rows(&restored), vec![("read_file".to_string(), 1)]);
+    // The arguments are gone with the process, so no key resolves.
+    assert!(restored.call_text("anything").is_none());
+}
+
+#[test]
+fn an_observation_naming_the_call_tool_takes_the_call_number() {
+    let mut observation = text("user", "");
+    observation.content =
+        Value::String("tool_response: {\"tool\":\"read_file\",\"ok\":true,\"result\":\"body\"}".into());
+    observation.tool_call_id = Some("c1".into());
+    let messages = vec![
+        text("user", "go"),
+        with_calls(json!([call("c1", "read_file", "{}")])),
+        observation,
+    ];
+    let kinds = vec![
+        ContextUserKind::Turn,
+        ContextUserKind::Turn,
+        ContextUserKind::ToolResult,
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, Some(&kinds));
+    assert!(turn_calls(&snapshot)[0].matched);
+    // The answer and the call carry one label: one tool, one number.
+    assert_eq!(result_rows(&snapshot), vec![("read_file".to_string(), 1)]);
+}
+
+#[test]
+fn an_observation_naming_another_tool_never_borrows_the_call_number() {
+    let mut observation = text("user", "");
+    observation.content = Value::String(
+        "tool_response: {\"tool\":\"write_file\",\"ok\":true,\"result\":\"written\"}".into(),
+    );
+    // The wire id happens to point at a call of a different tool.
+    observation.tool_call_id = Some("c1".into());
+    let messages = vec![
+        text("user", "go"),
+        with_calls(json!([call("c1", "read_file", "{}")])),
+        observation,
+    ];
+    let kinds = vec![
+        ContextUserKind::Turn,
+        ContextUserKind::Turn,
+        ContextUserKind::ToolResult,
+    ];
+    let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, Some(&kinds));
+    // A mismatched name fails closed: the call stays unanswered and the
+    // observation keeps the tool it names, numbered on its own.
+    assert!(!turn_calls(&snapshot)[0].matched);
+    assert_eq!(result_rows(&snapshot), vec![("write_file".to_string(), 1)]);
 }

@@ -11,7 +11,7 @@
       <div class="cx-detail-sub">{{ state.tokensText }} token · {{ state.pctText }}</div>
       <div class="cx-detail-divider"></div>
       <div class="cx-detail-body">
-        <div v-for="row in state.rows" :key="`${row.tag}-${row.name}-${row.count}-${row.item}`" class="cx-part-row">
+        <div v-for="row in visibleRows" :key="`${row.tag}-${row.name}-${row.count}-${row.item}`" class="cx-part-row">
           <button
             class="cx-part-row-main"
             type="button"
@@ -35,23 +35,42 @@
           </button>
           <div v-if="state.openRow === row.item" class="cx-part-row-body">
             <div v-if="state.rowLoading" class="cx-detail-note">{{ t('common.loading') }}</div>
-            <div v-else-if="state.rowText === ''" class="cx-detail-note">
+            <div v-else-if="state.rowUnavailable" class="cx-detail-note">
               {{ t('chat.contextWindow.textReleased') }}
             </div>
-            <pre v-else class="cx-detail-text">{{ state.rowText }}</pre>
+            <pre v-else-if="state.rowText" class="cx-detail-text">{{ state.rowText }}</pre>
+            <ContextCallsPanel
+              v-if="state.rowCalls.length"
+              :calls="state.rowCalls"
+              :open-key="state.openCallKey"
+              :text="state.callText"
+              :loading="state.callLoading"
+              :unavailable="state.callUnavailable"
+              @toggle="emit('toggle-call', $event)"
+            />
           </div>
         </div>
+        <button
+          v-if="rowRemaining > 0"
+          class="cx-part-more"
+          type="button"
+          @click="rowLimit += ROW_PAGE"
+        >
+          {{ t('chat.contextWindow.rowsMore', { count: rowRemaining }) }}
+        </button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { useI18n } from '@/i18n';
+import ContextCallsPanel from '@/components/chat/ContextCallsPanel.vue';
 import {
   paletteFor,
+  type ContextCallEntry,
   type ContextDetailRow,
   type PartDetailState
 } from '@/components/chat/contextWindowView';
@@ -61,15 +80,40 @@ const props = defineProps<{ state: PartDetailState }>();
 const emit = defineEmits<{
   close: [];
   'toggle-row': [row: ContextDetailRow];
+  'toggle-call': [call: ContextCallEntry];
 }>();
 
 const { t } = useI18n();
 
 const palette = computed(() => paletteFor(props.state.slot));
 
+/** A repeated part can hold 100+ rows; mount only a page at a time. */
+const ROW_PAGE = 8;
+const rowLimit = ref(ROW_PAGE);
+const visibleRows = computed(() => props.state.rows.slice(0, rowLimit.value));
+const rowRemaining = computed(() =>
+  Math.max(0, props.state.rows.length - visibleRows.value.length)
+);
+
+watch(
+  () => props.state.rows,
+  () => {
+    rowLimit.value = ROW_PAGE;
+  }
+);
+
 const cardStyle = computed(() => {
-  const byRows = 150 + props.state.rows.length * 34;
-  const height = Math.min(520, Math.max(260, byRows));
+  // Keep the visible rows and an opened row's call list inside the sheet; the
+  // body still scrolls for long argument blocks.
+  const calls = props.state.openRow >= 0 ? Math.min(6, props.state.rowCalls.length) : 0;
+  const opened = props.state.openRow >= 0 ? 50 : 0;
+  const byRows =
+    150 +
+    visibleRows.value.length * 34 +
+    (rowRemaining.value > 0 ? 30 : 0) +
+    calls * 30 +
+    opened;
+  const height = Math.min(540, Math.max(260, byRows));
   return { height: `${height}px` };
 });
 
@@ -240,6 +284,29 @@ const barWidth = (row: ContextDetailRow): string => `${Math.max(2, Math.round(72
 
 .cx-part-row-body {
   padding: 0 2px;
+}
+
+.cx-part-more {
+  align-self: flex-start;
+  height: 26px;
+  margin: 4px 0 2px 23px;
+  padding: 0 8px;
+  border: 1px solid var(--mz-border, #e8e6e3);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mz-text-secondary, #3d3d3d);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.cx-part-more:hover {
+  background: var(--mz-hover, #f1efec);
+}
+
+.cx-part-more:focus-visible {
+  outline: 2px solid var(--mz-primary, #f97316);
+  outline-offset: 2px;
 }
 
 .cx-detail-note {

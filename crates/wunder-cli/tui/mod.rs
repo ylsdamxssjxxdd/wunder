@@ -4,6 +4,7 @@ mod background_task_footer;
 mod command_center;
 pub(crate) mod context_map;
 pub(crate) mod context_window;
+pub(crate) mod context_compaction;
 mod frame_scheduler;
 mod highlight;
 mod line_utils;

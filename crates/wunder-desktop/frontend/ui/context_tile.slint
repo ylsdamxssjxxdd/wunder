@@ -19,6 +19,23 @@ export struct ContextTile {
     item: int,
     show-name: bool,
     show-value: bool,
+    // 压缩块在瓦片够大时直接给出的短摘要；其余瓦片为空。它只是这一块自己的
+    // 一行说明，不参与面积，也不额外占高度。
+    note: string,
+}
+
+// One tool call of an open row: a collapsed `name #N` label, and the
+// arguments of that one call once the user opens it. The label uses the same
+// `(name, count)` as the call's result row, so the two read as one pair even
+// when the provider answers parallel calls out of order.
+export struct ContextCallRow {
+    key: string,
+    name: string,
+    count: int,
+    // True when a result row in this request carries the same (name, count).
+    matched: bool,
+    open: bool,
+    text: string,
 }
 
 // The palette is magpie's part palette, so the same part reads as the same
@@ -123,44 +140,119 @@ export global ContextText {
     }
 }
 
-// The amber checkpoint marker used by the card header. `interactive` is false
-// for a thread-level compacted marker with no checkpoint rows to open: that
-// marker must never look like a summary link.
-export component ContextCompactionBadge inherits Rectangle {
-    in property <string> label: "";
-    in property <bool> interactive: true;
-    callback activated();
+// 一条行发起的工具调用。默认只列「工具名 #N」，点开哪一行才带那一行的
+// 参数；超过一页的调用收在最后一行「另外 N 次调用」后面继续取，绝不静默
+// 丢掉后面的调用。条目详情与部位里展开的一行共用这一个列表。
+export component ContextCallList inherits VerticalLayout {
+    in property <string> title: "";
+    in property <[ContextCallRow]> rows: [];
+    in property <int> more: 0;
+    // 手机上每一行要更好按：行高由外壳给，列表本身不猜。
+    in property <length> row-height: 28px;
+    callback toggle(int);
+    callback more-clicked();
 
-    height: 20px;
-    width: badge-row.preferred-width;
-    border-radius: 10px;
-    background: #FEF3C7;
-    border-width: 1px;
-    border-color: #FDE68A;
+    width: 100%;
+    spacing: 0px;
+    alignment: start;
 
-    badge-row := HorizontalLayout {
-        padding-left: 7px;
-        padding-right: 7px;
-        spacing: 4px;
-        alignment: center;
-        Image {
-            width: 11px;
-            height: 11px;
-            source: @image-url("../assets/icons/box-archive.svg");
-            colorize: #B45309;
-            image-fit: contain;
+    if root.title != "" : Text {
+        width: 100%;
+        height: 18px;
+        text: root.title;
+        color: Theme.muted;
+        font-size: Theme.font-2xs;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+
+    for call[i] in root.rows : VerticalLayout {
+        width: 100%;
+        spacing: 0px;
+        Rectangle {
+            height: root.row-height;
+            width: 100%;
+            border-radius: 6px;
+            background: call-hit.has-hover || call.open ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 10px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Image {
+                    width: 9px; height: 9px;
+                    source: call.open
+                        ? @image-url("../assets/icons/chevron-down.svg")
+                        : @image-url("../assets/icons/chevron-right.svg");
+                    colorize: Theme.muted; image-fit: contain;
+                }
+                Text {
+                    horizontal-stretch: 1; min-width: 0px;
+                    text: I18n.cx_call_label(call.name, call.count);
+                    color: Theme.text; font-size: Theme.font-xs;
+                    vertical-alignment: center; wrap: no-wrap; overflow: elide;
+                }
+            }
+            call-hit := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle(i); }
+            }
         }
-        Text {
-            text: root.label;
-            color: #92400E;
-            font-size: Theme.font-2xs;
-            font-weight: 600;
-            vertical-alignment: center;
+        if call.open : Rectangle {
+            width: 100%;
+            border-radius: 6px;
+            background: Theme.hover;
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 7px;
+                padding-bottom: 8px;
+                spacing: 4px;
+                if call.text != "" : Text {
+                    width: 100%;
+                    text: call.text;
+                    color: Theme.text;
+                    font-family: Theme.font-mono;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+                if call.text == "" : Text {
+                    width: 100%;
+                    text: I18n.cx_call_released;
+                    color: Theme.muted; font-size: Theme.font-xs;
+                    wrap: word-wrap;
+                }
+                // 有没有对应的结果由引擎按 (name, count) 判定；没有就不提，
+                // 绝不给一个空的结果入口。
+                Text {
+                    width: 100%;
+                    text: call.matched
+                        ? I18n.cx_call_has_result(call.count)
+                        : I18n.cx_call_no_result;
+                    color: Theme.muted; font-size: Theme.font-2xs;
+                    wrap: word-wrap;
+                }
+            }
         }
     }
-    if root.interactive : TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.activated(); }
+
+    // 还有没列出的调用：点这一行取下一页，而不是把它们扔掉。
+    if root.more > 0 : Rectangle {
+        width: 100%;
+        height: root.row-height;
+        border-radius: 6px;
+        background: more-hit.has-hover ? Theme.hover : transparent;
+        Text {
+            x: 23px; y: 0px;
+            width: parent.width - 33px; height: parent.height;
+            text: I18n.cx_calls_more(root.more);
+            color: Theme.accent-ink; font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+        more-hit := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.more-clicked(); }
+        }
     }
 }
 
@@ -208,6 +300,16 @@ export component ContextTileView inherits Rectangle {
             font-size: Theme.font-2xs;
             wrap: no-wrap;
             overflow: elide;
+        }
+        // 压缩块够大时，这一块自己就说清留下了什么；够不着的块只留标题与
+        // 数值，点开才是全文。两行封顶，永远不把正文挤出自己的块面。
+        if root.tile.note != "" : Text {
+            height: 28px;
+            text: root.tile.note;
+            color: ContextColors.value(root.tile.slot);
+            font-size: Theme.font-2xs;
+            wrap: word-wrap;
+            vertical-alignment: top;
         }
     }
     @children

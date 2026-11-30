@@ -7,7 +7,8 @@
 import { Theme } from "../../../crates/wunder-desktop/frontend/ui/theme.slint";
 import { I18n } from "../../../crates/wunder-desktop/frontend/ui/i18n.slint";
 import { ScrollView } from "std-widgets.slint";
-import { CtxItemRow, CtxColors, CtxText } from "context_common.slint";
+import { ContextCallList } from "../../wunder-desktop/frontend/ui/context_tile.slint";
+import { CtxItemRow, ContextCallRow, CtxColors, CtxText } from "context_common.slint";
 
 export component ContextDetailPanel inherits Rectangle {
     in property <length> inset-top: 0px;
@@ -23,9 +24,18 @@ export component ContextDetailPanel inherits Rectangle {
     in property <string> detail-text: "";
     in property <int> detail-row-open: -1;
     in property <string> detail-row-text: "";
+    // 压缩摘要的副标题（压缩前 → 之后约多少）：由卡片按同一份记录算好，
+    // 面板只负责排版。
+    in property <string> detail-subtitle: "";
+    // 条目里的工具调用：默认只列「工具名 #N」，展开才带该次调用的参数；
+    // 一页之外还剩多少次由 detail-calls-hidden 说明，点那一行继续取。
+    in property <[ContextCallRow]> detail-calls: [];
+    in property <int> detail-calls-hidden: 0;
 
     callback detail-dismissed();
     callback detail-row-toggle(int, int, string, string, int);
+    callback detail-call-toggle(int);
+    callback detail-calls-more();
 
     background: Theme.panel;
     width: 100%;
@@ -57,7 +67,8 @@ export component ContextDetailPanel inherits Rectangle {
             Text {
                 // 标题锚定面板宽度，不参与右侧关闭按钮的留白竞争；窄卡也给足整行宽度。
                 width: root.width - 84px;
-                text: root.detail-kind == "part" ? CtxText.part(root.detail-slot)
+                text: root.detail-kind == "compaction" ? I18n.cx_compact_title
+                    : root.detail-kind == "part" ? CtxText.part(root.detail-slot)
                     : CtxText.item(root.detail-tag, root.detail-name, root.detail-count);
                 color: Theme.text;
                 font-size: Theme.font-md;
@@ -89,9 +100,10 @@ export component ContextDetailPanel inherits Rectangle {
 
         Text {
             height: 18px;
-            text: root.detail-kind == "part"
-                ? root.detail-value + " token · " + root.detail-pct
-                : CtxText.part(root.detail-slot) + " · " + root.detail-value + " token · " + root.detail-pct;
+            text: root.detail-kind == "compaction" ? root.detail-subtitle
+                : root.detail-kind == "part"
+                    ? root.detail-value + " token · " + root.detail-pct
+                    : CtxText.part(root.detail-slot) + " · " + root.detail-value + " token · " + root.detail-pct;
             color: Theme.muted;
             font-size: Theme.font-xs;
             vertical-alignment: center;
@@ -99,7 +111,8 @@ export component ContextDetailPanel inherits Rectangle {
         }
         Rectangle { height: 1px; background: Theme.border; }
 
-        if root.detail-kind == "item" && root.detail-text != "" : ScrollView {
+        // 压缩摘要全文：正文字体、可滚动；读不到正文时只说这一件事。
+        if root.detail-kind == "compaction" && root.detail-text != "" : ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
             content-width: root.detail-text-width;
@@ -107,7 +120,34 @@ export component ContextDetailPanel inherits Rectangle {
                 width: 100%;
                 spacing: 8px;
                 alignment: start;
-                Rectangle {
+                Text {
+                    width: 100%;
+                    text: root.detail-text;
+                    color: Theme.text;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if root.detail-kind == "compaction" && root.detail-text == "" : Text {
+            width: 100%;
+            text: I18n.cx_compact_no_text;
+            color: Theme.muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+
+        // 条目详情：这一行自己的正文，加上它发起的工具调用。调用默认折叠，
+        // 只列「工具名 #N」；点开哪一行才读哪一次的参数，再点收起。
+        if root.detail-kind == "item" : ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: root.detail-text-width;
+            VerticalLayout {
+                width: 100%;
+                spacing: 8px;
+                alignment: start;
+                if root.detail-text != "" : Rectangle {
                     width: 100%;
                     vertical-stretch: 0;
                     border-radius: 6px;
@@ -127,18 +167,23 @@ export component ContextDetailPanel inherits Rectangle {
                         }
                     }
                 }
-            }
-        }
-        if root.detail-kind == "item" && root.detail-text == "" : ScrollView {
-            vertical-stretch: 1;
-            horizontal-scrollbar-policy: always-off;
-            content-width: root.detail-text-width;
-            Text {
-                width: 100%;
-                text: I18n.cx_text_released;
-                color: Theme.muted;
-                font-size: Theme.font-xs;
-                wrap: word-wrap;
+                if root.detail-text == "" : Text {
+                    width: 100%;
+                    text: I18n.cx_text_released;
+                    color: Theme.muted;
+                    font-size: Theme.font-xs;
+                    wrap: word-wrap;
+                }
+                // 条目自身的调用列表：与桌面版同一个组件，手机上行高 34px。
+                if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
+                    width: 100%;
+                    row-height: 34px;
+                    title: I18n.cx_calls_title;
+                    rows: root.detail-calls;
+                    more: root.detail-calls-hidden;
+                    toggle(index) => { root.detail-call-toggle(index); }
+                    more-clicked => { root.detail-calls-more(); }
+                }
             }
         }
         if root.detail-kind == "part" : ScrollView {
@@ -237,6 +282,16 @@ export component ContextDetailPanel inherits Rectangle {
                                 color: Theme.muted;
                                 font-size: Theme.font-xs;
                                 wrap: word-wrap;
+                            }
+                            // 从部位里展开的这一行同样带着它的调用：点开哪一次
+                            // 才读哪一次的参数。
+                            if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
+                                width: 100%;
+                                row-height: 34px;
+                                rows: root.detail-calls;
+                                more: root.detail-calls-hidden;
+                                toggle(index) => { root.detail-call-toggle(index); }
+                                more-clicked => { root.detail-calls-more(); }
                             }
                         }
                     }

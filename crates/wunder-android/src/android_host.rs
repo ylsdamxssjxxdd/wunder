@@ -185,6 +185,26 @@ pub fn take_back_requests() -> i32 {
     }
 }
 
+/// Drain foreground-departure events recorded by the activity. The UI tick
+/// clears transient surfaces (toasts) so a paused window never comes back
+/// showing a message the user already left behind.
+pub fn take_host_pause_events() -> i32 {
+    let Some(host) = HOST.get() else {
+        return 0;
+    };
+    let Ok(mut env) = host.vm.attach_current_thread() else {
+        return 0;
+    };
+    match env.call_static_method(&host.ui_bridge, "takeHostPauseEvents", "()I", &[]) {
+        Ok(value) => value.i().unwrap_or(0).max(0),
+        Err(error) => {
+            clear_java_exception(&mut env);
+            log::error!("take host pause events: {error}");
+            0
+        }
+    }
+}
+
 /// Close the visible activity after the shell accepted a Back-to-exit. The
 /// engine and its foreground service are process-scoped and settle on their
 /// own; only the window goes away here.
@@ -478,6 +498,10 @@ pub fn cancel_system_voice() -> String {
 
 /// Drain capture events: `recording`, `denied`, `cancelled`, `done|<path>`,
 /// `error|<message>`, `system|done|<text>` or `system|error|<message>`.
+///
+/// 输入卡已不再提供语音键，事件队列暂时没有调用方；录音与识别链路保留，
+/// 后续有别的入口时直接接回这里。
+#[allow(dead_code)]
 pub fn take_voice_events() -> Vec<String> {
     call_string_array("takeVoiceEvents")
 }
@@ -692,6 +716,7 @@ fn call_string(method: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 fn call_string_array(method: &str) -> Vec<String> {
     let Some(host) = HOST.get() else {
         return Vec::new();

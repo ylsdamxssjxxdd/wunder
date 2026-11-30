@@ -167,6 +167,35 @@ export const getSessionContextWindowText = (
     params: sanitizeQueryParams(params),
     ...options
   });
+// The full text of the compaction that produced the current snapshot. A 404
+// means the process no longer holds it; callers must not fall back to the
+// short preview as if it were the full summary.
+export const getSessionCompactionSummary = (
+  id: string,
+  options: { signal?: AbortSignal } = {}
+) =>
+  api.get(`/chat/sessions/${encodeURIComponent(id)}/context_window/compaction_summary`, options);
+// Turn/resumed detail: body plus the compact call index. The old text endpoint
+// is deliberately not a fallback here because it would dump argument bodies.
+export const getSessionContextWindowItemDetail = (
+  id: string,
+  params: { slot: number; tag: string; name: string; count: number },
+  options: { signal?: AbortSignal } = {}
+) =>
+  api.get(`/chat/sessions/${encodeURIComponent(id)}/context_window/item_detail`, {
+    params: sanitizeQueryParams(params),
+    ...options
+  });
+// One call's arguments, fetched only after the user expands that call.
+export const getSessionContextWindowCallText = (
+  id: string,
+  key: string,
+  options: { signal?: AbortSignal } = {}
+) =>
+  api.get(`/chat/sessions/${encodeURIComponent(id)}/context_window/call_text`, {
+    params: { key },
+    ...options
+  });
 export const deleteSession = (id: string) => api.delete(`/chat/sessions/${id}`);
 export const archiveSession = (id: string) => api.post(`/chat/sessions/${id}/archive`);
 export const restoreSession = (id: string) => api.post(`/chat/sessions/${id}/restore`);

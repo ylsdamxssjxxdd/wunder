@@ -312,6 +312,17 @@ impl ThreadLogStore for SqliteStorage {
         )
         .load_thread_execution_context(user_id, session_id, turn_id, limit)
     }
+    fn latest_compaction_checkpoint(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Result<Option<wunder_core::thread_store::LatestCompactionCheckpoint>> {
+        crate::storage::canonical_thread_log::CanonicalThreadLog::new(
+            self.canonical_threads()?.as_ref(),
+            self,
+        )
+        .latest_compaction_checkpoint(user_id, session_id)
+    }
     fn fork_thread_log(
         &self,
         user_id: &str,

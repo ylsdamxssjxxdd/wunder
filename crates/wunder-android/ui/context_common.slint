@@ -3,8 +3,8 @@
 // 卡片主文件与详情覆盖层都从这里取类型，避免两个 Slint 文件互相 import 形成环。
 // 配色与文案映射和桌面版 `ContextColors` / `ContextText` 一致。
 
-import { ContextColors, ContextText, ContextTile } from "../../wunder-desktop/frontend/ui/context_tile.slint";
-export { ContextColors as CtxColors, ContextText as CtxText, ContextTile }
+import { ContextCallRow, ContextColors, ContextText, ContextTile } from "../../wunder-desktop/frontend/ui/context_tile.slint";
+export { ContextCallRow, ContextColors as CtxColors, ContextText as CtxText, ContextTile }
 
 // One row of the fixed part legend. `slot` is the palette index 1..5, plus 6
 // for a compaction checkpoint when the request carried one.

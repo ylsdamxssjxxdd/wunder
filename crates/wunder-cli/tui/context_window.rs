@@ -77,6 +77,7 @@ pub(crate) struct ContextWindowView {
     /// the composition above, so the panel can be honest without inventing a
     /// summary entry.
     pub thread_compacted: bool,
+    pub display: Option<wunder_server::context_window::CompactionDisplay>,
 }
 
 /// Whole-snapshot projection.
@@ -105,6 +106,7 @@ pub(crate) fn project(
             has_compaction: false,
             has_compaction_summary: false,
             thread_compacted,
+            display: None,
         };
     };
 
@@ -136,6 +138,7 @@ pub(crate) fn project(
             has_compaction: false,
             has_compaction_summary: false,
             thread_compacted,
+            display: None,
         },
         ContextState::UnobservedAfterCompaction => ContextWindowView {
             state,
@@ -150,6 +153,7 @@ pub(crate) fn project(
             has_compaction: false,
             has_compaction_summary: false,
             thread_compacted,
+            display: None,
         },
         ContextState::Observed => {
             let compaction_part = recorded
@@ -208,6 +212,7 @@ pub(crate) fn project(
                 has_compaction,
                 has_compaction_summary,
                 thread_compacted,
+                display: None,
             }
         }
     }
@@ -393,23 +398,6 @@ pub(crate) fn no_request_notice(is_zh: bool) -> &'static str {
     }
 }
 
-pub(crate) fn thread_compacted_badge(is_zh: bool) -> &'static str {
-    if is_zh {
-        "此线程已压缩"
-    } else {
-        "Thread compacted"
-    }
-}
-
-pub(crate) fn compaction_badge(has_summary: bool, is_zh: bool) -> &'static str {
-    match (has_summary, is_zh) {
-        (true, true) => "压缩摘要",
-        (true, false) => "Summary",
-        (false, true) => "已压缩",
-        (false, false) => "Compacted",
-    }
-}
-
 pub(crate) fn unobserved_notice(is_zh: bool) -> &'static str {
     if is_zh {
         "压缩后尚未收到新的实测用量；下一次请求后显示构成。"
@@ -437,14 +425,13 @@ pub(crate) fn plain_text(view: &ContextWindowView, is_zh: bool) -> String {
         lines.push(model_row);
     }
 
+    lines.extend(super::context_compaction::lines(view, is_zh));
     match view.state {
         ContextState::Empty => {
             if view.window > 0 {
                 lines.push(window_line(view.window, is_zh));
             }
-            if view.thread_compacted {
-                lines.push(thread_compacted_badge(is_zh).to_string());
-            } else {
+            if !view.thread_compacted && view.display.is_none() {
                 lines.push(no_request_notice(is_zh).to_string());
             }
         }
@@ -452,18 +439,12 @@ pub(crate) fn plain_text(view: &ContextWindowView, is_zh: bool) -> String {
             if view.window > 0 {
                 lines.push(window_line(view.window, is_zh));
             }
-            lines.push(thread_compacted_badge(is_zh).to_string());
             lines.push(unobserved_notice(is_zh).to_string());
         }
         ContextState::Observed => {
             lines.push(summary_line(view.used, view.window, view.measured, is_zh));
             if view.turns > 0 {
                 lines.push(turns_line(view.turns, is_zh));
-            }
-            if view.has_compaction {
-                lines.push(compaction_badge(view.has_compaction_summary, is_zh).to_string());
-            } else if view.thread_compacted {
-                lines.push(thread_compacted_badge(is_zh).to_string());
             }
             lines.push(String::new());
             for part in &view.parts {
@@ -611,7 +592,7 @@ mod tests {
         assert!(view.thread_compacted);
         assert!(!view.has_compaction);
         let text = plain_text(&view, true);
-        assert!(text.contains("此线程已压缩"));
+        assert!(text.contains("上下文压缩"));
         assert!(!text.contains("本线程还没有发出请求"));
         assert!(!text.contains("压缩摘要"));
     }
@@ -682,7 +663,7 @@ mod tests {
         assert!(view.parts.is_empty());
         assert!(view.items.is_empty());
         let text = plain_text(&view, true);
-        assert!(text.contains("此线程已压缩"));
+        assert!(text.contains("上下文压缩"));
         assert!(text.contains("压缩后尚未收到"));
         assert!(!text.contains("3.1K"));
         assert!(!text.contains("压缩摘要"));

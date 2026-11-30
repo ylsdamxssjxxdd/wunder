@@ -905,6 +905,42 @@ impl Orchestrator {
         .await
         .map_err(|error| OrchestratorError::internal(error.to_string()))?;
 
+        // Publish what this checkpoint really did, for the mind map's compaction
+        // block. Nothing here can be recovered later: the next request resets
+        // the provider count and the pre-compaction history is already
+        // replaced. The record carries numbers and bounded excerpts only — the
+        // summary stays in the checkpoint above and is read back on demand.
+        //
+        // `history_usage` is the provider's own count whenever the caller had
+        // one (the auto path passes the persisted observation). A manual
+        // compaction passes none of its own, so fall back to the thread's last
+        // real observation instead of reporting a fake zero.
+        let before_tokens = if history_usage > 0 {
+            history_usage
+        } else {
+            self.workspace
+                .load_session_context_tokens_async(user_id, session_id)
+                .await
+        };
+        let committed_summary =
+            crate::context_window::effective_summary_text(&committed_replacement_history);
+        let checkpoint_turn_id = compaction_round
+            .thread_turn_id
+            .map(|turn| turn.to_string())
+            .unwrap_or_default();
+        let record = crate::context_window::CompactionRecord::new(
+            &compaction_id,
+            &checkpoint_turn_id,
+            before_tokens,
+            rebuilt_tokens,
+            crate::context_window::compaction_source_counts(&source_messages),
+            crate::context_window::compaction_source_preview(&source_messages),
+            committed_summary.as_deref(),
+        );
+        self.workspace
+            .save_compaction_display_async(user_id, session_id, record)
+            .await;
+
         if guard_stats.applied {
             let mut guard_payload = json!({
                 "stage": "context_guard",

@@ -240,6 +240,29 @@ pub struct CompactionCheckpoint {
     pub retained_context: Value,
 }
 
+/// A thread's newest committed compaction checkpoint, reduced to what a reader
+/// can show.
+///
+/// The checkpoint is one rollout record; reading it here costs one bounded
+/// scan from the end of the lineage instead of loading the whole model input,
+/// which also fails outright once a long tool chain pushes that input over the
+/// read budget.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LatestCompactionCheckpoint {
+    /// Turn the checkpoint was committed in.
+    pub turn_id: String,
+    /// Ordinal of the checkpoint record inside the thread's rollout. It is
+    /// unique and monotonic, so two checkpoints committed in the same turn stay
+    /// distinguishable.
+    pub ordinal: u64,
+    /// The summary row the model actually received after the context guard.
+    /// Empty when the guard removed it: a summary that never reached the model
+    /// must not be reported as its input.
+    pub summary: String,
+    /// Whether the committed model input still held a summary row at all.
+    pub has_summary: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]

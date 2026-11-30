@@ -32,6 +32,18 @@ RAW_FORMATTERS = {
         '(name == "" ? "结果" : name + " · 结果") + " #" + count',
         '(name == "" ? "Results" : name + " · Results") + " #" + count',
     ),
+    # The compaction band names only the rows it actually knows: an unknown
+    # count arrives as an empty string and drops out with its separator, so the
+    # line never reads "0 轮用户" for a record that never counted.
+    "cx_compact_sources": (
+        ["users", "assistants", "tools"],
+        '(users == "" ? "" : users + " 轮用户")'
+        ' + (assistants == "" ? "" : (users == "" ? "" : " · ") + assistants + " 轮模型")'
+        ' + (tools == "" ? "" : (users == "" && assistants == "" ? "" : " · ") + tools + " 次工具")',
+        '(users == "" ? "" : users + " user")'
+        ' + (assistants == "" ? "" : (users == "" ? "" : " · ") + assistants + " model")'
+        ' + (tools == "" ? "" : (users == "" && assistants == "" ? "" : " · ") + tools + " tools")',
+    ),
 }
 
 

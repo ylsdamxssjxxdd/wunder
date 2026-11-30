@@ -35,7 +35,7 @@ import { MobileChannelAccount, MobileChannelCatalog, MobileChannelBinding, Mobil
 export { MobileChannelAccount, MobileChannelCatalog, MobileChannelBinding, MobileChannelLog, MobileChannelDraft }
 import { MobileActivityBlock } from "activity.slint";
 import {
-    ContextWindowPage, CtxPartRow, CtxItemRow, ContextTile, CtxTip,
+    ContextWindowPage, CtxPartRow, CtxItemRow, ContextCallRow, ContextTile, CtxTip,
 } from "context_window.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -417,12 +417,6 @@ export component MobileWindow inherits Window {
     in-out property <bool> file-delete-open: false;
     in-out property <bool> file-move-open: false;
 
-    // 语音：0 空闲、1 录音中、2 识别中。识别路线由引擎决定——配了 ASR
-    // 模型就自录转写，没配则用手机自带识别，录音条上会标出来。
-    in-out property <int> voice-phase: 0;
-    in-out property <string> voice-elapsed: "";
-    in property <bool> voice-system: false;
-
     // ---- workspaces --------------------------------------------------
     in-out property <bool> workspaces-open: false;
     // The picker's topmost sheet (0 none / 1 row menu / 2 editor / 3 delete);
@@ -441,16 +435,6 @@ export component MobileWindow inherits Window {
 
     // ---- composer ----------------------------------------------------
     in-out property <string> draft: "";
-    // 语音转写落地由宿主驱动：宿主先提交输入法的组合区，再把最终草稿写到
-    // voice-draft-final，最后抬 voice-draft-rev。真正换文本在输入区组件里做，
-    // 因为必须先收回焦点结束输入法会话，再写草稿、把光标放到末尾。
-    in property <string> voice-draft-final: "";
-    in-out property <int> voice-draft-rev: 0;
-    changed voice-draft-rev => {
-        if (root.voice-draft-rev > 0) {
-            composer.replace-draft(root.voice-draft-final);
-        }
-    }
     // 加号面板：触摸端没有桌面那套悬停级联，点加号在键盘上方弹一张小面板，
     // 三个入口——预设问题 / 上传文件 / 拍照。第二页是预设问题列表。
     in-out property <bool> plus-sheet-open: false;
@@ -492,8 +476,12 @@ export component MobileWindow inherits Window {
     in property <string> context-window-pct-text: "";
     in property <string> context-window-model-label: "";
     in property <string> context-window-turns-text: "";
-    in property <bool> context-window-has-compaction: false;
-    in property <bool> context-window-compaction-summary: false;
+    // 压缩是树图里按 token 比例的第六个部位：没有横幅也没有右栏。这里只留
+    // 详情要用的三条，以及空态里那个小链接的出现条件。
+    in property <bool> context-window-compaction-visible: false;
+    in property <string> context-window-compaction-source-preview: "";
+    in property <string> context-window-compaction-before-text: "";
+    in property <string> context-window-compaction-after-text: "";
     // 详情面板投影。
     in property <bool> context-detail-open: false;
     in property <string> context-detail-kind: "";
@@ -504,6 +492,9 @@ export component MobileWindow inherits Window {
     in property <string> context-detail-value: "";
     in property <string> context-detail-pct: "";
     in property <[CtxItemRow]> context-detail-rows: [];
+    // 条目详情里的工具调用：折叠列表，展开时才带该次调用的参数。
+    in property <[ContextCallRow]> context-detail-calls: [];
+    in property <int> context-detail-calls-hidden: 0;
     in property <string> context-detail-text: "";
     in property <int> context-detail-row-open: -1;
     in property <string> context-detail-row-text: "";
@@ -534,6 +525,8 @@ export component MobileWindow inherits Window {
     callback context-map-resized(length, length);
     callback context-map-touch(float, float, int);
     callback context-detail-row-toggle(int, int, string, string, int);
+    callback context-detail-call-toggle(int);
+    callback context-detail-calls-more();
     callback context-detail-dismissed();
     // System prompt preview opened by the greeting's eye button.
     in-out property <bool> prompt-preview-open: false;
@@ -792,10 +785,6 @@ export component MobileWindow inherits Window {
     callback attach-files();
     // 拍照：照片落到工作区 temp/chat_media/source，同样挂在输入框上。
     callback take-photo();
-    // 按住说话：按下开录、松手转写、上滑取消。
-    callback voice-start();
-    callback voice-stop();
-    callback voice-cancel();
     callback download-workspace(string);
     callback load-more-workspace(string, int);
     callback workspace-rename(string, string);
@@ -965,6 +954,7 @@ export component MobileWindow inherits Window {
         + (root.drawer-open ? 1 : 0)
         + (root.settings-open ? 1 : 0)
         + (root.trajectory-open ? 1 : 0)
+        + (root.context-window-open ? 1 : 0)
         + (root.workspaces-open ? 1 : 0)
         + (root.workspace-overlay > 0 ? 1 : 0)
         + (root.workspace-open ? 1 : 0)
@@ -1438,66 +1428,9 @@ export component MobileWindow inherits Window {
                         }
                     }
 
-                    // 录音条：按住麦克风时贴在输入卡上方，显示计时与「松手转写」；
-                    // 手指滑到取消区时整条转红，松手即丢弃这段录音。识别中把
-                    // 提示换成「识别中」，避免用户以为还在录。
-                    if root.voice-phase > 0 : Rectangle {
-                        height: 34px;
-                        border-radius: Theme.radius-md;
-                        background: composer.voice-cancel-armed ? #FEF2F2 : Theme.panel;
-                        border-width: 1px;
-                        border-color: composer.voice-cancel-armed ? Theme.danger : Theme.border;
-                        // 三个元素绝对定位：录音条只有一行，交给布局反而容易被
-                        // 「居中」吃掉左右留白，这里直接算坐标更可控。
-                        Rectangle {
-                            x: 12px;
-                            y: (parent.height - 7px) / 2;
-                            width: 7px;
-                            height: 7px;
-                            border-radius: 3.5px;
-                            background: root.voice-phase == 2 ? Theme.muted : Theme.danger;
-                        }
-                        Text {
-                            x: 27px;
-                            y: 0px;
-                            width: parent.width - 91px;
-                            height: parent.height;
-                            text: root.voice-phase == 2
-                                ? I18n.cp_transcribing
-                                : (composer.voice-cancel-armed
-                                    ? I18n.cp_voice_cancel_hint
-                                    : I18n.cp_voice_hint
-                                        + (root.voice-system ? " · " + I18n.cp_voice_system : ""));
-                            color: composer.voice-cancel-armed ? Theme.danger : Theme.text-secondary;
-                            font-size: Theme.font-xs;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        Text {
-                            x: parent.width - 76px;
-                            y: 0px;
-                            width: 64px;
-                            height: parent.height;
-                            text: root.voice-phase == 1 ? root.voice-elapsed : "";
-                            color: Theme.danger;
-                            font-size: Theme.font-xs;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            horizontal-alignment: right;
-                        }
-                    }
-
                     composer := Composer {
                         min-height: self.card-height;
                         mobile: true;
-                        // 语音：右侧那颗键在没有草稿时就是麦克风。录音条已经
-                        // 贴在输入卡上方，Composer 自己的小胶囊不必重复显示，
-                        // 所以 recording/transcribing 保持不变，只用 voice-busy
-                        // 管住「识别中不能再次按下」。
-                        voice-busy: root.voice-phase == 2;
-                        voice-hold-start() => { root.voice-start(); }
-                        voice-hold-end() => { root.voice-stop(); }
-                        voice-hold-cancel() => { root.voice-cancel(); }
                         // 手机上的加号是一个面板：预设问题 / 上传文件 / 拍照。
                         mobile-plus-toggled() => { root.open-plus-sheet(); }
                         // 输入卡就是编辑区：点一下直接获得焦点、弹出键盘，卡片
@@ -3479,9 +3412,10 @@ export component MobileWindow inherits Window {
             pct-text: root.context-window-pct-text;
             model-label: root.context-window-model-label;
             turns-text: root.context-window-turns-text;
-            has-compaction: root.context-window-has-compaction;
-            compaction-summary: root.context-window-compaction-summary;
-            thread-compacted: root.context-compacted;
+            compaction-visible: root.context-window-compaction-visible;
+            compaction-source-preview: root.context-window-compaction-source-preview;
+            compaction-before-text: root.context-window-compaction-before-text;
+            compaction-after-text: root.context-window-compaction-after-text;
             detail-open: root.context-detail-open;
             detail-kind: root.context-detail-kind;
             detail-slot: root.context-detail-slot;
@@ -3491,6 +3425,8 @@ export component MobileWindow inherits Window {
             detail-value: root.context-detail-value;
             detail-pct: root.context-detail-pct;
             detail-rows: root.context-detail-rows;
+            detail-calls: root.context-detail-calls;
+            detail-calls-hidden: root.context-detail-calls-hidden;
             detail-text: root.context-detail-text;
             detail-row-open: root.context-detail-row-open;
             detail-row-text: root.context-detail-row-text;
@@ -3503,6 +3439,8 @@ export component MobileWindow inherits Window {
             tile-open(slot, tag, name, count) => { root.context-tile-open(slot, tag, name, count); }
             map-resized(w, h) => { root.context-map-resized(w, h); }
             map-touch(fx, fy, phase) => { root.context-map-touch(fx, fy, phase); }
+            detail-call-toggle(index) => { root.context-detail-call-toggle(index); }
+            detail-calls-more => { root.context-detail-calls-more(); }
             detail-row-toggle(index, slot, tag, name, count) => {
                 root.context-detail-row-toggle(index, slot, tag, name, count);
             }

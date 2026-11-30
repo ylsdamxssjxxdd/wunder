@@ -616,3 +616,176 @@ fn only_a_known_positive_remainder_gets_a_free_tile() {
         assert_eq!([layout.tiles[0].w, layout.tiles[0].h], [1.0, 1.0]);
     }
 }
+
+fn compaction_display(summary: bool) -> crate::native::NativeCompaction {
+    crate::native::NativeCompaction {
+        before_tokens: 96_400,
+        after_estimate_tokens: 7_300,
+        source_users: 9,
+        source_assistants: 11,
+        source_tools: 23,
+        source_preview: "对比两种排期方案 · 统一发布窗口".into(),
+        summary_preview: "## 摘要\n\n已确定周五上线，回归测试待完成。".into(),
+        has_summary: summary,
+    }
+}
+
+fn record_with(native: crate::native::NativeContextWindow, compacted: bool) -> Record {
+    Record::from_native_with(native, compacted)
+}
+
+#[test]
+fn an_uncompacted_request_spends_no_space_on_a_block() {
+    let record = record_with(
+        crate::native::NativeContextWindow {
+            window: 128_000,
+            tokens: 3_000,
+            parts: vec![wunder_server::context_window::ContextPart {
+                kind: "system".into(),
+                tokens: 3_000,
+                items: vec![],
+            }],
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(record.compaction.is_none());
+    assert!(!CompactionView::of(&record).visible);
+}
+
+#[test]
+fn a_confirmed_summary_is_openable_and_keeps_its_counts() {
+    let record = record_with(
+        crate::native::NativeContextWindow {
+            window: 128_000,
+            tokens: 3_000,
+            compaction: Some(compaction_display(true)),
+            ..Default::default()
+        },
+        false,
+    );
+    let block = record.compaction.as_ref().expect("block");
+    assert_eq!(block.mode, CompactionMode::Summary);
+    assert!(block.openable);
+    assert!(!block.from_snapshot);
+    assert_eq!((block.before, block.after), (96_400, 7_300));
+    assert_eq!((block.users, block.assistants, block.tools), (9, 11, 23));
+    // The excerpt starts at the first real sentence: the Markdown heading the
+    // card already shows in its own title is not repeated.
+    assert_eq!(block.preview, "已确定周五上线，回归测试待完成。");
+    assert_eq!(block.source_preview, "对比两种排期方案 · 统一发布窗口");
+
+    let view = CompactionView::of(&record);
+    assert!(view.visible && view.openable);
+    assert_eq!(view.mode, "summary");
+    assert_eq!((view.before_text.as_str(), view.after_text.as_str()), ("96.4K", "7.3K"));
+    // Without a recorded part six the swatch has no proportion to draw.
+    assert_eq!(view.share, 0.0);
+}
+
+#[test]
+fn a_continuation_only_compaction_never_offers_a_summary() {
+    let record = record_with(
+        crate::native::NativeContextWindow {
+            window: 128_000,
+            tokens: 3_000,
+            compaction: Some(compaction_display(false)),
+            ..Default::default()
+        },
+        false,
+    );
+    let block = record.compaction.as_ref().expect("block");
+    assert_eq!(block.mode, CompactionMode::Continuation);
+    assert!(!block.openable);
+    assert_eq!(block.preview, "");
+    assert_eq!(CompactionView::of(&record).mode, "continuation");
+}
+
+#[test]
+fn a_thread_level_compaction_reports_only_what_it_knows() {
+    let record = record_with(
+        crate::native::NativeContextWindow {
+            window: 128_000,
+            tokens: 3_000,
+            ..Default::default()
+        },
+        true,
+    );
+    let block = record.compaction.as_ref().expect("block");
+    assert_eq!(block.mode, CompactionMode::Thread);
+    assert!(!block.openable);
+    // Nothing recorded what the manual compaction replaced: no invented
+    // before/after pair and no counts.
+    assert_eq!((block.before, block.after), (0, 0));
+    assert_eq!((block.users, block.assistants, block.tools), (-1, -1, -1));
+    let view = CompactionView::of(&record);
+    assert_eq!(view.mode, "thread");
+    assert_eq!(view.before_text, "");
+    assert!(view.before_text.is_empty());
+}
+
+#[test]
+fn an_old_snapshot_still_yields_its_in_memory_excerpt() {
+    use wunder_server::context_window::{ContextItem, ContextPart};
+    let record = record_with(
+        crate::native::NativeContextWindow {
+            window: 128_000,
+            tokens: 5_000,
+            parts: vec![
+                ContextPart {
+                    kind: "system".into(),
+                    tokens: 2_600,
+                    items: vec![],
+                },
+                ContextPart {
+                    kind: "compaction".into(),
+                    tokens: 2_400,
+                    items: vec![ContextItem {
+                        tag: "summary".into(),
+                        count: 1,
+                        tokens: 2_400,
+                        text: "第一段摘要。\n第二段补充。".into(),
+                        ..Default::default()
+                    }],
+                },
+            ],
+            ..Default::default()
+        },
+        false,
+    );
+    let block = record.compaction.as_ref().expect("block");
+    assert_eq!(block.mode, CompactionMode::Summary);
+    assert!(block.from_snapshot);
+    assert!(block.openable);
+    assert_eq!(block.preview, "第一段摘要。 第二段补充。");
+    // The snapshot never recorded the replaced history's size.
+    assert_eq!((block.before, block.after), (0, 0));
+    let view = CompactionView::of(&record);
+    assert_eq!(view.share, 0.48);
+}
+
+#[test]
+fn preview_text_collapses_whitespace_and_cuts_on_a_character_boundary() {
+    assert_eq!(preview_text("  a\n\n b\tc  ", 40), "a b c");
+    assert_eq!(preview_text("## 标题\n\n正文开始", 40), "正文开始");
+    let long = preview_text(&"汉".repeat(300), 8);
+    assert_eq!(long.chars().count(), 9, "{long}");
+    assert!(long.ends_with('…'));
+}
+
+#[test]
+fn call_window_pages_instead_of_dropping_later_calls() {
+    // No calls, one page of calls, and a list longer than a page: the rest
+    // stays reachable behind the "more" line, so nothing is silently lost.
+    assert_eq!(call_window(0, 1), (0, 0));
+    assert_eq!(call_window(3, 1), (3, 0));
+    assert_eq!(call_window(CALLS_PAGE, 1), (CALLS_PAGE, 0));
+    assert_eq!(call_window(CALLS_PAGE + 1, 1), (CALLS_PAGE, 1));
+    assert_eq!(call_window(45, 1), (20, 25));
+    assert_eq!(call_window(45, 2), (40, 5));
+    assert_eq!(call_window(45, 3), (45, 0));
+    // A page count that never got set, or that ran past the end, still shows
+    // the whole list rather than an empty one.
+    assert_eq!(call_window(45, 0), (20, 25));
+    assert_eq!(call_window(45, 99), (45, 0));
+}

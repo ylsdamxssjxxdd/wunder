@@ -131,6 +131,7 @@ pub fn tiles(record: &Record, width: f64, height: f64) -> Vec<ContextTile> {
             item: tile.item,
             show_name: tile.show_name,
             show_value: tile.show_value,
+            note: tile.note.into(),
         })
         .collect()
 }

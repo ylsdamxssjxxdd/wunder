@@ -14,6 +14,42 @@ pub struct NativeContextUsage {
     pub compacted: bool,
 }
 
+/// The compaction that replaced this thread's history, as the engine recorded
+/// it. This is the display record, not the summary body: the excerpt is short
+/// on purpose and the whole text has its own read (`compaction_summary_text`).
+#[derive(Clone, Debug, Default)]
+pub struct NativeCompaction {
+    /// What the replaced history held; 0 when the record does not know.
+    pub before_tokens: i64,
+    /// The engine's estimate of the summary's own size; 0 unknown.
+    pub after_estimate_tokens: i64,
+    /// Rows the compaction folded away, -1 when unknown.
+    pub source_users: i64,
+    pub source_assistants: i64,
+    pub source_tools: i64,
+    /// One or two short excerpts of the real tasks; empty when unknown.
+    pub source_preview: String,
+    /// First characters of the summary, already stripped of a bare heading.
+    pub summary_preview: String,
+    /// Whether a summary body exists to open.
+    pub has_summary: bool,
+}
+
+impl NativeCompaction {
+    fn from_display(display: wunder_server::context_window::CompactionDisplay) -> Self {
+        Self {
+            before_tokens: display.before_tokens,
+            after_estimate_tokens: display.after_estimate_tokens,
+            source_users: display.source_users,
+            source_assistants: display.source_assistants,
+            source_tools: display.source_tools,
+            source_preview: display.source_preview,
+            summary_preview: display.summary_preview,
+            has_summary: display.has_summary,
+        }
+    }
+}
+
 /// The composition of the thread's last outgoing request, as the engine
 /// recorded it at the request gate. Empty parts mean this thread never sent a
 /// request yet; the shells then show the window without a breakdown.
@@ -28,6 +64,9 @@ pub struct NativeContextWindow {
     pub measured: bool,
     pub turns: i64,
     pub parts: Vec<wunder_server::context_window::ContextPart>,
+    /// The compaction behind this request, read in the same database call as
+    /// the parts so the card never asks again per group.
+    pub compaction: Option<NativeCompaction>,
 }
 
 impl super::NativeDesktop {
@@ -54,6 +93,36 @@ impl super::NativeDesktop {
             .context_text(self.user_id(), session, slot, tag, name, count)
     }
 
+    /// One row's words plus the calls it made, labels only. Same memory-only
+    /// contract as [`Self::context_text`]: the row's tool arguments are not in
+    /// it, so a shell never carries them into the window by opening a row.
+    pub fn context_item_detail(
+        &self,
+        session: &str,
+        slot: i32,
+        tag: &str,
+        name: &str,
+        count: i64,
+    ) -> Option<wunder_server::context_window::ContextItemDetail> {
+        self.state().workspace.context_item_detail(
+            self.user_id(),
+            session,
+            slot,
+            tag,
+            name,
+            count,
+        )
+    }
+
+    /// The arguments of one tool call, read by key when the user opens it. The
+    /// key belongs to one recorded request: a stale row resolves to nothing
+    /// rather than to another call's arguments.
+    pub fn context_call_text(&self, session: &str, key: &str) -> Option<String> {
+        self.state()
+            .workspace
+            .context_call_text(self.user_id(), session, key)
+    }
+
     /// What the thread's last request was made of. The context card is opened
     /// from the composer's model trigger, so this has to answer for a thread
     /// that has never sent anything (window only) as well as for one that has.
@@ -65,13 +134,20 @@ impl super::NativeDesktop {
             let db = state.clone();
             let owner = user.clone();
             let thread = target.clone();
-            let recorded = blocking::run_db("native.context.window", move || {
+            // One database turn reads both the request composition and its
+            // compaction record: the card paints them together, so a second
+            // read per group (or per hover) would only add latency.
+            let (recorded, compaction) = blocking::run_db("native.context.window", move || {
                 db.user_store
                     .get_chat_session(&owner, &thread)?
                     .ok_or_else(|| anyhow!("chat session not found"))?;
-                Ok(db.workspace.load_session_context_window(&owner, &thread))
+                Ok((
+                    db.workspace.load_session_context_window(&owner, &thread),
+                    db.workspace.load_compaction_display(&owner, &thread),
+                ))
             })
             .await?;
+            let compaction = compaction.map(NativeCompaction::from_display);
             let capacity = wunder_server::api::chat::native_chat_context_capacity(
                 &state, &user, &target,
             )
@@ -91,13 +167,36 @@ impl super::NativeDesktop {
                     measured: recorded.measured,
                     turns: recorded.turns,
                     parts: recorded.parts,
+                    compaction,
                 },
                 None => NativeContextWindow {
                     window: capacity,
+                    compaction,
                     ..Default::default()
                 },
             })
         })
+    }
+
+    /// The whole summary body of the thread's confirmed compaction. Read on
+    /// demand, never with the overview: the card shows an excerpt and opens
+    /// this only when the user asks for it.
+    pub fn compaction_summary_text(&self, session: &str) -> Option<String> {
+        let db = self.state().clone();
+        let owner = self.user_id().to_string();
+        let target = session.to_string();
+        self.runtime
+            .block_on(async move {
+                blocking::run_db("native.compaction.summary", move || {
+                    Ok(db
+                        .workspace
+                        .load_compaction_summary_text(&owner, &target))
+                })
+                .await
+            })
+            .ok()
+            .flatten()
+            .filter(|text| !text.trim().is_empty())
     }
 }
 

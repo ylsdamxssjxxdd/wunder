@@ -25,11 +25,23 @@ use wunder_desktop::native::{
     NativeChatCommand, NativeGoal, NativeKnowledgeDraft, NativeMcpServerDraft, NativeToolFile,
     NativeToolFiles, NativeToolResource, ToolResourceKind,
 };
+use crate::ContextCallRow;
 use wunder_desktop::{
     AgentSettingsEdit, ModelEdit, NativeChatEvent, NativeChatInput, NativeChatTurn,
     NativeCronJobEdit, NativeDesktop, NativeStream, NativeThreadUpdate, NativeThreadWatchCancel,
     NativeWorkflowEntry, ToolRecord, WorkspaceEdit, CURRENT_VERSION, DEFAULT_AGENT_ID,
 };
+
+/// One tool call of the row the detail panel shows. `text` stays `None` until
+/// the row is opened: arguments are read per call, never with the list.
+struct CallEntry {
+    key: String,
+    name: String,
+    count: i64,
+    matched: bool,
+    text: Option<String>,
+}
+
 
 pub enum Command {
     Select(String),
@@ -55,6 +67,8 @@ pub enum Command {
     ContextTileOpen(i32, String, String, i64),
     ContextMapResized(f64, f64),
     ContextDetailRowToggle(i32, i32, String, String, i64),
+    ContextDetailCallToggle(i32),
+    ContextDetailCallsMore,
     ContextDetailDismissed,
     /// 目标横幅的编辑/暂停/恢复/清除，复用斜杠命令管线。
     GoalEdit(String),
@@ -175,18 +189,29 @@ pub enum Command {
         ok: bool,
         name: String,
     },
+    // 手机输入卡不再有语音键；录音与识别链路保留在引擎里，后续若有别的
+    // 入口（长按、输入法语音等）可直接复用，因此这些命令暂时没有构造点。
+    #[allow(dead_code)]
     VoiceStart,
+    #[allow(dead_code)]
     VoiceStop,
+    #[allow(dead_code)]
     VoiceCancel,
+    #[allow(dead_code)]
     VoiceStarted,
+    #[allow(dead_code)]
     VoiceSystemStarted,
+    #[allow(dead_code)]
     VoiceCancelled,
+    #[allow(dead_code)]
     VoiceFinished {
         path: String,
     },
+    #[allow(dead_code)]
     VoiceText {
         text: String,
     },
+    #[allow(dead_code)]
     VoiceFailed {
         message: String,
     },
@@ -975,13 +1000,11 @@ pub struct PlanView {
     pub running: bool,
 }
 
-/// 待落进输入区的程序化草稿。语音转写要整段替换草稿，必须先结束输入法
-/// 会话（见 `Composer.replace-draft`）；其余来源（分享、撤回待发、发送
-/// 失败）沿用直接赋值，不打断正在使用的键盘。
+/// 待落进输入区的程序化草稿（语音转写、分享、撤回待发、发送失败），由 UI
+/// tick 追加进当前草稿，晚到的结果不会覆盖正在输入的内容。
 #[derive(Clone, Default)]
 pub struct PendingDraft {
     pub text: String,
-    pub from_voice: bool,
 }
 
 /// 发送后等待清空的草稿。
@@ -1103,9 +1126,7 @@ pub struct Shared {
     /// 录音开始的时刻，UI 用它在录音条上走计时。
     pub voice_started: Option<Instant>,
     /// 待写回输入区的文本（语音转写、分享、撤回待发、发送失败），由 UI tick
-    /// 追加进当前草稿，晚到的结果不会覆盖正在输入的内容。`from_voice` 只
-    /// 标记语音来源：它要先结束输入法会话再整段换草稿（见
-    /// `Composer.replace-draft`）；其余来源沿用直接赋值，不打断键盘。
+    /// 追加进当前草稿，晚到的结果不会覆盖正在输入的内容。
     pub pending_draft: Option<PendingDraft>,
     /// 已上传进当前工作区、还没随消息发出的文件。它们显示成输入框上的
     /// 附件卡，并在下一条消息里拼成给模型看的文件提示块：模型据此知道
@@ -1229,10 +1250,9 @@ pub struct Shared {
     pub ctx_pct_text: String,
     pub ctx_model_label: String,
     pub ctx_turns_text: String,
-    /// 本次请求带着压缩检查点；标题行据此常驻标记，不依赖地图块大小。
-    pub ctx_has_compaction: bool,
-    /// 检查点里有一条真正的摘要正文（tag=summary）。
-    pub ctx_compaction_summary: bool,
+    /// 本次请求上方的压缩信息区（来源 / 摘要 / token 走向）。与地图同一份
+    /// 快照推导，未压缩时为空视图，页面据此整块不占位。
+    pub ctx_compaction: wunder_desktop::context_map::CompactionView,
     pub ctx_rev: u64,
     pub ctx_tiles_rev: u64,
     // 树图盒子的最近一次像素尺寸；回传后按它重排两级树图。
@@ -1252,6 +1272,13 @@ pub struct Shared {
     // 部位详情里当前原位展开的条目序号与它的正文。
     pub ctx_detail_row_open: i32,
     pub ctx_detail_row_text: String,
+    // 条目详情里的工具调用：默认只带标签，展开哪一行才带哪一行的参数。
+    // 列表按页显示（`call_window`），一页之外的调用用「另外 N 次」继续取。
+    pub ctx_detail_calls: Vec<ContextCallRow>,
+    pub ctx_detail_calls_hidden: i32,
+    pub ctx_calls: Vec<CallEntry>,
+    pub ctx_open_call: i32,
+    pub ctx_call_page: usize,
     pub ctx_detail_rev: u64,
     pub ubuntu: UbuntuView,
     pub ubuntu_rev: u64,
@@ -1283,6 +1310,9 @@ pub struct Shared {
     /// 生成待发条行 id 的单调计数，撤回时用它精确命中一行。
     pub waiting_seq: u64,
     pub toast: String,
+    /// 最近一次 toast 抬起的时刻。引擎是进程级的，新窗口可能接在旧窗口
+    /// 之后；没有这个时间戳，重新打开的窗口会把上一条提示再显示一遍。
+    pub toast_at: Option<Instant>,
     pub stream_revision: i32,
 }
 
@@ -1332,6 +1362,7 @@ impl Shared {
 
     pub(crate) fn notify(&mut self, message: impl Into<String>) {
         self.toast = message.into();
+        self.toast_at = Some(Instant::now());
         self.toast_rev = self.toast_rev.wrapping_add(1);
     }
 
@@ -1655,12 +1686,23 @@ fn run(
                     state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
                 }
             }
-            Command::ContextLegendOpen(slot) => open_context_part_detail(&shared, slot),
+            Command::ContextLegendOpen(slot) => {
+                if slot == wunder_desktop::context_map::COMPACTION_SLOT {
+                    // 压缩图例与压缩块打开同一份详情。
+                    open_context_compaction(&desktop, &shared);
+                } else {
+                    open_context_part_detail(&shared, slot);
+                }
+            }
             Command::ContextCompactionOpen => {
                 open_context_compaction(&desktop, &shared);
             }
             Command::ContextTileOpen(slot, tag, name, count) => {
-                open_context_item_detail(&desktop, &shared, slot, &tag, &name, count);
+                if slot == wunder_desktop::context_map::COMPACTION_SLOT {
+                    open_context_compaction(&desktop, &shared);
+                } else {
+                    open_context_item_detail(&desktop, &shared, slot, &tag, &name, count);
+                }
             }
             Command::ContextMapResized(w, h) => {
                 if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
@@ -1675,6 +1717,12 @@ fn run(
             }
             Command::ContextDetailRowToggle(index, slot, tag, name, count) => {
                 toggle_context_detail_row(&desktop, &shared, index, slot, &tag, &name, count);
+            }
+            Command::ContextDetailCallsMore => {
+                context_detail_calls_more(&shared);
+            }
+            Command::ContextDetailCallToggle(index) => {
+                toggle_context_detail_call(&desktop, &shared, index);
             }
             Command::ContextDetailDismissed => {
                 if let Ok(mut state) = shared.lock() {
@@ -1815,7 +1863,6 @@ fn run(
                     if let Ok(mut state) = shared.lock() {
                         state.pending_draft = Some(PendingDraft {
                             text: draft,
-                            from_voice: false,
                         });
                         state.touch();
                     }
@@ -3827,8 +3874,7 @@ fn reset_context_window(shared: &Arc<Mutex<Shared>>) {
         state.ctx_pct_text.clear();
         state.ctx_model_label.clear();
         state.ctx_turns_text.clear();
-        state.ctx_has_compaction = false;
-        state.ctx_compaction_summary = false;
+        state.ctx_compaction = wunder_desktop::context_map::CompactionView::default();
         clear_context_detail_locked(&mut state);
         state.ctx_rev = state.ctx_rev.wrapping_add(1);
         state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
@@ -3846,6 +3892,11 @@ fn clear_context_detail_locked(state: &mut Shared) {
     state.ctx_detail_pct.clear();
     state.ctx_detail_rows.clear();
     state.ctx_detail_text.clear();
+    state.ctx_detail_calls.clear();
+    state.ctx_detail_calls_hidden = 0;
+    state.ctx_calls.clear();
+    state.ctx_open_call = -1;
+    state.ctx_call_page = 1;
     state.ctx_detail_row_open = -1;
     state.ctx_detail_row_text.clear();
 }
@@ -3863,8 +3914,8 @@ fn project_context_window_locked(state: &mut Shared) {
     state.ctx_pct_text = summary.pct_text;
     state.ctx_model_label = summary.model_label;
     state.ctx_turns_text = summary.turns_text;
-    state.ctx_has_compaction = record.has_data() && record.compaction().is_some();
-    state.ctx_compaction_summary = record.has_data() && record.compaction_summary().is_some();
+    state.ctx_compaction =
+        wunder_desktop::context_map::CompactionView::of(record);
     state.ctx_parts = if record.has_data() {
         crate::context_window::part_rows(record)
     } else {
@@ -3906,7 +3957,15 @@ fn refresh_context_window(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, 
             return;
         }
     };
-    let record = wunder_desktop::context_map::Record::from_native(native);
+    let record = {
+        let compacted = shared
+            .lock()
+            .map(|state| state.context_compacted)
+            .unwrap_or(false);
+        // 手动压缩后线程旗标先变；用同一份快照把「最近一次请求还没有压缩
+        // 记录」如实说出来，而不是把上一张图当成压缩结果。
+        wunder_desktop::context_map::Record::from_native_with(native, compacted)
+    };
     if let Ok(mut state) = shared.lock() {
         if state.session_id != session {
             return;
@@ -3929,8 +3988,20 @@ fn open_context_item_detail(
         .lock()
         .map(|state| state.session_id.clone())
         .unwrap_or_default();
-    // 正文只从引擎内存缓存读；不可用时详情照常显示读数并提示已释放。
-    let text = desktop.context_text(&session, slot, tag, name, count);
+    // 一次读取：这一行自己的正文 + 它发起的工具调用（只有标签，不带参数）。
+    // 一次读取：这一行自己的正文 + 它发起的工具调用（只有标签，不带参数）。
+    // 引擎描述不了这一行时，只用这一行仍留着的正文顶住，并且不列任何调用
+    // ——绝不从一段旧文本里拼出调用列表。
+    let (detail_text, detail_calls) =
+        match desktop.context_item_detail(&session, slot, tag, name, count) {
+            Some(detail) => (detail.text, detail.calls),
+            None => (
+                desktop
+                    .context_text(&session, slot, tag, name, count)
+                    .unwrap_or_default(),
+                Vec::new(),
+            ),
+        };
     let Ok(mut state) = shared.lock() else {
         return;
     };
@@ -3953,33 +4024,196 @@ fn open_context_item_detail(
     state.ctx_detail_count = count;
     state.ctx_detail_value = crate::context_window::format_k(tokens);
     state.ctx_detail_pct = pct;
-    state.ctx_detail_text = text.unwrap_or_default();
+    state.ctx_detail_text = detail_text;
+    state.ctx_calls = detail_calls
+        .into_iter()
+        .map(|call| CallEntry {
+            key: call.key,
+            name: call.name,
+            count: call.count,
+            matched: call.matched,
+            text: None,
+        })
+        .collect();
+    state.ctx_call_page = 1;
+    state.ctx_open_call = -1;
+    publish_call_rows(&mut state);
     state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
 }
 
-/// 标题行的压缩标记：有真正摘要就直接打开它，否则打开检查点的条目清单。
-/// 两者都没有时什么也不做，绝不给用户一个假的“摘要”入口。
-fn open_context_compaction(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
-    let summary = shared.lock().ok().and_then(|state| {
-        state.ctx_record.as_ref().and_then(|record| {
-            record.compaction_summary().map(|item| {
-                (
-                    wunder_desktop::context_map::COMPACTION_SLOT,
-                    item.tag.clone(),
-                    item.name.clone(),
-                    item.count,
-                )
-            })
+/// 面板要画的调用行：只画当前这一页，只有展开的那一行带正文；剩下的数量
+/// 交给「另外 N 次调用」那一行，后面的一次都不丢。
+fn publish_call_rows(state: &mut Shared) {
+    let (shown, hidden) = wunder_desktop::context_map::call_window(state.ctx_calls.len(), state.ctx_call_page);
+    let open = state.ctx_open_call;
+    let rows: Vec<ContextCallRow> = state
+        .ctx_calls
+        .iter()
+        .take(shown)
+        .enumerate()
+        .map(|(index, call)| {
+            let here = open == index as i32;
+            ContextCallRow {
+                key: call.key.as_str().into(),
+                name: call.name.as_str().into(),
+                count: call.count.clamp(0, i32::MAX as i64) as i32,
+                matched: call.matched,
+                open: here,
+                text: if here {
+                    call.text.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                }
+                .into(),
+            }
         })
-    });
-    if let Some((slot, tag, name, count)) = summary {
-        open_context_item_detail(desktop, shared, slot, &tag, &name, count);
-    } else {
-        open_context_part_detail(
-            shared,
-            wunder_desktop::context_map::COMPACTION_SLOT,
-        );
+        .collect();
+    state.ctx_detail_calls = rows;
+    state.ctx_detail_calls_hidden = hidden.min(i32::MAX as usize) as i32;
+}
+
+/// 展开/收起一次调用：展开时才按 key 读这一次的参数，收起立刻丢掉正文。
+/// 读不到时留空，由面板说明参数已随进程释放，绝不用旧文本顶替。同一时刻
+/// 只留一份参数：换开另一条之前先释放上一条。
+fn toggle_context_detail_call(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, index: i32) {
+    let index = index.max(-1) as usize;
+    let session = shared
+        .lock()
+        .map(|state| state.session_id.clone())
+        .unwrap_or_default();
+    let key = {
+        let Ok(state) = shared.lock() else {
+            return;
+        };
+        if index >= state.ctx_calls.len() {
+            return;
+        }
+        if state.ctx_open_call == index as i32 {
+            None
+        } else {
+            Some(state.ctx_calls[index].key.clone())
+        }
+    };
+    let Some(key) = key else {
+        // 再点一次收起：正文立即从壳层释放。
+        if let Ok(mut state) = shared.lock() {
+            state.ctx_open_call = -1;
+            if let Some(entry) = state.ctx_calls.get_mut(index) {
+                entry.text = None;
+            }
+            publish_call_rows(&mut state);
+            state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+        }
+        return;
+    };
+    if let Ok(mut state) = shared.lock() {
+        for entry in state.ctx_calls.iter_mut() {
+            entry.text = None;
+        }
     }
+    let text = desktop.context_call_text(&session, &key).unwrap_or_default();
+    let Ok(mut state) = shared.lock() else {
+        return;
+    };
+    if index >= state.ctx_calls.len() {
+        return;
+    }
+    state.ctx_calls[index].text = Some(text);
+    state.ctx_open_call = index as i32;
+    publish_call_rows(&mut state);
+    state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+}
+
+/// 一页之外还有调用：取下一页继续画，而不是把后面的调用丢掉。
+fn context_detail_calls_more(shared: &Arc<Mutex<Shared>>) {
+    let Ok(mut state) = shared.lock() else {
+        return;
+    };
+    state.ctx_call_page = state.ctx_call_page.saturating_add(1);
+    publish_call_rows(&mut state);
+    state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+}
+
+/// 压缩信息区被点开：只有真正的摘要才进详情。全文按需读一次，读不到就
+/// 照实说明，绝不用别的面板冒充摘要；续接-only 与线程级状态不给入口。
+fn open_context_compaction(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
+    let session = shared
+        .lock()
+        .map(|state| state.session_id.clone())
+        .unwrap_or_default();
+    let (block, snapshot_item, used) = {
+        let Ok(state) = shared.lock() else {
+            return;
+        };
+        let Some(record) = state.ctx_record.as_ref() else {
+            return;
+        };
+        let Some(block) = record.compaction.clone() else {
+            return;
+        };
+        let item = record
+            .compaction_summary()
+            .map(|item| (item.tag.clone(), item.name.clone(), item.count));
+        (block, item, record.tokens)
+    };
+    if block.mode != wunder_desktop::context_map::CompactionMode::Summary || !block.openable {
+        // 没有摘要正文可读：这次请求自带检查点行就列它们，否则（空态）只把
+        // 记录自己知道的事说清楚。
+        let has_part = shared
+            .lock()
+            .map(|state| {
+                state
+                    .ctx_record
+                    .as_ref()
+                    .is_some_and(|record| record.part(wunder_desktop::context_map::COMPACTION_SLOT).is_some())
+            })
+            .unwrap_or(false);
+        if has_part {
+            open_context_part_detail(shared, wunder_desktop::context_map::COMPACTION_SLOT);
+        } else {
+            let Ok(mut state) = shared.lock() else {
+                return;
+            };
+            clear_context_detail_locked(&mut state);
+            state.ctx_detail_open = true;
+            state.ctx_detail_kind = "compaction".into();
+            state.ctx_detail_slot = wunder_desktop::context_map::COMPACTION_SLOT;
+            state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+        }
+        return;
+    }
+    let snapshot_text = || {
+        snapshot_item.as_ref().and_then(|(tag, name, count)| {
+            desktop.context_text(
+                &session,
+                wunder_desktop::context_map::COMPACTION_SLOT,
+                tag,
+                name,
+                *count,
+            )
+        })
+    };
+    let text = if block.from_snapshot {
+        snapshot_text()
+    } else {
+        desktop
+            .compaction_summary_text(&session)
+            .or_else(snapshot_text)
+    };
+    let Ok(mut state) = shared.lock() else {
+        return;
+    };
+    if state.session_id != session {
+        return;
+    }
+    clear_context_detail_locked(&mut state);
+    state.ctx_detail_open = true;
+    state.ctx_detail_kind = "compaction".into();
+    state.ctx_detail_slot = wunder_desktop::context_map::COMPACTION_SLOT;
+    state.ctx_detail_value = crate::context_window::format_k(block.part_tokens);
+    state.ctx_detail_pct = crate::context_window::percent(block.part_tokens, used);
+    state.ctx_detail_text = text.unwrap_or_default();
+    state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
 }
 
 fn open_context_part_detail(shared: &Arc<Mutex<Shared>>, slot: i32) {
@@ -4020,18 +4254,62 @@ fn toggle_context_detail_row(
         .lock()
         .map(|state| state.session_id.clone())
         .unwrap_or_default();
+    let collapsing = shared
+        .lock()
+        .map(|state| state.ctx_detail_row_open == index)
+        .unwrap_or(false);
+    if collapsing {
+        if let Ok(mut state) = shared.lock() {
+            state.ctx_detail_row_open = -1;
+            state.ctx_detail_row_text.clear();
+            // 收起这一行：它的调用列表、参数与页码一起丢掉。
+            clear_detail_calls_locked(&mut state);
+            state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+        }
+        return;
+    }
+    // 这一行的正文与它发起的调用一次读出：从部位里展开一行也要能点开每次
+    // 调用的参数，不能只剩一段没有调用的正文。
+    let (text, calls) = match desktop.context_item_detail(&session, slot, tag, name, count) {
+        Some(detail) => (detail.text, detail.calls),
+        None => (
+            desktop
+                .context_text(&session, slot, tag, name, count)
+                .unwrap_or_default(),
+            Vec::new(),
+        ),
+    };
     let Ok(mut state) = shared.lock() else {
         return;
     };
-    if state.ctx_detail_row_open == index {
-        state.ctx_detail_row_open = -1;
-        state.ctx_detail_row_text.clear();
-    } else {
-        let text = desktop.context_text(&session, slot, tag, name, count);
-        state.ctx_detail_row_open = index;
-        state.ctx_detail_row_text = text.unwrap_or_default();
+    if state.session_id != session {
+        return;
     }
+    state.ctx_detail_row_open = index;
+    state.ctx_detail_row_text = text;
+    state.ctx_calls = calls
+        .into_iter()
+        .map(|call| CallEntry {
+            key: call.key,
+            name: call.name,
+            count: call.count,
+            matched: call.matched,
+            text: None,
+        })
+        .collect();
+    state.ctx_call_page = 1;
+    state.ctx_open_call = -1;
+    publish_call_rows(&mut state);
     state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+}
+
+/// 收起一条位置：调用列表、展开的参数与页码都回到初始，下一条从头开始。
+fn clear_detail_calls_locked(state: &mut Shared) {
+    state.ctx_detail_calls.clear();
+    state.ctx_detail_calls_hidden = 0;
+    state.ctx_calls.clear();
+    state.ctx_open_call = -1;
+    state.ctx_call_page = 1;
 }
 
 fn select_session(
@@ -7825,7 +8103,6 @@ fn finish_system_voice(shared: &Arc<Mutex<Shared>>, text: String) {
         } else {
             state.pending_draft = Some(PendingDraft {
                 text,
-                from_voice: true,
             });
             state.notify("语音已转写到输入区，可编辑后发送");
         }
@@ -7872,7 +8149,6 @@ fn finish_voice(desktop: &Arc<NativeDesktop>, shared: &Arc<Mutex<Shared>>, path:
                 Ok(text) if !text.trim().is_empty() => {
                     state.pending_draft = Some(PendingDraft {
                         text,
-                        from_voice: true,
                     });
                     state.notify("语音已转写到输入区，可编辑后发送");
                 }
@@ -9049,7 +9325,6 @@ fn withdraw_waiting(shared: &Arc<Mutex<Shared>>, queue_id: &str, refill: bool) {
     if state.session_id == turn.session {
         state.pending_draft = Some(PendingDraft {
             text: turn.text,
-            from_voice: false,
         });
         state.touch();
     }
@@ -9218,7 +9493,6 @@ fn start_stream_with_id(
                     settle_plan_spinner(&mut state);
                     state.pending_draft = Some(PendingDraft {
                         text,
-                        from_voice: false,
                     });
                     state.live_rev = state.live_rev.wrapping_add(1);
                     state.stream_revision = state.stream_revision.wrapping_add(1);

@@ -401,8 +401,22 @@ export global I18n {
     out property <string> cx_part_results: zh ? "结果" : "Results";
     out property <string> cx_part_chat: zh ? "会话" : "Chat";
     out property <string> cx_part_compaction: zh ? "压缩" : "Compaction";
-    out property <string> cx_compaction_badge: zh ? "已压缩" : "Compacted";
-    out property <string> cx_thread_compacted: zh ? "此线程已压缩" : "Thread compacted";
+    out property <string> cx_compact_title: zh ? "上下文压缩" : "Context compaction";
+    public pure function cx_compact_source_line(source: string) -> string { return zh ? "来源：" + source + "" : "From: " + source + ""; }
+    public pure function cx_compact_summary_line(preview: string) -> string { return zh ? "摘要：" + preview + "" : "Summary: " + preview + ""; }
+    out property <string> cx_compact_sources_unknown: zh ? "来源：这次压缩没有记录折叠了哪些工作" : "From: the record does not say what this compaction replaced";
+    public pure function cx_compact_reclaim(before: string, after: string) -> string { return zh ? "" + before + " → 约 " + after + "" : "" + before + " → ~" + after + ""; }
+    out property <string> cx_compact_continuation: zh ? "这次压缩只留下了续接说明，没有摘要正文。" : "This compaction kept only a continuation note; there is no summary body.";
+    out property <string> cx_compact_thread: zh ? "此线程已手动压缩；最近一次请求还没有压缩记录，所以这里只报线程状态。" : "This thread was compacted manually. The last request has no compaction record yet, so only the thread state is shown.";
+    out property <string> cx_compact_text_released: zh ? "摘要正文只保留在当前进程内，重启或释放后不可查看。" : "The summary text lives only in this process; it is gone after a restart or release.";
+    out property <string> cx_compact_no_text: zh ? "摘要正文暂不可读。" : "The summary text cannot be read right now.";
+    out property <string> cx_compact_open_empty: zh ? "查看上次压缩" : "View the last compaction";
+    out property <string> cx_calls_title: zh ? "工具调用" : "Tool calls";
+    public pure function cx_call_label(name: string, count: string) -> string { return zh ? "" + name + " #" + count + "" : "" + name + " #" + count + ""; }
+    public pure function cx_calls_more(count: string) -> string { return zh ? "另外 " + count + " 次调用" : "" + count + " more calls"; }
+    out property <string> cx_call_released: zh ? "参数只保留在当前进程内，重启或释放后不可查看。" : "Arguments live only in this process; they are gone after a restart or release.";
+    public pure function cx_call_has_result(count: string) -> string { return zh ? "对应结果 #" + count + " 在本次请求里" : "Result #" + count + " is in this request"; }
+    out property <string> cx_call_no_result: zh ? "本次请求没有这次调用的结果" : "This request has no result for this call";
     out property <string> cx_item_summary: zh ? "压缩摘要" : "Summary";
     out property <string> cx_item_continuation: zh ? "续接" : "Continuation";
     out property <string> cx_item_resumed: zh ? "续接工作" : "Resumed work";
@@ -1621,4 +1635,5 @@ export global I18n {
     out property <string> wf_btn_exec: zh ? "确认执行" : "Confirm";
     out property <string> wf_drop_hint: zh ? "松开以放入工作目录" : "Release to place files in the workspace";
     public pure function cx_result(name: string, count: string) -> string { return zh ? (name == "" ? "结果" : name + " · 结果") + " #" + count : (name == "" ? "Results" : name + " · Results") + " #" + count; }
+    public pure function cx_compact_sources(users: string, assistants: string, tools: string) -> string { return zh ? (users == "" ? "" : users + " 轮用户") + (assistants == "" ? "" : (users == "" ? "" : " · ") + assistants + " 轮模型") + (tools == "" ? "" : (users == "" && assistants == "" ? "" : " · ") + tools + " 次工具") : (users == "" ? "" : users + " user") + (assistants == "" ? "" : (users == "" ? "" : " · ") + assistants + " model") + (tools == "" ? "" : (users == "" && assistants == "" ? "" : " · ") + tools + " tools"); }
 }

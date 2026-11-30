@@ -1,30 +1,46 @@
 //! Projection of the engine's recorded request composition onto the context
-//! window card: legend rows, the contents list, the window map and its grid.
+//! window card: legend rows, the contents list, the window map and its details.
 //!
 //! The card reads one recorded snapshot per thread. The engine records it at
 //! the request gate and rescales it to the vendor's own count once that
 //! arrives, so nothing here estimates tokens; this module only turns the
 //! snapshot into the rows and rectangles the card draws.
 //!
-//! The map layout follows magpie's (Bruls/Huizing/van Wijk squarified
-//! treemap), solved for the map's real pixel size the shell reports: the used
-//! share takes a band along the long side in proportion to its share of the
-//! window, so the free block's area is the window's real remainder; only an
-//! almost empty window gets a small pixel floor so its parts stay visible. A
-//! part lays its own items inside its rectangle; items too small to read
-//! gather into one "more" tile.
-use crate::{ContextItemRow, ContextPartRow, ContextTile, ContextTipRow, MainWindow};
+//! The compaction checkpoint is not a banner and has no column of its own: it
+//! is the ordinary sixth part of the same treemap, so its area stays the share
+//! of the prompt it really takes. A block big enough to hold a line shows the
+//! summary excerpt inside itself; a small one keeps the plain name and value,
+//! and a click opens the full text.
+//!
+//! A row's detail shows the row's own words and lists the tool calls it made as
+//! collapsed `name #N` rows. Arguments are read one call at a time, by key, and
+//! only while that row is open, so a long argument never rides into the shell
+//! with the overview.
+use crate::{ContextCallRow, ContextItemRow, ContextPartRow, ContextTile, ContextTipRow, MainWindow};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use wunder_desktop::context_map::{fmt_k, layout, listed_items, pct, Record, Tip};
+use wunder_desktop::context_map::{
+    call_window, fmt_k, layout, listed_items, pct, CompactionMode, CompactionView, Record, Tip,
+    COMPACTION_SLOT,
+};
 use wunder_desktop::native::NativeContextWindow;
 use wunder_desktop::NativeDesktop;
+use wunder_server::context_window::{ContextCallEntry, ContextItemDetail};
 
 /// The map box before the shell has reported its size; the first layout request
 /// replaces it with the real one.
 const DEFAULT_W: f64 = 880.0;
 const DEFAULT_H: f64 = 232.0;
+/// One call of the open detail row: its identity, its label, and the argument
+/// text once it has been read. `None` means "not read yet" — never "empty".
+struct CallEntry {
+    key: String,
+    name: String,
+    count: i64,
+    matched: bool,
+    text: Option<String>,
+}
 
 thread_local! {
     /// The snapshot the card was last filled from. Filter changes re-project
@@ -35,6 +51,11 @@ thread_local! {
     /// The map box the tiles were solved for; the shell reports it when the
     /// card opens or the window resizes.
     static MAP: Cell<(f64, f64)> = const { Cell::new((DEFAULT_W, DEFAULT_H)) };
+    /// The calls of the row the detail dialog shows, plus which one is open.
+    static CALLS: RefCell<Vec<CallEntry>> = const { RefCell::new(Vec::new()) };
+    static OPEN_CALL: Cell<i32> = const { Cell::new(-1) };
+    /// How many pages of calls the list has been asked to show (1-based).
+    static CALL_PAGE: Cell<usize> = const { Cell::new(1) };
 }
 
 pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
@@ -48,7 +69,10 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         } else {
             load_desktop.context_window(&session).unwrap_or_default()
         };
-        let record = Record::from_native(native);
+        // The composer's own flag catches a manual compaction that the last
+        // recorded request predates; without it the card would stay silent
+        // about a thread the user just compressed.
+        let record = Record::from_native_with(native, app.get_context_compacted());
         project(&app, &record);
         RECORD.with(|slot| *slot.borrow_mut() = Some(record));
     });
@@ -90,7 +114,7 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         }
     });
 
-    let text_desktop = Arc::clone(&desktop);
+    let open_desktop = Arc::clone(&desktop);
     let weak = app.as_weak();
     app.on_context_tile_open(move |index| {
         let Some(app) = weak.upgrade() else { return };
@@ -98,12 +122,21 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         let Some(tip) = tip else { return };
         let record = RECORD.with(|slot| slot.borrow().clone());
         let Some(record) = record else { return };
-        if tip.kind == "item" {
+        if tip.slot == COMPACTION_SLOT {
+            // The block and its legend entry open the same detail: the summary
+            // when one exists, the checkpoint's own rows otherwise.
+            open_compaction(&app, &record, &open_desktop);
+        } else if tip.kind == "item" {
             let session = app.get_active_session_id().to_string();
-            let text =
-                text_desktop.context_text(&session, tip.slot, &tip.tag, &tip.name, tip.count);
             open_item_detail(
-                &app, &record, tip.slot, &tip.tag, &tip.name, tip.count, text,
+                &app,
+                &open_desktop,
+                &record,
+                &session,
+                tip.slot,
+                &tip.tag,
+                &tip.name,
+                tip.count,
             );
         } else if tip.kind == "part" {
             open_part_detail(&app, &record, tip.slot);
@@ -111,37 +144,27 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         close_tip(&app);
     });
 
+    let legend_desktop = Arc::clone(&desktop);
     let weak = app.as_weak();
     app.on_context_legend_open(move |slot| {
         let Some(app) = weak.upgrade() else { return };
         let record = RECORD.with(|cell| cell.borrow().clone());
         let Some(record) = record else { return };
-        open_part_detail(&app, &record, slot);
+        if slot == COMPACTION_SLOT {
+            open_compaction(&app, &record, &legend_desktop);
+        } else {
+            open_part_detail(&app, &record, slot);
+        }
     });
 
-    // The header marker is outside the map, so it still works when the
-    // compaction tile is too small to carry text. With a genuine summary it
-    // opens that text; otherwise it opens the checkpoint's own rows.
-    let text_desktop = Arc::clone(&desktop);
+    // Empty state, no recorded request: the small link opens the same detail.
+    let empty_desktop = Arc::clone(&desktop);
     let weak = app.as_weak();
     app.on_context_compaction_open(move || {
         let Some(app) = weak.upgrade() else { return };
         let record = RECORD.with(|cell| cell.borrow().clone());
         let Some(record) = record else { return };
-        let Some(part) = record.compaction() else {
-            return;
-        };
-        if let Some(item) = record.compaction_summary() {
-            let session = app.get_active_session_id().to_string();
-            let text =
-                text_desktop.context_text(&session, part.slot, &item.tag, &item.name, item.count);
-            open_item_detail(
-                &app, &record, part.slot, &item.tag, &item.name, item.count, text,
-            );
-        } else {
-            open_part_detail(&app, &record, part.slot);
-        }
-        close_tip(&app);
+        open_compaction(&app, &record, &empty_desktop);
     });
 
     let text_desktop = Arc::clone(&desktop);
@@ -151,18 +174,82 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         if app.get_context_detail_row_open() == index {
             app.set_context_detail_row_open(-1);
             app.set_context_detail_row_text("".into());
+            // 收起这一行，它的调用列表和参数也一起丢掉。
+            clear_calls(&app);
             return;
         }
         let session = app.get_active_session_id().to_string();
-        let text = text_desktop.context_text(&session, slot, &tag, &name, count as i64);
+        // 这一行的正文与它发起的调用一次读出。从部位里展开一行也要能点开
+        // 每次调用的参数，不能只剩一段没有调用的正文。
+        let detail = text_desktop
+            .context_item_detail(&session, slot, &tag, &name, count as i64)
+            .unwrap_or_else(|| ContextItemDetail {
+                text: text_desktop
+                    .context_text(&session, slot, &tag, &name, count as i64)
+                    .unwrap_or_default(),
+                calls: Vec::new(),
+            });
         app.set_context_detail_row_open(index);
-        app.set_context_detail_row_text(text.unwrap_or_default().into());
+        app.set_context_detail_row_text(detail.text.into());
+        set_calls(&app, detail.calls);
+    });
+
+    // One call at a time: opening reads its arguments, closing drops the text
+    // the shell holds so a long argument never stays on screen.
+    let call_desktop = Arc::clone(&desktop);
+    let weak = app.as_weak();
+    app.on_context_detail_call_toggle(move |index| {
+        let Some(app) = weak.upgrade() else { return };
+        let index = index.max(-1) as usize;
+        let has_calls = CALLS.with(|slot| index < slot.borrow().len());
+        if !has_calls {
+            return;
+        }
+        let already = OPEN_CALL.with(|open| open.get()) == index as i32;
+        if already {
+            // 收起时连参数一起释放：一段长参数不该留在进程里。
+            CALLS.with(|slot| {
+                if let Some(entry) = slot.borrow_mut().get_mut(index) {
+                    entry.text = None;
+                }
+            });
+            OPEN_CALL.with(|open| open.set(-1));
+            publish_calls(&app);
+            return;
+        }
+        // 一次只留一份参数：换开另一条之前，先释放上一条读出来的正文。
+        let key = CALLS.with(|slot| {
+            let mut calls = slot.borrow_mut();
+            for entry in calls.iter_mut() {
+                entry.text = None;
+            }
+            calls[index].key.clone()
+        });
+        // Read the arguments only now, and only for this call. A released
+        // cache yields no text, and the row says so instead of inventing one.
+        let session = app.get_active_session_id().to_string();
+        let text = call_desktop.context_call_text(&session, &key);
+        CALLS.with(|slot| {
+            if let Some(entry) = slot.borrow_mut().get_mut(index) {
+                entry.text = Some(text.unwrap_or_default());
+            }
+        });
+        OPEN_CALL.with(|open| open.set(index as i32));
+        publish_calls(&app);
+    });
+
+    // 一页之外还有调用：取下一页，而不是把后面的调用丢掉。
+    let weak = app.as_weak();
+    app.on_context_detail_calls_more(move || {
+        let Some(app) = weak.upgrade() else { return };
+        CALL_PAGE.with(|page| page.set(page.get() + 1));
+        publish_calls(&app);
     });
 
     let weak = app.as_weak();
     app.on_context_detail_dismissed(move || {
         if let Some(app) = weak.upgrade() {
-            clear_detail_text(&app);
+            clear_detail(&app);
             app.set_context_detail_open(false);
         }
     });
@@ -211,13 +298,41 @@ pub fn reset(app: &MainWindow) {
     app.set_context_measured(false);
     app.set_context_turns(0);
     app.set_context_model_label("".into());
-    app.set_context_has_compaction(false);
-    app.set_context_compaction_summary(false);
+    clear_compaction(app);
     app.set_context_parts(ModelRc::new(VecModel::from(Vec::<ContextPartRow>::new())));
     app.set_context_tiles(ModelRc::new(VecModel::from(Vec::<ContextTile>::new())));
     close_tip(app);
-    clear_detail_text(app);
+    clear_detail(app);
     app.set_context_detail_open(false);
+}
+
+/// `--context-probe` only: project a fixed record onto the card through the
+/// same shape the native open uses, without a runtime behind it. The map is
+/// re-solved from the box it really reports, exactly as it is when a thread is
+/// opened for real.
+pub fn preview(app: &MainWindow, record: Record) {
+    RECORD.with(|slot| *slot.borrow_mut() = Some(record.clone()));
+    let weak = app.as_weak();
+    app.on_context_map_resized(move |width, height| {
+        let Some(app) = weak.upgrade() else { return };
+        let width = width as f64;
+        let height = height as f64;
+        if width < 120.0 || height < 60.0 {
+            return;
+        }
+        let old = MAP.with(|size| size.get());
+        if (old.0 - width).abs() < 0.5 && (old.1 - height).abs() < 0.5 {
+            return;
+        }
+        MAP.with(|size| size.set((width, height)));
+        let record = RECORD.with(|slot| slot.borrow().clone());
+        if let Some(record) = record {
+            project_tiles(&app, &record, width, height);
+            close_tip(&app);
+        }
+    });
+    project(app, &record);
+    app.set_context_window_open(true);
 }
 
 fn project(app: &MainWindow, record: &Record) {
@@ -250,13 +365,31 @@ fn project(app: &MainWindow, record: &Record) {
     app.set_context_measured(record.measured);
     app.set_context_turns(record.turns.min(i32::MAX as i64) as i32);
     app.set_context_model_label(record.model_label().into());
-    app.set_context_has_compaction(has_data && record.compaction().is_some());
-    app.set_context_compaction_summary(has_data && record.compaction_summary().is_some());
+    project_compaction(app, record);
     app.set_context_parts(ModelRc::new(VecModel::from(part_rows(record))));
     let (width, height) = MAP.with(|size| size.get());
     project_tiles(app, record, width, height);
     close_tip(app);
+    clear_detail(app);
     app.set_context_detail_open(false);
+}
+
+/// What the compaction detail needs: from which work it was folded, and how far
+/// the prompt fell. The block itself is part six of the treemap and carries its
+/// own excerpt, so nothing here sizes anything.
+fn project_compaction(app: &MainWindow, record: &Record) {
+    let view = CompactionView::of(record);
+    app.set_context_compaction_visible(view.visible);
+    app.set_context_compaction_source_preview(view.source_preview.into());
+    app.set_context_compaction_before_text(view.before_text.into());
+    app.set_context_compaction_after_text(view.after_text.into());
+}
+
+fn clear_compaction(app: &MainWindow) {
+    app.set_context_compaction_visible(false);
+    app.set_context_compaction_source_preview("".into());
+    app.set_context_compaction_before_text("".into());
+    app.set_context_compaction_after_text("".into());
 }
 
 fn part_rows(record: &Record) -> Vec<ContextPartRow> {
@@ -290,10 +423,72 @@ fn project_tiles(app: &MainWindow, record: &Record, width: f64, height: f64) {
             item: tile.item,
             show_name: tile.show_name,
             show_value: tile.show_value,
+            note: tile.note.into(),
         })
         .collect::<Vec<_>>();
     app.set_context_tiles(ModelRc::new(VecModel::from(tiles)));
     TIPS.with(|slot| *slot.borrow_mut() = layout.tips);
+}
+
+/// The checkpoint's detail. A confirmed summary opens its whole text; a
+/// continuation-only checkpoint has no summary text, so it opens the
+/// checkpoint's own rows instead of an empty page. A thread that was compacted
+/// before any request was recorded lands here with neither, and the dialog says
+/// exactly that.
+fn open_compaction(app: &MainWindow, record: &Record, desktop: &NativeDesktop) {
+    let Some(block) = record.compaction.as_ref() else {
+        return;
+    };
+    let session = app.get_active_session_id().to_string();
+    if block.mode != CompactionMode::Summary || !block.openable {
+        // Nothing to read: the checkpoint rows are the honest view when the
+        // request carries them.
+        if record.part(COMPACTION_SLOT).is_some() {
+            open_part_detail(app, record, COMPACTION_SLOT);
+        } else {
+            open_compaction_detail(app, record, "", "");
+        }
+        return;
+    }
+    let snapshot_text = || {
+        record.compaction_summary().and_then(|item| {
+            desktop.context_text(
+                &session,
+                COMPACTION_SLOT,
+                &item.tag,
+                &item.name,
+                item.count,
+            )
+        })
+    };
+    let text = if block.from_snapshot {
+        snapshot_text()
+    } else {
+        desktop
+            .compaction_summary_text(&session)
+            .or_else(snapshot_text)
+    };
+    open_compaction_detail(app, record, &block.source_preview, &text.unwrap_or_default());
+}
+
+fn open_compaction_detail(app: &MainWindow, record: &Record, source: &str, text: &str) {
+    let tokens = record
+        .compaction
+        .as_ref()
+        .map(|block| block.part_tokens)
+        .unwrap_or_default();
+    clear_detail(app);
+    app.set_context_detail_kind("compaction".into());
+    app.set_context_detail_slot(COMPACTION_SLOT);
+    app.set_context_detail_tag("".into());
+    app.set_context_detail_name("".into());
+    app.set_context_detail_count(0);
+    app.set_context_detail_value(fmt_k(tokens).into());
+    app.set_context_detail_pct(pct(tokens, record.tokens).into());
+    app.set_context_detail_text(text.into());
+    app.set_context_compaction_source_preview(source.into());
+    app.set_context_detail_rows(ModelRc::new(VecModel::from(Vec::<ContextItemRow>::new())));
+    app.set_context_detail_open(true);
 }
 
 fn open_part_detail(app: &MainWindow, record: &Record, slot: i32) {
@@ -320,6 +515,7 @@ fn open_part_detail(app: &MainWindow, record: &Record, slot: i32) {
             item: rank.min(i32::MAX as usize) as i32,
         })
         .collect();
+    clear_detail(app);
     app.set_context_detail_kind("part".into());
     app.set_context_detail_slot(part.slot);
     app.set_context_detail_tag("".into());
@@ -327,30 +523,44 @@ fn open_part_detail(app: &MainWindow, record: &Record, slot: i32) {
     app.set_context_detail_count(0);
     app.set_context_detail_value(fmt_k(part.tokens).into());
     app.set_context_detail_pct(pct(part.tokens, record.tokens).into());
-    clear_detail_text(app);
     app.set_context_detail_rows(ModelRc::new(VecModel::from(rows)));
     app.set_context_detail_open(true);
 }
 
+/// One row of the request: its own words, then the calls it made as collapsed
+/// `name #N` rows. The calls arrive with their labels only; arguments are read
+/// the moment a row is opened.
 fn open_item_detail(
     app: &MainWindow,
+    desktop: &NativeDesktop,
     record: &Record,
+    session: &str,
     slot: i32,
     tag: &str,
     name: &str,
     count: i64,
-    text: Option<String>,
 ) {
     let Some(part) = record.parts.iter().find(|part| part.slot == slot) else {
         return;
     };
-    let listed = listed_items(part);
-    let Some(item) = listed
-        .iter()
+    let Some(item) = listed_items(part)
+        .into_iter()
         .find(|item| item.tag == tag && item.name == name && item.count == count)
     else {
         return;
     };
+    // One read for the row: words and call labels together. When the engine
+    // cannot describe it, the row keeps whatever text the request still holds
+    // and lists no calls — never a call list assembled from an old text blob.
+    let detail = desktop
+        .context_item_detail(session, slot, tag, name, count)
+        .unwrap_or_else(|| ContextItemDetail {
+            text: desktop
+                .context_text(session, slot, tag, name, count)
+                .unwrap_or_default(),
+            calls: Vec::new(),
+        });
+    clear_detail(app);
     app.set_context_detail_kind("item".into());
     app.set_context_detail_slot(part.slot);
     app.set_context_detail_tag(item.tag.as_str().into());
@@ -358,24 +568,84 @@ fn open_item_detail(
     app.set_context_detail_count(item.count.min(i32::MAX as i64) as i32);
     app.set_context_detail_value(fmt_k(item.tokens).into());
     app.set_context_detail_pct(pct(item.tokens, record.tokens).into());
-    open_detail_text(app, text.unwrap_or_default());
-    app.set_context_detail_row_open(-1);
-    app.set_context_detail_row_text("".into());
-    // A single item shows only itself: no list of the part's other items.
+    app.set_context_detail_text(detail.text.into());
+    set_calls(app, detail.calls);
     app.set_context_detail_rows(ModelRc::new(VecModel::from(Vec::<ContextItemRow>::new())));
     app.set_context_detail_open(true);
 }
 
-/// Release the shell's copy of the detail text and any expanded part row. The
-/// engine's cache still holds the request; this only clears the Slint shell.
-fn clear_detail_text(app: &MainWindow) {
+/// Keep the call list for the open row and publish it collapsed: labels only,
+/// so no argument text rides with the dialog until one row is opened.
+fn set_calls(app: &MainWindow, calls: Vec<ContextCallEntry>) {
+    // Labels only, every call kept: the list is paged when published, so a row
+    // that made many calls never loses the later ones.
+    let kept: Vec<CallEntry> = calls
+        .into_iter()
+        .map(|call| CallEntry {
+            key: call.key,
+            name: call.name,
+            count: call.count,
+            matched: call.matched,
+            text: None,
+        })
+        .collect();
+    CALLS.with(|slot| *slot.borrow_mut() = kept);
+    OPEN_CALL.with(|open| open.set(-1));
+    CALL_PAGE.with(|page| page.set(1));
+    publish_calls(app);
+}
+
+/// Publish one page of the call rows: only the open row carries text, and the
+/// rest stay behind the "N more calls" line instead of being dropped.
+fn publish_calls(app: &MainWindow) {
+    let open = OPEN_CALL.with(|cell| cell.get());
+    let pages = CALL_PAGE.with(|page| page.get());
+    let (rows, hidden) = CALLS.with(|slot| {
+        let calls = slot.borrow();
+        let (shown, hidden) = call_window(calls.len(), pages);
+        let rows: Vec<ContextCallRow> = calls
+            .iter()
+            .take(shown)
+            .enumerate()
+            .map(|(index, call)| {
+                let here = open == index as i32;
+                ContextCallRow {
+                    key: call.key.as_str().into(),
+                    name: call.name.as_str().into(),
+                    count: call.count.clamp(0, i32::MAX as i64) as i32,
+                    matched: call.matched,
+                    open: here,
+                    text: if here {
+                        call.text.clone().unwrap_or_default()
+                    } else {
+                        String::new()
+                    }
+                    .into(),
+                }
+            })
+            .collect();
+        (rows, hidden)
+    });
+    app.set_context_detail_calls(ModelRc::new(VecModel::from(rows)));
+    app.set_context_detail_calls_hidden(hidden.min(i32::MAX as usize) as i32);
+}
+
+/// Drop the shell's copy of the detail: text, part row, calls and the open
+/// call. Called on open, close and thread switch so a stale expansion can never
+/// reappear on another row.
+fn clear_detail(app: &MainWindow) {
     app.set_context_detail_text("".into());
     app.set_context_detail_row_open(-1);
     app.set_context_detail_row_text("".into());
+    clear_calls(app);
 }
 
-/// Show the whole item text at once. The card scrolls it; no part is hidden
-/// behind a "show more" step.
-fn open_detail_text(app: &MainWindow, body: String) {
-    app.set_context_detail_text(body.into());
+/// Drop the call list, the open call's text and the page count, so another row
+/// starts collapsed at its first page.
+fn clear_calls(app: &MainWindow) {
+    CALLS.with(|slot| slot.borrow_mut().clear());
+    OPEN_CALL.with(|open| open.set(-1));
+    CALL_PAGE.with(|page| page.set(1));
+    app.set_context_detail_calls(ModelRc::new(VecModel::from(Vec::<ContextCallRow>::new())));
+    app.set_context_detail_calls_hidden(0);
 }

@@ -26,14 +26,23 @@ use crate::token_utils::{
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use wunder_core::thread_view::message_content_text;
 
+mod calls;
 mod classify;
+mod compaction;
 #[cfg(test)]
 mod tests;
 
+pub use calls::{ContextCallEntry, ContextItemDetail};
 pub use classify::{classify_request_messages, ContextUserKind};
+pub use compaction::{compaction_preview, CompactionDisplay};
+pub(crate) use compaction::{
+    compaction_source_counts, compaction_source_preview, display_from_checkpoint,
+    effective_summary_text, CompactionRecord,
+};
+use calls::{CallAnswers, CallPlan};
 use classify::{COMPACTION_PART_KIND, CONTINUATION_TAG, RESUMED_TAG, SUMMARY_TAG};
 
 /// How much item text the process keeps for all threads together. One
@@ -126,9 +135,22 @@ pub struct ContextItem {
     /// The item's own text for the detail view, kept whole. Memory only: the
     /// persisted snapshot deliberately skips it, so the card still describes
     /// the request after a restart while the text can be released with the
-    /// process.
+    /// process. Tool arguments are never inlined here: a row's calls carry
+    /// their own keys and the arguments are read by key.
     #[serde(skip)]
     pub text: String,
+    /// Tool calls this row's assistant message asked for, in request order.
+    /// Each entry carries the same `(name, count)` label as its result row.
+    /// Memory only: the snapshot is written without it, so the card never
+    /// carries a whole request's call list, and a shell reads it for one row
+    /// only when that row is opened ([`ContextItemDetail`]).
+    #[serde(skip)]
+    pub calls: Vec<ContextCallEntry>,
+    /// Full arguments of each call, aligned index-for-index with `calls`.
+    /// Memory only: this is the one place tool arguments are kept, and it is
+    /// never serialized into the snapshot.
+    #[serde(skip)]
+    pub call_args: Vec<String>,
 }
 
 /// Which chat row model output is currently gathered into.
@@ -191,15 +213,26 @@ impl ContextWindowSnapshot {
                     tokens: json_tokens(tool),
                     order: 0,
                     text: serde_json::to_string_pretty(tool).unwrap_or_default(),
+                    ..Default::default()
                 });
             }
         }
 
-        // One row per result and per image keeps the card itemised: clicking
-        // a row shows that call's answer or that image's path, never every
-        // answer of the same tool or an empty panel.
-        let call_names = tool_call_names(messages);
-        let mut result_ordinals: HashMap<String, i64> = HashMap::new();
+        // Pair the request's assistant tool calls with their results by the
+        // engine's own `tool_call_id` — never by text, so a message that merely
+        // looks like a call stays a message. One counter per tool name numbers
+        // both sides: `read_file #2` and the row holding its answer share a
+        // label even when the provider answers parallel calls out of order.
+        // A call without an id is still listed (it happened) but is never
+        // paired, and an id two calls claim names neither of them.
+        let plan = CallPlan::plan(messages);
+        let mut answers = CallAnswers::default();
+        // The calls a result answered. A call nothing answered keeps
+        // `matched = false`, so the block can say "asked, never answered".
+        let mut matched: HashSet<(String, i64)> = HashSet::new();
+        // Results and unpaired calls share one numbering sequence, so a stray
+        // result can never take a number a real call already owns.
+        let mut result_ordinals: HashMap<String, i64> = plan.ordinals();
         let mut image_ordinals: HashMap<String, i64> = HashMap::new();
         let mut unnamed_images = 0_i64;
         let mut turn = 0_i64;
@@ -232,9 +265,10 @@ impl ContextWindowSnapshot {
             if let Some(blocks) = message.anthropic_thinking_blocks.as_ref() {
                 tokens += approx_token_count(&blocks.to_string());
             }
-            // The message's own text plus the thinking and tool calls it
-            // carries: a row must be able to explain the tokens it is charged
-            // for, not only its visible answer.
+            // The message's own text plus the thinking it carries: a row must
+            // be able to explain the tokens it is charged for, not only its
+            // visible answer. Its calls are charged too, but they are read from
+            // the message itself, never inlined into the row's text.
             let body = message_body_text(message);
             let kind = user_kinds.and_then(|kinds| kinds.get(index).copied());
             match kind {
@@ -282,22 +316,36 @@ impl ContextWindowSnapshot {
                             tokens,
                             order,
                             text: body.clone(),
+                            ..Default::default()
                         });
                     }
                     "tool" => {
-                        let name = message
+                        // The result's label comes from the call it answers,
+                        // matched by the engine's own id. A result whose id is
+                        // unknown, missing or already used by another result is
+                        // evidence of a call this request never showed, so it
+                        // takes its own number instead of borrowing one.
+                        let id = message
                             .tool_call_id
                             .as_deref()
-                            .and_then(|id| call_names.get(id).cloned())
-                            .unwrap_or_default();
-                        push_result(
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty());
+                        // The tool's name survives even when the answer cannot
+                        // be paired: it still belongs to that tool's numbering.
+                        let name = plan.name_for(id).unwrap_or_default();
+                        let paired = plan.pair(id, &mut answers);
+                        let count = push_result(
                             &mut results.items,
                             &mut result_ordinals,
                             &name,
+                            paired.as_ref().map(|(_, count)| *count),
                             tokens,
                             &body,
                             order,
                         );
+                        if paired.is_some() {
+                            matched.insert((name, count));
+                        }
                     }
                     "user" => {
                         let kind = kind
@@ -335,14 +383,30 @@ impl ContextWindowSnapshot {
                                         order,
                                     );
                                 } else {
-                                    push_result(
+                                    // A user-role observation usually carries
+                                    // no call id, so it is never forced onto a
+                                    // call. When it does carry one, it may only
+                                    // take the label of a call of the same tool:
+                                    // an answer that names another tool is not
+                                    // that call's answer.
+                                    let id = message
+                                        .tool_call_id
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|id| !id.is_empty());
+                                    let paired = plan.pair_named(id, &name, &mut answers);
+                                    let count = push_result(
                                         &mut results.items,
                                         &mut result_ordinals,
                                         &name,
+                                        paired.as_ref().map(|(_, count)| *count),
                                         tokens,
                                         payload,
                                         order,
                                     );
+                                    if paired.is_some() {
+                                        matched.insert((name, count));
+                                    }
                                 }
                             }
                             ContextUserKind::Internal => {
@@ -374,6 +438,7 @@ impl ContextWindowSnapshot {
                                 &body,
                                 order,
                             );
+                            plan.attach(&mut chat.items, "turn", "", count, index);
                         }
                         Some(ChatAnchor::Resumed(count)) => {
                             merge_item_counted(
@@ -385,6 +450,7 @@ impl ContextWindowSnapshot {
                                 &body,
                                 order,
                             );
+                            plan.attach(&mut chat.items, RESUMED_TAG, "", count, index);
                         }
                         None if compaction_seen => {
                             // Compaction removed the user message this output
@@ -402,6 +468,7 @@ impl ContextWindowSnapshot {
                                 &body,
                                 order,
                             );
+                            plan.attach(&mut chat.items, RESUMED_TAG, "", resumed_count, index);
                         }
                         None => {}
                     },
@@ -426,6 +493,7 @@ impl ContextWindowSnapshot {
                         tokens: IMAGE_TOKEN_ESTIMATE,
                         order: 0,
                         text: path.to_string(),
+                        ..Default::default()
                     });
                 }
             }
@@ -439,7 +507,18 @@ impl ContextWindowSnapshot {
                 tokens: unnamed_images * IMAGE_TOKEN_ESTIMATE,
                 order: 0,
                 text: String::new(),
+                ..Default::default()
             });
+        }
+
+        // A call no result answered keeps `matched = false`, so the block can
+        // say "asked, never answered" instead of leaving a silent gap. A call
+        // whose id two calls share is never in `matched` either: it was asked,
+        // but which of them was answered is not knowable.
+        for item in chat.items.iter_mut() {
+            for call in item.calls.iter_mut() {
+                call.matched = matched.contains(&(call.name.clone(), call.count));
+            }
         }
 
         let mut parts = Vec::with_capacity(PART_KINDS.len());
@@ -504,26 +583,77 @@ impl ContextWindowSnapshot {
         self.parts.is_empty()
     }
 
-    /// The memory-only text behind one card row. `slot` is the shell's 1-based
-    /// palette index; tag, name and count identify the row exactly as the
-    /// snapshot recorded it. Counts are per tag and name: the turn number, the
-    /// n-th result of a tool, the n-th image with that file name.
-    pub fn item_text(&self, slot: i32, tag: &str, name: &str, count: i64) -> Option<String> {
+    /// The row identified by `slot`, tag, name and count exactly as the
+    /// snapshot recorded it. `slot` is the shell's 1-based palette index.
+    pub fn item(&self, slot: i32, tag: &str, name: &str, count: i64) -> Option<&ContextItem> {
         let kind = PART_KINDS.get(slot.checked_sub(1)? as usize)?;
-        let part = self.part(kind)?;
-        part.items
+        self.part(kind)?
+            .items
             .iter()
             .find(|item| item.tag == tag && item.name == name && item.count == count)
+    }
+
+    /// The memory-only text behind one card row.
+    pub fn item_text(&self, slot: i32, tag: &str, name: &str, count: i64) -> Option<String> {
+        self.item(slot, tag, name, count)
             .map(|item| item.text.clone())
             .filter(|text| !text.is_empty())
     }
 
-    /// Bytes this snapshot's text occupies in the bounded cache.
+    /// One row's detail view: its own text plus the calls it made.
+    ///
+    /// The text never contains tool arguments — those are read by call key —
+    /// so a detail panel can render the words and the call list separately
+    /// without re-parsing anything.
+    pub fn item_detail(
+        &self,
+        slot: i32,
+        tag: &str,
+        name: &str,
+        count: i64,
+    ) -> Option<ContextItemDetail> {
+        let item = self.item(slot, tag, name, count)?;
+        Some(ContextItemDetail {
+            text: item.text.clone(),
+            calls: item.calls.clone(),
+        })
+    }
+
+    /// The full arguments of one call, or `{}` when it was made without any.
+    /// `None` when this snapshot holds no such call: the row belongs to a
+    /// different request.
+    pub fn call_text(&self, key: &str) -> Option<String> {
+        for part in &self.parts {
+            for item in &part.items {
+                let Some(index) = item.calls.iter().position(|call| call.key == key) else {
+                    continue;
+                };
+                let args = item.call_args.get(index).map(String::as_str).unwrap_or("");
+                return Some(if args.trim().is_empty() {
+                    "{}".to_string()
+                } else {
+                    args.to_string()
+                });
+            }
+        }
+        None
+    }
+
+    /// Bytes this snapshot's text and call arguments occupy in the bounded
+    /// cache. Labels are counted too, so the budget tracks what is really held.
     pub fn text_bytes(&self) -> usize {
         self.parts
             .iter()
             .flat_map(|part| part.items.iter())
-            .map(|item| item.text.len())
+            .map(|item| {
+                item.text.len()
+                    + item.call_args.iter().map(String::len).sum::<usize>()
+                    + item
+                        .calls
+                        .iter()
+                        .map(|call| call.name.len() + call.key.len())
+                        .sum::<usize>()
+            })
             .sum()
     }
 }
@@ -616,6 +746,39 @@ impl ContextTextCache {
         entry.snapshot.item_text(slot, tag, name, count)
     }
 
+    /// One row's text and calls. Arguments stay out of it: a detail panel asks
+    /// for them individually with [`Self::call_text`].
+    pub fn detail(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        slot: i32,
+        tag: &str,
+        name: &str,
+        count: i64,
+    ) -> Option<ContextItemDetail> {
+        let key = text_cache_key(user_id, session_id);
+        let mut state = self.inner.lock();
+        state.tick = state.tick.wrapping_add(1);
+        let tick = state.tick;
+        let entry = state.entries.get_mut(&key)?;
+        entry.tick = tick;
+        entry.snapshot.item_detail(slot, tag, name, count)
+    }
+
+    /// The full arguments of one call. `None` when this thread's cached request
+    /// does not hold that key — after a restart, an eviction, a thread switch or
+    /// when the row came from an older request.
+    pub fn call_text(&self, user_id: &str, session_id: &str, key: &str) -> Option<String> {
+        let cache_key = text_cache_key(user_id, session_id);
+        let mut state = self.inner.lock();
+        state.tick = state.tick.wrapping_add(1);
+        let tick = state.tick;
+        let entry = state.entries.get_mut(&cache_key)?;
+        entry.tick = tick;
+        entry.snapshot.call_text(key)
+    }
+
     pub fn forget_session(&self, user_id: &str, session_id: &str) {
         let key = text_cache_key(user_id, session_id);
         let mut state = self.inner.lock();
@@ -658,54 +821,42 @@ fn tool_name(tool: &Value) -> String {
         .collect()
 }
 
-/// call id → tool name, from the assistant messages that asked for them.
-fn tool_call_names(messages: &[ChatMessage]) -> std::collections::HashMap<String, String> {
-    let mut names = std::collections::HashMap::new();
-    for message in messages {
-        let Some(calls) = message.tool_calls.as_ref().and_then(Value::as_array) else {
-            continue;
-        };
-        for call in calls {
-            let id = call
-                .get("id")
-                .or_else(|| call.get("tool_call_id"))
-                .and_then(Value::as_str);
-            let name = call
-                .pointer("/function/name")
-                .or_else(|| call.get("name"))
-                .and_then(Value::as_str);
-            if let (Some(id), Some(name)) = (id, name) {
-                names.insert(id.to_string(), name.chars().take(96).collect());
-            }
-        }
-    }
-    names
-}
-
 fn message_value(message: &ChatMessage) -> Value {
     serde_json::to_value(message).unwrap_or(Value::Null)
 }
 
-/// Append one result row; `count` is that tool's ordinal, so two calls to the
-/// same tool stay separately addressable.
+/// Append one result row and return its label.
+///
+/// `paired_count` is the number the call it answers already owns. A result the
+/// request cannot pair takes the next number of its tool name, starting after
+/// every call of that name, so it can never look like a call's answer.
 fn push_result(
     items: &mut Vec<ContextItem>,
     ordinals: &mut HashMap<String, i64>,
     name: &str,
+    paired_count: Option<i64>,
     tokens: i64,
     text: &str,
     order: i64,
-) {
-    let ordinal = ordinals.entry(name.to_string()).or_insert(0);
-    *ordinal += 1;
+) -> i64 {
+    let count = match paired_count {
+        Some(count) => count,
+        None => {
+            let ordinal = ordinals.entry(name.to_string()).or_insert(0);
+            *ordinal += 1;
+            *ordinal
+        }
+    };
     items.push(ContextItem {
         tag: "result".into(),
         name: name.to_string(),
-        count: *ordinal,
+        count,
         tokens,
         order,
         text: text.to_string(),
+        ..Default::default()
     });
+    count
 }
 
 /// The tool a fallback observation came from, from its compact payload.
@@ -800,6 +951,7 @@ fn merge_item_counted(
         tokens,
         order,
         text: text.to_string(),
+        ..Default::default()
     });
 }
 
@@ -832,6 +984,7 @@ fn push_compaction(
         tokens,
         order,
         text: text.to_string(),
+        ..Default::default()
     });
 }
 
@@ -858,10 +1011,10 @@ fn merge_into_open_row(
     }
 }
 
-/// Everything one message adds to the request, as text: its content, the
-/// thinking it carries and the tool calls it asks for. The card's detail view
-/// is the only place a reader can see why a row is as large as it is, so it
-/// must not stop at the visible answer.
+/// Everything one message adds to the request as *text*: its content and the
+/// thinking it carries. Tool calls are deliberately not here — their labels
+/// live in the row's `calls`, their arguments are read by call key, so a
+/// prompt-sized argument is never copied into a detail view.
 fn message_body_text(message: &ChatMessage) -> String {
     let mut sections: Vec<String> = Vec::new();
     if let Some(thinking) = reasoning_text(message) {
@@ -875,12 +1028,9 @@ fn message_body_text(message: &ChatMessage) -> String {
     {
         sections.push(content);
     }
-    if let Some(calls) = message.tool_calls.as_ref().and_then(tool_calls_text) {
-        sections.push(section(
-            &crate::i18n::t("context_window.text.tool_calls"),
-            &calls,
-        ));
-    }
+    // Tool calls are not text: their names and numbers live in the row's
+    // `calls`, their arguments are read by call key. Inlining them here would
+    // duplicate prompt-sized arguments into every detail view.
     sections.join("\n\n")
 }
 
@@ -955,37 +1105,6 @@ fn reasoning_text(message: &ChatMessage) -> Option<String> {
         }
     }
     (!blocks.is_empty()).then(|| blocks.join("\n\n"))
-}
-
-/// The calls a message asks for, one per block: name plus its arguments. They
-/// are serialized into the request and charged like any other text.
-fn tool_calls_text(calls: &Value) -> Option<String> {
-    let items = calls.as_array()?;
-    let mut out: Vec<String> = Vec::new();
-    for call in items {
-        let name = call
-            .pointer("/function/name")
-            .or_else(|| call.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("tool");
-        let args = call
-            .pointer("/function/arguments")
-            .or_else(|| call.get("arguments"))
-            .or_else(|| call.get("input"));
-        let args = match args {
-            Some(Value::String(text)) => text.trim().to_string(),
-            Some(value) => {
-                serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-            }
-            None => String::new(),
-        };
-        if args.is_empty() {
-            out.push(name.to_string());
-        } else {
-            out.push(format!("{name}\n{args}"));
-        }
-    }
-    (!out.is_empty()).then(|| out.join("\n\n"))
 }
 
 fn json_tokens(value: &Value) -> i64 {

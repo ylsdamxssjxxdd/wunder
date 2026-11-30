@@ -16,6 +16,7 @@ mod command_tasks;
 mod companion_pet;
 mod companion_sprite;
 mod completion_notice;
+mod context_probe;
 mod context_window;
 mod crash_log;
 mod cron_ui;
@@ -225,6 +226,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .next()
             .ok_or("missing command-fold-probe output directory")?;
         return command_probe::run(&app, std::path::PathBuf::from(directory));
+    }
+    if first_argument.as_deref() == Some(std::ffi::OsStr::new("--context-probe")) {
+        // The context card from one fixed record: the map, the compaction block
+        // inside it, and a row detail with its call rows, at two widths.
+        let directory = arguments
+            .next()
+            .ok_or("missing context-probe output directory")?;
+        return context_probe::run(&app, std::path::PathBuf::from(directory));
     }
     if first_argument.as_deref() == Some(std::ffi::OsStr::new("--timeline-probe")) {
         // §十二.2: measure the worst-case timeline on the real renderer without

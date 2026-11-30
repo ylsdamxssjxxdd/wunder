@@ -1590,7 +1590,7 @@ export component Composer inherits Rectangle {
     in property <bool> mobile: false;
     // 桌面版极窄窗（< Theme.mobile-chrome-width）：沿用手机的一行输入卡
     // （加号、编辑器、发送键同在一张卡里），但保留鼠标语义——加号仍打开桌面
-    // 级联菜单，空草稿时发送键保持灰色而不是语音键，模型选择则交给窗口顶部
+    // 级联菜单，空草稿时发送键保持灰色，模型选择则交给窗口顶部
     // 的模型条。
     in property <bool> compact: false;
     callback mobile-plus-toggled();
@@ -1681,15 +1681,6 @@ export component Composer inherits Rectangle {
     callback send();
     callback remove-attachment(int);
     callback record-voice();
-    // 手机端按住说话：按下开录、松手转写、上滑取消。桌面版的 record-voice
-    // 仍是点按切换的旧手感，两者共用录音/识别状态的显示。
-    callback voice-hold-start();
-    callback voice-hold-end();
-    callback voice-hold-cancel();
-    // 识别中：麦克风键留在原位但按不动，等文本回到草稿。
-    in property <bool> voice-busy: false;
-    // 手指已上滑到取消区：录音条据此换成红色的“松开取消”。
-    out property <bool> voice-cancel-armed: false;
     callback launch-cli();
     callback screenshot();
     callback paste-image() -> bool;
@@ -1715,8 +1706,8 @@ export component Composer inherits Rectangle {
     out property <bool> editor-has-focus: editor.has-focus;
     private property <bool> queue-open: root.queue-turns.length > 0;
     // One-line card geometry for phones and for the desktop's narrow window.
-    // `mobile` keeps its touch semantics (mic, plus sheet); `compact` only
-    // borrows the layout.
+    // `mobile` keeps its touch semantics (plus sheet, always-present send key);
+    // `compact` only borrows the layout.
     private property <bool> touch-layout: root.mobile || root.compact;
     // 极窄窗：卡内加号在输入卡里的顶边（用于把级联菜单锚到它上方）。
     private property <length> compact-plus-top:
@@ -1784,7 +1775,7 @@ export component Composer inherits Rectangle {
     // 云端版同款发送门禁: allow attachment-only and answered-inquiry sends.
     // 输入法的组合区也算正文：安卓上英文单词在遇到分隔符之前一直停在组合区
     // （屏幕上带下划线），`draft` 里还是空的——只看 draft 会让发送键在这段
-    // 时间里退回成语音键。发送时 Rust 会先把组合区落进正文再取 draft。
+    // 时间里保持灰色。发送时 Rust 会先把组合区落进正文再取 draft。
     private property <bool> has-payload:
         root.draft != "" || editor.preedit-text != ""
         || root.attachments.length > 0 || root.inquiry-ready;
@@ -1829,17 +1820,6 @@ export component Composer inherits Rectangle {
     out property <length> editor-height: editor.height;
     public function focus-editor() {
         editor.focus-input();
-    }
-    // 宿主（安卓版语音转写）一次性换掉整段草稿：先收回输入焦点、结束输入法
-    // 会话，再写文本，最后把光标放到末尾。焦点还在时直接换 text，输入法会
-    // 把新文本当成自己的组合区/编辑状态，整段显示成「选中」，点按也消不掉；
-    // 光标必须显式落到末尾，外部赋值只会把旧偏移夹进新文本。
-    public function replace-draft(value: string) {
-        editor.clear-focus();
-        root.draft = value;
-        // set-selection-offsets 会把越界偏移夹到文本长度，这里给一个足够大的
-        // 值即可落到末尾，不需要在 Slint 侧计算 UTF-8 字节长度。
-        editor.set-selection-offsets(1000000, 1000000);
     }
     function submit() {
         root.send();
@@ -2147,62 +2127,10 @@ export component Composer inherits Rectangle {
                 }
             }
             }
-            // 手机上没有草稿可发时，右侧这颗键就是麦克风：按住说话，松手
-            // 转写，手指往上滑过一格松手即放弃这次录音。有字时仍是发送键，
-            // 窄屏不挤两个按钮。
-            if root.mobile && !root.stop-action && !root.send-enabled : Rectangle {
-                width: 40px;
-                height: 40px;
-                Rectangle {
-                    x: 2px;
-                    y: 2px;
-                    width: 36px;
-                    height: 36px;
-                    border-radius: Theme.radius-md;
-                    background: root.voice-cancel-armed
-                        ? Theme.danger
-                        : (mic-touch.pressed ? Theme.accent-ink : Theme.surface);
-                    border-width: 1px;
-                    border-color: mic-touch.pressed ? Theme.accent-ink : Theme.border-strong;
-                    Image {
-                        x: 9px;
-                        y: 9px;
-                        width: 18px;
-                        height: 18px;
-                        source: @image-url("../assets/icons/lc-mic.svg");
-                        colorize: mic-touch.pressed ? #ffffff : Theme.text-secondary;
-                        image-fit: contain;
-                    }
-                    accessible-role: button;
-                    accessible-label: I18n.cp_voice_hold;
-                    mic-touch := TouchArea {
-                        enabled: !root.voice-busy;
-                        mouse-cursor: pointer;
-                        pointer-event(event) => {
-                            if (event.button != PointerEventButton.left) {
-                                return;
-                            }
-                            if (event.kind == PointerEventKind.down) {
-                                root.voice-cancel-armed = false;
-                                root.voice-hold-start();
-                            } else if (event.kind == PointerEventKind.up) {
-                                // 松手位置在按钮上方一格以上即取消。
-                                let cancelled = self.mouse-y < -56px;
-                                root.voice-cancel-armed = false;
-                                if (cancelled) {
-                                    root.voice-hold-cancel();
-                                } else {
-                                    root.voice-hold-end();
-                                }
-                            }
-                        }
-                        moved => {
-                            root.voice-cancel-armed = self.pressed && self.mouse-y < -56px;
-                        }
-                    }
-                }
-            }
-            if root.touch-layout && (root.stop-action || root.send-enabled) : Rectangle {
+            // 触摸端只有一颗发送键：空草稿时保持灰色留在原位，有内容可发时
+            // 点亮，生成中且无内容时变成停止。手机不再保留语音键，输入区
+            // 需要语音时可以走输入法自带的语音入口。
+            if root.touch-layout : Rectangle {
                 // 与加号同宽：窄窗 24px，手机 40px 容器里 36px 按钮。
                 width: root.mobile ? 40px : 24px;
                 height: root.action-row-height;
@@ -2242,29 +2170,6 @@ export component Composer inherits Rectangle {
                         clicked => {
                             if root.stop-action { root.stop(); } else { root.submit(); }
                         }
-                    }
-                }
-            }
-            // 桌面极窄窗没有语音键：空草稿时保留一个灰色的发送方块，位置固定，
-            // 用户不会把「按钮消失」读成输入区坏了。
-            if root.compact && !root.stop-action && !root.send-enabled : Rectangle {
-                width: 24px;
-                height: root.action-row-height;
-                Rectangle {
-                    x: 0px;
-                    y: (parent.height - self.height) / 2;
-                    width: 24px;
-                    height: 24px;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.selected;
-                    Image {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: 18px;
-                        height: 18px;
-                        source: root.send-icon;
-                        colorize: Theme.muted;
-                        image-fit: contain;
                     }
                 }
             }

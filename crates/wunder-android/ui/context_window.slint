@@ -1,10 +1,10 @@
 import { Theme } from "../../wunder-desktop/frontend/ui/theme.slint";
 import { I18n } from "../../wunder-desktop/frontend/ui/i18n.slint";
 import { Action } from "../../wunder-desktop/frontend/ui/components.slint";
-import { ContextCompactionBadge, ContextTileView } from "../../wunder-desktop/frontend/ui/context_tile.slint";
+import { ContextTileView } from "../../wunder-desktop/frontend/ui/context_tile.slint";
 import { ContextDetailPanel } from "context_detail.slint";
-import { CtxPartRow, CtxItemRow, ContextTile, CtxTip, CtxColors, CtxText } from "context_common.slint";
-export { CtxPartRow, CtxItemRow, ContextTile, CtxTip }
+import { CtxPartRow, CtxItemRow, ContextCallRow, ContextTile, CtxTip, CtxColors, CtxText } from "context_common.slint";
+export { CtxPartRow, CtxItemRow, ContextCallRow, ContextTile, CtxTip }
 
 component ContextLegendItem inherits Rectangle {
     in property <int> slot;
@@ -69,12 +69,13 @@ export component ContextWindowPage inherits Rectangle {
     in property <string> pct-text: "";
     in property <string> model-label: "";
     in property <string> turns-text: "";
-    // 压缩标记放在标题行，压缩块再小也能看见；只有带真正摘要时才写「摘要」。
-    in property <bool> has-compaction: false;
-    in property <bool> compaction-summary: false;
-    // 线程级已压缩（输入区同一标志）：刚手动压缩时，最后一次请求的图里
-    // 还没有压缩检查点，只报线程状态，绝不给出假的摘要入口。
-    in property <bool> thread-compacted: false;
+    // 压缩是树图里按 token 比例的第六个部位，没有横幅也没有侧栏。摘要节选
+    // 只写在那一块自己身上（块太小就省略）；没有请求快照时，空态给出一个
+    // 小链接打开同一份详情。
+    in property <bool> compaction-visible: false;
+    in property <string> compaction-source-preview: "";
+    in property <string> compaction-before-text: "";
+    in property <string> compaction-after-text: "";
     // Detail panel opened from a tile.
     in property <bool> detail-open: false;
     in property <string> detail-kind: "";
@@ -85,6 +86,10 @@ export component ContextWindowPage inherits Rectangle {
     in property <string> detail-value: "";
     in property <string> detail-pct: "";
     in property <[CtxItemRow]> detail-rows: [];
+    // 条目详情里的工具调用：折叠列表，展开时才带该次调用的参数。
+    in property <[ContextCallRow]> detail-calls: [];
+    // 一页之外还剩多少次调用：点那一行继续取，不把它们丢掉。
+    in property <int> detail-calls-hidden: 0;
     in property <string> detail-text: "";
     in property <int> detail-row-open: -1;
     in property <string> detail-row-text: "";
@@ -108,6 +113,8 @@ export component ContextWindowPage inherits Rectangle {
     callback tile-open(int, string, string, int);
     callback map-resized(length, length);
     callback detail-row-toggle(int, int, string, string, int);
+    callback detail-call-toggle(int);
+    callback detail-calls-more();
     callback detail-dismissed();
     // 触摸层报坐标与阶段：0 浏览（按下/拖动/长按），1 收起，2 轻点。
     callback map-touch(float, float, int);
@@ -156,17 +163,10 @@ export component ContextWindowPage inherits Rectangle {
                         overflow: elide;
                         horizontal-stretch: 0;
                     }
-                    if root.has-compaction : ContextCompactionBadge {
-                        label: root.compaction-summary ? I18n.cx_item_summary : I18n.cx_compaction_badge;
-                        activated => { root.compaction-open(); }
-                    }
-                    if !root.has-compaction && root.thread-compacted : ContextCompactionBadge {
-                        label: I18n.cx_thread_compacted;
-                        interactive: false;
-                    }
-                    // 估算 / 已计量 标记。窄屏且带压缩标记时整块不参与布局，
-                    // 优先保留压缩提示，避免把更重要的一条挤出屏幕。
-                    if root.has-data && (root.width >= 380px || (!root.has-compaction && !root.thread-compacted)) : Rectangle {
+                    // 压缩状态不再放在标题行：手机上标题行只有返回、标题和
+                    // 计量方式，压缩由下方信息区完整说明。
+                    // 估算 / 已计量 标记。
+                    if root.has-data : Rectangle {
                         height: 18px;
                         width: state-text.preferred-width + 14px;
                         border-radius: 9px;
@@ -232,6 +232,9 @@ export component ContextWindowPage inherits Rectangle {
                 }
             }
 
+            // ---- 画布 ------------------------------------------------------
+            // 树图就是全部面积：压缩块是其中按 token 比例的第六个部位，
+            // 手机上没有侧栏、也没有单独的横幅。
             chart := Rectangle {
                 vertical-stretch: 1;
                 min-height: 0px;
@@ -250,21 +253,49 @@ export component ContextWindowPage inherits Rectangle {
                     height: max(0px, tile-data.h * chart.height - 3px);
                 }
 
-                if !root.has-data : Text {
+                if !root.has-data : VerticalLayout {
                     width: parent.width;
                     height: parent.height;
-                    text: I18n.cx_no_request;
-                    color: Theme.muted;
-                    font-size: Theme.font-sm;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
+                    alignment: center;
+                    spacing: 8px;
+                    Text {
+                        width: parent.width;
+                        text: I18n.cx_no_request;
+                        color: Theme.muted;
+                        font-size: Theme.font-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    // 刚压缩过、还没有新的请求快照：只给这一行字，不占面积。
+                    if root.compaction-visible : Rectangle {
+                        width: parent.width;
+                        height: 22px;
+                        background: transparent;
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: I18n.cx_compact_open_empty;
+                            color: Theme.accent-ink;
+                            font-size: Theme.font-xs;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            clicked => { root.compaction-open(); }
+                        }
+                    }
                 }
 
                 // 整张图共用一个触摸层：按住 180ms 或按住拖动都进入「查看」，
                 // 手指移到哪块就报哪块（像右侧刻度那样按住滑过去快速浏览）；
                 // 轻点仍按原样打开该块的详情。
                 touch := TouchArea {
+                    width: chart.width;
+                    height: chart.height;
+                    // 空态里只有那一行小链接可点：没有请求快照时让整图的触摸层
+                    // 退开，否则它会把这次轻点吃掉，链接永远点不开。
+                    enabled: root.has-data;
                     changed pressed => {
                         if (self.pressed) {
                             root.tip-shown = false;
@@ -414,10 +445,17 @@ export component ContextWindowPage inherits Rectangle {
         detail-value: root.detail-value;
         detail-pct: root.detail-pct;
         detail-rows: root.detail-rows;
+        detail-calls: root.detail-calls;
+        detail-calls-hidden: root.detail-calls-hidden;
         detail-text: root.detail-text;
         detail-row-open: root.detail-row-open;
         detail-row-text: root.detail-row-text;
+        detail-subtitle: root.compaction-before-text != ""
+            ? I18n.cx_compact_reclaim(root.compaction-before-text, root.compaction-after-text)
+            : I18n.cx_compact_sources_unknown;
         detail-dismissed => { root.detail-dismissed(); }
+        detail-call-toggle(index) => { root.detail-call-toggle(index); }
+        detail-calls-more => { root.detail-calls-more(); }
         detail-row-toggle(index, slot, tag, name, count) => {
             root.detail-row-toggle(index, slot, tag, name, count);
         }

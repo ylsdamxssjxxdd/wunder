@@ -23,6 +23,13 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(33);
 /// 软键盘跟随的帧间隔：与 60Hz 的屏幕刷新对齐。
 const IME_TICK: Duration = Duration::from_millis(16);
+/// How long one toast stays on screen. The engine also stamps when the toast
+/// was raised, so a window recreated later never replays an old one.
+const TOAST_HOLD: Duration = Duration::from_millis(2600);
+/// A toast raised just before this window attached still belongs to the
+/// startup path (engine errors during build); anything older is a leftover
+/// from the previous activity and must not be shown again.
+const TOAST_STARTUP_GRACE: Duration = Duration::from_millis(250);
 const CACHE_LIMIT: usize = 800;
 
 pub fn build() -> MobileWindow {
@@ -123,6 +130,13 @@ fn stop_ime_follow() {
             timer.stop();
         }
     });
+}
+
+/// Whether a toast raised at `raised` may be painted by the window that
+/// attached at `started`. The engine outlives the activity, so a message from
+/// the previous window must not be replayed; startup toasts get a short grace.
+fn toast_belongs_to_window(raised: Option<Instant>, started: Instant) -> bool {
+    raised.is_some_and(|at| at + TOAST_STARTUP_GRACE >= started)
 }
 
 /// Window without the engine, used by the desktop preview binary. The layout
@@ -939,20 +953,6 @@ fn wire_callbacks(
         #[cfg(target_os = "android")]
         crate::android_host::take_photo(crate::engine::CHAT_MEDIA_SOURCE);
     });
-    // 按住说话：按下开录、松手结束、上滑取消。手机上不保留桌面版那种
-    // 「再点一次停止」的切换，按住/松手更接近聊天软件的手感。
-    let sender = commands.clone();
-    ui.on_voice_start(move || {
-        let _ = sender.send(Command::VoiceStart);
-    });
-    let sender = commands.clone();
-    ui.on_voice_stop(move || {
-        let _ = sender.send(Command::VoiceStop);
-    });
-    let sender = commands.clone();
-    ui.on_voice_cancel(move || {
-        let _ = sender.send(Command::VoiceCancel);
-    });
     let sender = commands.clone();
     ui.on_remove_attachment(move |index| {
         let _ = sender.send(Command::RemoveUpload(index.max(0) as usize));
@@ -1107,7 +1107,7 @@ fn wire_callbacks(
         let Some(ui) = weak.upgrade() else { return };
         // 安卓的英文会停在输入法的组合区（屏幕上带下划线），直到遇到分隔符才
         // 提交给 `text`。发送前先把组合区落进正文：否则 `draft` 是空的，消息
-        // 会丢掉用户明明看得见的那几个字母，发送键也一直是语音键。
+        // 会丢掉用户明明看得见的那几个字母，发送键也一直保持灰色。
         #[cfg(target_os = "android")]
         i_slint_core::items::commit_focused_preedit(ui.window());
         let draft = ui.get_draft().to_string();
@@ -1241,6 +1241,14 @@ fn wire_callbacks(
                 let _ = sender.send(Command::ContextMapResized(w as f64, h as f64));
             });
         }
+    });
+    let sender = commands.clone();
+    ui.on_context_detail_call_toggle(move |index| {
+        let _ = sender.send(Command::ContextDetailCallToggle(index));
+    });
+    let sender = commands.clone();
+    ui.on_context_detail_calls_more(move || {
+        let _ = sender.send(Command::ContextDetailCallsMore);
     });
     let sender = commands.clone();
     ui.on_context_detail_row_toggle(move |index, slot, tag, name, count| {
@@ -2595,6 +2603,9 @@ fn start_tick(
 ) {
     let weak = ui.as_weak();
     let shared = shared.clone();
+    // The window attach time. The toast check uses it to tell a toast meant
+    // for this window from one the previous activity already showed.
+    let ui_started_at = Instant::now();
     let model = model.clone();
     let turn_marks_model = Rc::new(VecModel::<TurnMark>::default());
     ui.set_turn_marks(ModelRc::from(turn_marks_model.clone()));
@@ -2611,9 +2622,6 @@ fn start_tick(
     let mut last_uploads: (u64, i32) = (0, -1);
     // 加号面板预设问题的键：(预设修订号, 本机/云端)：云端线程没有本机智能体。
     let mut last_presets: (u64, i32) = (0, -1);
-    // 语音投影的键：(修订号, 识别路线)。计时另外单独比较，避免每帧重写。
-    let mut last_voice: (u64, i32) = (0, -1);
-    let mut last_voice_elapsed = String::new();
     let mut last_rows = 0u64;
     let mut last_live = 0u64;
     // (identity, content signature) of every row currently in the Slint model,
@@ -2902,49 +2910,6 @@ fn start_tick(
                 let _ = commands.send(command);
             }
         }
-        // Voice results are posted by Java workers (recorder and the system
-        // recognizer share one queue). Polling every 6 ticks keeps the strip
-        // and the transcribed draft within ~200 ms of the device.
-        #[cfg(target_os = "android")]
-        if host_ticks % 6 == 0 {
-            for event in crate::android_host::take_voice_events() {
-                match event.as_str() {
-                    "recording" => {
-                        let _ = commands.send(Command::VoiceStarted);
-                    }
-                    "system|listening" => {
-                        let _ = commands.send(Command::VoiceSystemStarted);
-                    }
-                    "denied" => {
-                        let _ = commands.send(Command::VoiceFailed {
-                            message: "录音权限被拒绝".into(),
-                        });
-                    }
-                    "cancelled" => {
-                        let _ = commands.send(Command::VoiceCancelled);
-                    }
-                    event => {
-                        if let Some(path) = event.strip_prefix("done|") {
-                            let _ = commands.send(Command::VoiceFinished {
-                                path: path.to_string(),
-                            });
-                        } else if let Some(text) = event.strip_prefix("system|done|") {
-                            let _ = commands.send(Command::VoiceText {
-                                text: text.to_string(),
-                            });
-                        } else if let Some(message) = event.strip_prefix("system|error|") {
-                            let _ = commands.send(Command::VoiceFailed {
-                                message: format!("语音识别：{message}"),
-                            });
-                        } else if let Some(message) = event.strip_prefix("error|") {
-                            let _ = commands.send(Command::VoiceFailed {
-                                message: format!("录音失败：{message}"),
-                            });
-                        }
-                    }
-                }
-            }
-        }
         // Back presses arrive either from the activity's dispatcher callback or
         // from Slint's key pipeline (Key.Back). Resolve them on the UI thread
         // so page state, keyboard state and the exit prompt all read the same
@@ -2954,12 +2919,6 @@ fn start_tick(
             let presses = crate::android_host::take_back_requests()
                 + crate::android_host::take_slint_back_requests();
             for _ in 0..presses {
-                // 录音中按返回：先丢掉这段录音，返回键不继续关页面，
-                // 免得用户带着一条看不见的录音条离开聊天页。
-                if ui.get_voice_phase() != 0 {
-                    let _ = commands.send(Command::VoiceCancel);
-                    continue;
-                }
                 if !handle_back(&ui, &shared, &mut last_back) {
                     crate::android_host::finish_activity();
                     break;
@@ -2996,17 +2955,7 @@ fn start_tick(
             let current = ui.get_draft().to_string();
             let separator = if current.trim().is_empty() { "" } else { "\n" };
             let next = format!("{current}{separator}{}", draft.text.trim());
-            if draft.from_voice {
-                // 语音写入交给输入区完成：它会先收回焦点（结束输入法会话），
-                // 再换文本并把光标放到末尾。宿主直接 set_draft 时，焦点还在
-                // 的输入法会把整段新文本当成组合区显示成「全选」，点按也无
-                // 法复位。
-                ui.set_voice_draft_final(next.into());
-                let rev = ui.get_voice_draft_rev().wrapping_add(1);
-                ui.set_voice_draft_rev(rev);
-            } else {
-                ui.set_draft(next.into());
-            }
+            ui.set_draft(next.into());
         }
         // 待发消息只在当前这一轮结束后出发：正常收尾由直播流自己做，这里
         // 低频兜底一次，覆盖停止、发送失败与后台目标结束这些没有直播流收尾
@@ -3034,6 +2983,20 @@ fn start_tick(
             let _ = commands.send(Command::RefreshCloudRemote);
         }
         let Ok(mut state) = shared.lock() else { return };
+
+        // 窗口离开前台时已经抬起的提示不带回下一屏：引擎是进程级的，
+        // Java 的 onPause 只记一次事件，这里把消息从界面与共享状态里都
+        // 清掉，后面的投影才不会把它当成新提示重放。
+        #[cfg(target_os = "android")]
+        if (host_ticks % 3 == 0 || !ui.get_toast().is_empty())
+            && crate::android_host::take_host_pause_events() > 0
+        {
+            ui.set_toast("".into());
+            toast_deadline = None;
+            last_toast = state.toast_rev;
+            state.toast.clear();
+            state.toast_at = None;
+        }
 
         // 运行中键入的消息只停在输入框上沿：对话里不会有第二条气泡，也
         // 不会出现用户没要求的「排队中」状态。待发条属于本机会话，切到
@@ -3106,26 +3069,6 @@ fn start_tick(
                 Vec::new()
             };
             ui.set_preset_questions(ModelRc::from(Rc::new(VecModel::from(questions))));
-        }
-
-        // 语音：录音条自己走秒，所以计时每帧算、只在文本变化时写入；
-        // 阶段与识别路线按修订号投影，避免每帧覆盖 Slint 侧状态。
-        let voice_key = (state.voice_rev, state.voice_route);
-        if voice_key != last_voice {
-            last_voice = voice_key;
-            ui.set_voice_phase(state.voice_phase);
-            ui.set_voice_system(state.voice_route == 2);
-        }
-        let voice_elapsed = match (state.voice_phase, state.voice_started) {
-            (1, Some(started)) => {
-                let seconds = started.elapsed().as_secs().min(120);
-                format!("{:02}:{:02}", seconds / 60, seconds % 60)
-            }
-            _ => String::new(),
-        };
-        if voice_elapsed != last_voice_elapsed {
-            last_voice_elapsed = voice_elapsed;
-            ui.set_voice_elapsed(last_voice_elapsed.as_str().into());
         }
 
         if state.rev != last_rev {
@@ -4012,8 +3955,18 @@ fn start_tick(
             ui.set_context_window_pct_text(state.ctx_pct_text.as_str().into());
             ui.set_context_window_model_label(state.ctx_model_label.as_str().into());
             ui.set_context_window_turns_text(state.ctx_turns_text.as_str().into());
-            ui.set_context_window_has_compaction(state.ctx_has_compaction);
-            ui.set_context_window_compaction_summary(state.ctx_compaction_summary);
+            // 压缩块是树图里的第六个部位，图上不再有单独的条；这三条只给
+            // 详情与空态链接用。未压缩时它们全为空，卡片不多占一点高度。
+            ui.set_context_window_compaction_visible(state.ctx_compaction.visible);
+            ui.set_context_window_compaction_source_preview(
+                state.ctx_compaction.source_preview.as_str().into(),
+            );
+            ui.set_context_window_compaction_before_text(
+                state.ctx_compaction.before_text.as_str().into(),
+            );
+            ui.set_context_window_compaction_after_text(
+                state.ctx_compaction.after_text.as_str().into(),
+            );
             ui.set_context_window_parts(ModelRc::new(VecModel::from(state.ctx_parts.clone())));
             last_ctx = state.ctx_rev;
         }
@@ -4036,6 +3989,10 @@ fn start_tick(
             ui.set_context_detail_text(state.ctx_detail_text.as_str().into());
             ui.set_context_detail_row_open(state.ctx_detail_row_open);
             ui.set_context_detail_row_text(state.ctx_detail_row_text.as_str().into());
+            ui.set_context_detail_calls(ModelRc::from(Rc::new(VecModel::from(
+                state.ctx_detail_calls.clone(),
+            ))));
+            ui.set_context_detail_calls_hidden(state.ctx_detail_calls_hidden);
             last_ctx_detail = state.ctx_detail_rev;
         }
 
@@ -4129,14 +4086,33 @@ fn start_tick(
         }
 
         if state.toast_rev != last_toast {
-            ui.set_toast(state.toast.as_str().into());
+            let raised = state.toast_at;
+            // The engine is process-scoped: a window that attaches after the
+            // activity was paused or recreated still sees the last toast in
+            // shared state. Only a toast raised for this window (or during
+            // startup) may be painted; leftovers are dropped and cleared.
+            let belongs_here = toast_belongs_to_window(raised, ui_started_at);
+            let age = raised.map(|at| at.elapsed());
+            if belongs_here && !state.toast.is_empty() && age.is_some_and(|age| age < TOAST_HOLD) {
+                let remaining = TOAST_HOLD - age.unwrap_or_default();
+                ui.set_toast(state.toast.as_str().into());
+                toast_deadline = Some(Instant::now() + remaining);
+            } else {
+                ui.set_toast("".into());
+                toast_deadline = None;
+                state.toast.clear();
+                state.toast_at = None;
+            }
             last_toast = state.toast_rev;
-            toast_deadline = Some(Instant::now() + Duration::from_millis(2600));
         } else if toast_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             // The engine keeps the message for late ticks; the shell owns the
             // dismissal so a toast never parks over the next interaction.
+            // Clearing it in shared state also keeps a later window from
+            // replaying a toast the user already saw.
             ui.set_toast("".into());
             toast_deadline = None;
+            state.toast.clear();
+            state.toast_at = None;
         }
 
         // Opening another thread or the cloud tab hands the viewport to that
@@ -5461,8 +5437,9 @@ pub fn open_preview_page(ui: &MobileWindow, page: &str) {
             ui.set_model_sheet_open(true);
         }
         #[cfg(not(target_os = "android"))]
-        "context" | "context-map" | "context-empty" | "context-part-detail"
-        | "context-item-detail" | "context-tip" => {
+        "context" | "context-map" | "context-empty" | "context-empty-compacted"
+        | "context-part-detail" | "context-part-row" | "context-item-detail"
+        | "context-calls" | "context-call-open" | "context-tip" => {
             crate::context_window::open_preview(ui, page);
         }
         // `model-activity` 在模型浮层里叠上后台任务与子智能体两段：计数故意大于
@@ -5906,6 +5883,26 @@ pub fn open_preview_page(ui: &MobileWindow, page: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_toast_from_the_previous_window_is_not_replayed() {
+        let started = Instant::now();
+        // Raised after this window attached, or during startup: shown.
+        assert!(toast_belongs_to_window(
+            Some(started + Duration::from_millis(10)),
+            started
+        ));
+        assert!(toast_belongs_to_window(
+            Some(started - TOAST_STARTUP_GRACE / 2),
+            started
+        ));
+        // The previous activity's exit hint: dropped, not replayed.
+        assert!(!toast_belongs_to_window(
+            Some(started - Duration::from_secs(2)),
+            started
+        ));
+        assert!(!toast_belongs_to_window(None, started));
+    }
 
     fn item(kind: i32, group: &str) -> crate::TrajectoryItem {
         let mut item = crate::TrajectoryItem::default();

@@ -198,6 +198,25 @@ pub trait ThreadLogStore {
         limit: i64,
     ) -> Result<Vec<Value>>;
 
+    /// The newest committed compaction checkpoint of a thread, reduced to the
+    /// summary the model really received plus its identity.
+    ///
+    /// This is deliberately not "read the model context and find the summary":
+    /// that costs a full context read and fails once the input is over its
+    /// budget. One checkpoint record is enough, and it is the only thing that
+    /// can say whether a thread's visible history is still a summary.
+    ///
+    /// Backends that cannot answer return `Ok(None)`; callers then show
+    /// nothing instead of guessing from the thread's `compacted` flag.
+    fn latest_compaction_checkpoint(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Result<Option<crate::thread_store::LatestCompactionCheckpoint>> {
+        let _ = (user_id, session_id);
+        Ok(None)
+    }
+
     fn find_thread_turn_id(
         &self,
         user_id: &str,

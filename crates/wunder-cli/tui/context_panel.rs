@@ -29,8 +29,12 @@ pub(crate) struct ContextPanelState {
 pub(crate) struct DetailState {
     pub slot: i32,
     pub label: String,
+    pub scroll: usize,
     /// `None` means the process released the text after restart/eviction.
     pub text: Option<String>,
+    calls: Vec<wunder_server::context_window::ContextCallEntry>,
+    call_cursor: usize,
+    open_args: Option<String>,
 }
 
 impl super::TuiApp {
@@ -57,7 +61,9 @@ impl super::TuiApp {
                 .map(i64::from)
                 .unwrap_or(0);
         let unobserved = self.context_unobserved_after_compaction;
-        let view = context_window::project(snapshot, capacity, unobserved, self.is_zh_language());
+        let mut view =
+            context_window::project(snapshot, capacity, unobserved, self.is_zh_language());
+        crate::tui::context_compaction::populate(&mut view, &workspace, &user, &session).await;
         self.context_panel = Some(ContextPanelState {
             view,
             filter: 0,
@@ -72,14 +78,51 @@ impl super::TuiApp {
     }
 
     pub(crate) async fn handle_context_panel_key(&mut self, key: KeyEvent) -> Result<bool> {
+        let zh = self.is_zh_language();
         let Some(panel) = self.context_panel.as_mut() else {
             return Ok(false);
         };
+        if let Some(detail) = panel.detail.as_mut() {
+            match key.code {
+                KeyCode::Esc if detail.open_args.take().is_some() => detail.scroll = 0,
+                KeyCode::Esc => panel.detail = None,
+                KeyCode::Tab | KeyCode::BackTab if !detail.calls.is_empty() => {
+                    let n = detail.calls.len();
+                    detail.call_cursor =
+                        (detail.call_cursor + if key.code == KeyCode::Tab { 1 } else { n - 1 }) % n;
+                    detail.open_args = None;
+                    detail.scroll = 0;
+                }
+                KeyCode::Enter if !detail.calls.is_empty() => {
+                    if detail.open_args.take().is_none() {
+                        let call = &detail.calls[detail.call_cursor];
+                        detail.open_args = Some(
+                            self.runtime
+                                .state
+                                .workspace
+                                .context_call_text(
+                                    &self.runtime.user_id,
+                                    &self.session_id,
+                                    &call.key,
+                                )
+                                .unwrap_or_else(|| context_window::released_text(zh).to_owned()),
+                        );
+                    }
+                    detail.scroll = 0;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    detail.scroll = detail.scroll.saturating_add(1)
+                }
+                KeyCode::Up | KeyCode::Char('k') => detail.scroll = detail.scroll.saturating_sub(1),
+                KeyCode::PageDown => detail.scroll = detail.scroll.saturating_add(8),
+                KeyCode::PageUp => detail.scroll = detail.scroll.saturating_sub(8),
+                KeyCode::Home => detail.scroll = 0,
+                _ => {}
+            }
+            return Ok(true);
+        }
         match key.code {
             KeyCode::Esc => {
-                if panel.detail.take().is_some() {
-                    return Ok(true);
-                }
                 self.close_context_panel();
             }
             KeyCode::Tab => {
@@ -99,6 +142,48 @@ impl super::TuiApp {
             }
             KeyCode::Up | KeyCode::Char('k') => move_selection(panel, -1),
             KeyCode::Down | KeyCode::Char('j') => move_selection(panel, 1),
+            KeyCode::Char('s') if panel.view.display.as_ref().is_some_and(|d| d.has_summary) => {
+                let zh = self.is_zh_language();
+                let ws = &self.runtime.state.workspace;
+                let text = ws
+                    .load_compaction_summary_text_async(&self.runtime.user_id, &self.session_id)
+                    .await;
+                if let Some(panel) = self.context_panel.as_mut() {
+                    let text = text.or_else(|| {
+                        // Only fall back to the in-memory text for the same summary, not a stale tile.
+                        let row = panel
+                            .view
+                            .items
+                            .iter()
+                            .find(|r| r.slot == 6 && r.tag == "summary")?;
+                        let t = ws.context_text(
+                            &self.runtime.user_id,
+                            &self.session_id,
+                            6,
+                            &row.tag,
+                            &row.name,
+                            row.count,
+                        )?;
+                        (wunder_server::context_window::compaction_preview(&t)
+                            == panel.view.display.as_ref()?.summary_preview)
+                            .then_some(t)
+                    });
+                    panel.detail = Some(DetailState {
+                        slot: 6,
+                        label: if zh {
+                            "压缩摘要"
+                        } else {
+                            "Compaction summary"
+                        }
+                        .into(),
+                        text,
+                        calls: Vec::new(),
+                        call_cursor: 0,
+                        open_args: None,
+                        scroll: 0,
+                    });
+                }
+            }
             KeyCode::Enter => self.open_context_detail(),
             _ => {}
         }
@@ -116,7 +201,7 @@ impl super::TuiApp {
             self.context_panel = Some(panel);
             return;
         };
-        let text = self.runtime.state.workspace.context_text(
+        let detail = self.runtime.state.workspace.context_item_detail(
             &self.runtime.user_id,
             &self.session_id,
             row.slot,
@@ -124,10 +209,15 @@ impl super::TuiApp {
             &row.name,
             row.count,
         );
+        let (text, calls) = detail.map(|d| (Some(d.text), d.calls)).unwrap_or_default();
         panel.detail = Some(DetailState {
             slot: row.slot,
             label: row.label.clone(),
             text,
+            calls,
+            call_cursor: 0,
+            open_args: None,
+            scroll: 0,
         });
         self.context_panel = Some(panel);
     }
@@ -164,22 +254,17 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &super::TuiApp) {
 
     let title = context_window::title(is_zh);
     let filter_label = filter_label(panel, is_zh);
-    let thread_note = if panel.view.thread_compacted {
-        format!(" · {}", context_window::thread_compacted_badge(is_zh))
-    } else {
-        String::new()
-    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme::secondary_text())
         .title(Span::styled(
-            format!(" {title} · {filter_label}{thread_note} "),
+            format!(" {title} · {filter_label} "),
             theme::accent_text(),
         ));
 
     let lines = match &panel.detail {
-        Some(detail) => detail_lines(detail, is_zh, inner_w as usize),
+        Some(detail) => detail_lines(detail, is_zh, inner_w as usize, inner_h as usize),
         None => body_lines(panel, is_zh, inner_w, inner_h),
     };
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -207,6 +292,20 @@ fn body_lines(
     let view = &panel.view;
     let mut lines: Vec<Line<'static>> = Vec::new();
 
+    let inset = crate::tui::context_compaction::lines(view, is_zh)
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            Line::from(Span::styled(
+                format!("▏ {}", clipped(&text, width.saturating_sub(2) as usize)),
+                if i == 0 {
+                    theme::slot_ink_text(6, true).add_modifier(Modifier::BOLD)
+                } else {
+                    theme::slot_ink_text(6, true)
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
     match view.state {
         ContextState::Empty | ContextState::UnobservedAfterCompaction => {
             if view.window > 0 {
@@ -218,16 +317,11 @@ fn body_lines(
                     is_zh,
                 ));
             }
-            if view.thread_compacted {
-                lines.push(Line::from(Span::styled(
-                    format!("▣ {}", context_window::thread_compacted_badge(is_zh)),
-                    theme::slot_ink_text(6, true),
-                )));
-            }
+            lines.extend(inset);
             lines.push(Line::default());
             let notice = if view.state == ContextState::UnobservedAfterCompaction {
                 Some(context_window::unobserved_notice(is_zh))
-            } else if !view.thread_compacted {
+            } else if !view.thread_compacted && view.display.is_none() {
                 Some(context_window::no_request_notice(is_zh))
             } else {
                 None
@@ -274,7 +368,10 @@ fn body_lines(
     }
 
     lines.push(Line::default());
-    lines.push(hint_line(is_zh));
+    lines.push(hint_line(
+        is_zh,
+        view.display.as_ref().is_some_and(|d| d.has_summary),
+    ));
     lines
 }
 
@@ -354,18 +451,6 @@ fn meta_line(view: &ContextWindowView, is_zh: bool) -> Option<Line<'static>> {
     let model = context_window::model_row(&view.model, &view.provider);
     if !model.is_empty() {
         spans.push(Span::styled(model, theme::secondary_text()));
-    }
-    if view.has_compaction {
-        if !spans.is_empty() {
-            spans.push(Span::styled(" · ", theme::secondary_text()));
-        }
-        spans.push(Span::styled(
-            format!(
-                "▣ {}",
-                context_window::compaction_badge(view.has_compaction_summary, is_zh)
-            ),
-            theme::slot_ink_text(6, true),
-        ));
     }
     if view.turns > 0 {
         if !spans.is_empty() {
@@ -447,7 +532,28 @@ fn map_lines(
         };
         let rect = tile_body(tile.rect);
         fill(&mut grid, rect, bg, ink, textured, '▒');
-        if tile.header {
+        if tile.slot == 6 && lit {
+            // The result occupies exactly its token share; there is no reserved reading pane.
+            paint_header(&mut grid, tile, rect, bg, ink);
+            if rect.h >= 3 && rect.w >= 8 {
+                if let Some(d) = &panel.view.display {
+                    let room = rect.w.saturating_sub(2) as usize;
+                    for (i, line) in textwrap::wrap(&d.summary_preview, room)
+                        .into_iter()
+                        .take(usize::from(rect.h - 2))
+                        .enumerate()
+                    {
+                        put_text(
+                            &mut grid,
+                            rect.x + 1,
+                            rect.y + 1 + i as u16,
+                            &clipped(&line, room),
+                            Style::default().bg(bg).fg(ink),
+                        );
+                    }
+                }
+            }
+        } else if tile.header {
             if lit {
                 paint_header(&mut grid, tile, rect, bg, ink);
             }
@@ -747,16 +853,26 @@ fn item_lines(
     lines
 }
 
-fn hint_line(is_zh: bool) -> Line<'static> {
+fn hint_line(is_zh: bool, summary: bool) -> Line<'static> {
     let hint = if is_zh {
         "↑↓ 选择 · Tab 部位 · Enter 详情 · Esc 关闭"
     } else {
         "↑↓ select · Tab part · Enter detail · Esc close"
     };
-    Line::from(Span::styled(hint.to_string(), theme::secondary_text()))
+    let hint = if summary {
+        format!("{} · {hint}", if is_zh { "S 摘要" } else { "S summary" })
+    } else {
+        hint.to_owned()
+    };
+    Line::from(Span::styled(hint, theme::secondary_text()))
 }
 
-fn detail_lines(detail: &DetailState, is_zh: bool, width: usize) -> Vec<Line<'static>> {
+fn detail_lines(
+    detail: &DetailState,
+    is_zh: bool,
+    width: usize,
+    height: usize,
+) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     lines.push(Line::from(vec![Span::styled(
         detail.label.clone(),
@@ -764,21 +880,65 @@ fn detail_lines(detail: &DetailState, is_zh: bool, width: usize) -> Vec<Line<'st
     )]));
     lines.push(Line::default());
 
-    match &detail.text {
-        Some(text) => {
-            for wrapped in textwrap::wrap(text, width.max(4)) {
-                lines.push(Line::from(wrapped.into_owned()));
-            }
+    let has_calls = !detail.calls.is_empty();
+    if has_calls {
+        let n = detail.calls.len();
+        let visible = n.min((height.saturating_sub(4) / 3).clamp(1, 5));
+        let start = detail.call_cursor.saturating_sub(visible - 1);
+        for (i, call) in detail.calls.iter().enumerate().skip(start).take(visible) {
+            let active = i == detail.call_cursor;
+            let arrow = if active && detail.open_args.is_some() {
+                "▾"
+            } else {
+                "▸"
+            };
+            let suffix = if call.matched {
+                ""
+            } else if is_zh {
+                " · 未配对"
+            } else {
+                " · unpaired"
+            };
+            let label = format!("{arrow} {} #{}{suffix}", call.name, call.count);
+            lines.push(Line::from(Span::styled(
+                clipped(&label, width),
+                if active {
+                    theme::picker_selected()
+                } else {
+                    theme::secondary_text()
+                },
+            )));
         }
-        None => lines.push(Line::from(Span::styled(
-            context_window::released_text(is_zh).to_string(),
-            theme::secondary_text(),
-        ))),
     }
-
+    let body = detail.open_args.as_ref().or(detail.text.as_ref());
+    match body {
+        Some(text) if !text.is_empty() => {
+            let wrapped = textwrap::wrap(text, width.max(4));
+            let n = height.saturating_sub(lines.len() + 2).max(1);
+            let start = detail.scroll.min(wrapped.len().saturating_sub(n));
+            lines.extend(
+                wrapped
+                    .into_iter()
+                    .skip(start)
+                    .take(n)
+                    .map(|s| Line::from(s.into_owned())),
+            );
+        }
+        None => lines.push(Line::from(context_window::released_text(is_zh).to_string())),
+        _ => {}
+    }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
-        if is_zh { "Esc 返回" } else { "Esc back" }.to_string(),
+        if has_calls && is_zh {
+            "Tab 调用 · Enter 展开/收起 · ↑↓ 滚动 · Esc 返回"
+        } else if has_calls {
+            "Tab call · Enter expand/fold · ↑↓ scroll · Esc back"
+        } else if is_zh {
+            "↑↓ 滚动 · Esc 返回"
+        } else {
+            "↑↓ scroll · Esc back"
+        }
+        .to_string(),
         theme::secondary_text(),
     )));
     lines

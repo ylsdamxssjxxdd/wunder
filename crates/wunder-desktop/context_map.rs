@@ -1,6 +1,6 @@
 //! Context-window presentation data and treemap layout shared by both native shells.
 
-use crate::native::NativeContextWindow;
+use crate::native::{NativeCompaction, NativeContextWindow};
 
 /// The sixth palette slot: the checkpoint that replaced the thread's history.
 /// It is not a conversation role; it is shown as its own band so the user can
@@ -58,6 +58,87 @@ pub struct Record {
     pub measured: bool,
     pub turns: i64,
     pub parts: Vec<PartRecord>,
+    /// The compaction behind this request, when the user may be told about it.
+    /// `None` means the request was never compacted: the card draws no block
+    /// and keeps its full height for the map.
+    pub compaction: Option<CompactionBlock>,
+}
+
+/// What the card may honestly say about the compaction behind this request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompactionMode {
+    /// A confirmed compaction of this request that carried a summary body.
+    #[default]
+    Summary,
+    /// A confirmed compaction that carried only continuation/resume rows: the
+    /// old turns were dropped, but no summary text exists to open.
+    Continuation,
+    /// The thread was compacted, but this recorded request predates it. The
+    /// card may report the thread state, never a summary link.
+    Thread,
+}
+
+impl CompactionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Continuation => "continuation",
+            Self::Thread => "thread",
+        }
+    }
+}
+
+/// The compaction block drawn above the map. Its fields are only what the
+/// shells show: the source range, the token movement, and an excerpt. Nothing
+/// here sizes a rectangle, so a small checkpoint never pretends to be a large
+/// share of the window.
+#[derive(Clone, Debug, Default)]
+pub struct CompactionBlock {
+    pub mode: CompactionMode,
+    /// Tokens the replaced history held; 0 when the record does not know.
+    pub before: i64,
+    /// The engine's estimate of what the summary itself takes; 0 unknown.
+    pub after: i64,
+    /// Rows the compaction replaced, -1 when the record does not know.
+    pub users: i64,
+    pub assistants: i64,
+    pub tools: i64,
+    /// First characters of the summary, whitespace-collapsed. Empty when the
+    /// record has no summary or the text is no longer in memory.
+    pub preview: String,
+    /// One or two short excerpts of the human tasks the summary was built from.
+    /// Empty when the record does not know: the card then falls back to the
+    /// row counts, and to nothing at all if those are unknown too.
+    pub source_preview: String,
+    /// The compaction part's own tokens in this request (0 unknown): only the
+    /// small share swatch uses it, never the block's height.
+    pub part_tokens: i64,
+    /// The request's used tokens, the swatch's denominator.
+    pub used: i64,
+    /// True when the preview came from the request snapshot (a record written
+    /// before the display record existed); the full text then lives in that
+    /// item, not in the store.
+    pub from_snapshot: bool,
+    /// True when a click can open a real summary body. A thread-level or
+    /// continuation-only block must never look like a link.
+    pub openable: bool,
+}
+
+/// Longest excerpt the card shows before the full text is opened.
+pub const SUMMARY_PREVIEW_CHARS: usize = 220;
+/// The source line is one line on any width: it names the work, it is not read
+/// as a paragraph.
+pub const SOURCE_PREVIEW_CHARS: usize = 72;
+/// Calls listed at once in a row's detail. A row that made more keeps the rest
+/// behind one "N more" line: the list is paged, never silently truncated.
+pub const CALLS_PAGE: usize = 20;
+
+/// How many of `total` calls the list shows once `pages` pages are loaded, and
+/// how many are still hidden behind the "more" line. `pages` is 1-based; any
+/// value below 1 counts as the first page.
+pub fn call_window(total: usize, pages: usize) -> (usize, usize) {
+    let shown = total.min(CALLS_PAGE.saturating_mul(pages.max(1)));
+    (shown, total - shown)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -83,13 +164,31 @@ pub struct TipRow {
 
 impl Record {
     pub fn from_native(native: NativeContextWindow) -> Self {
+        Self::from_native_with(native, false)
+    }
+
+    /// `thread_compacted` is the composer's own flag: when the request was
+    /// recorded before a manual compaction there is no checkpoint to describe,
+    /// and the card may only say that much.
+    pub fn from_native_with(native: NativeContextWindow, thread_compacted: bool) -> Self {
         let mut native_parts = native.parts;
         let mut parts = Vec::new();
+        // The summary row's text lives in process memory only, so take it while
+        // the snapshot is still here: a record written before the display
+        // record existed can still show its excerpt.
+        let mut snapshot_summary: Option<String> = None;
         for (kind, slot) in PART_SLOTS {
             let Some(index) = native_parts.iter().position(|part| part.kind == kind) else {
                 continue;
             };
             let part = native_parts.swap_remove(index);
+            if kind == COMPACTION_KIND {
+                snapshot_summary = part
+                    .items
+                    .iter()
+                    .find(|item| item.tag == "summary" && item.tokens > 0 && !item.text.trim().is_empty())
+                    .map(|item| item.text.clone());
+            }
             parts.push(PartRecord {
                 slot,
                 tokens: part.tokens,
@@ -106,6 +205,18 @@ impl Record {
             });
         }
         let tokens: i64 = parts.iter().map(|part| part.tokens).sum();
+        let part_tokens = parts
+            .iter()
+            .find(|part| part.slot == COMPACTION_SLOT)
+            .map(|part| part.tokens)
+            .unwrap_or(0);
+        let compaction = compaction_block(
+            native.compaction,
+            part_tokens,
+            snapshot_summary,
+            thread_compacted,
+            tokens,
+        );
         Self {
             model: native.model,
             provider: native.provider,
@@ -114,6 +225,7 @@ impl Record {
             measured: native.measured,
             turns: native.turns,
             parts,
+            compaction,
         }
     }
 
@@ -148,6 +260,197 @@ impl Record {
             (true, _) => model.to_string(),
             (false, true) => provider.to_string(),
             (false, false) => format!("{provider} › {model}"),
+        }
+    }
+}
+
+/// Assemble the block the card draws above the map. The display record is the
+/// authority; a request recorded before it existed still describes its own
+/// checkpoint as part six, and the composer's thread flag covers a manual
+/// compaction that no request has carried yet. Anything else is `None`, so an
+/// uncompacted thread never spends map height on an empty band.
+fn compaction_block(
+    display: Option<NativeCompaction>,
+    part_tokens: i64,
+    snapshot_summary: Option<String>,
+    thread_compacted: bool,
+    used: i64,
+) -> Option<CompactionBlock> {
+    if let Some(display) = display {
+        // A record with nothing in it describes no checkpoint; do not turn an
+        // empty row into a block that says "compacted".
+        let known = display.before_tokens > 0
+            || display.after_estimate_tokens > 0
+            || display.source_users >= 0
+            || display.source_assistants >= 0
+            || display.source_tools >= 0
+            || !display.source_preview.trim().is_empty()
+            || !display.summary_preview.trim().is_empty()
+            || display.has_summary;
+        if known {
+            return Some(CompactionBlock {
+                mode: if display.has_summary {
+                    CompactionMode::Summary
+                } else {
+                    CompactionMode::Continuation
+                },
+                before: display.before_tokens.max(0),
+                after: display.after_estimate_tokens.max(0),
+                users: display.source_users,
+                assistants: display.source_assistants,
+                tools: display.source_tools,
+                preview: if display.has_summary {
+                    preview_text(&display.summary_preview, SUMMARY_PREVIEW_CHARS)
+                } else {
+                    // No summary was committed: an excerpt here would describe
+                    // text the model never received.
+                    String::new()
+                },
+                source_preview: preview_text(&display.source_preview, SOURCE_PREVIEW_CHARS),
+                part_tokens,
+                used,
+                from_snapshot: false,
+                // A confirmed summary is readable through the summary endpoint
+                // even when the excerpt itself is empty.
+                openable: display.has_summary,
+            });
+        }
+    }
+    if part_tokens > 0 {
+        let preview = snapshot_summary
+            .as_deref()
+            .map(|text| preview_text(text, SUMMARY_PREVIEW_CHARS))
+            .unwrap_or_default();
+        let has_summary = snapshot_summary.is_some();
+        return Some(CompactionBlock {
+            mode: if has_summary {
+                CompactionMode::Summary
+            } else {
+                CompactionMode::Continuation
+            },
+            // The old snapshot never recorded what the replaced history held,
+            // so the card must not invent a before/after pair for it.
+            before: 0,
+            after: 0,
+            users: -1,
+            assistants: -1,
+            tools: -1,
+            openable: !preview.is_empty(),
+            preview,
+            source_preview: String::new(),
+            part_tokens,
+            used,
+            from_snapshot: true,
+        });
+    }
+    if thread_compacted {
+        return Some(CompactionBlock {
+            mode: CompactionMode::Thread,
+            before: 0,
+            after: 0,
+            users: -1,
+            assistants: -1,
+            tools: -1,
+            preview: String::new(),
+            source_preview: String::new(),
+            part_tokens: 0,
+            used,
+            from_snapshot: false,
+            openable: false,
+        });
+    }
+    None
+}
+
+/// Collapse whitespace into single spaces and cut at a character boundary, so
+/// an excerpt reads as one plain line. Leading Markdown headings are dropped:
+/// a summary that opens with "## 摘要" would otherwise spend its excerpt on the
+/// title the card already shows. The full text is never shortened here — it is
+/// fetched on demand when the user opens it.
+pub fn preview_text(text: &str, max_chars: usize) -> String {
+    let body = text
+        .lines()
+        .skip_while(|line| {
+            let trimmed = line.trim();
+            trimmed.is_empty() || trimmed.starts_with('#')
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::with_capacity(max_chars.min(body.len()) + 4);
+    let mut pending_space = false;
+    let mut count = 0usize;
+    for ch in body.chars() {
+        if ch.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if count >= max_chars {
+            out.push('…');
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out.trim_end().to_string()
+}
+
+/// Everything both shells paint for the compaction band, already in the shape
+/// the shared Slint component takes. Wording stays in the UI (the two languages
+/// live there); this only decides what is known and formats the numbers.
+#[derive(Clone, Debug, Default)]
+pub struct CompactionView {
+    pub visible: bool,
+    /// `summary` / `continuation` / `thread`.
+    pub mode: &'static str,
+    pub source_preview: String,
+    pub preview: String,
+    /// "48.2K" / "6.4K"; empty when the record does not know.
+    pub before_text: String,
+    pub after_text: String,
+    pub users: i32,
+    pub assistants: i32,
+    pub tools: i32,
+    /// The checkpoint's own share of the request, for the small swatch.
+    pub share: f32,
+    pub openable: bool,
+}
+
+impl CompactionView {
+    /// The record's own view. `visible` says a compaction is worth telling the
+    /// user about at all; the card either draws it as the ordinary sixth part
+    /// tile (when the request has parts) or only offers the empty-state link.
+    pub fn of(record: &Record) -> Self {
+        let Some(block) = record.compaction.as_ref() else {
+            return Self::default();
+        };
+        Self {
+            visible: true,
+            mode: block.mode.as_str(),
+            source_preview: block.source_preview.clone(),
+            preview: block.preview.clone(),
+            before_text: if block.before > 0 {
+                fmt_k(block.before)
+            } else {
+                String::new()
+            },
+            after_text: if block.after > 0 {
+                fmt_k(block.after)
+            } else {
+                String::new()
+            },
+            users: block.users.clamp(-1, i32::MAX as i64) as i32,
+            assistants: block.assistants.clamp(-1, i32::MAX as i64) as i32,
+            tools: block.tools.clamp(-1, i32::MAX as i64) as i32,
+            share: if block.used > 0 && block.part_tokens > 0 {
+                (block.part_tokens as f32 / block.used as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            openable: block.openable,
         }
     }
 }
@@ -217,6 +520,9 @@ pub struct Tile {
     pub item: i32,
     pub show_name: bool,
     pub show_value: bool,
+    /// The compaction block's own excerpt, when this tile is that block and is
+    /// big enough to hold it. Empty everywhere else.
+    pub note: String,
 }
 
 impl Tile {
@@ -459,6 +765,20 @@ pub fn layout(record: &Record, width: f64, height: f64, include_tips: bool) -> L
         };
         let entry = &part_entries[index];
         let sorted = sorted_items(part);
+        // The compaction checkpoint stays one real part block: its rows are
+        // the summary and the continuation the engine wrote, not sub-areas a
+        // person can size by clicking. The block says what it left behind when
+        // it is big enough to hold a line, and keeps the plain name+value when
+        // it is small.
+        let note = if part.slot == COMPACTION_SLOT && rect.w >= 150.0 && rect.h >= 86.0 {
+            record
+                .compaction
+                .as_ref()
+                .map(|block| block.preview.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         emit_tile(
             &mut laid,
             rect,
@@ -469,8 +789,9 @@ pub fn layout(record: &Record, width: f64, height: f64, include_tips: bool) -> L
             w,
             h,
             include_tips,
+            &note,
         );
-        if sorted.is_empty() {
+        if part.slot == COMPACTION_SLOT || sorted.is_empty() {
             continue;
         }
         let area = rect.w * rect.h;
@@ -587,6 +908,7 @@ pub fn layout(record: &Record, width: f64, height: f64, include_tips: bool) -> L
                 w,
                 h,
                 include_tips,
+                "",
             );
         }
     }
@@ -614,6 +936,7 @@ pub fn layout(record: &Record, width: f64, height: f64, include_tips: bool) -> L
             w,
             h,
             include_tips,
+            "",
         );
     }
     laid
@@ -629,6 +952,7 @@ fn emit_tile(
     map_w: f64,
     map_h: f64,
     include_tips: bool,
+    note: &str,
 ) {
     // 安全盒保护：squarify 的浮点累加与局部提薄循环都可能让一块稍微探出
     // 地图盒。把瓦片裁进 [0, map_w] × [0, map_h]，换算成比例后保证
@@ -654,6 +978,7 @@ fn emit_tile(
         item: entry.item,
         show_name: !bare,
         show_value: !bare && !low,
+        note: note.to_string(),
     });
     if include_tips {
         laid.tips

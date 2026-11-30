@@ -596,6 +596,21 @@ impl<'a> PostgresThreadLog<'a> {
         Ok(messages)
     }
 
+    pub(crate) fn latest_compaction_checkpoint(
+        &self,
+        user: &str,
+        session: &str,
+    ) -> Result<Option<wunder_core::thread_store::LatestCompactionCheckpoint>> {
+        self.check_owner(user, session)?;
+        match crate::storage::canonical_thread_log::wait(
+            self.store
+                .latest_compaction_checkpoint(&ThreadId::new(session)?),
+        )? {
+            Ok(checkpoint) => Ok(checkpoint),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(crate) fn latest_thread_user_round_by_session(&self, session: &str) -> Result<i64> {
         let mut c = self.storage.conn()?;
         Ok(c.query_opt(

@@ -21,7 +21,7 @@ export { ToastState }
 import { ProcessEntry } from "theme.slint";
 import { ApprovalPanel, Composer, GoalBanner, InquiryPanel, ModelSetupBanner, StatusDock } from "composer.slint";
 // 上下文窗口卡片：从输入区模型浮层打开，按部位展示这一份请求的构成。
-import { ContextWindowPanel, ContextPartRow, ContextItemRow, ContextTile, ContextTipRow } from "context_window.slint";
+import { ContextWindowPanel, ContextPartRow, ContextItemRow, ContextCallRow, ContextTile, ContextTipRow } from "context_window.slint";
 export { ContextPartRow, ContextItemRow, ContextTile, ContextTipRow }
 import { TimelineView } from "timeline.slint";
 import { ChatSplitWorkspace } from "chat_split.slint";
@@ -1181,8 +1181,12 @@ export component MainWindow inherits Window {
     in-out property <bool> context-has-data: false;
     in-out property <string> context-model-label;
     in-out property <int> context-turns: 0;
-    in-out property <bool> context-has-compaction: false;
-    in-out property <bool> context-compaction-summary: false;
+    // 压缩是树图里按 token 比例的第六个部位：这里只留详情要用的来源与
+    // 压缩前后读数，另有「有没有压缩」供空态链接判断。
+    in-out property <bool> context-compaction-visible: false;
+    in-out property <string> context-compaction-source-preview;
+    in-out property <string> context-compaction-before-text;
+    in-out property <string> context-compaction-after-text;
     // 方块/格子的悬停提示卡；文字由 Rust 按选中的条目填。
     in-out property <bool> context-tip-open: false;
     in-out property <string> context-tip-kind;
@@ -1205,6 +1209,10 @@ export component MainWindow inherits Window {
     in-out property <string> context-detail-pct;
     in-out property <string> context-detail-text;
     in-out property <[ContextItemRow]> context-detail-rows: [];
+    // 条目详情里的工具调用：折叠列表，展开时才带该次调用的参数。
+    in-out property <[ContextCallRow]> context-detail-calls: [];
+    // 一页之外还剩多少次调用：那一行是继续取下一页，不是把它们丢掉。
+    in-out property <int> context-detail-calls-hidden: 0;
     in-out property <int> context-detail-row-open: -1;
     in-out property <string> context-detail-row-text;
     callback load-context-window();
@@ -1215,6 +1223,8 @@ export component MainWindow inherits Window {
     callback context-compaction-open();
     callback context-map-resized(length, length);
     callback context-detail-row-toggle(int, int, string, string, int);
+    callback context-detail-call-toggle(int);
+    callback context-detail-calls-more();
     callback context-detail-dismissed();
     in-out property <string> reasoning-effort: "default";
     callback stop-generation();
@@ -2550,9 +2560,10 @@ export component MainWindow inherits Window {
         has-data: root.context-has-data;
         model-label: root.context-model-label;
         turns: root.context-turns;
-        has-compaction: root.context-has-compaction;
-        compaction-summary: root.context-compaction-summary;
-        thread-compacted: root.context-compacted;
+        compaction-visible: root.context-compaction-visible;
+        compaction-source-preview: root.context-compaction-source-preview;
+        compaction-before-text: root.context-compaction-before-text;
+        compaction-after-text: root.context-compaction-after-text;
         tip-open: root.context-tip-open;
         tip-kind: root.context-tip-kind;
         tip-slot: root.context-tip-slot;
@@ -2573,6 +2584,8 @@ export component MainWindow inherits Window {
         detail-pct: root.context-detail-pct;
         detail-text: root.context-detail-text;
         detail-rows: root.context-detail-rows;
+        detail-calls: root.context-detail-calls;
+        detail-calls-hidden: root.context-detail-calls-hidden;
         detail-row-open: root.context-detail-row-open;
         detail-row-text: root.context-detail-row-text;
         dismissed => { root.context-window-open = false; }
@@ -2582,6 +2595,8 @@ export component MainWindow inherits Window {
         legend-open(slot) => { root.context-legend-open(slot); }
         compaction-open => { root.context-compaction-open(); }
         map-resized(width, height) => { root.context-map-resized(width, height); }
+        detail-call-toggle(index) => { root.context-detail-call-toggle(index); }
+        detail-calls-more => { root.context-detail-calls-more(); }
         detail-row-toggle(index, slot, tag, name, count) => { root.context-detail-row-toggle(index, slot, tag, name, count); }
         detail-dismissed => { root.context-detail-dismissed(); }
     }

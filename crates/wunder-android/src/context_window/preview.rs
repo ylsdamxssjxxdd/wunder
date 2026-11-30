@@ -1,13 +1,24 @@
 use super::{
     format_k, no_tip, part_detail_rows, part_rows, percent, summary, tiles, DEFAULT_MAP_BOX,
 };
-use crate::{CtxTip, MobileWindow};
+use crate::{ContextCallRow, CtxTip, MobileWindow};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::rc::Rc;
 use wunder_desktop::context_map::{ItemRecord, PartRecord, Record};
 
+/// 预览里展开一次调用时显示的参数样本（不是任何真实线程的内容）。
+const SAMPLE_CALL_ARGS: &str = "{\n  \"path\": \"notes/schedule.md\",\n  \"limit\": 2\n}";
+
 pub fn open(ui: &MobileWindow, page: &str) {
-    let record = Rc::new(sample(page == "context-empty"));
+    let mut sample_record = sample(page == "context-empty" || page == "context-empty-compacted");
+    if page == "context-empty-compacted" {
+        // 刚手动压缩、还没有新的请求快照：只有空态里那一行小链接。
+        sample_record.compaction = Some(wunder_desktop::context_map::CompactionBlock {
+            mode: wunder_desktop::context_map::CompactionMode::Thread,
+            ..Default::default()
+        });
+    }
+    let record = Rc::new(sample_record);
     let fields = summary(&record);
     ui.set_context_tip(no_tip());
     ui.set_context_window_has_data(record.has_data());
@@ -18,10 +29,11 @@ pub fn open(ui: &MobileWindow, page: &str) {
     ui.set_context_window_pct_text(fields.pct_text.into());
     ui.set_context_window_model_label(fields.model_label.into());
     ui.set_context_window_turns_text(fields.turns_text.into());
-    ui.set_context_window_has_compaction(record.has_data() && record.compaction().is_some());
-    ui.set_context_window_compaction_summary(
-        record.has_data() && record.compaction_summary().is_some(),
-    );
+    let band = wunder_desktop::context_map::CompactionView::of(&record);
+    ui.set_context_window_compaction_visible(band.visible);
+    ui.set_context_window_compaction_source_preview(band.source_preview.into());
+    ui.set_context_window_compaction_before_text(band.before_text.into());
+    ui.set_context_window_compaction_after_text(band.after_text.into());
     ui.set_context_window_parts(ModelRc::new(VecModel::from(part_rows(&record))));
     ui.set_context_window_tiles(ModelRc::new(VecModel::from(tiles(
         &record,
@@ -57,16 +69,20 @@ pub fn open(ui: &MobileWindow, page: &str) {
     let sample = Rc::clone(&record);
     ui.on_context_compaction_open(move || {
         if let Some(ui) = weak.upgrade() {
-            if let Some(item) = sample.compaction_summary() {
-                show_item(
-                    &ui,
-                    &sample,
-                    wunder_desktop::context_map::COMPACTION_SLOT,
-                    item,
-                );
-            } else {
-                show_part(&ui, &sample, wunder_desktop::context_map::COMPACTION_SLOT);
-            }
+            // 预览走与手机同一条路径：只有带真摘要的块才打开全文。
+            let Some(block) = sample.compaction.clone().filter(|block| block.openable) else {
+                return;
+            };
+            ui.set_context_detail_kind("compaction".into());
+            ui.set_context_detail_slot(wunder_desktop::context_map::COMPACTION_SLOT);
+            ui.set_context_detail_value(format_k(block.part_tokens).into());
+            ui.set_context_detail_pct(percent(block.part_tokens, sample.tokens).into());
+            ui.set_context_detail_rows(ModelRc::default());
+            ui.set_context_detail_text(
+                "已确认本周五上线，回归测试还剩两项待完成；发布窗口不晚于 18:00。".into(),
+            );
+            ui.set_context_detail_row_open(-1);
+            ui.set_context_detail_open(true);
         }
     });
     let weak = ui.as_weak();
@@ -97,10 +113,41 @@ pub fn open(ui: &MobileWindow, page: &str) {
             if ui.get_context_detail_row_open() == row {
                 ui.set_context_detail_row_open(-1);
                 ui.set_context_detail_row_text("".into());
+                // 收起这一行：它的调用列表和参数也一起丢掉。
+                ui.set_context_detail_calls(ModelRc::default());
+                ui.set_context_detail_calls_hidden(0);
             } else {
                 ui.set_context_detail_row_open(row);
-                ui.set_context_detail_row_text(r#"{ "sample": true }"#.into());
+                ui.set_context_detail_row_text("先看这两份排期，再决定发布窗口。".into());
+                // 从部位里展开一行，这一行自己的调用同样列在下面。
+                ui.set_context_detail_calls(ModelRc::new(VecModel::from(sample_calls())));
+                ui.set_context_detail_calls_hidden(0);
             }
+        }
+    });
+    // 预览里的调用行：与手机同一条路径，展开才出现该次调用的参数。
+    let weak = ui.as_weak();
+    ui.on_context_detail_call_toggle(move |index| {
+        if let Some(ui) = weak.upgrade() {
+            let model = ui.get_context_detail_calls();
+            let open = model
+                .row_data(index.max(0) as usize)
+                .map(|row| row.open)
+                .unwrap_or(false);
+            let rows: Vec<ContextCallRow> = (0..model.row_count())
+                .filter_map(|i| model.row_data(i))
+                .enumerate()
+                .map(|(i, row)| ContextCallRow {
+                    open: !open && i == index as usize,
+                    text: if !open && i == index as usize {
+                        SAMPLE_CALL_ARGS.into()
+                    } else {
+                        "".into()
+                    },
+                    ..row
+                })
+                .collect();
+            ui.set_context_detail_calls(ModelRc::new(VecModel::from(rows)));
         }
     });
     let weak = ui.as_weak();
@@ -119,7 +166,19 @@ pub fn open(ui: &MobileWindow, page: &str) {
     ui.set_context_window_open(true);
     match page {
         "context-part-detail" => show_part(ui, &record, 2),
-        "context-item-detail" => show_item(ui, &record, 2, &record.part(2).unwrap().items[0]),
+        "context-item-detail" => show_item(ui, &record, 5, &record.part(5).unwrap().items[0]),
+        // 折叠的工具调用：默认只有「工具名 #N」。
+        "context-calls" => show_item(ui, &record, 5, &record.part(5).unwrap().items[0]),
+        // 展开其中一条：参数只在这一行出现。
+        "context-call-open" => {
+            show_item(ui, &record, 5, &record.part(5).unwrap().items[0]);
+            ui.invoke_context_detail_call_toggle(1);
+        }
+        // 部位里展开一行：这一行自己的调用也列在下面，能继续点开参数。
+        "context-part-row" => {
+            show_part(ui, &record, 5);
+            ui.invoke_context_detail_row_toggle(0, 5, "turn".into(), "".into(), 6);
+        }
         _ => {}
     }
 }
@@ -188,8 +247,39 @@ fn show_item(ui: &MobileWindow, record: &Record, slot: i32, item: &ItemRecord) {
     ui.set_context_detail_value(format_k(item.tokens).into());
     ui.set_context_detail_pct(percent(item.tokens, record.tokens).into());
     ui.set_context_detail_rows(ModelRc::default());
-    ui.set_context_detail_text(r#"{ "sample": true }"#.into());
+    // 会话行：正文 + 两个折叠的调用（一个有结果、一个没有），点开才出现参数。
+    let (text, calls): (&str, Vec<ContextCallRow>) = match item.tag.as_str() {
+        "turn" | "reply" | "resumed" => (
+            "先看这两份排期，再决定发布窗口。",
+            sample_calls(),
+        ),
+        _ => ("正文只保留在当前进程内，重启或释放后不可查看。", Vec::new()),
+    };
+    ui.set_context_detail_text(text.into());
+    ui.set_context_detail_calls(ModelRc::new(VecModel::from(calls)));
     ui.set_context_detail_open(true);
+}
+
+/// 预览里的调用行：一个有对应结果、一个没有，默认都折叠。
+fn sample_calls() -> Vec<ContextCallRow> {
+    vec![
+        ContextCallRow {
+            key: "call-1".into(),
+            name: "sample_reader".into(),
+            count: 1,
+            matched: true,
+            open: false,
+            text: "".into(),
+        },
+        ContextCallRow {
+            key: "call-2".into(),
+            name: "sample_filter".into(),
+            count: 2,
+            matched: false,
+            open: false,
+            text: "".into(),
+        },
+    ]
 }
 
 fn sample(empty: bool) -> Record {
@@ -234,8 +324,33 @@ fn sample(empty: bool) -> Record {
             5,
             vec![item("turn", "", 5, 1_700), item("turn", "", 6, 2_100)],
         ),
+        // 压缩检查点就是第六个部位：按 token 占比占一块真实面积。
+        part(
+            6,
+            vec![
+                item("summary", "", 1, 2_100),
+                item("continuation", "", 1, 300),
+            ],
+        ),
     ];
     record.tokens = record.parts.iter().map(|part| part.tokens).sum();
+    // 预览里的压缩块：来源、摘要节选、token 走向各租一行，正文只在点开时
+    // 才出现。数值是布局样本，不是任何真实线程的数据。
+    record.compaction = Some(wunder_desktop::context_map::CompactionBlock {
+        mode: wunder_desktop::context_map::CompactionMode::Summary,
+        before: 96_400,
+        after: 7_300,
+        users: 9,
+        assistants: 11,
+        tools: 23,
+        preview: "已决定先做排期对比，再按结论统一发布窗口；回归测试与灰度名单仍待确认。"
+            .into(),
+        source_preview: "对比两种排期方案 · 统一发布窗口".into(),
+        part_tokens: 2_400,
+        used: record.tokens,
+        from_snapshot: false,
+        openable: true,
+    });
     record
 }
 

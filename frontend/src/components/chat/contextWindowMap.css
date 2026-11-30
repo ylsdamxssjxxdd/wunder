@@ -1,0 +1,71 @@
+/* One treemap at the card's own width: every part keeps its real token share,
+   and nothing shares the row with the map. Compaction is an ordinary tile. */
+.cx-map {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 240px;
+  background-color: var(--mz-surface, #ffffff);
+}
+
+.cx-tile {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 5px 9px;
+  border: 1px solid;
+  border-radius: 7px;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+}
+
+.cx-tile.is-hatch {
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(31, 35, 41, 0.05) 0,
+    rgba(31, 35, 41, 0.05) 1px,
+    transparent 1px,
+    transparent 6px
+  );
+}
+
+.cx-tile-label {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cx-tile-value {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A short excerpt inside the already allocated tile, never a sizing input. */
+.cx-tile-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 14px;
+  color: #754616;
+}

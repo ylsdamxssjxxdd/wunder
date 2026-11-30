@@ -2,7 +2,7 @@
   <div class="cx-detail-overlay" @mousedown.self="emit('close')">
     <div
       class="cx-detail-card cx-detail-card--item"
-      :style="{ height: state.text !== '' ? '520px' : '220px' }"
+      :style="{ height: cardHeight }"
       role="dialog"
       aria-modal="true"
     >
@@ -19,10 +19,19 @@
       <div class="cx-detail-divider"></div>
       <div class="cx-detail-body">
         <div v-if="state.loading" class="cx-detail-note">{{ t('common.loading') }}</div>
-        <div v-else-if="state.text === ''" class="cx-detail-note">
+        <div v-else-if="state.unavailable" class="cx-detail-note">
           {{ t('chat.contextWindow.textReleased') }}
         </div>
-        <pre v-else class="cx-detail-text">{{ state.text }}</pre>
+        <pre v-else-if="state.text" class="cx-detail-text">{{ state.text }}</pre>
+        <ContextCallsPanel
+          v-if="state.calls.length"
+          :calls="state.calls"
+          :open-key="state.openCallKey"
+          :text="state.callText"
+          :loading="state.callLoading"
+          :unavailable="state.callUnavailable"
+          @toggle="emit('toggle-call', $event)"
+        />
       </div>
     </div>
   </div>
@@ -32,18 +41,35 @@
 import { computed } from 'vue';
 
 import { useI18n } from '@/i18n';
-import { paletteFor, type ItemDetailState } from '@/components/chat/contextWindowView';
+import ContextCallsPanel from '@/components/chat/ContextCallsPanel.vue';
+import {
+  paletteFor,
+  type ContextCallEntry,
+  type ItemDetailState
+} from '@/components/chat/contextWindowView';
 
 const props = defineProps<{
   state: ItemDetailState;
   partLabel: string;
 }>();
 
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{
+  close: [];
+  'toggle-call': [call: ContextCallEntry];
+}>();
 
 const { t } = useI18n();
 
 const palette = computed(() => paletteFor(props.state.slot));
+
+// A pure-call turn has no prose, so the sheet must still fit its call rows;
+// the fixed 220px height clipped the last row and its 无对应结果 hint.
+const cardHeight = computed(() => {
+  if (props.state.text !== '') return '520px';
+  const calls = Math.min(6, props.state.calls.length);
+  const open = props.state.openCallKey ? 100 : 0;
+  return `${Math.min(520, Math.max(220, 200 + calls * 30 + open))}px`;
+});
 </script>
 
 <style scoped>

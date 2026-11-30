@@ -25,23 +25,6 @@ fn main() {
             ui.set_ime_height(px);
         }
     }
-    // `WUNDER_PREVIEW_VOICE=<recording|system|transcribing>` paints the voice
-    // strip without a microphone, so its wording and height can be reviewed.
-    if let Ok(value) = std::env::var("WUNDER_PREVIEW_VOICE") {
-        match value.trim() {
-            "recording" => {
-                ui.set_voice_phase(1);
-                ui.set_voice_elapsed("00:07".into());
-            }
-            "system" => {
-                ui.set_voice_phase(1);
-                ui.set_voice_system(true);
-                ui.set_voice_elapsed("00:03".into());
-            }
-            "transcribing" => ui.set_voice_phase(2),
-            _ => {}
-        }
-    }
     // `WUNDER_PREVIEW_SNAPSHOT=<file.ppm>` renders one frame and quits; the
     // phone window cannot be grabbed by the desktop screenshot tools.
     if let Ok(path) = std::env::var("WUNDER_PREVIEW_SNAPSHOT") {

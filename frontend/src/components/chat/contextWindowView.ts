@@ -23,6 +23,26 @@ export type ContextWindowPartRow = {
   items: ContextWindowItemRow[];
 };
 
+/**
+ * The optional compaction summary the engine may attach to a snapshot.
+ *
+ * `before_tokens` is the provider's last observed count; `after_estimate_tokens`
+ * is a local estimate of the compacted messages. They come from different
+ * bases, so this module never derives a saving percentage from them. Counts
+ * that the engine does not know are -1 and must stay unrendered.
+ */
+export type CompactionDisplay = {
+  beforeTokens: number;
+  afterEstimateTokens: number;
+  sourceUsers: number;
+  sourceAssistants: number;
+  sourceTools: number;
+  /** Short excerpt of the human task inside the compacted history; may be ''. */
+  sourcePreview: string;
+  summaryPreview: string;
+  hasSummary: boolean;
+};
+
 export type ContextWindowRecord = {
   model: string;
   provider: string;
@@ -31,6 +51,8 @@ export type ContextWindowRecord = {
   measured: boolean;
   turns: number;
   parts: ContextWindowPartRow[];
+  /** Absent on old snapshots; when null there is no current compaction band. */
+  compactionDisplay: CompactionDisplay | null;
 };
 
 export const PART_KINDS = ['system', 'tools', 'files', 'results', 'chat', 'compaction'] as const;
@@ -54,6 +76,74 @@ const asNumber = (value: unknown): number => {
 };
 
 const asString = (value: unknown): string => String(value ?? '').trim();
+
+const asCountOrUnknown = (value: unknown): number => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const rounded = Math.round(value);
+    return rounded >= 0 ? rounded : -1;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) {
+      const rounded = Math.round(parsed);
+      return rounded >= 0 ? rounded : -1;
+    }
+  }
+  return -1;
+};
+
+const asPositiveTokens = (value: unknown): number => {
+  const count = asCountOrUnknown(value);
+  return count > 0 ? count : -1;
+};
+
+const asPreview = (value: unknown): string => {
+  const text = asString(value).replace(/\s+/g, ' ');
+  if (text.length <= 400) return text;
+  return `${text.slice(0, 400).trimEnd()}…`;
+};
+
+/**
+ * Normalize the optional `compaction_display` payload.
+ *
+ * Old snapshots omit it; a present object is the only source for source
+ * counts and the before/after pair. An object with nothing knowable is
+ * treated as absent so the band never invents a compaction.
+ */
+export function normalizeCompactionDisplay(raw: unknown): CompactionDisplay | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = raw as Record<string, unknown>;
+  const beforeTokens = asPositiveTokens(source.before_tokens);
+  const afterEstimateTokens = asPositiveTokens(source.after_estimate_tokens);
+  const sourceUsers = asCountOrUnknown(source.source_users);
+  const sourceAssistants = asCountOrUnknown(source.source_assistants);
+  const sourceTools = asCountOrUnknown(source.source_tools);
+  const preview = asPreview(source.summary_preview);
+  const sourcePreview = asPreview(source.source_preview);
+  const declaredSummary = source.has_summary;
+  const hasSummary =
+    declaredSummary === true ||
+    (declaredSummary === undefined && preview !== '');
+  const display: CompactionDisplay = {
+    beforeTokens,
+    afterEstimateTokens,
+    sourceUsers,
+    sourceAssistants,
+    sourceTools,
+    sourcePreview,
+    summaryPreview: hasSummary ? preview : '',
+    hasSummary
+  };
+  const known =
+    display.beforeTokens > 0 ||
+    display.afterEstimateTokens > 0 ||
+    display.sourceUsers > 0 ||
+    display.sourceAssistants > 0 ||
+    display.sourceTools > 0 ||
+    display.sourcePreview !== '' ||
+    display.hasSummary;
+  return known ? display : null;
+}
 
 const normalizeItems = (
   source: unknown,
@@ -107,7 +197,8 @@ export function normalizeContextWindow(raw: unknown): ContextWindowRecord {
     tokens: parts.reduce((sum, part) => sum + part.tokens, 0),
     measured: source.measured === true,
     turns: asNumber(source.turns),
-    parts
+    parts,
+    compactionDisplay: normalizeCompactionDisplay(source.compaction_display)
   };
 }
 
@@ -248,6 +339,64 @@ export const modelLabel = (record: ContextWindowRecord): string => {
   if (!model) return provider;
   return `${provider} › ${model}`;
 };
+
+// ---- Compaction band ------------------------------------------------------
+
+/**
+ * The compacted history's source range. Unknown counts (-1) stay out; a known
+ * zero adds no information to a one-line band and is omitted too.
+ */
+export function compactionSourceLabels(
+  display: CompactionDisplay,
+  t: TranslateFn
+): string[] {
+  const rows: Array<[number, string]> = [
+    [display.sourceUsers, 'chat.contextWindow.compactionSourceUsers'],
+    [display.sourceAssistants, 'chat.contextWindow.compactionSourceAssistants'],
+    [display.sourceTools, 'chat.contextWindow.compactionSourceTools']
+  ];
+  return rows
+    .filter(([count]) => count > 0)
+    .map(([count, key]) => t(key, { count }));
+}
+
+/**
+ * Before/after in one short line. The two numbers use different bases, so
+ * this deliberately never computes a percentage or a "saved" share.
+ */
+export function compactionTokenText(
+  display: CompactionDisplay,
+  t: TranslateFn
+): string {
+  const before = display.beforeTokens > 0 ? fmtK(display.beforeTokens) : '';
+  const after = display.afterEstimateTokens > 0 ? fmtK(display.afterEstimateTokens) : '';
+  if (before && after) return t('chat.contextWindow.compactionTokensBoth', { before, after });
+  if (before) return t('chat.contextWindow.compactionBefore', { before });
+  if (after) return t('chat.contextWindow.compactionAfterEstimate', { after });
+  return '';
+}
+
+/** Normalize the call list of a turn/resumed item; keep the API order. */
+export function normalizeCallEntries(raw: unknown): ContextCallEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => {
+      const record = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+      return {
+        key: asString(record.key),
+        name: asString(record.name),
+        count: asNumber(record.count),
+        matched: record.matched === true
+      };
+    })
+    .filter((entry) => entry.key !== '');
+}
+
+/** Collapsed call row label; the same name/count used by the result row. */
+export function contextCallLabel(call: ContextCallEntry, t: TranslateFn): string {
+  const name = call.name || t('chat.contextWindow.callFallbackName');
+  return `${name} #${call.count}`;
+}
 
 // ---- Size-sorted helpers shared by the map, grid and detail ---------------
 
@@ -528,10 +677,13 @@ export function layoutTiles(
 
   // A padded zero-token compaction slot is a legend placeholder, never a tile:
   // drawing it would give a compaction that did not happen a block on the map.
-  // The first five keep their existing zero-token floor behaviour.
-  const drawable = record.parts.filter(
-    (part) => part.kind !== 'compaction' || part.tokens > 0
-  );
+  // The first five keep their existing zero-token floor behaviour. Sort by
+  // value so squarify can keep every part closer to square; the fixed slot
+  // order is presentation-only and the legend still lists the stable order.
+  const drawable = record.parts
+    .filter((part) => part.kind !== 'compaction' || part.tokens > 0)
+    .slice()
+    .sort((a, b) => b.tokens - a.tokens);
   const partEntries: Entry[] = drawable.map((part) => {
     const sorted = sortedItems(part);
     return {
@@ -569,6 +721,11 @@ export function layoutTiles(
     const entry = partEntries[index];
     const sorted = sortedItems(part);
     emitTile(laid, rect, entry, sorted, record.tokens, scale, w, h);
+    // The compaction part is represented by its real token share as one tile;
+    // the readable summary lives in the fixed panel beside the map. Splitting
+    // it into summary/continuation items made a thin far-right strip with no
+    // room for its own labels.
+    if (part.kind === 'compaction') continue;
     if (sorted.length === 0) continue;
     const area = rect.w * rect.h;
     if (area < TILE_MIN * 2) continue;
@@ -749,6 +906,14 @@ export function tileTarget(record: ContextWindowRecord, tile: ContextTile): Cont
   return { kind: 'part', slot: tile.slot };
 }
 
+/** One tool call recorded inside a turn/resumed item. */
+export type ContextCallEntry = {
+  key: string;
+  name: string;
+  count: number;
+  matched: boolean;
+};
+
 /** State held for the item detail overlay; text comes only from the memory endpoint. */
 export type ItemDetailState = {
   kind: 'item';
@@ -762,6 +927,11 @@ export type ItemDetailState = {
   text: string;
   loading: boolean;
   unavailable: boolean;
+  calls: ContextCallEntry[];
+  openCallKey: string;
+  callText: string;
+  callLoading: boolean;
+  callUnavailable: boolean;
 };
 
 /** State held for the part detail overlay; one row expands its own text. */
@@ -775,6 +945,22 @@ export type PartDetailState = {
   openRow: number;
   rowText: string;
   rowLoading: boolean;
+  rowUnavailable: boolean;
+  rowCalls: ContextCallEntry[];
+  openCallKey: string;
+  callText: string;
+  callLoading: boolean;
+  callUnavailable: boolean;
 };
 
 export type DetailState = ItemDetailState | PartDetailState;
+
+/** Full compaction summary loaded on demand; never a preview standing in. */
+export type CompactionDetailState = {
+  loading: boolean;
+  text: string;
+  unavailable: boolean;
+  failed: boolean;
+  /** A real compaction checkpoint that has no summary body at all. */
+  noSummary: boolean;
+};

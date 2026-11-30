@@ -5,8 +5,8 @@
 // 呈现，不在前端推算 token。
 import { Theme } from "design_tokens.slint";
 import { I18n } from "i18n.slint";
-import { ContextCompactionBadge, ContextTile, ContextTileView, ContextColors, ContextText } from "context_tile.slint";
-export { ContextTile, ContextColors, ContextText }
+import { ContextCallList, ContextCallRow, ContextTile, ContextTileView, ContextColors, ContextText } from "context_tile.slint";
+export { ContextCallRow, ContextTile, ContextColors, ContextText }
 import { ModalDialog } from "components.slint";
 import { ScrollView } from "std-widgets.slint";
 
@@ -57,13 +57,13 @@ export component ContextWindowPanel inherits Rectangle {
     in property <string> model-label: "";
     // 本线程已承载的对话轮次，摘要行一并展示。
     in property <int> turns: 0;
-    // 这次请求里有压缩检查点：无论压缩块多小，标题行都给出醒目标记。
-    in property <bool> has-compaction: false;
-    // 检查点里带有真正的摘要正文，标记才写「摘要」；只有续接时保持「已压缩」。
-    in property <bool> compaction-summary: false;
-    // 线程级已压缩标记（来自输入区同一标志）。它可能比这张图更新：刚手动
-    // 压缩时，这里记录的最后一次请求还没有压缩检查点。
-    in property <bool> thread-compacted: false;
+    // 压缩是树图里按 token 比例的第六个部位，没有横幅也没有侧栏。摘要节选
+    // 只写在那一块自己身上（块太小就省略），点开才读全文；没有请求快照时，
+    // 空态给出一个小链接打开同一份详情。
+    in property <bool> compaction-visible: false;
+    in property <string> compaction-source-preview: "";
+    in property <string> compaction-before-text: "";
+    in property <string> compaction-after-text: "";
     // Hover card of a tile; the strings are raw keys the panel words.
     in property <bool> tip-open: false;
     in property <string> tip-kind: "";
@@ -85,6 +85,10 @@ export component ContextWindowPanel inherits Rectangle {
     in property <string> detail-value: "";
     in property <string> detail-pct: "";
     in property <[ContextItemRow]> detail-rows: [];
+    // 条目详情里的工具调用：默认只列「工具名 #N」，展开才带参数正文。
+    // 一页放不下的调用留在 hidden 里，由「另外 N 次调用」继续取。
+    in property <[ContextCallRow]> detail-calls: [];
+    in property <int> detail-calls-hidden: 0;
     // The item's own text, kept whole in process memory and shown in full.
     in property <string> detail-text: "";
     // A part's rows open one at a time; this is the row index and the text
@@ -99,6 +103,8 @@ export component ContextWindowPanel inherits Rectangle {
     callback compaction-open();
     callback map-resized(length, length);
     callback detail-row-toggle(int, int, string, string, int);
+    callback detail-call-toggle(int);
+    callback detail-calls-more();
     callback detail-dismissed();
 
     width: 100%; height: 100%;
@@ -144,18 +150,8 @@ export component ContextWindowPanel inherits Rectangle {
                     color: Theme.text; font-size: Theme.font-md; font-weight: 700;
                     vertical-alignment: center;
                 }
-                // 压缩标记独立于地图块面：树图最小块放不下字时，也能在标题行
-                // 一眼看出这次请求带着压缩检查点；点了才打开摘要（有正文时）。
-                if root.has-compaction : ContextCompactionBadge {
-                    label: root.compaction-summary ? I18n.cx_item_summary : I18n.cx_compaction_badge;
-                    activated => { root.compaction-open(); }
-                }
-                // 刚手动压缩、但最后一次请求早于压缩：只报线程状态，不冒充
-                // 摘要入口，也不把旧请求的构成说成压缩检查点。
-                if !root.has-compaction && root.thread-compacted : ContextCompactionBadge {
-                    label: I18n.cx_thread_compacted;
-                    interactive: false;
-                }
+                // 压缩状态不再挤在标题行：它由地图上方的信息区完整表达，
+                // 标题行只留标题、模型与计量方式。
                 Rectangle { horizontal-stretch: 1; }
                 Image {
                     width: 14px; height: 14px;
@@ -227,8 +223,8 @@ export component ContextWindowPanel inherits Rectangle {
             }
 
             chart := Rectangle {
-                // 地图占满卡片扣除头部/摘要/图例后的剩余空间，块面尽量大；
-                // 几何仍由投影按地图实际宽高比例换算，这里不加硬编码尺寸。
+                // 画布与卡片同宽：树图就是全部面积，压缩块是其中按 token
+                // 比例的一块（第六个部位），不另设侧栏、也不占横幅。
                 vertical-stretch: 1;
                 min-height: 240px;
                 background: transparent;
@@ -247,10 +243,10 @@ export component ContextWindowPanel inherits Rectangle {
                     for tile-data[i] in root.tiles : ContextTileView {
                         tile: tile-data;
                         active: tile-hit.has-hover;
-                        x: tile-data.x * chart.width + 1.5px;
-                        y: tile-data.y * chart.height + 1.5px;
-                        width: max(0px, tile-data.w * chart.width - 3px);
-                        height: max(0px, tile-data.h * chart.height - 3px);
+                        x: tile-data.x * chart.inner-w + 1.5px;
+                        y: tile-data.y * chart.inner-h + 1.5px;
+                        width: max(0px, tile-data.w * chart.inner-w - 3px);
+                        height: max(0px, tile-data.h * chart.inner-h - 3px);
                         opacity: root.hovered-tile >= 0 ? (root.hovered-tile == i ? 1.0 : 0.32)
                             : root.focus-slot == 0 ? 1.0
                             : tile-data.kind == "free" ? (root.focus-slot == -1 ? 1.0 : 0.32)
@@ -264,10 +260,10 @@ export component ContextWindowPanel inherits Rectangle {
                                     root.focus-slot = tile-data.kind == "free" ? -1 : tile-data.slot;
                                     root.focus-item = tile-data.kind == "item" ? tile-data.item : -1;
                                     root.pointer-on-map = true;
-                                    root.tip-x = tile-data.x * chart.width;
-                                    root.tip-y = tile-data.y * chart.height;
-                                    root.tip-w = tile-data.w * chart.width;
-                                    root.tip-h = tile-data.h * chart.height;
+                                    root.tip-x = tile-data.x * chart.inner-w;
+                                    root.tip-y = tile-data.y * chart.inner-h;
+                                    root.tip-w = tile-data.w * chart.inner-w;
+                                    root.tip-h = tile-data.h * chart.inner-h;
                                     root.tile-hover(i);
                                 } else if (root.pointer-on-map && root.hovered-tile == i) {
                                     root.pointer-on-map = false;
@@ -282,12 +278,35 @@ export component ContextWindowPanel inherits Rectangle {
                     }
                 }
 
-                if !root.has-data : Text {
+                // 没有请求快照但线程刚被压缩：只在空态里给一个小链接，
+                // 不占面积、不画假块。
+                if !root.has-data : VerticalLayout {
                     width: parent.width; height: parent.height;
-                    text: I18n.cx_no_request;
-                    color: Theme.muted; font-size: Theme.font-sm;
-                    horizontal-alignment: center; vertical-alignment: center;
-                    wrap: word-wrap;
+                    alignment: center;
+                    spacing: 6px;
+                    Text {
+                        width: parent.width;
+                        text: I18n.cx_no_request;
+                        color: Theme.muted; font-size: Theme.font-sm;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    // 这里的可点区域只有这一行字，和地图块面无关。
+                    if root.compaction-visible : Rectangle {
+                        width: parent.width;
+                        height: 18px;
+                        background: transparent;
+                        Text {
+                            width: 100%; height: 100%;
+                            text: I18n.cx_compact_open_empty;
+                            color: Theme.accent-ink; font-size: Theme.font-xs;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.compaction-open(); }
+                        }
+                    }
                 }
 
                 // 参考实现的深色提示卡：指向哪一块，就报它是什么、占多少，
@@ -474,7 +493,8 @@ export component ContextWindowPanel inherits Rectangle {
         // its text has left memory, tall when the text is there.
         card-height: min(root.height - 40px,
             root.detail-kind == "part"
-                ? min(520px, max(260px, 150px + root.detail-rows.length * 34px))
+                ? min(520px, max(280px, 170px + root.detail-rows.length * 34px
+                    + (root.detail-row-open >= 0 ? 240px : 0px)))
                 : root.detail-text != ""
                     ? 520px
                     : 220px);
@@ -492,7 +512,8 @@ export component ContextWindowPanel inherits Rectangle {
                 }
                 Text {
                     width: min(self.preferred-width, parent.width - 80px);
-                    text: root.detail-kind == "part" ? ContextText.part(root.detail-slot)
+                    text: root.detail-kind == "compaction" ? I18n.cx_compact_title
+                        : root.detail-kind == "part" ? ContextText.part(root.detail-slot)
                         : ContextText.item(root.detail-tag, root.detail-name, root.detail-count);
                     color: Theme.text; font-size: Theme.font-md; font-weight: 700;
                     vertical-alignment: center; overflow: elide;
@@ -511,21 +532,59 @@ export component ContextWindowPanel inherits Rectangle {
             }
             Text {
                 height: 18px;
-                text: root.detail-kind == "part"
-                    ? root.detail-value + " token · " + root.detail-pct
-                    : ContextText.part(root.detail-slot) + " · " + root.detail-value + " token · " + root.detail-pct;
+                text: root.detail-kind == "compaction"
+                    ? (root.compaction-before-text != ""
+                        ? I18n.cx_compact_reclaim(root.compaction-before-text, root.compaction-after-text)
+                        : I18n.cx_compact_sources_unknown)
+                    : root.detail-kind == "part"
+                        ? root.detail-value + " token · " + root.detail-pct
+                        : ContextText.part(root.detail-slot) + " · " + root.detail-value + " token · " + root.detail-pct;
                 color: Theme.muted; font-size: Theme.font-xs;
                 vertical-alignment: center; overflow: elide;
             }
+            // 来源：折叠掉的是这些真实工作，不是抽象条数。
+            if root.detail-kind == "compaction" && root.compaction-source-preview != "" : Text {
+                height: 16px;
+                text: I18n.cx_compact_source_line(root.compaction-source-preview);
+                color: Theme.text-secondary; font-size: Theme.font-xs;
+                vertical-alignment: center; overflow: elide;
+            }
             Rectangle { height: 1px; background: Theme.border; }
-            if root.detail-text != "" : ScrollView {
+            // 压缩摘要全文：比例行、正文用正文字体读起来更像一段话，而不是
+            // 一条工具输出。
+            if root.detail-kind == "compaction" && root.detail-text != "" : ScrollView {
                 vertical-stretch: 1;
                 horizontal-scrollbar-policy: always-off;
                 content-width: root.detail-text-width;
                 VerticalLayout {
                     spacing: 8px;
                     alignment: start;
-                    Rectangle {
+                    Text {
+                        width: root.detail-text-width;
+                        text: root.detail-text;
+                        color: Theme.text;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if root.detail-kind == "compaction" && root.detail-text == "" : Text {
+                width: root.detail-text-width;
+                text: I18n.cx_compact_no_text;
+                color: Theme.muted; font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
+            // 单个条目：先给这一行自己的正文，再把这条消息发起的工具调用
+            // 列成可折叠的「工具名 #N」。参数不在这里一次性铺开：点开哪一行
+            // 才读哪一行的参数，再点收起。
+            if root.detail-kind == "item" : ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                content-width: root.detail-text-width;
+                VerticalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    if root.detail-text != "" : Rectangle {
                         width: root.detail-text-width;
                         border-radius: 6px;
                         background: Theme.hover;
@@ -544,22 +603,19 @@ export component ContextWindowPanel inherits Rectangle {
                             }
                         }
                     }
-                }
-            }
-            // 单个条目：只展示它自己的正文，不再把整个部位的条目铺在下面。
-            // 正文已随进程退出释放时，也只说明这一件事。
-            if root.detail-kind == "item" && root.detail-text == "" : ScrollView {
-                vertical-stretch: 1;
-                horizontal-scrollbar-policy: always-off;
-                content-width: root.detail-text-width;
-                VerticalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Text {
+                    if root.detail-text == "" : Text {
                         width: root.detail-text-width;
                         text: I18n.cx_text_released;
                         color: Theme.muted; font-size: Theme.font-xs;
                         wrap: word-wrap;
+                    }
+                    if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
+                        width: 100%;
+                        title: I18n.cx_calls_title;
+                        rows: root.detail-calls;
+                        more: root.detail-calls-hidden;
+                        toggle(index) => { root.detail-call-toggle(index); }
+                        more-clicked => { root.detail-calls-more(); }
                     }
                 }
             }
@@ -644,6 +700,15 @@ export component ContextWindowPanel inherits Rectangle {
                                     text: I18n.cx_text_released;
                                     color: Theme.muted; font-size: Theme.font-xs;
                                     wrap: word-wrap;
+                                }
+                                // 这一行发起的调用：与条目详情同一个列表，从
+                                // 部位里展开也能点开每一次的参数。
+                                if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
+                                    width: 100%;
+                                    rows: root.detail-calls;
+                                    more: root.detail-calls-hidden;
+                                    toggle(index) => { root.detail-call-toggle(index); }
+                                    more-clicked => { root.detail-calls-more(); }
                                 }
                             }
                         }

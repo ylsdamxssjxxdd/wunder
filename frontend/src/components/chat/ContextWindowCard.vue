@@ -12,27 +12,6 @@
       <!-- Head: title, model, badge, close -->
       <div class="cx-head">
         <span class="cx-title">{{ t('chat.contextWindow.title') }}</span>
-        <!-- Compaction stays visible outside the map, so a tiny checkpoint
-             tile cannot hide it. The wording only says "summary" when a
-             genuine summary row exists. -->
-        <button
-          v-if="compaction && !threadCompacted"
-          class="cx-compaction"
-          type="button"
-          @click="openCompaction"
-        >
-          <i class="fa-solid fa-box-archive" aria-hidden="true"></i>
-          <span>
-            {{ compactionSummary ? t('chat.contextWindow.itemSummary') : t('chat.contextWindow.compacted') }}
-          </span>
-        </button>
-        <!-- The thread was just compacted but this card still describes the
-             previous request. Say that plainly; do not pretend a summary row
-             exists in a request that predates the compaction. -->
-        <span v-else-if="threadCompacted" class="cx-compaction is-thread">
-          <i class="fa-solid fa-box-archive" aria-hidden="true"></i>
-          <span>{{ t('chat.contextWindow.threadCompacted') }}</span>
-        </span>
         <span class="cx-head-stretch"></span>
         <template v-if="cardWidth >= 480 && modelLabelText">
           <i class="fa-solid fa-cubes cx-head-cubes" aria-hidden="true"></i>
@@ -73,54 +52,67 @@
           </div>
         </div>
 
-        <div v-if="unobserved" class="cx-note">{{ t('chat.contextWindow.unobserved') }}</div>
-
-        <template v-else-if="hasData">
-          <!-- Window map: two-level treemap, fills the remaining card space -->
-          <div
-            ref="mapRef"
-            class="cx-map"
-            @mouseleave="onLeaveMap"
+        <div v-if="unobserved" class="cx-note cx-note--stale">
+          <span class="cx-note-text">{{ t('chat.contextWindow.unobserved') }}</span>
+          <button
+            v-if="compactionOpenable"
+            class="cx-note-link"
+            type="button"
+            @click="openCompactionSummary"
           >
-            <button
-              v-for="(tile, index) in laid.tiles"
-              :key="`${tile.slot}-${tile.kind}-${tile.item}-${index}`"
-              class="cx-tile"
-              :class="{ 'is-hatch': tile.kind === 'free' }"
-              :style="tileStyle(tile, index)"
-              type="button"
-              @mouseenter="onTileEnter(index)"
-              @click="onTileClick(index)"
-            >
-              <template v-if="tile.showName">
-                <span class="cx-tile-label" :style="{ color: tileLabelColor(tile), width: `${tileTextWidth(tile)}px` }">{{ tileLabel(tile) }}</span>
-                <span v-if="tile.showValue" class="cx-tile-value" :style="{ color: paletteFor(tile.slot).value, width: `${tileTextWidth(tile)}px` }">
-                  {{ tileValue(tile) }}
-                </span>
-              </template>
-            </button>
+            {{ t('chat.contextWindow.compactionEntry') }}
+          </button>
+        </div>
 
-            <ContextHoverTip
-              v-if="tip && tipRect"
-              :tip="tip"
-              :rect="tipRect"
-              :map-width="mapWidth"
-              :map-height="mapHeight"
-            />
-          </div>
+        <!-- One treemap, one width: the map always spans the card and every
+             part keeps its real token share. Compaction is an ordinary tile
+             inside it; its source and result open from that tile or its
+             legend row, never from a fixed column or banner. -->
+        <div v-if="mapVisible" ref="mapRef" class="cx-map" @mouseleave="onLeaveMap">
+          <button
+            v-for="(tile, index) in laid.tiles"
+            :key="`${tile.slot}-${tile.kind}-${tile.item}-${index}`"
+            class="cx-tile"
+            :class="{ 'is-hatch': tile.kind === 'free' }"
+            :style="tileStyle(tile, index)"
+            :title="tileTitle(tile)"
+            type="button"
+            @mouseenter="onTileEnter(index)"
+            @click="onTileClick(index)"
+          >
+            <template v-if="tile.showName">
+              <span class="cx-tile-label" :style="{ color: tileLabelColor(tile), width: `${tileTextWidth(tile)}px` }">{{ tileLabel(tile) }}</span>
+              <span v-if="tile.showValue" class="cx-tile-value" :style="{ color: paletteFor(tile.slot).value, width: `${tileTextWidth(tile)}px` }">
+                {{ tileValue(tile) }}
+              </span>
+              <span
+                v-if="tile.slot === 6 && tileTextWidth(tile) >= 100 && tile.h * mapHeight >= 76 && compactionDisplay?.hasSummary && compactionDisplay.summaryPreview"
+                class="cx-tile-excerpt"
+              >{{ compactionDisplay.summaryPreview }}</span>
+            </template>
+          </button>
 
-          <ContextWindowLegend
-            :legend="legend"
-            :free-text="freeText"
-            :free="freeTokens > 0"
-            :wide="cardWidth >= 640"
-            @legend-click="onLegendClick"
-            @legend-enter="onLegendEnter"
-            @legend-free-enter="onLegendFreeEnter"
+          <ContextHoverTip
+            v-if="tip && tipRect"
+            :tip="tip"
+            :rect="tipRect"
+            :map-width="mapWidth"
+            :map-height="mapHeight"
           />
-        </template>
+        </div>
 
-        <div v-else class="cx-state cx-state--empty">{{ t('chat.contextWindow.noRequest') }}</div>
+        <ContextWindowLegend
+          v-if="mapVisible"
+          :legend="legend"
+          :free-text="freeText"
+          :free="freeTokens > 0"
+          :wide="cardWidth >= 640"
+          @legend-click="onLegendClick"
+          @legend-enter="onLegendEnter"
+          @legend-free-enter="onLegendFreeEnter"
+        />
+
+        <div v-else-if="!unobserved" class="cx-state cx-state--empty">{{ t('chat.contextWindow.noRequest') }}</div>
       </template>
     </div>
 
@@ -129,12 +121,24 @@
       :state="detail"
       :part-label="partLabel(detail.slot, t)"
       @close="closeDetail"
+      @toggle-call="toggleCall"
     />
     <ContextPartDetail
       v-else-if="detail?.kind === 'part'"
       :state="detail"
       @close="closeDetail"
       @toggle-row="togglePartRow"
+      @toggle-call="toggleCall"
+    />
+
+    <CompactionSummaryDetail
+      v-if="compactionDetail"
+      :state="compactionDetail"
+      :sources="compactionSources"
+      :metrics="compactionMetrics"
+      :source-preview="compactionSourcePreview"
+      :estimate-note="compactionHasAfterEstimate"
+      @close="closeCompactionDetail"
     />
   </el-dialog>
 </template>
@@ -142,11 +146,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, type ComputedRef } from 'vue';
 
-import { getSessionContextWindow, getSessionContextWindowText } from '@/api/chat';
+import {
+  getSessionCompactionSummary,
+  getSessionContextWindow,
+  getSessionContextWindowCallText,
+  getSessionContextWindowItemDetail,
+  getSessionContextWindowText
+} from '@/api/chat';
 import { useI18n } from '@/i18n';
 import {
-  compactionPart,
+  compactionSourceLabels,
   compactionSummaryItem,
+  compactionTokenText,
   contextItemLabel,
   findListedItem,
   fmtK,
@@ -154,21 +165,26 @@ import {
   layoutTiles,
   legendRows,
   modelLabel,
+  normalizeCallEntries,
   normalizeContextWindow,
   paletteFor,
   partDetailRows,
   partLabel,
   pctText,
-  threadCompaction,
   tileTarget,
+  type CompactionDetailState,
+  type ContextCallEntry,
   type ContextDetailRow,
   type ContextTarget,
   type ContextTip,
   type ContextTile,
   type ContextWindowRecord,
   type DetailState,
+  type ItemDetailState,
+  type PartDetailState,
   type ContextLegendRow
 } from '@/components/chat/contextWindowView';
+import CompactionSummaryDetail from '@/components/chat/CompactionSummaryDetail.vue';
 import ContextHoverTip from '@/components/chat/ContextHoverTip.vue';
 import ContextItemDetail from '@/components/chat/ContextItemDetail.vue';
 import ContextPartDetail from '@/components/chat/ContextPartDetail.vue';
@@ -191,6 +207,10 @@ const record = ref<ContextWindowRecord | null>(null);
 const loading = ref(false);
 const loadError = ref('');
 const detail = ref<DetailState | null>(null);
+
+const legacySummaryText = ref('');
+
+const compactionDetail = ref<CompactionDetailState | null>(null);
 
 const focusSlot = ref(0);
 const focusItem = ref(-1);
@@ -222,9 +242,15 @@ const mapHeight = ref(300);
 let mapObserver: ResizeObserver | null = null;
 let loadController: AbortController | null = null;
 let textController: AbortController | null = null;
+let callController: AbortController | null = null;
+let callRequestId = 0;
+let legacyPreviewController: AbortController | null = null;
+let compactionDetailController: AbortController | null = null;
 
 const unobserved = computed(() => Boolean(props.compacted) && !props.observed);
 const hasData = computed(() => (record.value ? hasContextData(record.value) : false));
+/** The map only describes the current request; stale snapshots hide it. */
+const mapVisible = computed(() => hasData.value && !unobserved.value);
 
 const usedText = computed(() => {
   if (!record.value || !hasData.value || unobserved.value) return '—';
@@ -253,35 +279,31 @@ const summaryText = computed(() => {
 
 const modelLabelText = computed(() => (record.value ? modelLabel(record.value) : ''));
 
+const compactionDisplay = computed(() => record.value?.compactionDisplay ?? null);
+const legacySummaryItem = computed(() =>
+  record.value ? compactionSummaryItem(record.value) : undefined
+);
+// A new signed display is current even while the recorded request is stale
+// after a manual compaction. Nothing lives beside the map: the compaction is a
+// normal proportional tile, and its source/result open as a sheet.
+const compactionSources = computed(() =>
+  compactionDisplay.value ? compactionSourceLabels(compactionDisplay.value, t) : []
+);
+const compactionMetrics = computed(() =>
+  compactionDisplay.value ? compactionTokenText(compactionDisplay.value, t) : ''
+);
+// A display with source but no summary still opens the source/detail sheet.
+const compactionOpenable = computed(() =>
+  Boolean(compactionDisplay.value || legacySummaryItem.value)
+);
+const compactionHasAfterEstimate = computed(
+  () => (compactionDisplay.value?.afterEstimateTokens ?? -1) > 0
+);
+const compactionSourcePreview = computed(() => compactionDisplay.value?.sourcePreview ?? '');
+
 const legend: ComputedRef<ContextLegendRow[]> = computed(() =>
   record.value ? legendRows(record.value, t) : []
 );
-
-const compaction = computed(() =>
-  record.value ? compactionPart(record.value) : undefined
-);
-const compactionSummary = computed(() =>
-  record.value ? compactionSummaryItem(record.value) : undefined
-);
-const threadCompacted = computed(() =>
-  threadCompaction(record.value, Boolean(props.compacted), Boolean(props.observed))
-);
-
-function openCompaction(): void {
-  const part = compaction.value;
-  if (!part) return;
-  const summary = compactionSummary.value;
-  if (summary) {
-    void openItem({
-      slot: part.slot,
-      tag: summary.tag,
-      name: summary.name,
-      count: summary.count
-    });
-  } else {
-    openPart(part.slot);
-  }
-}
 
 const laid = computed(() =>
   record.value ? layoutTiles(record.value, mapWidth.value, mapHeight.value) : { tiles: [], tips: [] }
@@ -295,19 +317,60 @@ const load = async (): Promise<void> => {
   loadController = controller;
   loading.value = true;
   detail.value = null;
+  textController?.abort();
+  resetCallController();
+  closeCompactionDetail();
+  resetLegacySummary();
   try {
     if (!props.sessionId.trim()) {
       record.value = null;
       return;
     }
     const response = await getSessionContextWindow(props.sessionId, { signal: controller.signal });
-    record.value = normalizeContextWindow(response.data?.data);
+    const next = normalizeContextWindow(response.data?.data);
+    record.value = next;
+    void loadLegacySummary(next);
   } catch (error) {
     if (controller.signal.aborted) return;
     record.value = null;
     loadError.value = resolveErrorMessage(error);
   } finally {
     if (!controller.signal.aborted) loading.value = false;
+  }
+};
+
+const resetLegacySummary = (): void => {
+  legacyPreviewController?.abort();
+  legacyPreviewController = null;
+  legacySummaryText.value = '';
+};
+
+/**
+ * Old snapshots only carry a slot-6 summary row. Fetch its body through the
+ * existing memory-only text endpoint so the detail sheet can show a genuine
+ * full summary; nothing is synthesized when it is gone.
+ */
+const loadLegacySummary = async (value: ContextWindowRecord): Promise<void> => {
+  if (value.compactionDisplay) return;
+  // A manual compaction can happen after the recorded request. That snapshot
+  // is stale; do not present its old summary or occupancy as the new result.
+  if (props.compacted && !props.observed) return;
+  const item = compactionSummaryItem(value);
+  if (!item) return;
+  const controller = new AbortController();
+  legacyPreviewController = controller;
+  try {
+    const response = await getSessionContextWindowText(
+      props.sessionId,
+      { slot: item.slot, tag: item.tag, name: item.name, count: item.count },
+      { signal: controller.signal }
+    );
+    if (controller.signal.aborted) return;
+    const body = response.data?.data as { text?: unknown } | null | undefined;
+    const text = String(body?.text ?? '');
+    legacySummaryText.value = text;
+  } catch {
+    if (controller.signal.aborted) return;
   }
 };
 
@@ -356,26 +419,183 @@ const onLegendFreeEnter = (): void => {
 const onTileClick = (index: number): void => {
   const tile = laid.value.tiles[index];
   if (!tile || !record.value) return;
+  if (tile.slot === 6 && compactionOpenable.value) {
+    void openCompactionSummary();
+    return;
+  }
   const target = tileTarget(record.value, tile);
   if (target) openTarget(target);
 };
 
 const onLegendClick = (slot: number): void => {
   clearMapFocus();
+  if (slot === 6 && compactionOpenable.value) {
+    void openCompactionSummary();
+    return;
+  }
   openPart(slot);
 };
+
+const errorStatus = (error: unknown): number =>
+  (error as { response?: { status?: number } })?.response?.status ?? 0;
 
 const openTarget = (target: ContextTarget): void => {
   if (target.kind === 'part') openPart(target.slot);
   else void openItem(target);
 };
 
+/**
+ * Load the real full text for this checkpoint. A display payload opens the
+ * dedicated summary endpoint; an old slot-6 snapshot reuses the existing
+ * memory-only text endpoint. A 404 is reported as unavailable rather than
+ * echoing the preview as if it were the whole summary.
+ */
+const openCompactionSummary = async (): Promise<void> => {
+  if (!record.value) return;
+  const display = record.value.compactionDisplay;
+  const legacyItem = compactionSummaryItem(record.value);
+  if (!display && !legacyItem) return;
+  clearMapFocus();
+  detail.value = null;
+  textController?.abort();
+  resetCallController();
+  compactionDetailController?.abort();
+  const controller = new AbortController();
+  compactionDetailController = controller;
+
+  if (display && !display.hasSummary) {
+    compactionDetailController = null;
+    compactionDetail.value = {
+      loading: false,
+      text: '',
+      unavailable: false,
+      failed: false,
+      noSummary: true
+    };
+    return;
+  }
+
+  compactionDetail.value = { loading: true, text: '', unavailable: false, failed: false, noSummary: false };
+
+  if (!display && legacyItem) {
+    if (legacySummaryText.value.trim()) {
+      compactionDetailController = null;
+      compactionDetail.value = {
+        loading: false,
+        text: legacySummaryText.value,
+        unavailable: false,
+        failed: false,
+        noSummary: false
+      };
+      return;
+    }
+    try {
+      const response = await getSessionContextWindowText(
+        props.sessionId,
+        { slot: legacyItem.slot, tag: legacyItem.tag, name: legacyItem.name, count: legacyItem.count },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+      const body = response.data?.data as { text?: unknown } | null | undefined;
+      const text = String(body?.text ?? '');
+      legacySummaryText.value = text;
+      compactionDetail.value = {
+        loading: false,
+        text,
+        unavailable: text.trim() === '',
+        failed: false,
+        noSummary: false
+      };
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      compactionDetail.value = {
+        loading: false,
+        text: '',
+        unavailable: errorStatus(error) === 404,
+        failed: errorStatus(error) !== 404,
+        noSummary: false
+      };
+    }
+    return;
+  }
+
+  try {
+    const response = await getSessionCompactionSummary(props.sessionId, {
+      signal: controller.signal
+    });
+    if (controller.signal.aborted) return;
+    const body = response.data?.data as { text?: unknown } | null | undefined;
+    const text = String(body?.text ?? '');
+    compactionDetail.value = {
+      loading: false,
+      text,
+      unavailable: text.trim() === '',
+      failed: false,
+      noSummary: false
+    };
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    compactionDetail.value = {
+      loading: false,
+      text: '',
+      unavailable: errorStatus(error) === 404,
+      failed: errorStatus(error) !== 404,
+      noSummary: false
+    };
+  }
+};
+
+const closeCompactionDetail = (): void => {
+  compactionDetailController?.abort();
+  compactionDetailController = null;
+  compactionDetail.value = null;
+};
+
+const isCallItemTag = (tag: string): boolean => tag === 'turn' || tag === 'resumed';
+
+const isCurrentItem = (slot: number, tag: string, name: string, count: number): boolean => {
+  const current = detail.value;
+  return (
+    current?.kind === 'item' &&
+    current.slot === slot &&
+    current.tag === tag &&
+    current.name === name &&
+    current.count === count
+  );
+};
+
+const isCurrentRow = (row: ContextDetailRow): boolean =>
+  detail.value?.kind === 'part' &&
+  detail.value.slot === row.slot &&
+  detail.value.openRow === row.item;
+
+const resetCallController = (): void => {
+  callController?.abort();
+  callController = null;
+  callRequestId += 1;
+};
+
+const clearOpenCall = (): void => {
+  resetCallController();
+  const current = detail.value;
+  if (!current) return;
+  detail.value = {
+    ...current,
+    openCallKey: '',
+    callText: '',
+    callLoading: false,
+    callUnavailable: false
+  };
+};
+
 const openItem = async (target: { slot: number; tag: string; name: string; count: number }): Promise<void> => {
   if (!record.value) return;
+  closeCompactionDetail();
   const part = record.value.parts.find((entry) => entry.slot === target.slot);
   const item = part ? findListedItem(part, target.tag, target.name, target.count) : undefined;
   if (!part || !item) return;
   textController?.abort();
+  resetCallController();
   const controller = new AbortController();
   textController = controller;
   detail.value = {
@@ -389,31 +609,72 @@ const openItem = async (target: { slot: number; tag: string; name: string; count
     pctText: pctText(item.tokens, record.value.tokens),
     text: '',
     loading: true,
-    unavailable: false
+    unavailable: false,
+    calls: [],
+    openCallKey: '',
+    callText: '',
+    callLoading: false,
+    callUnavailable: false
   };
   try {
-    const response = await getSessionContextWindowText(
-      props.sessionId,
-      { slot: part.slot, tag: item.tag, name: item.name, count: item.count },
-      { signal: controller.signal }
-    );
-    if (controller.signal.aborted) return;
-    const body = response.data?.data as { text?: unknown } | null | undefined;
-    if (detail.value?.kind === 'item') {
-      detail.value = { ...detail.value, text: String(body?.text ?? ''), loading: false };
+    if (isCallItemTag(item.tag)) {
+      const response = await getSessionContextWindowItemDetail(
+        props.sessionId,
+        { slot: part.slot, tag: item.tag, name: item.name, count: item.count },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+      const body = response.data?.data as { text?: unknown; calls?: unknown } | null | undefined;
+      const text = String(body?.text ?? '');
+      const calls = normalizeCallEntries(body?.calls);
+      if (isCurrentItem(part.slot, item.tag, item.name, item.count)) {
+        detail.value = {
+          ...(detail.value as ItemDetailState),
+          text,
+          calls,
+          loading: false,
+          unavailable: text.trim() === '' && calls.length === 0
+        };
+      }
+    } else {
+      const response = await getSessionContextWindowText(
+        props.sessionId,
+        { slot: part.slot, tag: item.tag, name: item.name, count: item.count },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+      const body = response.data?.data as { text?: unknown } | null | undefined;
+      const text = String(body?.text ?? '');
+      if (isCurrentItem(part.slot, item.tag, item.name, item.count)) {
+        detail.value = {
+          ...(detail.value as ItemDetailState),
+          text,
+          calls: [],
+          loading: false,
+          unavailable: text.trim() === ''
+        };
+      }
     }
   } catch (error) {
     if (controller.signal.aborted) return;
-    if (detail.value?.kind === 'item') {
-      detail.value = { ...detail.value, loading: false, unavailable: true };
+    if (isCurrentItem(part.slot, item.tag, item.name, item.count)) {
+      detail.value = {
+        ...(detail.value as ItemDetailState),
+        loading: false,
+        unavailable: true,
+        calls: []
+      };
     }
   }
 };
 
 const openPart = (slot: number): void => {
   if (!record.value) return;
+  closeCompactionDetail();
   const part = record.value.parts.find((entry) => entry.slot === slot);
   if (!part) return;
+  textController?.abort();
+  resetCallController();
   detail.value = {
     kind: 'part',
     slot,
@@ -423,40 +684,157 @@ const openPart = (slot: number): void => {
     rows: partDetailRows(record.value, slot, t),
     openRow: -1,
     rowText: '',
-    rowLoading: false
+    rowLoading: false,
+    rowUnavailable: false,
+    rowCalls: [],
+    openCallKey: '',
+    callText: '',
+    callLoading: false,
+    callUnavailable: false
   };
 };
 
 const togglePartRow = async (row: ContextDetailRow): Promise<void> => {
   if (!detail.value || detail.value.kind !== 'part') return;
   if (detail.value.openRow === row.item) {
-    detail.value = { ...detail.value, openRow: -1, rowText: '', rowLoading: false };
+    textController?.abort();
+    clearOpenCall();
+    detail.value = {
+      ...detail.value,
+      openRow: -1,
+      rowText: '',
+      rowLoading: false,
+      rowUnavailable: false,
+      rowCalls: []
+    };
     return;
   }
   textController?.abort();
+  resetCallController();
   const controller = new AbortController();
   textController = controller;
-  detail.value = { ...detail.value, openRow: row.item, rowText: '', rowLoading: true };
+  detail.value = {
+    ...detail.value,
+    openRow: row.item,
+    rowText: '',
+    rowLoading: true,
+    rowUnavailable: false,
+    rowCalls: [],
+    openCallKey: '',
+    callText: '',
+    callLoading: false,
+    callUnavailable: false
+  };
   try {
-    const response = await getSessionContextWindowText(
-      props.sessionId,
-      { slot: row.slot, tag: row.tag, name: row.name, count: row.count },
-      { signal: controller.signal }
-    );
+    if (isCallItemTag(row.tag)) {
+      const response = await getSessionContextWindowItemDetail(
+        props.sessionId,
+        { slot: row.slot, tag: row.tag, name: row.name, count: row.count },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+      const body = response.data?.data as { text?: unknown; calls?: unknown } | null | undefined;
+      const text = String(body?.text ?? '');
+      const calls = normalizeCallEntries(body?.calls);
+      if (isCurrentRow(row)) {
+        detail.value = {
+          ...(detail.value as PartDetailState),
+          rowText: text,
+          rowCalls: calls,
+          rowLoading: false,
+          rowUnavailable: text.trim() === '' && calls.length === 0
+        };
+      }
+    } else {
+      const response = await getSessionContextWindowText(
+        props.sessionId,
+        { slot: row.slot, tag: row.tag, name: row.name, count: row.count },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+      const body = response.data?.data as { text?: unknown } | null | undefined;
+      const text = String(body?.text ?? '');
+      if (isCurrentRow(row)) {
+        detail.value = {
+          ...(detail.value as PartDetailState),
+          rowText: text,
+          rowCalls: [],
+          rowLoading: false,
+          rowUnavailable: text.trim() === ''
+        };
+      }
+    }
+  } catch (error) {
     if (controller.signal.aborted) return;
+    if (isCurrentRow(row)) {
+      detail.value = {
+        ...(detail.value as PartDetailState),
+        rowText: '',
+        rowCalls: [],
+        rowLoading: false,
+        rowUnavailable: true
+      };
+    }
+  }
+};
+
+/** Calls currently listed by whichever detail sheet is on screen. */
+const callList = (state: DetailState): ContextCallEntry[] =>
+  state.kind === 'item' ? state.calls : state.rowCalls;
+
+/**
+ * A call row opens its own arguments, whether or not a result answered it.
+ * The key is opaque and request-bound; the membership check below only lets a
+ * call that the visible sheet still lists through, so a late response can never
+ * paint another row's arguments.
+ */
+const toggleCall = async (call: ContextCallEntry): Promise<void> => {
+  const current = detail.value;
+  if (!current || !call.key.trim()) return;
+  if (!callList(current).some((entry) => entry.key === call.key)) return;
+  if (current.openCallKey === call.key) {
+    clearOpenCall();
+    return;
+  }
+  resetCallController();
+  const controller = new AbortController();
+  callController = controller;
+  const requestId = callRequestId;
+  const patch = {
+    openCallKey: call.key,
+    callText: '',
+    callLoading: true,
+    callUnavailable: false
+  };
+  detail.value =
+    current.kind === 'item' ? { ...current, ...patch } : { ...current, ...patch };
+  try {
+    const response = await getSessionContextWindowCallText(props.sessionId, call.key, {
+      signal: controller.signal
+    });
+    if (controller.signal.aborted || requestId !== callRequestId) return;
     const body = response.data?.data as { text?: unknown } | null | undefined;
-    if (detail.value?.kind === 'part') {
-      detail.value = { ...detail.value, rowText: String(body?.text ?? ''), rowLoading: false };
-    }
-  } catch {
-    if (!controller.signal.aborted && detail.value?.kind === 'part') {
-      detail.value = { ...detail.value, rowText: '', rowLoading: false };
-    }
+    const text = String(body?.text ?? '');
+    const live = detail.value;
+    if (!live || live.openCallKey !== call.key) return;
+    const next = {
+      callText: text,
+      callLoading: false,
+      callUnavailable: text.trim() === ''
+    };
+    detail.value = live.kind === 'item' ? { ...live, ...next } : { ...live, ...next };
+  } catch (error) {
+    if (controller.signal.aborted || requestId !== callRequestId) return;
+    const live = detail.value;
+    if (!live || live.openCallKey !== call.key) return;
+    const next = { callText: '', callLoading: false, callUnavailable: true };
+    detail.value = live.kind === 'item' ? { ...live, ...next } : { ...live, ...next };
   }
 };
 
 const closeDetail = (): void => {
   textController?.abort();
+  resetCallController();
   clearMapFocus();
   detail.value = null;
 };
@@ -472,6 +850,10 @@ const tileLabel = (tile: ContextTile): string => {
 
 const tileLabelColor = (tile: ContextTile): string =>
   tile.kind === 'free' ? 'var(--mz-text-muted, #8a8f99)' : paletteFor(tile.slot).name;
+
+/** The compaction tile is an ordinary tile; its source/result open on click. */
+const tileTitle = (tile: ContextTile): string =>
+  tile.slot === 6 ? t('chat.contextWindow.compactionOpen') : tileLabel(tile);
 
 const tileValue = (tile: ContextTile): string => {
   if (tile.kind === 'item' || tile.kind === 'more') return `${tile.tokensText} · ${partLabel(tile.slot, t)}`;
@@ -548,6 +930,9 @@ onBeforeUnmount(() => {
   mapObserver?.disconnect();
   loadController?.abort();
   textController?.abort();
+  resetCallController();
+  legacyPreviewController?.abort();
+  compactionDetailController?.abort();
 });
 
 watch(
@@ -558,14 +943,20 @@ watch(
     } else {
       loadController?.abort();
       textController?.abort();
+      resetCallController();
+      legacyPreviewController?.abort();
+      compactionDetailController?.abort();
       detail.value = null;
+      compactionDetail.value = null;
       record.value = null;
       onLeaveMap();
     }
-  }
+  },
+  { immediate: true }
 );
 </script>
 
+<style scoped src="./contextWindowMap.css"></style>
 <style scoped>
 .cx-card {
   display: flex;
@@ -599,40 +990,6 @@ watch(
 
 .cx-head-stretch {
   flex: 1 1 auto;
-}
-
-.cx-compaction {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 7px;
-  border: 1px solid #fde68a;
-  border-radius: 10px;
-  background: #fef3c7;
-  color: #92400e;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.cx-compaction i {
-  color: #b45309;
-  font-size: 10px;
-}
-
-.cx-compaction:hover {
-  background: #fce8b2;
-}
-
-.cx-compaction.is-thread {
-  cursor: default;
-}
-
-.cx-compaction.is-thread:hover {
-  background: #fef3c7;
 }
 
 .cx-head-cubes {
@@ -726,60 +1083,34 @@ watch(
   font-size: 12px;
 }
 
-.cx-map {
-  position: relative;
-  width: 100%;
-  flex: 1 1 auto;
-  min-height: 240px;
-  background-color: var(--mz-surface, #ffffff);
-}
-
-.cx-tile {
-  position: absolute;
-  box-sizing: border-box;
-  padding: 5px 9px;
-  border: 1px solid;
-  border-radius: 7px;
-  overflow: hidden;
-  text-align: left;
-  cursor: pointer;
+.cx-note--stale {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 
-.cx-tile.is-hatch {
-  background-image: repeating-linear-gradient(
-    45deg,
-    rgba(31, 35, 41, 0.05) 0,
-    rgba(31, 35, 41, 0.05) 1px,
-    transparent 1px,
-    transparent 6px
-  );
-}
-
-.cx-tile-label {
-  display: block;
+.cx-note-text {
   min-width: 0;
-  width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  font-weight: 600;
 }
 
-.cx-tile-value {
-  display: block;
-  min-width: 0;
-  width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10px;
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
+/* Just-compacted, not measured yet: one text entry, never a block beside the
+   map and never a banner that pushes the treemap down. */
+.cx-note-link {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mz-primary, #f97316);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cx-note-link:hover,
+.cx-note-link:focus-visible {
+  text-decoration: underline;
 }
 
 .cx-state {

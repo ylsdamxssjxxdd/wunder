@@ -245,6 +245,47 @@ impl PostgresThreadStore {
         Ok(messages)
     }
 
+    /// The newest committed compaction checkpoint of a thread.
+    ///
+    /// PostgreSQL keeps canonical records as rows, so this is one indexed
+    /// lookup rather than a context read: a reader never has to load the live
+    /// model input just to learn what the visible summary says.
+    pub(crate) async fn latest_compaction_checkpoint(
+        &self,
+        thread: &ThreadId,
+    ) -> ThreadStoreResult<Option<LatestCompactionCheckpoint>> {
+        let this = self.clone();
+        // The id must outlive the method body: the blocking task owns it.
+        let thread = thread.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = this.storage.conn().map_err(Self::map_error)?;
+            let session = thread.as_str();
+            let row = conn
+                .query_opt(
+                    "SELECT ordinal, record_json FROM service_thread_records \
+                     WHERE thread_id=$1 AND record_type='compacted' \
+                     ORDER BY ordinal DESC LIMIT 1",
+                    &[&session],
+                )
+                .map_err(Self::map_error)?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let ordinal = u64::try_from(row.get::<_, i64>("ordinal")).unwrap_or(0);
+            let record = Self::decode_record(&row)?;
+            match record.record {
+                CanonicalRecord::Compacted(checkpoint) => Ok(Some(
+                    crate::storage::thread_store::compaction_checkpoint_view(ordinal, checkpoint),
+                )),
+                _ => Ok(None),
+            }
+        })
+        .await
+        .map_err(|error| ThreadStoreError::Unavailable {
+            message: error.to_string(),
+        })?
+    }
+
     pub(crate) async fn begin_turn(
         &self,
         user: &str,
