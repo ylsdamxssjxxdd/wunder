@@ -33,7 +33,7 @@ export type ContextWindowRecord = {
   parts: ContextWindowPartRow[];
 };
 
-export const PART_KINDS = ['system', 'tools', 'files', 'results', 'chat'] as const;
+export const PART_KINDS = ['system', 'tools', 'files', 'results', 'chat', 'compaction'] as const;
 
 export const PART_SLOTS: Array<{ kind: string; slot: number }> = PART_KINDS.map(
   (kind, index) => ({ kind, slot: index + 1 })
@@ -77,8 +77,9 @@ const normalizeItems = (
 
 /**
  * Normalize the persisted snapshot from the endpoint. The engine only records
- * non-empty parts, so the five stable legend parts are filled here with zero
+ * non-empty parts, so the stable legend parts are filled here with zero
  * tokens and an empty item list; readings still come from the engine record.
+ * The compaction row is only shown when the snapshot carried a checkpoint.
  */
 export function normalizeContextWindow(raw: unknown): ContextWindowRecord {
   const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -149,7 +150,8 @@ export function partLabel(slot: number, t: TranslateFn): string {
     tools: 'chat.contextWindow.partTools',
     files: 'chat.contextWindow.partFiles',
     results: 'chat.contextWindow.partResults',
-    chat: 'chat.contextWindow.partChat'
+    chat: 'chat.contextWindow.partChat',
+    compaction: 'chat.contextWindow.partCompaction'
   };
   return kind ? t(keyMap[kind]) : t('chat.contextWindow.free');
 }
@@ -172,6 +174,11 @@ export function contextItemLabel(
     return `${name ? `${name} · ` : ''}${label} #${count}`;
   }
   if (tag === 'turn') return t('chat.contextWindow.turn', { count });
+  // Compaction rows carry their own stable wording; a raw name would make a
+  // continuation row look like a summary.
+  if (tag === 'summary') return t('chat.contextWindow.itemSummary');
+  if (tag === 'continuation') return t('chat.contextWindow.itemContinuation');
+  if (tag === 'resumed') return t('chat.contextWindow.itemResumed');
   if (name) return name;
   if (tag === 'prompt') return t('chat.contextWindow.itemPrompt');
   if (tag === 'reminder') return t('chat.contextWindow.itemReminder');
@@ -190,14 +197,49 @@ export type ContextLegendRow = {
 };
 
 export function legendRows(record: ContextWindowRecord, t: TranslateFn): ContextLegendRow[] {
-  return record.parts.map((part) => ({
-    slot: part.slot,
-    kind: part.kind,
-    label: partLabel(part.slot, t),
-    tokens: part.tokens,
-    tokensText: fmtK(part.tokens)
-  }));
+  // System..chat keep their stable five rows even at zero; compaction is only
+  // listed when the request actually carried a checkpoint, so the legend can
+  // never suggest a summary that does not exist.
+  return record.parts
+    .filter(
+      (part) =>
+        part.kind !== 'compaction' || part.tokens > 0 || part.items.length > 0
+    )
+    .map((part) => ({
+      slot: part.slot,
+      kind: part.kind,
+      label: partLabel(part.slot, t),
+      tokens: part.tokens,
+      tokensText: fmtK(part.tokens)
+    }));
 }
+
+/** The checkpoint part, when this request carried one. */
+export const compactionPart = (
+  record: ContextWindowRecord
+): ContextWindowPartRow | undefined =>
+  record.parts.find((part) => part.kind === 'compaction' && part.tokens > 0);
+
+/** The genuine summary row; continuation/resume-only checkpoints have none. */
+export const compactionSummaryItem = (
+  record: ContextWindowRecord
+): ContextWindowItemRow | undefined =>
+  compactionPart(record)?.items.find(
+    (item) => item.tag === 'summary' && item.tokens > 0
+  );
+
+/**
+ * The thread is compacted but the card's recorded request has no checkpoint
+ * part (manual compaction happened after that request). Show a thread-level
+ * marker only; there is no summary row to open in this snapshot.
+ */
+export const threadCompaction = (
+  record: ContextWindowRecord | null | undefined,
+  compacted: boolean,
+  observed = true
+): boolean =>
+  Boolean(compacted) &&
+  (!observed || !(record ? compactionPart(record) : undefined));
 
 export const modelLabel = (record: ContextWindowRecord): string => {
   const provider = record.provider.trim();
@@ -484,7 +526,13 @@ export function layoutTiles(
     ? { x: usedLength, y: 0, w: w - usedLength, h }
     : { x: 0, y: usedLength, w, h: h - usedLength };
 
-  const partEntries: Entry[] = record.parts.map((part) => {
+  // A padded zero-token compaction slot is a legend placeholder, never a tile:
+  // drawing it would give a compaction that did not happen a block on the map.
+  // The first five keep their existing zero-token floor behaviour.
+  const drawable = record.parts.filter(
+    (part) => part.kind !== 'compaction' || part.tokens > 0
+  );
+  const partEntries: Entry[] = drawable.map((part) => {
     const sorted = sortedItems(part);
     return {
       value: part.tokens,
@@ -516,7 +564,7 @@ export function layoutTiles(
   }
 
   for (const [rect, index] of partRects) {
-    const part = record.parts[index];
+    const part = drawable[index];
     if (!part) continue;
     const entry = partEntries[index];
     const sorted = sortedItems(part);

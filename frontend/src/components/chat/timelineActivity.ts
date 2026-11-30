@@ -18,14 +18,17 @@ export const reasoningPreview = (text: string): string => {
 export const processActivityLabel = (
   activity: ProcessActivity | null | undefined,
   status: string,
-  t: Translate
+  t: Translate,
+  waitAhead?: number | null
 ): string => {
   if (['failed', 'error', 'system_error', 'rejected'].includes(status)) return t('messenger.thread.state.error');
   if (['completed', 'done', 'final'].includes(status)) return t('chat.timeline.processCompleted');
   if (['cancelled', 'stopped', 'interrupted'].includes(status)) return t('chat.timeline.processStopped');
   if (['waiting_input', 'waiting_user_input'].includes(status)) return t('messenger.thread.state.inquiry');
   if (status === 'waiting_approval') return t('messenger.thread.state.approval');
-  if (['queued', 'pending'].includes(status)) return t('messenger.thread.state.pending');
+  if (['queued', 'pending'].includes(status)) return waitAhead != null
+    ? t('messenger.messageStatus.queuedAhead', { count: waitAhead })
+    : t('messenger.thread.state.pending');
   if (activity?.kind === 'tool' && activity.tool) return t('chat.timeline.executingTool', { tool: activity.tool });
   if (activity?.kind === 'thinking') return t('chat.timeline.thinkingRunning');
   if (activity?.kind === 'responding') return t('chat.timeline.generatingReply');

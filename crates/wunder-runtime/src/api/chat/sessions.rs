@@ -559,6 +559,7 @@ async fn list_sessions(
             map.insert("runtimeStatus".to_string(), json!(runtime_status));
             map.insert("thread_status".to_string(), json!(runtime_status));
             map.insert("background_work".to_string(), json!(background));
+            insert_session_queue_fields(map, monitor.as_ref(), &runtime_status);
         }
         if let Some(usage) = usage_by_session.get(&record.session_id) {
             if let Value::Object(map) = &mut payload {
@@ -2032,6 +2033,40 @@ fn insert_session_workspace_fields(
     map.insert("workspace_color".to_string(), json!(workspace.color));
 }
 
+/// Capacity-queue rank for a work-thread row. The monitor record already owns
+/// the authoritative position and clears it on every exit edge; this projection
+/// re-checks the live status because a stored record can outlive the wait.
+///
+/// Only the user-facing rank leaves the server. `queue_total` is a global
+/// queue-load counter, so it is deliberately not copied into a user's thread
+/// page. Both fields are written even when the thread is not queued (as nulls):
+/// the catalog merge only overwrites keys present on the incoming row, so an
+/// omitted key would leave the previous rank visible after dequeue or while the
+/// thread waits for the user.
+fn insert_session_queue_fields(
+    map: &mut serde_json::Map<String, Value>,
+    monitor: Option<&Value>,
+    runtime_status: &str,
+) {
+    let queued = runtime_status.eq_ignore_ascii_case("queued")
+        && monitor
+            .and_then(|record| record.get("status"))
+            .and_then(Value::as_str)
+            .is_some_and(|status| status.eq_ignore_ascii_case("queued"));
+    let position_value = |key: &str| -> Value {
+        if !queued {
+            return Value::Null;
+        }
+        monitor
+            .and_then(|record| record.get(key))
+            .and_then(Value::as_i64)
+            .map(|value| json!(value.max(0)))
+            .unwrap_or(Value::Null)
+    };
+    map.insert("queue_ahead".to_string(), position_value("queue_ahead"));
+    map.insert("wait_ahead".to_string(), position_value("wait_ahead"));
+}
+
 fn insert_session_goal_payload(
     payload: &mut Value,
     goal: Option<&crate::services::goal::GoalView>,
@@ -2173,11 +2208,11 @@ mod tests {
     use super::{
         apply_session_running_state, build_forked_session_record,
         build_projected_queue_assistant_message, build_projected_queue_user_message,
-        has_active_queue_task, insert_session_runtime_fields, insert_session_workspace_fields,
-        is_session_stream_active_or_queued, item_page_cursor_after_merge,
-        merge_persisted_transcript_metrics, merge_visible_transcript_page, normalize_before_seq,
-        project_queued_session_messages, raw_item_page_from_loaded_history,
-        summarize_transcript_messages, RunningTurnHint,
+        has_active_queue_task, insert_session_queue_fields, insert_session_runtime_fields,
+        insert_session_workspace_fields, is_session_stream_active_or_queued,
+        item_page_cursor_after_merge, merge_persisted_transcript_metrics,
+        merge_visible_transcript_page, normalize_before_seq, project_queued_session_messages,
+        raw_item_page_from_loaded_history, summarize_transcript_messages, RunningTurnHint,
     };
     use crate::storage::{AgentTaskRecord, SqliteStorage, StorageBackend};
     use crate::user_store::UserStore;
@@ -2216,6 +2251,61 @@ mod tests {
         insert_session_workspace_fields(&mut unlabeled, None, &workspaces);
         insert_session_workspace_fields(&mut unlabeled, Some("  "), &workspaces);
         assert!(unlabeled.get("workspace_name").is_none());
+    }
+
+    /// The sidebar shows one queue rank per thread. The row may only carry the
+    /// live position while that thread is queued: dequeue, user inquiry and a
+    /// stale stored monitor record must all project explicit nulls so the
+    /// catalog merge cannot keep the last rank on screen.
+    #[test]
+    fn session_queue_position_is_bound_to_the_queued_thread() {
+        let queued_monitor = json!({
+            "status": "queued",
+            "queue_ahead": 1,
+            "wait_ahead": 3,
+            "queue_total": 6
+        });
+
+        let mut queued = serde_json::Map::new();
+        insert_session_queue_fields(&mut queued, Some(&queued_monitor), "queued");
+        assert_eq!(queued.get("queue_ahead"), Some(&json!(1)));
+        assert_eq!(queued.get("wait_ahead"), Some(&json!(3)));
+        // Queue depth is global queue load, not this user's rank; the user
+        // thread page must not leak it even though the monitor row has it.
+        assert!(queued.get("queue_total").is_none());
+
+        for status in [
+            "waiting_user_input",
+            "waiting_approval",
+            "running",
+            "idle",
+            "completed",
+        ] {
+            let mut settled = serde_json::Map::new();
+            insert_session_queue_fields(&mut settled, Some(&queued_monitor), status);
+            assert_eq!(settled.get("queue_ahead"), Some(&Value::Null), "{status}");
+            assert_eq!(settled.get("wait_ahead"), Some(&Value::Null), "{status}");
+        }
+
+        // The monitor already left the queue even if a stale turn still says
+        // queued: the live monitor status owns the position.
+        let exited_monitor = json!({
+            "status": "running",
+            "queue_ahead": 1,
+            "wait_ahead": 3,
+            "queue_total": 6
+        });
+        let mut stale = serde_json::Map::new();
+        insert_session_queue_fields(&mut stale, Some(&exited_monitor), "queued");
+        assert_eq!(stale.get("wait_ahead"), Some(&Value::Null));
+
+        // A queued monitor row without a published edge carries no rank yet;
+        // the row keeps its pending icon but never invents a position.
+        let positionless = json!({"status": "queued"});
+        let mut empty = serde_json::Map::new();
+        insert_session_queue_fields(&mut empty, Some(&positionless), "queued");
+        assert_eq!(empty.get("queue_ahead"), Some(&Value::Null));
+        assert_eq!(empty.get("wait_ahead"), Some(&Value::Null));
     }
 
     /// The composer's context gauge needs the durable "this history is a

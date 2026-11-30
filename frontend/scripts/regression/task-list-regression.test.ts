@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ref } from 'vue';
 
-import { buildTaskList, isArchivedTaskRecord, isRootWorkThread, taskWindow } from '../../src/views/messenger/taskList';
+import { buildTaskList, isArchivedTaskRecord, isRootWorkThread, resolveTaskQueueRank, taskWindow } from '../../src/views/messenger/taskList';
 import { formatDateTime, toEpochMs } from '../../src/utils/formatDateTime';
 import { useTaskListActivity } from '../../src/views/messenger/useTaskListActivity';
 import { moveKeyWithinOrder, prependFreshKeys } from '../../src/views/messenger/stableListOrder';
@@ -38,8 +38,58 @@ test('work thread list excludes archived and subagent sessions', () => {
       { id: 'archived', agent_id: 'agent', status: 'archived', created_at: 3 },
       { id: 'child', agent_id: 'agent', parent_session_id: 'root', spawned_by: 'model', created_at: 4 }
     ], 'agent', 'New'),
-    [{ id: 'active', title: 'New', locked: false, runtimeStatus: 'active', backgroundWork: false, createdAt: 2, lastActiveAt: 2, consumedTokens: 0, toolCalls: 0, modelRequestCount: null, quotaUsed: null }]
+    [{ id: 'active', title: 'New', locked: false, runtimeStatus: 'active', queueAhead: null, waitAhead: null, backgroundWork: false, createdAt: 2, lastActiveAt: 2, consumedTokens: 0, toolCalls: 0, modelRequestCount: null, quotaUsed: null }]
   );
+});
+
+test('queue rank stays on the queued thread and clears on dequeue or inquiry', () => {
+  const sessions = [{
+    id: 'queued-thread',
+    agent_id: 'agent',
+    runtime_status: 'queued',
+    wait_ahead: 2,
+    queue_ahead: 1,
+    created_at: 1
+  }];
+  const row = buildTaskList(sessions, 'agent', 'New').find((item) => item.id === 'queued-thread')!;
+  assert.equal(row.waitAhead, 2);
+  assert.equal(row.queueAhead, 1);
+  assert.deepEqual(resolveTaskQueueRank({ ...row, indicator: 'pending' }), { ahead: 2 });
+
+  // The pending icon also covers inquiry/approval states; only the capacity
+  // queue may show a rank.
+  assert.equal(resolveTaskQueueRank({ ...row, indicator: 'inquiry' }), null);
+  assert.equal(resolveTaskQueueRank({ ...row, indicator: 'approval' }), null);
+  assert.equal(resolveTaskQueueRank({ ...row, indicator: 'done' }), null);
+
+  // A new position on the same array must rebuild the row instead of serving
+  // the memoized counters.
+  sessions[0].wait_ahead = 0;
+  sessions[0].queue_ahead = 0;
+  const updated = buildTaskList(sessions, 'agent', 'New').find((item) => item.id === 'queued-thread')!;
+  assert.notEqual(updated, row);
+  assert.deepEqual(resolveTaskQueueRank({ ...updated, indicator: 'pending' }), { ahead: 0 });
+
+  // Dequeue: the server writes explicit nulls so the catalog merge overwrites
+  // the last rank instead of retaining it.
+  const dequeued = mergeSessionRuntimeFields(updated, {
+    id: 'queued-thread',
+    runtime_status: 'completed',
+    wait_ahead: null,
+    queue_ahead: null
+  });
+  assert.equal(dequeued.wait_ahead, null);
+  assert.equal(dequeued.queue_ahead, null);
+  assert.equal(resolveTaskQueueRank({ ...dequeued, indicator: 'done' }), null);
+
+  // Inquiry keeps the thread row but never keeps a queue position.
+  const inquiring = mergeSessionRuntimeFields(updated, {
+    id: 'queued-thread',
+    runtime_status: 'waiting_user_input',
+    wait_ahead: null,
+    queue_ahead: null
+  });
+  assert.equal(resolveTaskQueueRank({ ...inquiring, indicator: 'inquiry' }), null);
 });
 
 test('background work keeps a settled thread reading as running', () => {

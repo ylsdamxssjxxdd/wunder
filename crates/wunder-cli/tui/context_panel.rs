@@ -20,7 +20,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub(crate) struct ContextPanelState {
     pub view: context_window::ContextWindowView,
-    /// 0 = all parts; 1..5 filters one slot.
+    /// 0 = all parts; 1..6 filters one slot (6 exists only with a checkpoint).
     pub filter: i32,
     pub selected: usize,
     pub detail: Option<DetailState>,
@@ -83,7 +83,17 @@ impl super::TuiApp {
                 self.close_context_panel();
             }
             KeyCode::Tab => {
-                panel.filter = (panel.filter + 1) % 6;
+                // Cycle only through slots this request actually has: a thread
+                // without compaction must not land on an empty sixth filter.
+                let highest = panel
+                    .view
+                    .parts
+                    .iter()
+                    .map(|part| part.slot)
+                    .max()
+                    .unwrap_or(5)
+                    .max(5);
+                panel.filter = (panel.filter + 1) % (highest + 1);
                 panel.selected = 0;
                 panel.detail = None;
             }
@@ -154,12 +164,17 @@ pub(crate) fn draw(frame: &mut ratatui::Frame, app: &super::TuiApp) {
 
     let title = context_window::title(is_zh);
     let filter_label = filter_label(panel, is_zh);
+    let thread_note = if panel.view.thread_compacted {
+        format!(" · {}", context_window::thread_compacted_badge(is_zh))
+    } else {
+        String::new()
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme::secondary_text())
         .title(Span::styled(
-            format!(" {title} · {filter_label} "),
+            format!(" {title} · {filter_label}{thread_note} "),
             theme::accent_text(),
         ));
 
@@ -203,16 +218,26 @@ fn body_lines(
                     is_zh,
                 ));
             }
+            if view.thread_compacted {
+                lines.push(Line::from(Span::styled(
+                    format!("▣ {}", context_window::thread_compacted_badge(is_zh)),
+                    theme::slot_ink_text(6, true),
+                )));
+            }
             lines.push(Line::default());
-            let notice = if view.state == ContextState::Empty {
-                context_window::no_request_notice(is_zh)
+            let notice = if view.state == ContextState::UnobservedAfterCompaction {
+                Some(context_window::unobserved_notice(is_zh))
+            } else if !view.thread_compacted {
+                Some(context_window::no_request_notice(is_zh))
             } else {
-                context_window::unobserved_notice(is_zh)
+                None
             };
-            lines.push(Line::from(Span::styled(
-                notice.to_string(),
-                theme::secondary_text(),
-            )));
+            if let Some(notice) = notice {
+                lines.push(Line::from(Span::styled(
+                    notice.to_string(),
+                    theme::secondary_text(),
+                )));
+            }
         }
         ContextState::Observed => {
             lines.push(capacity_line(
@@ -329,6 +354,18 @@ fn meta_line(view: &ContextWindowView, is_zh: bool) -> Option<Line<'static>> {
     let model = context_window::model_row(&view.model, &view.provider);
     if !model.is_empty() {
         spans.push(Span::styled(model, theme::secondary_text()));
+    }
+    if view.has_compaction {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", theme::secondary_text()));
+        }
+        spans.push(Span::styled(
+            format!(
+                "▣ {}",
+                context_window::compaction_badge(view.has_compaction_summary, is_zh)
+            ),
+            theme::slot_ink_text(6, true),
+        ));
     }
     if view.turns > 0 {
         if !spans.is_empty() {

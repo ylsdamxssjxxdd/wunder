@@ -471,6 +471,9 @@ pub(crate) fn build_message_from_item(item: &Value, include_reasoning: bool) -> 
         }));
     }
     let mut message = json!({ "role": role, "content": content });
+    if let Some(map) = message.as_object_mut() {
+        crate::orchestrator_constants::copy_compaction_kind(item, map);
+    }
     // Engine-written user rows (image re-reads, screenshot follow-ups, notices)
     // stay marked through the replay projection. `meta` is dropped on the way
     // to the wire, and the context card must not count them as person turns.
@@ -902,7 +905,9 @@ fn split_legacy_retained_summary_items(
 }
 
 fn build_formatted_compaction_summary_message(summary_item: &Value) -> Value {
+    use crate::orchestrator_constants::{COMPACTION_KIND_FIELD, COMPACTION_SUMMARY_KIND};
     json!({
+        COMPACTION_KIND_FIELD: COMPACTION_SUMMARY_KIND,
         "role": "user",
         "content": HistoryManager::format_compaction_summary(
             summary_item
@@ -961,6 +966,7 @@ fn normalize_replacement_history_item(item: &Value) -> Option<Value> {
     if let Some(meta) = item.get("meta").cloned().filter(|value| !value.is_null()) {
         normalized.insert("meta".to_string(), meta);
     }
+    crate::orchestrator_constants::copy_compaction_kind(item, &mut normalized);
     let normalized = Value::Object(normalized);
     if role == "assistant" && is_empty_assistant_replay_message(&normalized) {
         None
@@ -2391,6 +2397,7 @@ mod tests {
             &HashMap::new(),
         ));
         let mut expected = replacement;
+        expected[2][crate::orchestrator_constants::COMPACTION_KIND_FIELD] = json!("summary");
         expected.push(json!({"role":"user", "content":"latest input"}));
         assert_eq!(
             HistoryManager.load_history_messages(&workspace, user, thread, 0),
@@ -2408,6 +2415,37 @@ mod tests {
                 .unwrap(),
             expected
         );
+    }
+
+    #[tokio::test]
+    async fn committed_compaction_prefix_survives_store_reopen_and_later_turn() {
+        use crate::orchestrator_constants::{
+            COMPACTION_CONTINUATION_KIND, COMPACTION_KIND_FIELD, COMPACTION_SUMMARY_KIND,
+        };
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.sqlite").to_string_lossy().into_owned();
+        let db = SqliteStorage::new(path.clone());
+        let rows = vec![
+            json!({"role":"user", "content":"sample summary", COMPACTION_KIND_FIELD: COMPACTION_SUMMARY_KIND}),
+            json!({"role":"user", "content":"preserved question"}),
+            json!({"role":"assistant", "content":"preserved response"}),
+            json!({"role":"user", "content":"continue\n\n  exact spacing\n", COMPACTION_KIND_FIELD: COMPACTION_CONTINUATION_KIND}),
+        ];
+        let after = json!({"role":"assistant", "content":"continued response"});
+        let next_user = json!({"role":"user", "content":"new question"});
+        seed_context_rows(dir.path(), &db, "user", "thread", vec![
+            json!({"role":"user", "content":"superseded input"}),
+            json!({"role":"system", "content":"sample summary", "meta":{
+                "type":COMPACTION_META_TYPE, COMPACTION_REPLACEMENT_HISTORY_META_KEY: rows}}),
+            after.clone(), next_user.clone(),
+        ]);
+        drop(db);
+        let workspace = WorkspaceManager::new(
+            &dir.path().join("workspace").to_string_lossy(),
+            Arc::new(SqliteStorage::new(path)), 0, &HashMap::new(),
+        );
+        let rebuilt = HistoryManager.load_history_messages(&workspace, "user", "thread", 0);
+        assert_eq!(rebuilt, [rows, vec![after, next_user]].concat());
     }
 
     #[test]

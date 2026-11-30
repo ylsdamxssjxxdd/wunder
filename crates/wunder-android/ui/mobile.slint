@@ -492,6 +492,8 @@ export component MobileWindow inherits Window {
     in property <string> context-window-pct-text: "";
     in property <string> context-window-model-label: "";
     in property <string> context-window-turns-text: "";
+    in property <bool> context-window-has-compaction: false;
+    in property <bool> context-window-compaction-summary: false;
     // 详情面板投影。
     in property <bool> context-detail-open: false;
     in property <string> context-detail-kind: "";
@@ -526,6 +528,7 @@ export component MobileWindow inherits Window {
     callback stop-subagent(string);
     callback open-context-window();
     callback close-context-window();
+    callback context-compaction-open();
     callback context-legend-open(int);
     callback context-tile-open(int, string, string, int);
     callback context-map-resized(length, length);
@@ -3476,6 +3479,9 @@ export component MobileWindow inherits Window {
             pct-text: root.context-window-pct-text;
             model-label: root.context-window-model-label;
             turns-text: root.context-window-turns-text;
+            has-compaction: root.context-window-has-compaction;
+            compaction-summary: root.context-window-compaction-summary;
+            thread-compacted: root.context-compacted;
             detail-open: root.context-detail-open;
             detail-kind: root.context-detail-kind;
             detail-slot: root.context-detail-slot;
@@ -3492,6 +3498,7 @@ export component MobileWindow inherits Window {
             tip-x <=> root.context-tip-x;
             tip-y <=> root.context-tip-y;
             back() => { root.close-context-window(); }
+            compaction-open() => { root.context-compaction-open(); }
             legend-open(slot) => { root.context-legend-open(slot); }
             tile-open(slot, tag, name, count) => { root.context-tile-open(slot, tag, name, count); }
             map-resized(w, h) => { root.context-map-resized(w, h); }

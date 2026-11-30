@@ -51,6 +51,7 @@ pub enum Command {
     OpenContextWindow,
     CloseContextWindow,
     ContextLegendOpen(i32),
+    ContextCompactionOpen,
     ContextTileOpen(i32, String, String, i64),
     ContextMapResized(f64, f64),
     ContextDetailRowToggle(i32, i32, String, String, i64),
@@ -1228,6 +1229,10 @@ pub struct Shared {
     pub ctx_pct_text: String,
     pub ctx_model_label: String,
     pub ctx_turns_text: String,
+    /// 本次请求带着压缩检查点；标题行据此常驻标记，不依赖地图块大小。
+    pub ctx_has_compaction: bool,
+    /// 检查点里有一条真正的摘要正文（tag=summary）。
+    pub ctx_compaction_summary: bool,
     pub ctx_rev: u64,
     pub ctx_tiles_rev: u64,
     // 树图盒子的最近一次像素尺寸；回传后按它重排两级树图。
@@ -1602,12 +1607,19 @@ fn run(
                 }
                 Err(error) => notify(&shared, format!("无法归档会话：{error}")),
             },
-            Command::RestoreSession(id) => match desktop.restore_session(&id) {
-                Ok(()) => {
+            Command::RestoreSession(id) => match desktop.restore_session(&id, None) {
+                Ok(restored) => {
                     let active = shared.lock().unwrap().session_id.clone();
                     refresh_sessions(&desktop, &shared, Some(&active));
                     refresh_archived(&desktop, &shared);
-                    notify(&shared, "会话已恢复");
+                    if restored.rebound {
+                        notify(
+                            &shared,
+                            format!("会话已恢复并放入「{}」", restored.workspace_name),
+                        );
+                    } else {
+                        notify(&shared, "会话已恢复");
+                    }
                 }
                 Err(error) => notify(&shared, format!("无法恢复会话：{error}")),
             },
@@ -1644,6 +1656,9 @@ fn run(
                 }
             }
             Command::ContextLegendOpen(slot) => open_context_part_detail(&shared, slot),
+            Command::ContextCompactionOpen => {
+                open_context_compaction(&desktop, &shared);
+            }
             Command::ContextTileOpen(slot, tag, name, count) => {
                 open_context_item_detail(&desktop, &shared, slot, &tag, &name, count);
             }
@@ -3812,6 +3827,8 @@ fn reset_context_window(shared: &Arc<Mutex<Shared>>) {
         state.ctx_pct_text.clear();
         state.ctx_model_label.clear();
         state.ctx_turns_text.clear();
+        state.ctx_has_compaction = false;
+        state.ctx_compaction_summary = false;
         clear_context_detail_locked(&mut state);
         state.ctx_rev = state.ctx_rev.wrapping_add(1);
         state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
@@ -3846,6 +3863,8 @@ fn project_context_window_locked(state: &mut Shared) {
     state.ctx_pct_text = summary.pct_text;
     state.ctx_model_label = summary.model_label;
     state.ctx_turns_text = summary.turns_text;
+    state.ctx_has_compaction = record.has_data() && record.compaction().is_some();
+    state.ctx_compaction_summary = record.has_data() && record.compaction_summary().is_some();
     state.ctx_parts = if record.has_data() {
         crate::context_window::part_rows(record)
     } else {
@@ -3936,6 +3955,31 @@ fn open_context_item_detail(
     state.ctx_detail_pct = pct;
     state.ctx_detail_text = text.unwrap_or_default();
     state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
+}
+
+/// 标题行的压缩标记：有真正摘要就直接打开它，否则打开检查点的条目清单。
+/// 两者都没有时什么也不做，绝不给用户一个假的“摘要”入口。
+fn open_context_compaction(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
+    let summary = shared.lock().ok().and_then(|state| {
+        state.ctx_record.as_ref().and_then(|record| {
+            record.compaction_summary().map(|item| {
+                (
+                    wunder_desktop::context_map::COMPACTION_SLOT,
+                    item.tag.clone(),
+                    item.name.clone(),
+                    item.count,
+                )
+            })
+        })
+    });
+    if let Some((slot, tag, name, count)) = summary {
+        open_context_item_detail(desktop, shared, slot, &tag, &name, count);
+    } else {
+        open_context_part_detail(
+            shared,
+            wunder_desktop::context_map::COMPACTION_SLOT,
+        );
+    }
 }
 
 fn open_context_part_detail(shared: &Arc<Mutex<Shared>>, slot: i32) {

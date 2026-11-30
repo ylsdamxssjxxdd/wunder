@@ -71,22 +71,24 @@ pub(crate) fn accent_text() -> Style {
     degrade(Style::default().fg(accent_color()).add_modifier(Modifier::BOLD))
 }
 
-/// The five context-window part tints, matched to the desktop card: system,
-/// tools, images, results, chat. Terminals without truecolor keep the nearest
-/// ANSI slot; `NO_COLOR` strips the hue through [`degrade`].
-const SLOT_INK_RGB: [(u8, u8, u8); 5] = [
+/// The six context-window part tints, matched to the desktop card: system,
+/// tools, images, results, chat, compaction. Terminals without truecolor keep
+/// the nearest ANSI slot; `NO_COLOR` strips the hue through [`degrade`].
+const SLOT_INK_RGB: [(u8, u8, u8); 6] = [
     (139, 92, 246),
     (14, 165, 233),
     (16, 185, 129),
     (234, 88, 12),
     (79, 70, 229),
+    (180, 83, 9),
 ];
-const SLOT_INK_ANSI: [Color; 5] = [
+const SLOT_INK_ANSI: [Color; 6] = [
     Color::Magenta,
     Color::Cyan,
     Color::Green,
     Color::Yellow,
     Color::Blue,
+    Color::LightYellow,
 ];
 
 pub(crate) fn slot_ink(slot: i32) -> Color {
@@ -100,7 +102,7 @@ pub(crate) fn slot_ink(slot: i32) -> Color {
 }
 
 fn slot_index(slot: i32) -> usize {
-    ((slot.clamp(1, 5) - 1) as usize).min(4)
+    ((slot.clamp(1, 6) - 1) as usize).min(5)
 }
 
 /// Whether the terminal may carry meaning in hue at all. The context map reads
@@ -111,7 +113,7 @@ pub(crate) fn color_permitted() -> bool {
 
 /// A solid treemap tile: fill plus a text colour that stays readable on it.
 ///
-/// The five inks are mid-tone, so white text wins on all of them; the terminal
+/// The six inks are mid-tone, so white text wins on all of them; the terminal
 /// that cannot report truecolor still gets its nearest ANSI slot with black.
 pub(crate) fn slot_fill(slot: i32) -> (Color, Color) {
     if colorless() {

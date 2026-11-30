@@ -27,8 +27,20 @@ impl SqliteSchemaStorage for SqliteStorage {
         tx.execute_batch(schema)?;
         if matches!(self.database_role, DatabaseRole::Queue) {
             // 存量 queue 库的列补建：CREATE TABLE IF NOT EXISTS 不会为旧表加列。
-            ensure_session_locks_column(&tx, "lock_token", "TEXT NOT NULL DEFAULT ''")?;
-            ensure_session_locks_column(&tx, "suspended", "INTEGER NOT NULL DEFAULT 0")?;
+            ensure_column(&tx, "session_locks", "lock_token", "TEXT NOT NULL DEFAULT ''")?;
+            ensure_column(&tx, "session_locks", "suspended", "INTEGER NOT NULL DEFAULT 0")?;
+        }
+        if matches!(self.database_role, DatabaseRole::State) {
+            // 存量 state 库的归档工作区快照没有文件夹列：老库补建后，删掉工作区
+            // 时就能记住文件夹，还原归档线程时才能把它放回原处。
+            ensure_column(
+                &tx,
+                "workspace_labels",
+                "root_path",
+                "TEXT NOT NULL DEFAULT ''",
+            )?;
+            ensure_column(&tx, "workspace_labels", "icon", "TEXT NOT NULL DEFAULT ''")?;
+            ensure_column(&tx, "workspace_labels", "color", "TEXT NOT NULL DEFAULT ''")?;
         }
         tx.commit()?;
         *self.wal_anchor.lock() = Some(conn);
@@ -38,21 +50,20 @@ impl SqliteSchemaStorage for SqliteStorage {
 }
 
 /// 为存量库补齐列；PRAGMA table_info 判定后幂等 ALTER，重复执行安全。
-fn ensure_session_locks_column(
+fn ensure_column(
     tx: &rusqlite::Transaction<'_>,
+    table: &str,
     column: &str,
     ddl: &str,
 ) -> Result<()> {
-    let mut statement = tx.prepare("PRAGMA table_info(session_locks)")?;
+    let mut statement = tx.prepare(&format!("PRAGMA table_info({table})"))?;
     let exists = statement
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .iter()
         .any(|name| name == column);
     if !exists {
-        tx.execute_batch(&format!(
-            "ALTER TABLE session_locks ADD COLUMN {column} {ddl}"
-        ))?;
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ddl}"))?;
     }
     Ok(())
 }

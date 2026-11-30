@@ -188,14 +188,20 @@ impl Orchestrator {
     }
 
     pub(super) fn locate_current_user_index(messages: &[Value]) -> Option<usize> {
-        messages.iter().rposition(|message| {
-            let role = message.get("role").and_then(Value::as_str).unwrap_or("");
-            if role != "user" {
-                return false;
+        // A generated continuation replaces the active user's request. Do not
+        // walk back through it and mistake the previous retained user for the
+        // active one. A later real message starts a new turn as usual.
+        for (index, message) in messages.iter().enumerate().rev() {
+            if message["role"] != "user" {
+                continue;
             }
-            let content = message.get("content").unwrap_or(&Value::Null);
-            !Self::is_observation_message(role, content)
-        })
+            match crate::context_window::ContextUserKind::of_request_message(message) {
+                crate::context_window::ContextUserKind::Turn => return Some(index),
+                crate::context_window::ContextUserKind::CompactionContinuation => return None,
+                _ => continue,
+            }
+        }
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -224,6 +230,14 @@ impl Orchestrator {
         request_overhead_tokens: i64,
         force: bool,
         exclude_current_user: bool,
+        // Whether this turn's own user row is already in the thread log *before*
+        // this compaction runs. The caller knows it (`user_message_appended`),
+        // and it cannot be inferred from progress: a first request that failed
+        // with a context overflow is still `Pending` but its row is already
+        // written. When true the checkpoint replaces a prefix that already
+        // holds the row, so the committed replacement must carry it; when false
+        // (`execute` writes the row right after the checkpoint) it must not.
+        current_user_already_logged: bool,
         run_mode: CompactionRunMode,
         // The exact tool definitions of the live request. The summary request
         // replays them so the provider cache sees the same token prefix; dropping
@@ -335,7 +349,19 @@ impl Orchestrator {
         let current_user_message = current_user_index
             .and_then(|index| messages.get(index))
             .cloned();
-        let current_turn_progress = current_user_index
+        // A second compaction in the same turn no longer sees the person's row:
+        // the first checkpoint replaced it. Anchor the turn's progress at that
+        // engine row so the replay stays a continuation instead of replaying
+        // the question text as a brand-new user request (which restarts the
+        // task the summary already advanced).
+        let progress_anchor_index = current_user_index.or_else(|| {
+            if exclude_current_user {
+                locate_last_engine_compaction_row_index(&messages)
+            } else {
+                None
+            }
+        });
+        let current_turn_progress = progress_anchor_index
             .map(|index| classify_current_turn_progress(&messages, index))
             .unwrap_or_default();
         let question_text = current_question.trim().to_string();
@@ -495,15 +521,14 @@ impl Orchestrator {
                 compaction_round.insert_into(map);
             }
             emitter.emit("compaction", compaction_payload).await;
-            self.mark_session_compacted(user_id, session_id).await;
-            return Ok(CompactionResult::compacted(
-                if guard_stats.applied {
-                    guarded_messages
-                } else {
-                    messages
-                },
-                compaction_id,
-            ));
+            // Only a committed replacement is a genuine summary. This branch
+            // kept the previous history (guard-only or skipped) and must not
+            // paint the thread as compacted.
+            return Ok(if guard_stats.applied {
+                CompactionResult::compacted(guarded_messages)
+            } else {
+                CompactionResult::unchanged(messages)
+            });
         }
 
         let compaction_prompt = HistoryManager::load_compaction_prompt();
@@ -706,15 +731,13 @@ impl Orchestrator {
                 compaction_round.insert_into(map);
             }
             emitter.emit("compaction", compaction_payload).await;
-            self.mark_session_compacted(user_id, session_id).await;
-            return Ok(CompactionResult::compacted(
-                if guard_stats.applied {
-                    guarded_messages
-                } else {
-                    messages
-                },
-                compaction_id,
-            )
+            // No summary was committed, so the visible history is still the
+            // previous one; the context gauge must not report a compaction.
+            return Ok(if guard_stats.applied {
+                CompactionResult::compacted(guarded_messages)
+            } else {
+                CompactionResult::unchanged(messages)
+            }
             .with_summary_speed(summary_speed));
         };
         let resume_action = detect_compaction_resume_action(&summary_text);
@@ -725,12 +748,16 @@ impl Orchestrator {
             .collect::<Vec<_>>();
         let source_interaction_block_count = source_interaction_messages.len();
         let source_interaction_tokens = estimate_messages_tokens(&source_interaction_messages);
-        let retained_tail_messages = collect_retained_tail_interaction_messages_for_compaction(
+        let mut retained_tail_messages = collect_retained_tail_interaction_messages_for_compaction(
             &source_messages,
             current_user_index,
             COMPACTION_RETAINED_INTERACTION_BLOCK_COUNT,
             COMPACTION_RETAINED_TAIL_INTERACTION_TOKENS,
         );
+        // Normalise the retained rows once, before they enter the live request:
+        // the committed replacement then copies exactly these bytes instead of
+        // committing a re-normalised near copy of what the model was sent.
+        normalize_interaction_rows(&mut retained_tail_messages);
         let retained_tail_message_count = retained_tail_messages.len();
         let mut retained_tail_messages_for_rebuilt = retained_tail_messages.clone();
         mark_retained_interaction_messages(&mut retained_tail_messages_for_rebuilt);
@@ -739,13 +766,15 @@ impl Orchestrator {
         mark_retained_interaction_messages(&mut retained_replay_messages);
         let retained_interaction_message_count = retained_replay_messages.len();
         let retained_interaction_tokens = estimate_messages_tokens(&retained_replay_messages);
+        let is_person = |m: &&Value| m["role"] == "user"
+            && crate::context_window::ContextUserKind::of_request_message(m) == crate::context_window::ContextUserKind::Turn;
         let retained_user_message_count = retained_replay_messages
             .iter()
-            .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+            .filter(is_person)
             .count();
         let retained_user_tokens = retained_replay_messages
             .iter()
-            .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+            .filter(is_person)
             .map(estimate_message_tokens)
             .sum::<i64>();
         let current_user_replay = build_current_turn_replay_message(
@@ -770,7 +799,7 @@ impl Orchestrator {
         }
         let base_tokens = estimate_messages_tokens(&base_messages);
         for _ in 0..3 {
-            let summary_message = json!({ "role": "user", "content": summary_text });
+            let summary_message = build_compaction_summary_message(&summary_text);
             let total_tokens =
                 base_tokens + estimate_message_tokens(&summary_message) + request_overhead_tokens;
             if total_tokens <= limit {
@@ -813,7 +842,7 @@ impl Orchestrator {
         if let Some(system_message) = replay_system_message {
             rebuilt.push(system_message);
         }
-        rebuilt.push(json!({ "role": "user", "content": summary_text }));
+        rebuilt.push(build_compaction_summary_message(&summary_text));
         rebuilt.extend(retained_tail_messages_for_rebuilt);
         if let Some(current_turn_replay_message) = current_user_replay.message {
             rebuilt.push(current_turn_replay_message);
@@ -827,7 +856,7 @@ impl Orchestrator {
         ensure_frozen_system_message(&mut rebuilt, system_message.as_ref(), message_budget)?;
         let rebuilt_request_debug = build_compaction_message_debug_entries(&rebuilt);
         let committed_replacement_history =
-            build_committed_replacement_history_from_rebuilt(&rebuilt);
+            build_committed_replacement_history_from_rebuilt(&rebuilt, current_user_already_logged);
         let replacement_history_debug =
             build_compaction_message_debug_entries(&committed_replacement_history);
         clear_retained_interaction_markers(&mut rebuilt);
@@ -1176,7 +1205,7 @@ impl Orchestrator {
         emitter.emit("compaction", compaction_payload).await;
         self.mark_session_compacted(user_id, session_id).await;
 
-        Ok(CompactionResult::compacted(rebuilt, compaction_id).with_summary_speed(summary_speed))
+        Ok(CompactionResult::compacted(rebuilt).with_summary_speed(summary_speed))
     }
 
     pub(crate) async fn force_compact_session(
@@ -1426,6 +1455,10 @@ impl Orchestrator {
                 0,
                 0,
                 true,
+                false,
+                // Manual compaction replays no current-user row at all
+                // (`exclude_current_user` is false), so nothing is logged for
+                // this checkpoint to duplicate.
                 false,
                 CompactionRunMode::Manual,
                 None,
@@ -2206,6 +2239,16 @@ impl Orchestrator {
             };
             let role = obj.get("role").and_then(Value::as_str).unwrap_or("").trim();
             if role.is_empty() {
+                continue;
+            }
+            // A summary or continuation from an earlier compaction is engine
+            // text, not something a person said. Feeding it into the next
+            // summary transcript would present the previous note as the
+            // current request and copy its boilerplate into the new summary.
+            // Only explicit provenance counts here: a person may type text that
+            // looks like a compaction heading, and dropping it would silently
+            // lose their words from the transcript.
+            if is_compaction_generated_message(message) {
                 continue;
             }
             let content =

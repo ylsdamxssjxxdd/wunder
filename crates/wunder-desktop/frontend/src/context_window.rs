@@ -119,6 +119,31 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         open_part_detail(&app, &record, slot);
     });
 
+    // The header marker is outside the map, so it still works when the
+    // compaction tile is too small to carry text. With a genuine summary it
+    // opens that text; otherwise it opens the checkpoint's own rows.
+    let text_desktop = Arc::clone(&desktop);
+    let weak = app.as_weak();
+    app.on_context_compaction_open(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let record = RECORD.with(|cell| cell.borrow().clone());
+        let Some(record) = record else { return };
+        let Some(part) = record.compaction() else {
+            return;
+        };
+        if let Some(item) = record.compaction_summary() {
+            let session = app.get_active_session_id().to_string();
+            let text =
+                text_desktop.context_text(&session, part.slot, &item.tag, &item.name, item.count);
+            open_item_detail(
+                &app, &record, part.slot, &item.tag, &item.name, item.count, text,
+            );
+        } else {
+            open_part_detail(&app, &record, part.slot);
+        }
+        close_tip(&app);
+    });
+
     let text_desktop = Arc::clone(&desktop);
     let weak = app.as_weak();
     app.on_context_detail_row_toggle(move |index, slot, tag, name, count| {
@@ -186,6 +211,8 @@ pub fn reset(app: &MainWindow) {
     app.set_context_measured(false);
     app.set_context_turns(0);
     app.set_context_model_label("".into());
+    app.set_context_has_compaction(false);
+    app.set_context_compaction_summary(false);
     app.set_context_parts(ModelRc::new(VecModel::from(Vec::<ContextPartRow>::new())));
     app.set_context_tiles(ModelRc::new(VecModel::from(Vec::<ContextTile>::new())));
     close_tip(app);
@@ -223,6 +250,8 @@ fn project(app: &MainWindow, record: &Record) {
     app.set_context_measured(record.measured);
     app.set_context_turns(record.turns.min(i32::MAX as i64) as i32);
     app.set_context_model_label(record.model_label().into());
+    app.set_context_has_compaction(has_data && record.compaction().is_some());
+    app.set_context_compaction_summary(has_data && record.compaction_summary().is_some());
     app.set_context_parts(ModelRc::new(VecModel::from(part_rows(record))));
     let (width, height) = MAP.with(|size| size.get());
     project_tiles(app, record, width, height);

@@ -228,6 +228,15 @@ that is no longer required rather than carrying it forward blindly.
   event loop.
 - Linux X11 XIM callbacks use the `c_char`-portable signature for aarch64;
   this is required for the ARM64 Linux build.
+- `platform_impl/linux/x11/` keeps the XIM echo machinery: forwarded keys are
+  replayed in press order, and a key event with no XInput2 raw report is
+  dropped as a duplicated echo. Autorepeat presses have no raw report of their
+  own (`xinput test-xi2` shows one `RawKeyPress` for a whole hold), so
+  `record_raw_key` also tracks the pressed keycodes and a press of a held key
+  is delivered as a repeat instead of being deduplicated; the dedupe itself
+  only applies while keys are actually forwarded to an IME. Removing the
+  pressed-key set brings back "holding Backspace deletes once, then nothing
+  for a second".
 
 ### `softbuffer` 0.4.8
 

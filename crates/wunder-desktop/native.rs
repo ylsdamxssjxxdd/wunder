@@ -179,6 +179,10 @@ pub struct NativeSession {
     pub workspace_id: Option<String>,
     pub workspace_name: String,
     pub workspace_color: String,
+    /// The thread's workspace binding no longer exists and no recorded folder
+    /// can put it back, so a restore has to ask the reader for a folder first.
+    /// Only archive pages project this; a live catalogue row never needs it.
+    pub workspace_orphaned: bool,
     pub consumed_tokens: i64,
     pub tool_calls: i64,
     pub model_request_count: i64,
@@ -212,6 +216,23 @@ pub struct ArchivedThreadPage {
     pub total: i64,
     pub page: i64,
     pub pages: i64,
+}
+
+/// Where a restored thread landed.
+///
+/// Archiving a workspace removes its row but keeps the folder in a snapshot. A
+/// restore therefore may have to re-create that workspace (or attach the thread
+/// to a live one) before the thread can show up in the sidebar again. The UI
+/// reads these flags to tell the reader what actually happened.
+#[derive(Debug, Clone, Default)]
+pub struct RestoredSession {
+    pub workspace_id: String,
+    pub workspace_name: String,
+    /// The thread was attached to a different workspace than the one it was
+    /// archived with (the old binding no longer exists).
+    pub rebound: bool,
+    /// The workspace row itself was re-created for this restore.
+    pub workspace_restored: bool,
 }
 
 /// One bounded thread-open snapshot. `change_cursor` is the history page's
@@ -602,6 +623,49 @@ impl LiveWork {
 
     fn has_background(&self, session_id: &str) -> bool {
         self.background.contains(session_id.trim())
+    }
+}
+
+/// Workspace rows plus the delete-time snapshots that still explain archived
+/// threads' bindings. Display data reads both; existence questions read `live`
+/// only, because a snapshot means the workspace row is gone.
+pub(crate) struct WorkspaceLookup {
+    live: HashMap<String, wunder_server::storage::WorkspaceRecord>,
+    removed: HashMap<String, wunder_server::storage::RemovedWorkspaceRecord>,
+}
+
+impl WorkspaceLookup {
+    fn live(&self, workspace_id: &str) -> Option<&wunder_server::storage::WorkspaceRecord> {
+        self.live.get(workspace_id)
+    }
+
+    fn removed(
+        &self,
+        workspace_id: &str,
+    ) -> Option<&wunder_server::storage::RemovedWorkspaceRecord> {
+        self.removed.get(workspace_id)
+    }
+
+    /// The binding no longer resolves to a workspace row.
+    pub(crate) fn is_removed(&self, workspace_id: &str) -> bool {
+        !workspace_id.trim().is_empty() && !self.live.contains_key(workspace_id.trim())
+    }
+
+    fn name(&self, workspace_id: &str) -> String {
+        self.live(workspace_id)
+            .map(|record| record.name.clone())
+            .or_else(|| self.removed(workspace_id).map(|record| record.name.clone()))
+            .unwrap_or_default()
+    }
+
+    fn color(&self, workspace_id: &str) -> String {
+        self.live(workspace_id)
+            .map(|record| record.color.clone())
+            .or_else(|| {
+                self.removed(workspace_id)
+                    .map(|record| record.color.clone())
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -1678,39 +1742,26 @@ impl NativeDesktop {
         ))
     }
 
-    /// Workspace name/color keyed by id for session projection.
-    fn workspace_lookup(
-        &self,
-    ) -> std::collections::HashMap<String, wunder_server::storage::WorkspaceRecord> {
+    /// Workspace display data keyed by id for session projection.
+    ///
+    /// A removed workspace still owns archived threads, so its name/colour and
+    /// recorded folder come from the delete-time snapshot instead of a row.
+    fn workspace_lookup(&self) -> WorkspaceLookup {
         let storage = self.state().storage.as_ref();
-        let mut map: std::collections::HashMap<String, wunder_server::storage::WorkspaceRecord> =
-            storage
+        WorkspaceLookup {
+            live: storage
                 .list_workspaces(self.user_id())
                 .unwrap_or_default()
                 .into_iter()
                 .map(|record| (record.workspace_id.clone(), record))
-                .collect();
-        // 工作区被删除（线程随之归档）后，线程仍带着原来的 workspace_id。
-        // 这些行再用一份名字快照补齐，归档列表才不必显示“未知工作区”。
-        for (workspace_id, name) in storage
-            .removed_workspace_names(self.user_id())
-            .unwrap_or_default()
-        {
-            map.entry(workspace_id.clone()).or_insert_with(|| {
-                wunder_server::storage::WorkspaceRecord {
-                    workspace_id,
-                    user_id: self.user_id().to_string(),
-                    name,
-                    root_path: String::new(),
-                    icon: String::new(),
-                    color: String::new(),
-                    sort_index: 0,
-                    created_at: 0.0,
-                    updated_at: 0.0,
-                }
-            });
+                .collect(),
+            removed: storage
+                .removed_workspace_bindings(self.user_id())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|record| (record.workspace_id.clone(), record))
+                .collect(),
         }
-        map
     }
 
     /// 一个用户当前仍在途的线程集合，一次读取覆盖一页目录。规则来自运行时，
@@ -1758,7 +1809,7 @@ impl NativeDesktop {
     fn session_with_stats(
         &self,
         record: wunder_server::storage::ChatSessionRecord,
-        workspaces: &std::collections::HashMap<String, wunder_server::storage::WorkspaceRecord>,
+        workspaces: &WorkspaceLookup,
         live: &LiveWork,
         turn_tails: Option<
             &std::collections::HashMap<String, wunder_server::storage::ThreadTurnTail>,
@@ -1821,10 +1872,16 @@ impl NativeDesktop {
             .state
             .workspace
             .load_session_model_override(self.user_id(), &record.session_id);
-        let workspace = record
+        let workspace_name = record
             .workspace_id
             .as_deref()
-            .and_then(|id| workspaces.get(id));
+            .map(|id| workspaces.name(id))
+            .unwrap_or_default();
+        let workspace_color = record
+            .workspace_id
+            .as_deref()
+            .map(|id| workspaces.color(id))
+            .unwrap_or_default();
         NativeSession {
             goal: NativeGoal::default(),
             id: session_id.clone(),
@@ -1833,12 +1890,9 @@ impl NativeDesktop {
             updated_at: record.updated_at,
             agent_id: record.agent_id,
             workspace_id: record.workspace_id,
-            workspace_name: workspace
-                .map(|record| record.name.clone())
-                .unwrap_or_default(),
-            workspace_color: workspace
-                .map(|record| record.color.clone())
-                .unwrap_or_default(),
+            workspace_name,
+            workspace_color,
+            workspace_orphaned: false,
             consumed_tokens: overview
                 .as_ref()
                 .map(|stats| stats.consumed_tokens)
@@ -2294,7 +2348,19 @@ impl NativeDesktop {
     /// Restore an archived thread without opening its execution lease. The
     /// caller can select it afterwards, at which point normal ownership checks
     /// apply.
-    pub fn restore_session(&self, session_id: &str) -> Result<()> {
+    ///
+    /// A thread whose workspace was deleted is put back into a live workspace:
+    /// the recorded folder is re-created when it still exists, `root_path` (the
+    /// folder the reader picked) is used when the old folder is gone, and the
+    /// default workspace is the last resort. Restoring used to flip the status
+    /// only, which left the thread bound to a row that no longer existed — the
+    /// catalogue kept it, but the sidebar groups by workspace, so the thread
+    /// simply never appeared.
+    pub fn restore_session(
+        &self,
+        session_id: &str,
+        root_path: Option<&str>,
+    ) -> Result<RestoredSession> {
         let session_id = session_id.trim();
         anyhow::ensure!(!session_id.is_empty(), "线程不存在");
         let mut record = self
@@ -2303,11 +2369,60 @@ impl NativeDesktop {
             .user_store
             .get_chat_session(&self.desktop.user_id, session_id)?
             .ok_or_else(|| anyhow!("线程不存在"))?;
-        anyhow::ensure!(record.status.eq_ignore_ascii_case("archived"), "线程未归档");
+        anyhow::ensure!(
+            record.status.eq_ignore_ascii_case("archived"),
+            "线程未归档"
+        );
+        let original = record
+            .workspace_id
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let (restored, rebound, workspace_restored) =
+            match self.recover_workspace_binding(&original, root_path)? {
+                Some((workspace, created)) => {
+                    let rebound = workspace.workspace_id != original;
+                    (Some(workspace), rebound, created)
+                }
+                None => {
+                    // The folder is unreachable and the reader did not pick
+                    // one: keep the conversation usable in the default
+                    // workspace rather than restoring it into a binding that
+                    // does not exist.
+                    let fallback = self
+                        .desktop
+                        .state
+                        .storage
+                        .list_workspaces(self.user_id())?
+                        .into_iter()
+                        .next();
+                    let rebound = fallback
+                        .as_ref()
+                        .is_some_and(|workspace| workspace.workspace_id != original);
+                    (fallback, rebound, false)
+                }
+            };
+        if let Some(workspace) = restored.as_ref() {
+            if record.workspace_id.as_deref() != Some(workspace.workspace_id.as_str()) {
+                record.workspace_id = Some(workspace.workspace_id.clone());
+            }
+        }
         record.status = "active".into();
         record.updated_at = now_ts();
         self.desktop.state.user_store.upsert_chat_session(&record)?;
-        Ok(())
+        Ok(RestoredSession {
+            workspace_id: restored
+                .as_ref()
+                .map(|workspace| workspace.workspace_id.clone())
+                .unwrap_or_default(),
+            workspace_name: restored
+                .as_ref()
+                .map(|workspace| workspace.name.clone())
+                .unwrap_or_default(),
+            rebound,
+            workspace_restored,
+        })
     }
 
     /// Permanently remove an archived thread and its local metadata. Active

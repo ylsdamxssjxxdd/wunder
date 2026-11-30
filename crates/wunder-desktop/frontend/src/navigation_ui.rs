@@ -65,6 +65,10 @@ thread_local! {
     /// even when the caller only held the id (the new row is not in the model
     /// yet).
     static PENDING_WORKSPACE_FOCUS: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A thread just restored from the archive. The catalogue read that brings
+    /// it back is asynchronous, so the reveal waits for the commit that lists
+    /// it instead of failing against the old table.
+    static PENDING_THREAD_REVEAL: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 fn next_workspace_refresh_generation() -> u64 {
@@ -361,6 +365,35 @@ pub(crate) fn select_thread(app: &MainWindow, session_id: &str) -> bool {
         return false;
     };
     app.invoke_select_conversation(index as i32);
+    true
+}
+
+/// Reveal a just-restored thread: select it as soon as the catalogue lists it
+/// again. Restoring flips a durable status, but the row only reaches this
+/// window on the next list read, so a miss is queued for that commit instead of
+/// being dropped (which made a successful restore look like nothing happened).
+pub(crate) fn request_thread_reveal(app: &MainWindow, session_id: &str) {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return;
+    }
+    if select_thread(app, session_id) {
+        PENDING_THREAD_REVEAL.with(|slot| *slot.borrow_mut() = None);
+        return;
+    }
+    PENDING_THREAD_REVEAL.with(|slot| *slot.borrow_mut() = Some(session_id.to_string()));
+}
+
+/// Consume a queued reveal after a catalogue commit. Returns whether the row
+/// was found; a miss keeps the request for the next commit.
+pub(crate) fn reveal_pending_thread(app: &MainWindow) -> bool {
+    let Some(session_id) = PENDING_THREAD_REVEAL.with(|slot| slot.borrow().clone()) else {
+        return false;
+    };
+    if !select_thread(app, &session_id) {
+        return false;
+    }
+    PENDING_THREAD_REVEAL.with(|slot| *slot.borrow_mut() = None);
     true
 }
 

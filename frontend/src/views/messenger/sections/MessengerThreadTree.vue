@@ -61,6 +61,12 @@
             :aria-label="stateLabel(item.indicator)"
           ><i :class="['fa-solid', stateIcons[item.indicator]]" aria-hidden="true"></i></span>
           <span class="mz-thread-title">{{ item.title }}</span>
+          <span
+            v-if="item.queueRank"
+            class="mz-thread-queue"
+            :title="queueTooltip(item.queueRank)"
+            :aria-label="queueTooltip(item.queueRank)"
+          >{{ queueLabel(item.queueRank) }}</span>
         </button>
         <!-- 行内动作直接摊平：重命名 / 轨迹视图 / 归档各占一个按钮，
              不再折叠进「更多」下拉；多选改由右键菜单承载。 -->
@@ -159,8 +165,9 @@ import { useI18n } from '@/i18n';
 import { useChatStore } from '@/stores/chat';
 import { useAuthStore } from '@/stores/auth';
 import { selectSessionRuntimeStatus } from '@/realtime/chat/chatRuntimeSelectors';
+import { threadViewWaitAhead } from '@/realtime/chat/threadViewStore';
 import { getChatThreadStatus } from '@/realtime/chat/chatThreadRuntime';
-import { resolveVisibleTaskRows, taskWindow, type TaskListItem } from '@/views/messenger/taskList';
+import { resolveTaskQueueRank, resolveVisibleTaskRows, taskWindow, type TaskListItem, type TaskQueueRank } from '@/views/messenger/taskList';
 import { hasCompletedTaskTurn, resolveBackgroundTaskState, resolveTaskIndicatorState, resolveTaskRuntimeState, type TaskIndicatorState } from '@/views/messenger/taskRuntimeState';
 import { rememberTaskSettledState } from '@/views/messenger/taskSettledMemory';
 import { getRuntime, getSessionMessages, hasRuntimeControllers } from '@/stores/chatRuntimeState';
@@ -254,11 +261,17 @@ const range = computed(() => taskWindow(displayItems.value.length, scrollTop.val
 // a session's projection/loading clock for every row turns one session bump
 // into a full-list recompute (dep magnet); keeping it windowed bounds the work
 // to the visible rows even when the backing list is large.
-const visibleItems = computed(() => resolveVisibleTaskRows(displayItems.value, range.value, resolveItemState).map(item => ({
-  ...item,
-  indicator: resolveTaskIndicatorState(item.state, selectSessionRuntimeStatus(store.runtimeProjection, item.id),
-    item.runtimeStatus, getChatThreadStatus(item.id) || getRuntime(item.id)?.threadStatus)
-})));
+const visibleItems = computed(() => resolveVisibleTaskRows(displayItems.value, range.value, resolveItemState).map(item => {
+  const indicator = resolveTaskIndicatorState(item.state, selectSessionRuntimeStatus(store.runtimeProjection, item.id),
+    item.runtimeStatus, getChatThreadStatus(item.id) || getRuntime(item.id)?.threadStatus);
+  // For the open thread, the display stream can advance before the paged
+  // catalog refreshes. Do not show yesterday's position beside today's bubble.
+  const liveAhead = indicator === 'pending' && item.id === props.activeSessionId
+    ? threadViewWaitAhead(item.id) : undefined;
+  const queueRank = liveAhead === undefined ? resolveTaskQueueRank({ ...item, indicator })
+    : liveAhead === null ? null : { ahead: liveAhead };
+  return { ...item, indicator, queueRank };
+}));
 const emptyLabel = computed(() => t('messenger.tasks.empty'));
 
 // 行内动作按钮按需挂载：只为悬停行或右键菜单所属行渲染，避免每行都挂三个按钮。
@@ -396,6 +409,18 @@ const stateIcons: Record<TaskIndicatorState, string> = {
   error: 'fa-triangle-exclamation', inquiry: 'fa-circle-question', approval: 'fa-shield-halved'
 };
 const stateLabel = (state: TaskIndicatorState): string => t(`messenger.thread.state.${state}`);
+
+// Compact rank for a capacity wait. `ahead` counts both running slots and
+// queued turns, matching the engine/admin vocabulary; 0 means this thread is
+// next in line. The row keeps the plain clock icon when no rank is published.
+const queueLabel = (rank: TaskQueueRank): string =>
+  rank.ahead > 0
+    ? t('messenger.tasks.queueAhead', { count: rank.ahead })
+    : t('messenger.tasks.queueNext');
+const queueTooltip = (rank: TaskQueueRank): string =>
+  rank.ahead > 0
+    ? t('messenger.tasks.queueHint', { count: rank.ahead })
+    : t('messenger.tasks.queueHintNext');
 
 const syncViewport = () => {
   // 列表滚动时右键菜单会脱离它指向的行，直接收起。
@@ -570,6 +595,22 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* 容量排队位次：贴着标题右侧的窄标签，标题先省略，位次保持完整可见。 */
+.mz-thread-queue {
+  flex-shrink: 0;
+  max-width: 88px;
+  overflow: hidden;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--mz-hover, rgba(0, 0, 0, 0.05));
+  color: var(--mz-warning);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 拖拽排序的可视反馈：源行半透明，落点行上下缘高亮。 */
 .mz-thread-row.is-dragging {
   opacity: 0.45;

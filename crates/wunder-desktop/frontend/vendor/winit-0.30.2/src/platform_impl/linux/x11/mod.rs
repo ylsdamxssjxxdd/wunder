@@ -336,6 +336,7 @@ impl<T: 'static> EventLoop<T> {
             drain_epoch: 0,
             raw_key_pendings: VecDeque::new(),
             last_raw_key_at: None,
+            held_raw_keys: Default::default(),
             is_composing: false,
         };
 

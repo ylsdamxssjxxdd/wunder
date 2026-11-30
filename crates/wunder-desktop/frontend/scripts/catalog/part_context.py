@@ -19,6 +19,12 @@ ENTRIES = [
     ("cx_part_files", "图片", "Images"),
     ("cx_part_results", "结果", "Results"),
     ("cx_part_chat", "会话", "Chat"),
+    ("cx_part_compaction", "压缩", "Compaction"),
+    ("cx_compaction_badge", "已压缩", "Compacted"),
+    ("cx_thread_compacted", "此线程已压缩", "Thread compacted"),
+    ("cx_item_summary", "压缩摘要", "Summary"),
+    ("cx_item_continuation", "续接", "Continuation"),
+    ("cx_item_resumed", "续接工作", "Resumed work"),
     (
         "cx_no_request",
         "本线程还没有发出请求；第一次发送后，这里显示它实际占用的构成。",

@@ -1321,12 +1321,19 @@ impl PostgresSchemaStorage for PostgresStorage {
                   ON workspaces (user_id, root_path);
                 CREATE INDEX IF NOT EXISTS idx_workspaces_user_sort
                   ON workspaces (user_id, sort_index);
-                -- 工作区绑定被移除后，归档线程仍要靠这份名字快照说明来源。
+                -- 工作区绑定被移除后，归档线程仍要靠这份快照说明来源，并在还原时
+                -- 回到同一个文件夹。
                 CREATE TABLE IF NOT EXISTS workspace_labels (
                   workspace_id TEXT PRIMARY KEY,
                   user_id TEXT NOT NULL,
-                  name TEXT NOT NULL
+                  name TEXT NOT NULL,
+                  root_path TEXT NOT NULL DEFAULT '',
+                  icon TEXT NOT NULL DEFAULT '',
+                  color TEXT NOT NULL DEFAULT ''
                 );
+                ALTER TABLE workspace_labels ADD COLUMN IF NOT EXISTS root_path TEXT NOT NULL DEFAULT '';
+                ALTER TABLE workspace_labels ADD COLUMN IF NOT EXISTS icon TEXT NOT NULL DEFAULT '';
+                ALTER TABLE workspace_labels ADD COLUMN IF NOT EXISTS color TEXT NOT NULL DEFAULT '';
                 CREATE INDEX IF NOT EXISTS idx_workspace_labels_user
                   ON workspace_labels (user_id);
                 CREATE TABLE IF NOT EXISTS session_goals (

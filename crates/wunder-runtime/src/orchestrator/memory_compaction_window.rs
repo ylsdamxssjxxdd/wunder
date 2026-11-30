@@ -1,6 +1,57 @@
 use super::memory_support::*;
 use super::*;
 
+use crate::context_window::ContextUserKind;
+use crate::orchestrator_constants::{
+    COMPACTION_CONTINUATION_KIND, COMPACTION_KIND_FIELD, COMPACTION_SUMMARY_KIND,
+};
+
+/// Provenance of the two rows compaction writes for a person's turn.
+///
+/// `meta` never reaches the provider and the replay projection rewrites every
+/// row, so the kind rides as a top-level field on the user row itself. It is
+/// the same field the context card classifies with, which is what keeps a
+/// second compaction from adopting the previous continuation (or its summary)
+/// as the current request.
+fn compaction_kind_of(message: &Value) -> Option<ContextUserKind> {
+    match ContextUserKind::of_request_message(message) {
+        kind @ (ContextUserKind::CompactionSummary | ContextUserKind::CompactionContinuation) => {
+            Some(kind)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn is_compaction_generated_message(message: &Value) -> bool {
+    compaction_kind_of(message).is_some()
+}
+
+pub(super) fn is_compaction_continuation_message(message: &Value) -> bool {
+    compaction_kind_of(message) == Some(ContextUserKind::CompactionContinuation)
+}
+
+pub(super) fn mark_compaction_kind(message: &mut Value, kind: &str) {
+    let Some(map) = message.as_object_mut() else {
+        return;
+    };
+    map.insert(
+        COMPACTION_KIND_FIELD.to_string(),
+        Value::String(kind.to_string()),
+    );
+}
+
+/// The summary row that replaces the omitted history for the model.
+pub(super) fn build_compaction_summary_message(summary_text: &str) -> Value {
+    let mut message = json!({ "role": "user", "content": summary_text });
+    mark_compaction_kind(&mut message, COMPACTION_SUMMARY_KIND);
+    message
+}
+
+/// The generated continuation that speaks for the current request.
+pub(super) fn mark_compaction_continuation_message(message: &mut Value) {
+    mark_compaction_kind(message, COMPACTION_CONTINUATION_KIND);
+}
+
 pub(super) fn mark_current_user_message_inflight(message: &mut Value) {
     let Some(map) = message.as_object_mut() else {
         return;
@@ -39,21 +90,66 @@ pub(super) fn clear_compaction_inflight_current_user_marker(message: &mut Value)
     }
 }
 
-pub(super) fn build_committed_replacement_history_from_rebuilt(messages: &[Value]) -> Vec<Value> {
+/// Freeze the request the model is about to answer into a replacement history.
+///
+/// The committed prefix must be exactly what the model saw, minus the frozen
+/// system prompt, so the next turn replays one canonical prefix instead of a
+/// near copy (which would also miss the provider cache and can drop or repeat a
+/// request):
+///
+/// * Generated rows (summary, continuation) are engine text inside that prefix.
+///   They are kept byte for byte — after the final guard, which is the text the
+///   model actually answered. Dropping the continuation lost the instruction
+///   that shaped the recorded response.
+/// * Retained interaction rows were already normalised before the request was
+///   sent (see [`normalize_interaction_rows`]), so they are copied as they are:
+///   re-normalising here would commit a near copy.
+/// * The replayed person's message (`compaction_inflight_current_user`): the
+///   caller states whether that row is already in the thread log
+///   (`current_user_already_logged`). If it is, this checkpoint replaces a
+///   prefix that contains it, so it must be committed or the request vanishes.
+///   If it is not (compaction runs before the first model round and `execute`
+///   writes the row right after the checkpoint), committing it would duplicate
+///   the request. Progress cannot tell the two apart: a first request that
+///   failed with a context overflow is still `Pending` and already logged.
+pub(super) fn build_committed_replacement_history_from_rebuilt(
+    messages: &[Value],
+    current_user_already_logged: bool,
+) -> Vec<Value> {
     messages
         .iter()
-        .filter_map(|message| {
-            if message.get("role").and_then(Value::as_str) == Some("system")
-                || is_compaction_inflight_current_user_message(message)
-            {
-                return None;
-            }
-            let mut cloned = message.clone();
-            clear_compaction_inflight_current_user_marker(&mut cloned);
-            clear_retained_interaction_marker(&mut cloned);
-            normalize_committed_replacement_history_message(&cloned)
+        .filter(|message| message["role"] != "system")
+        .filter(|message| {
+            current_user_already_logged
+                || !is_compaction_inflight_current_user_message(message)
+                || is_compaction_continuation_message(message)
         })
+        // Use the store's one model-context whitelist for both live-generated
+        // and retained rows. Keep protocol fields; runtime-only markers fall away.
+        .cloned()
+        .map(crate::storage::thread_store::compact_model_context_payload)
         .collect()
+}
+
+/// Normalise engine-synthesised interaction-tail rows in place.
+///
+/// The retained tail is text-only (tool roles and observations were already
+/// dropped when the blocks were built), so stripping internal tool-call lines
+/// here cannot break tool-call pairing. Doing it before the request is sent is
+/// what lets the committed replacement copy these rows verbatim instead of
+/// committing a re-normalised near copy.
+pub(super) fn normalize_interaction_rows(rows: &mut Vec<Value>) {
+    rows.retain_mut(|row| {
+        let Some(normalized) = normalize_committed_replacement_history_message(row) else {
+            return false;
+        };
+        let Some(slot) = row.as_object_mut() else {
+            return false;
+        };
+        slot.insert("role".to_string(), normalized["role"].clone());
+        slot.insert("content".to_string(), normalized["content"].clone());
+        true
+    });
 }
 
 pub(super) fn is_compaction_tool_call_summary_text(text: &str) -> bool {
@@ -186,7 +282,7 @@ pub(super) fn locate_rebuilt_current_user_index(messages: &[Value]) -> Option<us
         if message.get("role").and_then(Value::as_str) != Some("user") {
             return false;
         }
-        if HistoryManager::is_compaction_summary_item(message) {
+        if is_compaction_generated_message(message) {
             return false;
         }
         if is_retained_interaction_message(message) {
@@ -195,6 +291,11 @@ pub(super) fn locate_rebuilt_current_user_index(messages: &[Value]) -> Option<us
         let content = message.get("content").unwrap_or(&Value::Null);
         !Orchestrator::is_observation_message("user", content)
     })
+}
+
+/// Index of the newest engine compaction row (summary or continuation).
+pub(super) fn locate_last_engine_compaction_row_index(messages: &[Value]) -> Option<usize> {
+    messages.iter().rposition(is_compaction_generated_message)
 }
 
 pub(super) fn locate_compaction_summary_message_index(messages: &[Value]) -> Option<usize> {
@@ -272,15 +373,16 @@ pub(super) fn split_messages_into_interaction_turns_with_boundary(
     boundary_index: Option<usize>,
 ) -> Vec<InteractionBlock> {
     let mut turns: Vec<InteractionBlock> = Vec::new();
-    let mut current_role: Option<&'static str> = None;
+    // Keep engine observations separate from real user text despite their shared wire role.
+    let mut current_role: Option<(&'static str, bool)> = None;
     let mut current_indexes: Vec<usize> = Vec::new();
     let mut current_parts: Vec<String> = Vec::new();
 
     let flush_current = |turns: &mut Vec<InteractionBlock>,
-                         current_role: &mut Option<&'static str>,
+                         current_role: &mut Option<(&'static str, bool)>,
                          current_indexes: &mut Vec<usize>,
                          current_parts: &mut Vec<String>| {
-        let Some(role) = *current_role else {
+        let Some((role, internal)) = *current_role else {
             return;
         };
         if current_indexes.is_empty() || current_parts.is_empty() {
@@ -289,7 +391,10 @@ pub(super) fn split_messages_into_interaction_turns_with_boundary(
             *current_role = None;
             return;
         }
-        if let Some(message) = build_interaction_block_message(role, current_parts) {
+        if let Some(mut message) = build_interaction_block_message(role, current_parts) {
+            if internal {
+                message[crate::orchestrator_constants::INTERNAL_USER_FLAG] = Value::Bool(true);
+            }
             turns.push(InteractionBlock {
                 indexes: std::mem::take(current_indexes),
                 message,
@@ -310,20 +415,24 @@ pub(super) fn split_messages_into_interaction_turns_with_boundary(
                 &mut current_parts,
             );
         }
-        if HistoryManager::is_compaction_summary_item(message) {
+        if is_compaction_generated_message(message) {
             continue;
         }
         let Some((normalized_role, text)) = normalize_message_for_interaction_block(message) else {
             continue;
         };
-        if current_role != Some(normalized_role) {
+        let internal = normalized_role == "user"
+            && ContextUserKind::of_request_message(message) != ContextUserKind::Turn;
+        let group = (normalized_role, internal);
+        // Each human input starts a turn, even if adjacent after compaction.
+        if current_role != Some(group) || group == ("user", false) {
             flush_current(
                 &mut turns,
                 &mut current_role,
                 &mut current_indexes,
                 &mut current_parts,
             );
-            current_role = Some(normalized_role);
+            current_role = Some(group);
         }
         current_indexes.push(index);
         current_parts.push(text);
@@ -522,9 +631,6 @@ pub(super) fn collect_retained_tail_interaction_messages_for_compaction(
     tail_token_limit: i64,
 ) -> Vec<Value> {
     if retained_turn_count == 0 {
-        return Vec::new();
-    }
-    if split_messages_into_interaction_turns_with_boundary(messages, boundary_index).is_empty() {
         return Vec::new();
     }
     let normalized_turns =

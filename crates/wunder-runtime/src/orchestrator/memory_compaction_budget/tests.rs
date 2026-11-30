@@ -7,10 +7,10 @@ fn retained(role: &str, content: String) -> Value {
 }
 
 fn summary() -> Value {
-    json!({"role": "user", "content": format!(
+    build_compaction_summary_message(&format!(
         "{}\nRetain constraints and completed steps.",
         i18n::t("history.compaction_prefix")
-    )})
+    ))
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn oversized_current_request_keeps_each_edge_and_frozen_system() {
                 .collect::<Vec<_>>(),
             original_roles
         );
-        let replay = build_committed_replacement_history_from_rebuilt(&messages);
+        let replay = build_committed_replacement_history_from_rebuilt(&messages, false);
         let actual = replay
             .iter()
             .map(|message| {

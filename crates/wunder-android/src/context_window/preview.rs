@@ -18,6 +18,10 @@ pub fn open(ui: &MobileWindow, page: &str) {
     ui.set_context_window_pct_text(fields.pct_text.into());
     ui.set_context_window_model_label(fields.model_label.into());
     ui.set_context_window_turns_text(fields.turns_text.into());
+    ui.set_context_window_has_compaction(record.has_data() && record.compaction().is_some());
+    ui.set_context_window_compaction_summary(
+        record.has_data() && record.compaction_summary().is_some(),
+    );
     ui.set_context_window_parts(ModelRc::new(VecModel::from(part_rows(&record))));
     ui.set_context_window_tiles(ModelRc::new(VecModel::from(tiles(
         &record,
@@ -47,6 +51,22 @@ pub fn open(ui: &MobileWindow, page: &str) {
     ui.on_context_map_touch(move |fx, fy, phase| {
         if let Some(ui) = weak.upgrade() {
             super::touch(&ui, fx, fy, phase);
+        }
+    });
+    let weak = ui.as_weak();
+    let sample = Rc::clone(&record);
+    ui.on_context_compaction_open(move || {
+        if let Some(ui) = weak.upgrade() {
+            if let Some(item) = sample.compaction_summary() {
+                show_item(
+                    &ui,
+                    &sample,
+                    wunder_desktop::context_map::COMPACTION_SLOT,
+                    item,
+                );
+            } else {
+                show_part(&ui, &sample, wunder_desktop::context_map::COMPACTION_SLOT);
+            }
         }
     });
     let weak = ui.as_weak();

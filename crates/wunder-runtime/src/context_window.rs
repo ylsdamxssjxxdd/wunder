@@ -11,10 +11,15 @@
 //! tokens it really read, [`ContextWindowSnapshot::rescale`] stretches the
 //! recorded parts to that counted total, so the split stays truthful and the
 //! card can say "measured" instead of "estimated".
+//!
+//! Compaction writes two rows a person never typed: the summary that replaced
+//! omitted history and the continuation that speaks for an omitted user
+//! message. They are recorded in a sixth part, and model work that answers
+//! them goes to a `resumed` chat row, so the card never reports engine text as
+//! user input or credits a preserved turn with work it did not ask for.
 use crate::llm::ChatMessage;
-use crate::orchestrator_constants::{INTERNAL_USER_FLAG, OBSERVATION_PREFIX};
+use crate::orchestrator_constants::OBSERVATION_PREFIX;
 use crate::services::chat_payload_sanitizer::image_path_marker_in_text;
-use crate::services::image_context::{parts_are_engine_followup, parts_are_internal_followup};
 use crate::token_utils::{
     approx_token_count, count_image_blocks, estimate_message_tokens, IMAGE_TOKEN_ESTIMATE,
 };
@@ -23,6 +28,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use wunder_core::thread_view::message_content_text;
+
+mod classify;
+#[cfg(test)]
+mod tests;
+
+pub use classify::{classify_request_messages, ContextUserKind};
+use classify::{COMPACTION_PART_KIND, CONTINUATION_TAG, RESUMED_TAG, SUMMARY_TAG};
 
 /// How much item text the process keeps for all threads together. One
 /// snapshot per thread, oldest evicted first; the newest request is always
@@ -34,7 +46,20 @@ pub const MAX_TEXT_CACHE_ENTRIES: usize = 8;
 
 /// The parts a prompt is made of, in the order the card lists them.
 /// The names are stable keys: the shells own the wording of each part.
-pub const PART_KINDS: [&str; 5] = ["system", "tools", "files", "results", "chat"];
+///
+/// The first five slots are frozen: shells map their wording, colour and
+/// indices by that position. `compaction` is appended after them so existing
+/// cards keep their slots, and it holds only engine-written rows (the summary
+/// that replaced omitted history and the continuation that speaks for an
+/// omitted user message), never a person's turn.
+pub const PART_KINDS: [&str; 6] = [
+    "system",
+    "tools",
+    "files",
+    "results",
+    "chat",
+    COMPACTION_PART_KIND,
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContextWindowSnapshot {
@@ -54,7 +79,10 @@ pub struct ContextWindowSnapshot {
     pub measured: bool,
     #[serde(default)]
     pub parts: Vec<ContextPart>,
-    /// User turns the prompt carries, for the card's footer note.
+    /// User turns the prompt carries, for the card's footer note. Turns are
+    /// numbered from 1 *within this request*; a compacted request only carries
+    /// the turns the summary did not replace, so this is not the thread's
+    /// lifetime round count and the original numbers are not recoverable.
     #[serde(default)]
     pub turns: i64,
 }
@@ -74,7 +102,8 @@ pub struct ContextPart {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContextItem {
     /// Stable kind for the shell's wording: `prompt`, `reminder`, `tool`,
-    /// `turn`, `reply`, `result`, `image`. A tool's own name rides in `name`.
+    /// `turn`, `reply`, `result`, `image`, and the engine's `summary`,
+    /// `continuation` and `resumed`. A tool's own name rides in `name`.
     pub tag: String,
     /// Raw name the card shows as it is (a tool, an image file name); empty
     /// for tagged items the shell words itself.
@@ -83,6 +112,8 @@ pub struct ContextItem {
     /// The row's ordinal within its tag and name: the turn number, the n-th
     /// result of that tool, the n-th image with that file name. It keeps rows
     /// addressable when a thread reads the same file or calls a tool twice.
+    /// Turn numbers are per request: a compacted request numbers only the
+    /// preserved turns it still carries, so they can restart at 1.
     #[serde(default)]
     pub count: i64,
     #[serde(default)]
@@ -100,100 +131,16 @@ pub struct ContextItem {
     pub text: String,
 }
 
-/// What a user-role request message means for the card's turn rows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ContextUserKind {
-    /// A message a person typed; it opens a new turn row.
-    #[default]
-    Turn,
-    /// A tool result written as a user message when the provider has no native
-    /// tool ids; it belongs to the results part, not to a new turn.
-    ToolResult,
-    /// An engine-added follow-up inside the current turn (an image re-read or
-    /// a model notice); it never opens a turn of its own.
-    Internal,
-}
-
-impl ContextUserKind {
-    /// Classify one raw request message before it is converted to
-    /// [`ChatMessage`], where `meta` still tells engine-added messages apart.
-    pub fn of_request_message(message: &Value) -> Self {
-        if message.get("role").and_then(Value::as_str) != Some("user") {
-            return Self::Turn;
-        }
-        if is_internal_meta(message) || is_internal_flag(message) {
-            return Self::Internal;
-        }
-        match message.get("content") {
-            Some(Value::String(text)) => {
-                if text.trim_start().starts_with(OBSERVATION_PREFIX) {
-                    Self::ToolResult
-                } else {
-                    Self::Turn
-                }
-            }
-            Some(content @ Value::Array(parts)) => {
-                // A path hint without text is how the engine re-reads an image,
-                // but a person can also send an image without typing anything:
-                // when the message still carries the image block, it is theirs.
-                // A replayed follow-up may keep that block, so its own prompt
-                // and image scaffolding identify it.
-                let bare_reread = count_image_blocks(content) == 0
-                    && parts_are_internal_followup(parts);
-                if bare_reread || parts_are_engine_followup(parts) {
-                    Self::Internal
-                } else {
-                    Self::Turn
-                }
-            }
-            _ => Self::Turn,
-        }
-    }
-
-    /// Fallback for callers that only kept the wire message and lost `meta`.
-    fn of_chat_message(message: &ChatMessage) -> Self {
-        if message.role != "user" {
-            return Self::Turn;
-        }
-        match &message.content {
-            Value::String(text) if text.trim_start().starts_with(OBSERVATION_PREFIX) => {
-                Self::ToolResult
-            }
-            Value::Array(parts)
-                if parts_are_internal_followup(parts) || parts_are_engine_followup(parts) =>
-            {
-                Self::Internal
-            }
-            _ => Self::Turn,
-        }
-    }
-}
-
-/// Classify the normalized request messages that will be sent to the provider.
-/// The result is parallel to the converted `ChatMessage` list, which skips
-/// entries without a role exactly like this function does.
-pub fn classify_request_messages(messages: &[Value]) -> Vec<ContextUserKind> {
-    messages
-        .iter()
-        .filter(|message| message.get("role").and_then(Value::as_str).is_some())
-        .map(ContextUserKind::of_request_message)
-        .collect()
-}
-
-fn is_internal_meta(message: &Value) -> bool {
-    message
-        .pointer("/meta/type")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| kind == crate::orchestrator_constants::MODEL_CONTEXT_INTERNAL_META_TYPE)
-}
-
-/// The replay projection drops `meta`, so an engine-written user row carries a
-/// compact flag instead of the meta type.
-fn is_internal_flag(message: &Value) -> bool {
-    message
-        .get(INTERNAL_USER_FLAG)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+/// Which chat row model output is currently gathered into.
+///
+/// A real turn and a `resumed` row are both open rows, but only a turn is
+/// something a person typed. Keeping them apart stops model output that
+/// follows a compaction continuation from being attributed to the last
+/// preserved user turn.
+#[derive(Clone, Copy)]
+enum ChatAnchor {
+    Turn(i64),
+    Resumed(i64),
 }
 
 impl ContextWindowSnapshot {
@@ -203,7 +150,9 @@ impl ContextWindowSnapshot {
     /// tool definitions handed to the provider, so the card describes the
     /// request rather than a re-derivation of the thread. `user_kinds`, when
     /// the caller still has the raw request messages, marks which user-role
-    /// messages were typed by a person and which the engine injected.
+    /// messages were typed by a person and which the engine injected; it is
+    /// also the only channel that can carry compaction provenance, because the
+    /// converted messages no longer hold the engine's field.
     pub fn build(
         provider: &str,
         model: &str,
@@ -255,6 +204,18 @@ impl ContextWindowSnapshot {
         let mut unnamed_images = 0_i64;
         let mut turn = 0_i64;
         let mut order = 0_i64;
+        // Engine-written compaction rows are not turns. They live in their own
+        // part, and model work that follows them opens a `resumed` chat row
+        // instead of being attributed to the last preserved user turn.
+        let mut summary_count = 0_i64;
+        let mut continuation_count = 0_i64;
+        let mut resumed_count = 0_i64;
+        let mut compaction_seen = false;
+        let mut anchor: Option<ChatAnchor> = None;
+        let mut compaction = ContextPart {
+            kind: COMPACTION_PART_KIND.into(),
+            ..Default::default()
+        };
         for (index, message) in messages.iter().enumerate() {
             order += 1;
             let role = message.role.as_str();
@@ -275,92 +236,76 @@ impl ContextWindowSnapshot {
             // carries: a row must be able to explain the tokens it is charged
             // for, not only its visible answer.
             let body = message_body_text(message);
-            match role {
-                "system" => {
-                    // A single leading system message is the agent's own prompt;
-                    // any later one is a reminder folded into the request.
-                    let tag = if system.items.is_empty() {
-                        "prompt"
-                    } else {
-                        "reminder"
-                    };
-                    system.items.push(ContextItem {
-                        tag: tag.into(),
-                        name: String::new(),
-                        count: 1,
-                        tokens,
-                        order,
-                        text: body.clone(),
-                    });
-                }
-                "tool" => {
-                    let name = message
-                        .tool_call_id
-                        .as_deref()
-                        .and_then(|id| call_names.get(id).cloned())
-                        .unwrap_or_default();
-                    push_result(
-                        &mut results.items,
-                        &mut result_ordinals,
-                        &name,
+            let kind = user_kinds.and_then(|kinds| kinds.get(index).copied());
+            match kind {
+                Some(ContextUserKind::CompactionSummary) => {
+                    compaction_seen = true;
+                    anchor = None;
+                    summary_count += 1;
+                    push_compaction(
+                        &mut compaction.items,
+                        SUMMARY_TAG,
+                        summary_count,
                         tokens,
                         &body,
                         order,
                     );
                 }
-                "user" => {
-                    let kind = user_kinds
-                        .and_then(|kinds| kinds.get(index).copied())
-                        .unwrap_or_else(|| ContextUserKind::of_chat_message(message));
-                    match kind {
-                        ContextUserKind::Turn => {
-                            turn += 1;
-                            merge_item_counted(
-                                &mut chat.items,
-                                "turn",
-                                "",
-                                turn,
-                                tokens,
-                                &body,
-                                order,
-                            );
-                        }
-                        ContextUserKind::ToolResult => {
-                            // Providers without native tool ids send the result
-                            // back as a user message; it is evidence, not a turn.
-                            let payload = body
-                                .trim_start()
-                                .strip_prefix(OBSERVATION_PREFIX)
-                                .unwrap_or(&body)
-                                .trim_start();
-                            let name = observation_tool_name(payload);
-                            if name.is_empty() {
-                                if turn > 0 {
-                                    merge_item_counted(
-                                        &mut chat.items,
-                                        "turn",
-                                        "",
-                                        turn,
-                                        tokens,
-                                        &body,
-                                        order,
-                                    );
-                                }
-                            } else {
-                                push_result(
-                                    &mut results.items,
-                                    &mut result_ordinals,
-                                    &name,
-                                    tokens,
-                                    payload,
-                                    order,
-                                );
-                            }
-                        }
-                        ContextUserKind::Internal => {
-                            // Image re-reads and model notices live inside the
-                            // turn that caused them; they never open a row.
-                            if turn > 0 {
+                Some(ContextUserKind::CompactionContinuation) => {
+                    compaction_seen = true;
+                    anchor = None;
+                    continuation_count += 1;
+                    push_compaction(
+                        &mut compaction.items,
+                        CONTINUATION_TAG,
+                        continuation_count,
+                        tokens,
+                        &body,
+                        order,
+                    );
+                }
+                _ => match role {
+                    "system" => {
+                        // A single leading system message is the agent's own
+                        // prompt; any later one is a reminder folded into the
+                        // request. A replayed compaction summary carries engine
+                        // provenance above, so it never lands here.
+                        let tag = if system.items.is_empty() {
+                            "prompt"
+                        } else {
+                            "reminder"
+                        };
+                        system.items.push(ContextItem {
+                            tag: tag.into(),
+                            name: String::new(),
+                            count: 1,
+                            tokens,
+                            order,
+                            text: body.clone(),
+                        });
+                    }
+                    "tool" => {
+                        let name = message
+                            .tool_call_id
+                            .as_deref()
+                            .and_then(|id| call_names.get(id).cloned())
+                            .unwrap_or_default();
+                        push_result(
+                            &mut results.items,
+                            &mut result_ordinals,
+                            &name,
+                            tokens,
+                            &body,
+                            order,
+                        );
+                    }
+                    "user" => {
+                        let kind = kind
+                            .unwrap_or_else(|| ContextUserKind::of_chat_message(message));
+                        match kind {
+                            ContextUserKind::Turn => {
+                                turn += 1;
+                                anchor = Some(ChatAnchor::Turn(turn));
                                 merge_item_counted(
                                     &mut chat.items,
                                     "turn",
@@ -371,21 +316,97 @@ impl ContextWindowSnapshot {
                                     order,
                                 );
                             }
+                            ContextUserKind::ToolResult => {
+                                // Providers without native tool ids send the
+                                // result back as a user message; it is
+                                // evidence, not a turn.
+                                let payload = body
+                                    .trim_start()
+                                    .strip_prefix(OBSERVATION_PREFIX)
+                                    .unwrap_or(&body)
+                                    .trim_start();
+                                let name = observation_tool_name(payload);
+                                if name.is_empty() {
+                                    merge_into_open_row(
+                                        &mut chat.items,
+                                        anchor,
+                                        tokens,
+                                        &body,
+                                        order,
+                                    );
+                                } else {
+                                    push_result(
+                                        &mut results.items,
+                                        &mut result_ordinals,
+                                        &name,
+                                        tokens,
+                                        payload,
+                                        order,
+                                    );
+                                }
+                            }
+                            ContextUserKind::Internal => {
+                                // Image re-reads and model notices live inside
+                                // the row that caused them; they never open one.
+                                merge_into_open_row(
+                                    &mut chat.items,
+                                    anchor,
+                                    tokens,
+                                    &body,
+                                    order,
+                                );
+                            }
+                            // Captured by the outer match; kept for exhaustiveness.
+                            ContextUserKind::CompactionSummary
+                            | ContextUserKind::CompactionContinuation => {}
                         }
                     }
-                }
-                "assistant" => {
-                    // A turn's request and its answer are one row: the card
-                    // reads "Turn 3", not a second anonymous row per reply.
-                    if turn > 0 {
-                        merge_item_counted(&mut chat.items, "turn", "", turn, tokens, &body, order);
-                    }
-                }
-                _ => {
-                    if turn > 0 {
-                        merge_item_counted(&mut chat.items, "turn", "", turn, tokens, &body, order);
-                    }
-                }
+                    "assistant" => match anchor {
+                        // A turn's request and its answer are one row: the card
+                        // reads "Turn 3", not a second anonymous row per reply.
+                        Some(ChatAnchor::Turn(count)) => {
+                            merge_item_counted(
+                                &mut chat.items,
+                                "turn",
+                                "",
+                                count,
+                                tokens,
+                                &body,
+                                order,
+                            );
+                        }
+                        Some(ChatAnchor::Resumed(count)) => {
+                            merge_item_counted(
+                                &mut chat.items,
+                                RESUMED_TAG,
+                                "",
+                                count,
+                                tokens,
+                                &body,
+                                order,
+                            );
+                        }
+                        None if compaction_seen => {
+                            // Compaction removed the user message this output
+                            // answers. Calling it a turn would invent user
+                            // input; folding it into the preserved turn before
+                            // the summary would credit the wrong request.
+                            resumed_count += 1;
+                            anchor = Some(ChatAnchor::Resumed(resumed_count));
+                            merge_item_counted(
+                                &mut chat.items,
+                                RESUMED_TAG,
+                                "",
+                                resumed_count,
+                                tokens,
+                                &body,
+                                order,
+                            );
+                        }
+                        None => {}
+                    },
+                    _ => merge_into_open_row(&mut chat.items, anchor, tokens, &body, order),
+                },
             }
             if carried > 0 {
                 let paths = image_paths_in_message(&message.content);
@@ -423,7 +444,7 @@ impl ContextWindowSnapshot {
 
         let mut parts = Vec::with_capacity(PART_KINDS.len());
         let turns = chat.items.iter().filter(|item| item.tag == "turn").count() as i64;
-        for part in [system, tools_part, files, results, chat].into_iter() {
+        for part in [system, tools_part, files, results, chat, compaction].into_iter() {
             if part.items.is_empty() {
                 continue;
             }
@@ -792,6 +813,51 @@ fn append_text(item: &mut ContextItem, text: &str) {
     item.text.push_str(text);
 }
 
+/// One engine-written compaction row: the summary or the continuation.
+///
+/// Its text is exactly what the request carried, so the detail view never has
+/// to explain text the engine invented for the card.
+fn push_compaction(
+    items: &mut Vec<ContextItem>,
+    tag: &str,
+    count: i64,
+    tokens: i64,
+    text: &str,
+    order: i64,
+) {
+    items.push(ContextItem {
+        tag: tag.into(),
+        name: String::new(),
+        count,
+        tokens,
+        order,
+        text: text.to_string(),
+    });
+}
+
+/// Gather model or engine output into whichever row is open.
+///
+/// The row is a real turn only when a person opened it. Work that follows a
+/// compaction continuation is collected under `resumed`, so the card never
+/// claims the preserved user turn asked for that work.
+fn merge_into_open_row(
+    items: &mut Vec<ContextItem>,
+    anchor: Option<ChatAnchor>,
+    tokens: i64,
+    text: &str,
+    order: i64,
+) {
+    match anchor {
+        Some(ChatAnchor::Turn(count)) => {
+            merge_item_counted(items, "turn", "", count, tokens, text, order)
+        }
+        Some(ChatAnchor::Resumed(count)) => {
+            merge_item_counted(items, RESUMED_TAG, "", count, tokens, text, order)
+        }
+        None => {}
+    }
+}
+
 /// Everything one message adds to the request, as text: its content, the
 /// thinking it carries and the tool calls it asks for. The card's detail view
 /// is the only place a reader can see why a row is as large as it is, so it
@@ -955,413 +1021,4 @@ fn largest_remainder(values: &[i64], target: i64) -> Vec<i64> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn text(role: &str, content: &str) -> ChatMessage {
-        ChatMessage {
-            role: role.into(),
-            content: Value::String(content.into()),
-            reasoning_content: None,
-            anthropic_thinking_blocks: None,
-            responses_reasoning: None,
-            tool_calls: None,
-            tool_call_id: None,
-        }
-    }
-
-    fn request() -> Vec<ChatMessage> {
-        let mut call = text("assistant", "");
-        call.content = Value::Null;
-        call.tool_calls = Some(json!([
-            {"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}}
-        ]));
-        let mut result = text("tool", "file body");
-        result.tool_call_id = Some("c1".into());
-        vec![
-            text("system", "agent instructions"),
-            text("user", "first question"),
-            text("assistant", "first answer"),
-            text("user", "second question"),
-            call,
-            result,
-            text("assistant", "done"),
-        ]
-    }
-
-    #[test]
-    fn parts_cover_the_whole_prompt_and_name_tool_results() {
-        let tools = vec![
-            json!({"type":"function","function":{"name":"read_file","description":"d"}}),
-            json!({"type":"function","function":{"name":"goal","description":"g"}}),
-        ];
-        let snapshot = ContextWindowSnapshot::build(
-            "openai",
-            "gpt-5.5",
-            128_000,
-            &request(),
-            Some(&tools),
-            None,
-        );
-        assert_eq!(snapshot.model, "gpt-5.5");
-        assert_eq!(snapshot.window, 128_000);
-        assert!(!snapshot.measured);
-        let total: i64 = snapshot.parts.iter().map(|p| p.tokens).sum();
-        assert_eq!(snapshot.tokens, total);
-        let tools_part = snapshot.part("tools").expect("tools part");
-        let names: Vec<_> = tools_part.items.iter().map(|i| i.name.as_str()).collect();
-        assert_eq!(names, ["read_file", "goal"]);
-        let results = snapshot.part("results").expect("results part");
-        assert_eq!(results.items.len(), 1);
-        assert_eq!(results.items[0].name, "read_file");
-        assert_eq!(results.items[0].count, 1);
-        let chat = snapshot.part("chat").expect("chat part");
-        assert!(chat.items.iter().any(|i| i.tag == "turn" && i.count == 2));
-        assert_eq!(snapshot.turns, 2);
-        // The result came after the first two turns in the message stream and
-        // must stay there rather than being listed ahead of every turn.
-        assert_eq!(chat.items[0].order, 2);
-        assert_eq!(chat.items[1].order, 4);
-        assert_eq!(results.items[0].order, 6);
-    }
-
-    #[test]
-    fn images_are_carried_by_the_files_part_not_the_message() {
-        let mut messages = vec![text("user", "")];
-        messages[0].content = json!([
-            {"type":"text","text":"look"},
-            {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
-        ]);
-        let snapshot = ContextWindowSnapshot::build("p", "m", 0, &messages, None, None);
-        let files = snapshot.part("files").expect("files part");
-        assert_eq!(files.items[0].count, 1);
-        assert_eq!(files.items[0].tokens, IMAGE_TOKEN_ESTIMATE);
-        let chat = snapshot.part("chat").expect("chat part");
-        // The turn keeps its text and envelope, never the image again.
-        assert!(chat.items[0].tokens < IMAGE_TOKEN_ESTIMATE);
-    }
-
-    #[test]
-    fn rescale_keeps_every_level_summing_to_the_measured_total() {
-        let mut snapshot = ContextWindowSnapshot::build(
-            "p",
-            "m",
-            8_000,
-            &request(),
-            Some(&[json!({"type":"function","function":{"name":"t","description":"d"}})]),
-            None,
-        );
-        snapshot.rescale(9_000);
-        assert!(snapshot.measured);
-        assert_eq!(snapshot.tokens, 9_000);
-        let parts: i64 = snapshot.parts.iter().map(|p| p.tokens).sum();
-        assert_eq!(parts, 9_000);
-        for part in &snapshot.parts {
-            assert_eq!(
-                part.items.iter().map(|i| i.tokens).sum::<i64>(),
-                part.tokens
-            );
-        }
-    }
-
-    #[test]
-    fn empty_requests_record_no_parts() {
-        let snapshot = ContextWindowSnapshot::build("p", "m", 4_000, &[], None, None);
-        assert!(snapshot.is_empty());
-        assert_eq!(snapshot.tokens, 0);
-    }
-
-    #[test]
-    fn item_text_stays_out_of_the_persisted_snapshot() {
-        let snapshot = ContextWindowSnapshot::build(
-            "p",
-            "m",
-            8_000,
-            &request(),
-            Some(&[json!({"type":"function","function":{"name":"read_file","description":"d"}})]),
-            None,
-        );
-        assert_eq!(
-            snapshot.item_text(1, "prompt", "", 1),
-            Some("agent instructions".to_string())
-        );
-        assert_eq!(
-            snapshot.item_text(4, "result", "read_file", 1),
-            Some("file body".to_string())
-        );
-        let stored = serde_json::to_string(&snapshot).expect("snapshot serializes");
-        assert!(!stored.contains("agent instructions"));
-        assert!(!stored.contains("file body"));
-        let reloaded: ContextWindowSnapshot =
-            serde_json::from_str(&stored).expect("snapshot parses");
-        assert_eq!(reloaded.item_text(1, "prompt", "", 1), None);
-    }
-
-    #[test]
-    fn turn_text_uses_the_turn_ordinal() {
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &request(), None, None);
-        let first = snapshot
-            .item_text(5, "turn", "", 1)
-            .expect("first turn text");
-        let second = snapshot
-            .item_text(5, "turn", "", 2)
-            .expect("second turn text");
-        assert!(first.starts_with("first question"), "{first}");
-        assert!(second.starts_with("second question"), "{second}");
-        assert_ne!(first, second);
-    }
-
-    #[test]
-    fn turn_text_carries_thinking_and_tool_calls() {
-        let mut assistant = text("assistant", "final answer");
-        assistant.reasoning_content = Some("weighed the options".into());
-        assistant.anthropic_thinking_blocks = Some(json!([
-            {"type": "thinking", "thinking": "checked the files", "signature": "s"},
-            {"type": "redacted_thinking", "data": "opaque"}
-        ]));
-        assistant.tool_calls = Some(json!([
-            {
-                "id": "c1",
-                "type": "function",
-                "function": {"name": "read_file", "arguments": "{\"path\":\"a.txt\"}"}
-            }
-        ]));
-        let messages = vec![text("user", "question"), assistant];
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
-        let text = snapshot.item_text(5, "turn", "", 1).expect("turn text");
-        assert!(text.starts_with("question"), "{text}");
-        assert!(text.contains("weighed the options"), "{text}");
-        assert!(text.contains("checked the files"), "{text}");
-        assert!(text.contains("read_file"), "{text}");
-        assert!(text.contains("a.txt"), "{text}");
-        assert!(text.contains("final answer"), "{text}");
-    }
-
-    #[test]
-    fn anthropic_thinking_counts_toward_the_turn_size() {
-        let mut assistant = text("assistant", "answer");
-        assistant.anthropic_thinking_blocks = Some(json!([
-            {"type": "thinking", "thinking": "x".repeat(4_000), "signature": "s"}
-        ]));
-        let messages = vec![text("user", "question"), assistant];
-        let snapshot =
-            ContextWindowSnapshot::build("anthropic", "m", 128_000, &messages, None, None);
-        let chat = snapshot.part("chat").expect("chat part");
-        assert!(chat.items[0].tokens > 1_000, "{}", chat.items[0].tokens);
-    }
-
-    #[test]
-    fn long_item_text_is_kept_whole_in_memory() {
-        let long = "x".repeat(256 * 1024);
-        let messages = vec![text("system", &long)];
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
-        let system = snapshot.part("system").expect("system part");
-        assert_eq!(system.items[0].text.len(), long.len());
-        assert_eq!(
-            snapshot.item_text(1, "prompt", "", 1),
-            Some(system.items[0].text.clone())
-        );
-    }
-
-    #[test]
-    fn each_tool_result_is_its_own_row() {
-        let mut calls = text("assistant", "");
-        calls.content = Value::Null;
-        calls.tool_calls = Some(json!([
-            {"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}},
-            {"id":"c2","type":"function","function":{"name":"read_file","arguments":"{}"}}
-        ]));
-        let mut first = text("tool", "first body");
-        first.tool_call_id = Some("c1".into());
-        let mut second = text("tool", "second body");
-        second.tool_call_id = Some("c2".into());
-        let messages = vec![text("user", "read both"), calls, first, second];
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
-        let results = snapshot.part("results").expect("results part");
-        assert_eq!(results.items.len(), 2);
-        assert_eq!(results.items[0].name, "read_file");
-        assert_eq!(results.items[0].count, 1);
-        assert_eq!(results.items[1].name, "read_file");
-        assert_eq!(results.items[1].count, 2);
-        assert_eq!(
-            snapshot.item_text(4, "result", "read_file", 1),
-            Some("first body".to_string())
-        );
-        assert_eq!(
-            snapshot.item_text(4, "result", "read_file", 2),
-            Some("second body".to_string())
-        );
-    }
-
-    #[test]
-    fn observations_and_internal_followups_do_not_open_turns() {
-        let mut observation = text("user", "");
-        observation.content = Value::String(
-            "tool_response: {\"tool\":\"read_file\",\"ok\":true,\"result\":\"body\"}".into(),
-        );
-        let mut reread = text("user", "");
-        reread.content = json!([
-            {"type":"text","text":"[image_path:/tmp/a.png]"},
-            {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
-        ]);
-        let messages = vec![
-            text("user", "question"),
-            text("assistant", "checking"),
-            observation,
-            text("assistant", "looks good"),
-            reread,
-            text("assistant", "done"),
-        ];
-        let kinds = vec![
-            ContextUserKind::Turn,
-            ContextUserKind::Turn,
-            ContextUserKind::ToolResult,
-            ContextUserKind::Turn,
-            ContextUserKind::Internal,
-            ContextUserKind::Turn,
-        ];
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, Some(&kinds));
-        assert_eq!(snapshot.turns, 1);
-        let chat = snapshot.part("chat").expect("chat part");
-        assert_eq!(chat.items.len(), 1);
-        // Intermediate model text stays in the one turn the person opened.
-        assert!(chat.items[0].text.contains("checking"));
-        assert!(chat.items[0].text.contains("looks good"));
-        assert!(!chat.items[0].text.contains("tool_response"));
-        let results = snapshot.part("results").expect("results part");
-        assert_eq!(results.items.len(), 1);
-        assert_eq!(results.items[0].name, "read_file");
-        assert_eq!(
-            snapshot.item_text(4, "result", "read_file", 1),
-            Some("{\"tool\":\"read_file\",\"ok\":true,\"result\":\"body\"}".to_string())
-        );
-        let files = snapshot.part("files").expect("files part");
-        assert_eq!(files.items[0].name, "a.png");
-        assert_eq!(files.items[0].text, "/tmp/a.png");
-    }
-
-    #[test]
-    fn raw_request_meta_separates_turns_from_engine_messages() {
-        let raw = vec![
-            json!({"role":"user","content":"hello"}),
-            json!({"role":"user","content":"tool_response: {\"tool\":\"read_file\"}"}),
-            json!({
-                "role":"user",
-                "content":[
-                    {"type":"text","text":"[image_path:/tmp/a.png]"},
-                    {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
-                ],
-                "meta":{"type":"model_context_internal"}
-            }),
-            json!({
-                "role":"user",
-                "content":[
-                    {"type":"text","text":"[image_path:/tmp/b.png]"},
-                    {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
-                ]
-            }),
-        ];
-        assert_eq!(
-            classify_request_messages(&raw),
-            vec![
-                ContextUserKind::Turn,
-                ContextUserKind::ToolResult,
-                ContextUserKind::Internal,
-                // An image-only message from a person keeps its own turn.
-                ContextUserKind::Turn
-            ]
-        );
-    }
-
-    #[test]
-    fn replayed_engine_followups_do_not_open_turns() {
-        // Shaped like the request the gate records after a replay: `meta` is
-        // gone, so one follow-up is only marked by its compact flag and the
-        // other only by its own prompt and image scaffolding.
-        let raw = vec![
-            json!({"role":"user","content":"first question"}),
-            json!({"role":"assistant","content":"","tool_calls":[
-                {"id":"c1","type":"function","function":{"name":"read_image","arguments":"{}"}}
-            ]}),
-            json!({"role":"tool","tool_call_id":"c1","content":"view.png"}),
-            json!({
-                "role":"user",
-                "content":[
-                    {"type":"text","text":crate::i18n::t("tool.read_image.followup_prompt")},
-                    {"type":"text","text":"[image_view] View downscaled from 1180x1000 to 472x400."},
-                    {"type":"text","text":"[image_path:/tmp/view.png] source path for this image"}
-                ],
-                "internal_user":true
-            }),
-            json!({"role":"assistant","content":"checked"}),
-            json!({
-                "role":"user",
-                "content":[
-                    {"type":"text","text":format!(
-                        "{} (normalized 1280x720)",
-                        crate::i18n::t("tool.desktop_control.followup_prompt")
-                    )},
-                    {"type":"text","text":"[inline image omitted from persisted context]"}
-                ]
-            }),
-            json!({"role":"assistant","content":"done"}),
-            json!({"role":"user","content":"second question"}),
-        ];
-        let kinds = classify_request_messages(&raw);
-        // Only user rows can open a turn; the classifier still reports a kind
-        // for every request message.
-        assert_eq!(
-            raw.iter()
-                .zip(&kinds)
-                .filter(|(message, kind)| message["role"] == "user"
-                    && **kind == ContextUserKind::Turn)
-                .count(),
-            2
-        );
-
-        // The same follow-ups rebuilt as request messages: the second one lost
-        // its flag entirely, so only its own prompt and scaffolding are left.
-        let mut messages = vec![
-            text("system", "agent instructions"),
-            text("user", "first question"),
-            text("assistant", "checked"),
-        ];
-        messages.push(ChatMessage {
-            role: "user".into(),
-            content: json!([
-                {"type":"text","text":crate::i18n::t("tool.browser.screenshot_followup_prompt")},
-                {"type":"text","text":"[image_path:/tmp/browser.png] source path for this image"}
-            ]),
-            reasoning_content: None,
-            anthropic_thinking_blocks: None,
-            responses_reasoning: None,
-            tool_calls: None,
-            tool_call_id: None,
-        });
-        messages.push(text("assistant", "done"));
-        messages.push(text("user", "second question"));
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &messages, None, None);
-        assert_eq!(snapshot.turns, 2);
-        let chat = snapshot.part("chat").expect("chat part");
-        assert_eq!(chat.items.len(), 2);
-        assert!(chat.items[0].text.contains("checked"));
-        assert!(!chat.items[0].text.contains("screenshot"));
-    }
-
-    #[test]
-    fn text_cache_answers_by_row_and_forgets_the_session() {
-        let snapshot = ContextWindowSnapshot::build("p", "m", 8_000, &request(), None, None);
-        let cache = ContextTextCache::default();
-        cache.put("u", "s", snapshot);
-        let text = cache
-            .text("u", "s", 5, "turn", "", 1)
-            .expect("cached turn text");
-        assert!(text.starts_with("first question"));
-        cache.forget_session("u", "s");
-        assert_eq!(cache.text("u", "s", 5, "turn", "", 1), None);
-    }
 }

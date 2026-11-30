@@ -121,6 +121,7 @@ pub(crate) fn compact_model_context_payload(payload: serde_json::Value) -> serde
             serde_json::Value::Bool(true),
         );
     }
+    crate::orchestrator_constants::copy_compaction_kind(&payload, &mut compact);
     serde_json::Value::Object(compact)
 }
 
@@ -132,6 +133,34 @@ pub(crate) fn compact_replayed_model_message(
     // semantics. Empty terminal-only assistant rows are intentionally omitted.
     let normalized = crate::services::history::build_message_from_item(&payload, true)?;
     Some(compact_model_context_payload(normalized))
+}
+
+/// Old checkpoints stored the actual summary without a provenance field. Only
+/// identify it *inside* a checkpoint, against that checkpoint's own summary;
+/// a user typing the same heading in an ordinary message has no such meaning.
+/// Never invent the missing continuation of an already-written checkpoint.
+pub(crate) fn replay_checkpoint(checkpoint: CompactionCheckpoint, messages: &mut Vec<serde_json::Value>) {
+    use crate::orchestrator_constants::{COMPACTION_KIND_FIELD, COMPACTION_SUMMARY_KIND};
+    use serde_json::Value;
+    messages.clear();
+    let Value::Array(mut rows) = checkpoint.retained_context else { return };
+    if !rows.iter().any(|row| row.get(COMPACTION_KIND_FIELD).is_some()) {
+        if let Some(summary) = checkpoint.summary.as_str().filter(|s| !s.trim().is_empty()) {
+            // Some old writers formatted the row but left checkpoint.summary unprefixed.
+            let prefixes = crate::i18n::get_known_prefixes("history.compaction_prefix");
+            let mut matches = rows.iter_mut().filter(|row| {
+                row["role"] == "user" && row["content"].as_str().is_some_and(|text| {
+                    text.split_once('\n').is_some_and(|(heading, body)| {
+                        (text == summary || body == summary) && prefixes.iter().any(|p| p == heading)
+                    })
+                })
+            });
+            if let (Some(row), None) = (matches.next(), matches.next()) {
+                row[COMPACTION_KIND_FIELD] = COMPACTION_SUMMARY_KIND.into();
+            }
+        }
+    }
+    messages.extend(rows.into_iter().filter_map(compact_replayed_model_message));
 }
 
 pub(crate) fn strip_responses_reasoning_from_chat_event(payload: &mut serde_json::Value) {
@@ -1005,16 +1034,7 @@ impl LocalThreadStore {
         for record in context.records {
             match record.record {
                 CanonicalRecord::Compacted(checkpoint) => {
-                    messages.clear();
-                    messages.extend(
-                        checkpoint
-                            .retained_context
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .cloned()
-                            .filter_map(compact_replayed_model_message),
-                    );
+                    replay_checkpoint(checkpoint, &mut messages);
                 }
                 CanonicalRecord::ResponseItem(item) if excluding_turn != Some(&item.turn_id) => {
                     // Re-apply the projection at read time as well.  Stress

@@ -1,6 +1,6 @@
 //! Treemap layout for the `/context` 脑图.
 //!
-//! The desktop card lays the five parts out as rectangles; the terminal does the
+//! The desktop card lays the six parts out as rectangles; the terminal does the
 //! same in character cells. A cell is about twice as tall as it is wide, so the
 //! squarified pass runs on a half-cell grid (`height * aspect`) and the result is
 //! folded back into rows — otherwise every tile would flatten into a ribbon.

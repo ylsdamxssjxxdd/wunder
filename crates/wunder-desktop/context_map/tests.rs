@@ -15,6 +15,98 @@ fn entry(value: f64) -> Entry {
 }
 
 #[test]
+fn native_snapshot_maps_compaction_last_and_counts_its_tokens_once() {
+    use wunder_server::context_window::{ContextItem, ContextPart};
+    let native = crate::native::NativeContextWindow {
+        window: 100_000,
+        tokens: 3_600,
+        parts: vec![
+            ContextPart {
+                kind: "compaction".into(),
+                tokens: 600,
+                items: vec![ContextItem {
+                    tag: "summary".into(),
+                    count: 1,
+                    tokens: 600,
+                    text: "old turns".into(),
+                    ..Default::default()
+                }],
+            },
+            ContextPart {
+                kind: "system".into(),
+                tokens: 3_000,
+                items: vec![],
+            },
+        ],
+        ..Default::default()
+    };
+    let record = Record::from_native(native);
+    let slots: Vec<i32> = record.parts.iter().map(|part| part.slot).collect();
+    assert_eq!(slots, [1, COMPACTION_SLOT]);
+    assert_eq!(record.tokens, 3_600);
+    assert!(record.compaction_summary().is_some());
+}
+
+#[test]
+fn compaction_keeps_the_sixth_slot_and_only_calls_a_real_summary_a_summary() {
+    let record = Record {
+        window: 100_000,
+        tokens: 8_000,
+        parts: vec![
+            PartRecord {
+                slot: 5,
+                tokens: 5_000,
+                items: vec![],
+            },
+            PartRecord {
+                slot: COMPACTION_SLOT,
+                tokens: 3_000,
+                items: vec![
+                    ItemRecord {
+                        tag: "summary".into(),
+                        name: String::new(),
+                        count: 1,
+                        tokens: 2_400,
+                    },
+                    ItemRecord {
+                        tag: "continuation".into(),
+                        name: String::new(),
+                        count: 1,
+                        tokens: 600,
+                    },
+                ],
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(record.compaction().map(|part| part.slot), Some(6));
+    assert_eq!(
+        record.compaction_summary().map(|item| item.tag.as_str()),
+        Some("summary")
+    );
+
+    // A checkpoint with continuation rows only: the shells must not offer a
+    // summary that does not exist.
+    let continuation_only = Record {
+        parts: vec![PartRecord {
+            slot: COMPACTION_SLOT,
+            tokens: 600,
+            items: vec![ItemRecord {
+                tag: "continuation".into(),
+                name: String::new(),
+                count: 1,
+                tokens: 600,
+            }],
+        }],
+        tokens: 600,
+        window: 100_000,
+        ..Default::default()
+    };
+    assert!(continuation_only.compaction().is_some());
+    assert!(continuation_only.compaction_summary().is_none());
+}
+
+#[test]
 fn squarify_covers_the_rect_without_overlap() {
     let entries = vec![entry(3000.0), entry(1000.0), entry(500.0), entry(200.0)];
     let rect = Rect {

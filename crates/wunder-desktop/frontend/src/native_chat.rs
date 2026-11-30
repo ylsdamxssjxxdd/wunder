@@ -2253,6 +2253,11 @@ fn refresh_chat(app: &MainWindow, state: Rc<RefCell<State>>, silent: bool) {
                     });
                     crate::navigation_ui::project(&app);
                     crate::navigation_ui::project_sidebar(&app, Some(desktop.clone()));
+                    // A thread restored from the archive reaches this window
+                    // for the first time in this commit. Open it, so the reader
+                    // sees the restored thread instead of having to find the
+                    // workspace group it was reattached to.
+                    crate::navigation_ui::reveal_pending_thread(&app);
                     // The working-directory panel opens on the selected
                     // workspace's folder, never on the cloud hint; once a
                     // thread is focused (auto-selected below) its own

@@ -6,6 +6,10 @@ export type TaskListItem = {
   title: string;
   locked: boolean;
   runtimeStatus: string;
+  /** 容量队列里排在本线程之前的任务数（不含正在执行的名额）；仅排队线程有值。 */
+  queueAhead: number | null;
+  /** 全局等待名次（活跃执行名额 + 队前任务）；侧栏据此显示排队位次。 */
+  waitAhead: number | null;
   /** 最后一轮结束后仍有后台命令/子智能体在跑：行状态应读作运行中。 */
   backgroundWork: boolean;
   createdAt: number;
@@ -82,6 +86,8 @@ const taskListInputSignature = (sessions: Record<string, any>[]): string => sess
     String(item?.created_at ?? item?.createdAt ?? ''),
     String(item?.updated_at ?? item?.updatedAt ?? item?.last_message_at ?? item?.lastMessageAt ?? ''),
     String(item?.runtime_status ?? item?.runtimeStatus ?? item?.thread_status ?? item?.threadStatus ?? item?.status ?? ''),
+    String(item?.queue_ahead ?? item?.queueAhead ?? ''),
+    String(item?.wait_ahead ?? item?.waitAhead ?? ''),
     item?.background_work === true || item?.backgroundWork === true ? '1' : '0',
     String(item?.consumed_tokens ?? item?.consumedTokens ?? ''),
     String(item?.tool_calls ?? item?.toolCalls ?? ''),
@@ -129,6 +135,8 @@ function computeTaskList(sessions: Record<string, any>[], agentId: string, fallb
     runtimeStatus: String(
       item.runtime_status ?? item.runtimeStatus ?? item.thread_status ?? item.threadStatus ?? item.status ?? ''
     ).trim().toLowerCase(),
+    queueAhead: readQueueCount(item.queue_ahead ?? item.queueAhead),
+    waitAhead: readQueueCount(item.wait_ahead ?? item.waitAhead),
     backgroundWork: item.background_work === true || item.backgroundWork === true,
     createdAt: resolveTaskCreationTimestamp(item),
     lastActiveAt: resolveTaskActivityTimestamp(item),
@@ -179,4 +187,41 @@ function normalizeTimestamp(value: number): number {
 function normalizeCount(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 0;
+}
+
+/**
+ * Queue counters accept 0 (first in line), so they cannot reuse normalizeCount.
+ * `null` is meaningful: the server clears the rank on dequeue and while the
+ * thread waits for the user, and the row must not fall back to the last value.
+ */
+function readQueueCount(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : null;
+}
+
+export type TaskQueueRank = { ahead: number };
+
+/**
+ * Rank shown on a thread row. Only the queue indicator may carry one: a stale
+ * runtimeStatus, an inquiry/approval wait or a dequeue must render no rank even
+ * if an older catalog row still has counters on it.
+ */
+export function resolveTaskQueueRank(item: {
+  indicator?: string;
+  runtimeStatus?: unknown;
+  queueAhead?: number | null;
+  waitAhead?: number | null;
+}): TaskQueueRank | null {
+  const indicator = String(item.indicator ?? '').trim();
+  const queued = indicator
+    ? indicator === 'pending'
+    : String(item.runtimeStatus ?? '').trim().toLowerCase() === 'queued';
+  if (!queued) return null;
+  // wait_ahead counts occupied execution slots as well, so it is the rank the
+  // engine and the admin monitor both present; queue_ahead is the fallback for
+  // rows written before that field existed.
+  const ahead = item.waitAhead ?? item.queueAhead;
+  if (typeof ahead !== 'number' || !Number.isFinite(ahead) || ahead < 0) return null;
+  return { ahead: Math.trunc(ahead) };
 }

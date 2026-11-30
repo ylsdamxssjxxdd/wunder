@@ -25,6 +25,7 @@ const { t } = useI18n();
       v-for="entry in legend"
       :key="entry.slot"
       class="cx-legend-row"
+      :class="{ 'is-compaction': entry.kind === 'compaction' }"
       type="button"
       @mouseenter="emit('legend-enter', entry.slot)"
       @mouseleave="emit('legend-free-enter')"
@@ -78,6 +79,11 @@ const { t } = useI18n();
 
 .cx-legend-row:hover {
   background: var(--mz-hover, #f1efec);
+}
+
+.cx-legend-row.is-compaction .cx-legend-label {
+  color: #92400e;
+  font-weight: 600;
 }
 
 .cx-legend-dot {

@@ -1213,6 +1213,10 @@ fn wire_callbacks(
         let _ = sender.send(Command::CloseContextWindow);
     });
     let sender = commands.clone();
+    ui.on_context_compaction_open(move || {
+        let _ = sender.send(Command::ContextCompactionOpen);
+    });
+    let sender = commands.clone();
     ui.on_context_legend_open(move |slot| {
         let _ = sender.send(Command::ContextLegendOpen(slot));
     });
@@ -4008,6 +4012,8 @@ fn start_tick(
             ui.set_context_window_pct_text(state.ctx_pct_text.as_str().into());
             ui.set_context_window_model_label(state.ctx_model_label.as_str().into());
             ui.set_context_window_turns_text(state.ctx_turns_text.as_str().into());
+            ui.set_context_window_has_compaction(state.ctx_has_compaction);
+            ui.set_context_window_compaction_summary(state.ctx_compaction_summary);
             ui.set_context_window_parts(ModelRc::new(VecModel::from(state.ctx_parts.clone())));
             last_ctx = state.ctx_rev;
         }

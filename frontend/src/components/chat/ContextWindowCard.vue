@@ -12,6 +12,27 @@
       <!-- Head: title, model, badge, close -->
       <div class="cx-head">
         <span class="cx-title">{{ t('chat.contextWindow.title') }}</span>
+        <!-- Compaction stays visible outside the map, so a tiny checkpoint
+             tile cannot hide it. The wording only says "summary" when a
+             genuine summary row exists. -->
+        <button
+          v-if="compaction && !threadCompacted"
+          class="cx-compaction"
+          type="button"
+          @click="openCompaction"
+        >
+          <i class="fa-solid fa-box-archive" aria-hidden="true"></i>
+          <span>
+            {{ compactionSummary ? t('chat.contextWindow.itemSummary') : t('chat.contextWindow.compacted') }}
+          </span>
+        </button>
+        <!-- The thread was just compacted but this card still describes the
+             previous request. Say that plainly; do not pretend a summary row
+             exists in a request that predates the compaction. -->
+        <span v-else-if="threadCompacted" class="cx-compaction is-thread">
+          <i class="fa-solid fa-box-archive" aria-hidden="true"></i>
+          <span>{{ t('chat.contextWindow.threadCompacted') }}</span>
+        </span>
         <span class="cx-head-stretch"></span>
         <template v-if="cardWidth >= 480 && modelLabelText">
           <i class="fa-solid fa-cubes cx-head-cubes" aria-hidden="true"></i>
@@ -124,6 +145,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, type ComputedRef } fr
 import { getSessionContextWindow, getSessionContextWindowText } from '@/api/chat';
 import { useI18n } from '@/i18n';
 import {
+  compactionPart,
+  compactionSummaryItem,
   contextItemLabel,
   findListedItem,
   fmtK,
@@ -136,6 +159,7 @@ import {
   partDetailRows,
   partLabel,
   pctText,
+  threadCompaction,
   tileTarget,
   type ContextDetailRow,
   type ContextTarget,
@@ -232,6 +256,32 @@ const modelLabelText = computed(() => (record.value ? modelLabel(record.value) :
 const legend: ComputedRef<ContextLegendRow[]> = computed(() =>
   record.value ? legendRows(record.value, t) : []
 );
+
+const compaction = computed(() =>
+  record.value ? compactionPart(record.value) : undefined
+);
+const compactionSummary = computed(() =>
+  record.value ? compactionSummaryItem(record.value) : undefined
+);
+const threadCompacted = computed(() =>
+  threadCompaction(record.value, Boolean(props.compacted), Boolean(props.observed))
+);
+
+function openCompaction(): void {
+  const part = compaction.value;
+  if (!part) return;
+  const summary = compactionSummary.value;
+  if (summary) {
+    void openItem({
+      slot: part.slot,
+      tag: summary.tag,
+      name: summary.name,
+      count: summary.count
+    });
+  } else {
+    openPart(part.slot);
+  }
+}
 
 const laid = computed(() =>
   record.value ? layoutTiles(record.value, mapWidth.value, mapHeight.value) : { tiles: [], tips: [] }
@@ -549,6 +599,40 @@ watch(
 
 .cx-head-stretch {
   flex: 1 1 auto;
+}
+
+.cx-compaction {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid #fde68a;
+  border-radius: 10px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cx-compaction i {
+  color: #b45309;
+  font-size: 10px;
+}
+
+.cx-compaction:hover {
+  background: #fce8b2;
+}
+
+.cx-compaction.is-thread {
+  cursor: default;
+}
+
+.cx-compaction.is-thread:hover {
+  background: #fef3c7;
 }
 
 .cx-head-cubes {

@@ -1,8 +1,8 @@
 diff --git a/src/platform_impl/linux/x11/mod.rs b/src/platform_impl/linux/x11/mod.rs
-index 88071b7..8fa1162 100644
+index 88071b7..3724ca2 100644
 --- a/src/platform_impl/linux/x11/mod.rs
 +++ b/src/platform_impl/linux/x11/mod.rs
-@@ -24,6 +24,7 @@
+@@ -24,6 +24,7 @@ use x11rb::protocol::xkb;
  use x11rb::protocol::xproto::{self, ConnectionExt as _};
  use x11rb::x11_utils::X11Error as LogicalError;
  use x11rb::xcb_ffi::ReplyOrIdError;
@@ -10,7 +10,7 @@ index 88071b7..8fa1162 100644
  
  use crate::error::{EventLoopError, OsError as RootOsError};
  use crate::event::{Event, StartCause, WindowEvent};
-@@ -328,6 +329,13 @@
+@@ -328,6 +329,14 @@ impl<T: 'static> EventLoop<T> {
              first_touch: None,
              active_window: None,
              modifiers: Default::default(),
@@ -21,14 +21,26 @@ index 88071b7..8fa1162 100644
 +            drain_epoch: 0,
 +            raw_key_pendings: VecDeque::new(),
 +            last_raw_key_at: None,
++            held_raw_keys: Default::default(),
              is_composing: false,
          };
  
-@@ -577,25 +585,134 @@
+@@ -577,25 +586,134 @@ impl<T: 'static> EventLoop<T> {
      where
          F: FnMut(Event<T>, &RootAEL),
      {
 -        let mut xev = MaybeUninit::uninit();
+-
+-        while unsafe { self.event_processor.poll_one_event(xev.as_mut_ptr()) } {
+-            let mut xev = unsafe { xev.assume_init() };
+-            self.event_processor.process_event(&mut xev, |window_target, event| {
+-                if let Event::WindowEvent {
+-                    window_id: crate::window::WindowId(wid),
+-                    event: WindowEvent::RedrawRequested,
+-                } = event
+-                {
+-                    let window_target = EventProcessor::window_target(window_target);
+-                    window_target.redraw_sender.send(wid).unwrap();
 +        // With the IME allowed, every physical key goes through XFilterEvent.
 +        // Keys the IME takes come back as echoes, injected at the head of the
 +        // queue (`XPutBackEvent`), which reverses a burst. Both those echoes and
@@ -59,17 +71,7 @@ index 88071b7..8fa1162 100644
 +                } else {
 +                    0
 +                };
- 
--        while unsafe { self.event_processor.poll_one_event(xev.as_mut_ptr()) } {
--            let mut xev = unsafe { xev.assume_init() };
--            self.event_processor.process_event(&mut xev, |window_target, event| {
--                if let Event::WindowEvent {
--                    window_id: crate::window::WindowId(wid),
--                    event: WindowEvent::RedrawRequested,
--                } = event
--                {
--                    let window_target = EventProcessor::window_target(window_target);
--                    window_target.redraw_sender.send(wid).unwrap();
++
 +                if is_key && keycode != 0 {
 +                    match self.event_processor.claim_filtered_key(&xev) {
 +                        crate::platform_impl::x11::event_processor::KeyClaim::Echo(seq) => {
@@ -132,9 +134,9 @@ index 88071b7..8fa1162 100644
 +            }
 +
 +            self.flush_ordered_keys(&mut ordered, callback);
-+        }
-+    }
-+
+         }
+     }
+ 
 +    fn flush_ordered_keys<F>(&mut self, ordered: &mut Vec<(XEvent, u64)>, callback: &mut F)
 +    where
 +        F: FnMut(Event<T>, &RootAEL),
@@ -148,9 +150,9 @@ index 88071b7..8fa1162 100644
 +            self.event_processor.force_process_echo = true;
 +            self.dispatch_event(&mut xev, callback);
 +            self.event_processor.force_process_echo = false;
-         }
-     }
- 
++        }
++    }
++
 +    fn dispatch_event<F>(&mut self, xev: &mut XEvent, callback: &mut F)
 +    where
 +        F: FnMut(Event<T>, &RootAEL),

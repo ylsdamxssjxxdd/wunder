@@ -158,6 +158,7 @@ pub(super) fn normalize_model_context_message(message: Value) -> Option<Value> {
     {
         normalized.insert(INTERNAL_USER_FLAG.to_string(), Value::Bool(true));
     }
+    crate::orchestrator_constants::copy_compaction_kind(&message, &mut normalized);
     let tool_call_id = extract_tool_call_id(&Value::Object(obj.clone()));
 
     if role == "assistant" {

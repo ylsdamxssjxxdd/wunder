@@ -78,6 +78,7 @@ const getStatusLegend = () => [
 const STATUS_CHART_EMPTY_NAME = "__empty__";
 let latestStatusChartData = null;
 let monitorStatusSessions = [];
+let openStatusKey = null;
 // 线程状态图例与后端状态字段映射，便于点击后过滤记录
 const getStatusLabelToKey = () => ({
   [t("monitor.status.active")]: "active",
@@ -2237,12 +2238,15 @@ const getSessionStatusLabel = (status) => {
   return mapping[normalized] || normalized || "-";
 };
 
-const buildStatusBadge = (status) => {
+const buildStatusBadge = (session) => {
+  const status = session?.status || "";
   const span = document.createElement("span");
   const normalized = normalizeSessionStatus(status);
   const className = statusMatches(normalized, "queued") ? "queued" : normalized;
   span.className = `monitor-status ${className}`;
-  span.textContent = getSessionStatusLabel(status);
+  const label = getSessionStatusLabel(status);
+  const ahead = className === "queued" ? resolveQueuedAhead(session) : null;
+  span.textContent = ahead === null ? label : `${label} · ${t("monitor.queue.ahead", { count: ahead })}`;
   return span;
 };
 
@@ -2494,16 +2498,7 @@ const renderMonitorTable = (body, emptyNode, sessions, options = {}) => {
     const questionCell = document.createElement("td");
     questionCell.textContent = session.question || "-";
     const statusCell = document.createElement("td");
-    statusCell.appendChild(buildStatusBadge(session.status || ""));
-    if (statusMatches(session.status, "queued")) {
-      const ahead = resolveQueuedAhead(session);
-      if (ahead !== null) {
-        const aheadNode = document.createElement("span");
-        aheadNode.className = "monitor-queue-ahead";
-        aheadNode.textContent = t("monitor.queue.ahead", { count: ahead });
-        statusCell.appendChild(aheadNode);
-      }
-    }
+    statusCell.appendChild(buildStatusBadge(session));
     const tokenCell = document.createElement("td");
     tokenCell.textContent = formatTokenCount(resolveSessionConsumedTokens(session));
     const elapsedCell = document.createElement("td");
@@ -2660,7 +2655,7 @@ const renderMonitorStatusList = (sessions = monitorStatusSessions) => {
     const title = document.createElement("div");
     title.className = "monitor-status-item-title";
     title.textContent = session?.question || t("monitor.session.noQuestion");
-    const badge = buildStatusBadge(session?.status || "");
+    const badge = buildStatusBadge(session);
     header.appendChild(title);
     header.appendChild(badge);
 
@@ -2750,7 +2745,7 @@ const renderMonitorToolList = (sessions, toolName = "") => {
       const title = document.createElement("div");
       title.className = "monitor-status-item-title";
     title.textContent = session?.question || t("monitor.session.noQuestion");
-      const badge = buildStatusBadge(session?.status || "");
+      const badge = buildStatusBadge(session);
       header.appendChild(title);
       header.appendChild(badge);
 
@@ -2887,6 +2882,19 @@ const closeMonitorToolModal = () => {
 };
 
 // 鎵撳紑绾跨▼鐘舵€佹槑缁嗗脊绐楋紝鏄剧ず瀵瑰簲鐘舵€佺殑浼氳瘽璁板綍
+const refreshStatusList = (key) => {
+  const scopedSessions = filterSessionsByInterval(state.monitor.sessions || []);
+  const matchedSessions = scopedSessions.filter((session) => matchSessionByStatusKey(session, key));
+  if (elements.monitorStatusMeta) {
+    const windowLabel = getMonitorTimeWindowLabel();
+    elements.monitorStatusMeta.textContent = t("monitor.statusModal.meta.total", {
+      label: windowLabel,
+      total: matchedSessions.length,
+    });
+  }
+  renderMonitorStatusList(matchedSessions);
+};
+
 const openMonitorStatusModal = (statusKey, label = "") => {
   if (!elements.monitorStatusModal) {
     return;
@@ -2900,26 +2908,19 @@ const openMonitorStatusModal = (statusKey, label = "") => {
   const displayLabel = label || getStatusLegend()[
     ["active", "queued", "finished", "error", "cancelled"].indexOf(key)
   ] || key;
-  const scopedSessions = filterSessionsByInterval(state.monitor.sessions || []);
-  const matchedSessions = scopedSessions.filter((session) => matchSessionByStatusKey(session, key));
+  openStatusKey = key;
   if (elements.monitorStatusTitle) {
     elements.monitorStatusTitle.textContent = t("monitor.statusModal.title", { status: displayLabel });
   }
-  if (elements.monitorStatusMeta) {
-    const windowLabel = getMonitorTimeWindowLabel();
-    elements.monitorStatusMeta.textContent = t("monitor.statusModal.meta.total", {
-      label: windowLabel,
-      total: matchedSessions.length,
-    });
-  }
   ensureMonitorState();
   state.monitor.pagination.statusPage = 1;
-  renderMonitorStatusList(matchedSessions);
+  refreshStatusList(key);
   elements.monitorStatusModal.classList.add("active");
 };
 
 // 鍏抽棴绾跨▼鐘舵€佹槑缁嗗脊绐?
 const closeMonitorStatusModal = () => {
+  openStatusKey = null;
   elements.monitorStatusModal?.classList.remove("active");
 };
 
@@ -2955,6 +2956,7 @@ export const loadMonitorData = async (options = {}) => {
     const result = await response.json();
     const sessions = Array.isArray(result.sessions) ? result.sessions : [];
     state.monitor.sessions = sessions;
+    if (openStatusKey !== null) refreshStatusList(openStatusKey);
     if (mode === "full") {
       renderMonitorMetrics(result.system);
       renderServiceMetrics(result.service);

@@ -635,6 +635,17 @@ export function bindThreadViewStreamStarted(key: string, data: { turn_id?: unkno
 }
 export function resetThreadViews(){entries.clear();resetThreadBodyHydration();threadViewSessionClocks.value={};tailKeys.clear();notify();}
 export function clearThreadView(key:string) {entries.delete(key);cancelThreadBodyHydration(key);notify(key);dropSessionClock(key);}
+/** Foreground directory badge and chat bubble share the same committed queue row.
+ * undefined: no usable row yet (let the catalog speak); null: the turn left the queue. */
+export function threadViewWaitAhead(key: string): number | null | undefined {
+  readThreadViewClock(key);
+  const e = entries.get(key);
+  if (!e?.headAuthoritative) return undefined;
+  if (e.latestStatus !== 'queued') return null;
+  const row = e.rows.get(e.statusTurnId);
+  if (row?.status !== 'queued') return undefined;
+  return row.queued_input?.wait_ahead ?? row.queued_input?.queue_ahead ?? undefined;
+}
 export function threadViewStatus(key:string):string|null {
   readThreadViewClock(key);const e=entries.get(key);if(!e)return null;
   // A fresh submission bridges its previously observed head only. Later

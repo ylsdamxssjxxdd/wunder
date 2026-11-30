@@ -1234,24 +1234,25 @@ pub trait WorkspaceStore {
     /// Next sort index for inserting at the end of the sidebar.
     fn next_workspace_sort_index(&self, user_id: &str) -> Result<i64>;
     fn delete_workspace(&self, user_id: &str, workspace_id: &str) -> Result<i64>;
-    /// Remember the display name of a workspace binding that is being removed.
+    /// Remember the binding of a workspace that is being removed.
     ///
     /// Threads archived together with their workspace keep the `workspace_id`,
-    /// so the row is gone but the label is still the only thing that can say
-    /// where those threads came from. Backends that do not persist the label
-    /// leave the archive list unlabeled instead of failing the delete.
-    fn remember_workspace_name(&self, user_id: &str, workspace_id: &str, name: &str) -> Result<()> {
-        let _ = (user_id, workspace_id, name);
+    /// so the row is gone but this snapshot still says where those threads came
+    /// from and which folder to reattach them to when one is restored.
+    /// Backends that do not persist the snapshot leave the archive list
+    /// unlabeled instead of failing the delete.
+    fn remember_workspace_binding(&self, record: &WorkspaceRecord) -> Result<()> {
+        let _ = record;
         Ok(())
     }
-    /// Names remembered for removed workspace bindings, keyed by workspace id.
-    /// Only labels that still own at least one thread are returned, so a label
-    /// disappears once its last thread is deleted.
-    fn removed_workspace_names(&self, user_id: &str) -> Result<HashMap<String, String>> {
+    /// Snapshots of removed workspace bindings. Only rows still owning at least
+    /// one thread are returned, so a snapshot disappears once its last thread
+    /// is deleted.
+    fn removed_workspace_bindings(&self, user_id: &str) -> Result<Vec<RemovedWorkspaceRecord>> {
         let _ = user_id;
-        Ok(HashMap::new())
+        Ok(Vec::new())
     }
-    /// Drop remembered labels whose threads are all gone.
+    /// Drop remembered snapshots whose threads are all gone.
     fn purge_unused_workspace_names(&self, user_id: &str) -> Result<()> {
         let _ = user_id;
         Ok(())

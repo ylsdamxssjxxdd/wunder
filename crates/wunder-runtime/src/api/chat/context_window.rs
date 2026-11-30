@@ -124,7 +124,7 @@ async fn context_window_text(
             crate::i18n::t("error.content_required"),
         ));
     }
-    if query.slot < 1 || query.slot > 5 {
+    if !(1..=crate::context_window::PART_KINDS.len() as i32).contains(&query.slot) {
         return Err(error_response(
             StatusCode::BAD_REQUEST,
             "invalid context part slot".to_string(),
@@ -204,7 +204,7 @@ mod tests {
         }
     }
 
-    async fn build_state() -> Arc<AppState> {
+    async fn build_state() -> (tempfile::TempDir, Arc<AppState>) {
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.storage.backend = "sqlite".into();
@@ -215,9 +215,8 @@ mod tests {
             .update(|current| *current = config.clone())
             .await
             .unwrap();
-        Arc::new(
-            AppState::new_with_options(store, config, AppStateInitOptions::cli_default()).unwrap(),
-        )
+        let state = AppState::new_with_options(store, config, AppStateInitOptions::cli_default()).unwrap();
+        (dir, Arc::new(state))
     }
 
     async fn token_for(state: &AppState, username: &str) -> String {
@@ -338,7 +337,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn empty_snapshot_reports_window_only_without_fake_parts() {
-        let state = build_state().await;
+        let (_dir, state) = build_state().await;
         let token = token_for(&state, "owner-empty").await;
         state
             .storage
@@ -361,7 +360,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn five_part_snapshot_round_trips_its_recorded_fields() {
-        let state = build_state().await;
+        let (_dir, state) = build_state().await;
         let token = token_for(&state, "owner-five").await;
         state
             .storage
@@ -403,13 +402,21 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn context_text_hit_and_miss() {
-        let state = build_state().await;
+        let (_dir, state) = build_state().await;
         let token = token_for(&state, "owner-text").await;
         state
             .storage
             .upsert_chat_session(&session_record("text-session", "owner-text"))
             .unwrap();
-        let snapshot = five_part_snapshot();
+        let mut snapshot = five_part_snapshot();
+        snapshot.parts.push(ContextPart {
+            kind: "compaction".into(), tokens: 10,
+            items: vec![ContextItem {
+                tag: "summary".into(), count: 1, tokens: 10, order: 2,
+                text: "sample compressed history".into(), ..Default::default()
+            }],
+        });
+        snapshot.tokens += 10;
         state
             .workspace
             .remember_context_texts("owner-text", "text-session", &snapshot);
@@ -426,6 +433,13 @@ mod tests {
         .await;
         assert_eq!(hit_status, StatusCode::OK);
         assert_eq!(hit_body["data"]["text"], json!("first question"));
+
+        let (status, body) = get_json(
+            state.clone(), &token,
+            "/wunder/chat/sessions/text-session/context_window/text?slot=6&tag=summary&count=1",
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["text"], json!("sample compressed history"));
 
         // Result row, named by the tool.
         let (result_status, result_body) = get_json(
@@ -458,7 +472,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cross_user_cannot_read_another_user_session() {
-        let state = build_state().await;
+        let (_dir, state) = build_state().await;
         let owner_token = token_for(&state, "owner-a").await;
         let other_token = token_for(&state, "owner-b").await;
         state

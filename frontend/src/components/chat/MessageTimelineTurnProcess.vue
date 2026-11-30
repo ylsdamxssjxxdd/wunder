@@ -124,6 +124,7 @@ const props = defineProps<{
   refreshRevision?: number;
   activity?: ProcessActivity | null;
   status?: string;
+  waitAhead?: number | null;
   /** 流式期间的活动文本尾部：正文区让位时由过程区实时行承接展示。 */
   liveTail?: string;
   reasoning?: string;
@@ -221,7 +222,7 @@ const currentActivity = computed(() => {
       }
     }
   }
-  return processActivityLabel(activity, props.status || (props.reasoningStreaming ? 'running' : 'completed'), t);
+  return processActivityLabel(activity, props.status || (props.reasoningStreaming ? 'running' : 'completed'), t, props.waitAhead);
 });
 /** The server gives the current reasoning item's durable identity.  Keep a
  * local fallback only for an older source that does not expose it yet. */

@@ -530,7 +530,8 @@ fn postgres_pending_chat_previews_and_batch_tails_preserve_body_and_active_head(
     for index in 0..22 {
         let accepted = admissions.accept(&owner, &session, &input).unwrap();
         admissions.update_with_control(&session, accepted["turn_id"].as_str().unwrap(), "queued", false,
-            &json!({"queued_input":{"queue_id":format!("sample-queue-{index}"),"reason":"sample queued input","priority":0}})).unwrap();
+            &json!({"queued_input":{"queue_id":format!("sample-queue-{index}"),"reason":"sample queued input","priority":0,
+                "queue_ahead":index,"active_ahead":1,"wait_ahead":index+1,"queue_total":22}})).unwrap();
     }
     admissions
         .accept(
@@ -553,6 +554,24 @@ fn postgres_pending_chat_previews_and_batch_tails_preserve_body_and_active_head(
     );
     assert!(page.has_more);
     assert_eq!(page.active_turn_id, active_turn);
+    // PostgreSQL projects through the same typed chat row as SQLite: a queued
+    // row has to serialize the wait rank from the bounded control instead of
+    // dropping it down to queue_id / reason / priority.
+    let queued = page
+        .chat
+        .iter()
+        .find(|row| row.status == "queued")
+        .expect("queued page row");
+    let control = queued
+        .queued_input
+        .as_ref()
+        .expect("queued row keeps its wait rank");
+    assert_eq!(control.queue_total, Some(22));
+    assert_eq!(
+        control.wait_ahead,
+        Some(control.queue_ahead.unwrap_or_default() + control.active_ahead.unwrap_or_default())
+    );
+    assert!(control.wait_ahead.is_some_and(|ahead| ahead >= 2));
     assert!(
         serde_json::to_vec(&page).unwrap().len() < wunder_core::thread_view::CHAT_RESPONSE_BYTES
     );

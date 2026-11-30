@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  compactionPart,
+  compactionSummaryItem,
   contextItemLabel,
   findListedItem,
   fmtK,
@@ -10,6 +12,7 @@ import {
   legendRows,
   normalizeContextWindow,
   partDetailRows,
+  threadCompaction,
   tileTarget,
   type ContextWindowRecord
 } from '../../src/components/chat/contextWindowView';
@@ -21,6 +24,11 @@ const t = (key: string, params: Record<string, unknown> = {}): string => {
     'chat.contextWindow.partFiles': '图片',
     'chat.contextWindow.partResults': '结果',
     'chat.contextWindow.partChat': '会话',
+    'chat.contextWindow.partCompaction': '压缩',
+    'chat.contextWindow.compacted': '已压缩',
+    'chat.contextWindow.itemSummary': '压缩摘要',
+    'chat.contextWindow.itemContinuation': '续接',
+    'chat.contextWindow.itemResumed': '续接工作',
     'chat.contextWindow.itemTool': '工具定义',
     'chat.contextWindow.itemResult': '结果',
     'chat.contextWindow.itemPrompt': '提示词',
@@ -92,6 +100,73 @@ test('legend fills all five parts; missing parts read 0 instead of disappearing'
   assert.equal(tools?.tokens, 0);
 });
 
+test('compaction is a sixth row only when the request carried a checkpoint', () => {
+  const without = buildRecord([
+    { kind: 'system', tokens: 3_422, items: [] },
+    { kind: 'chat', tokens: 196, items: [] }
+  ]);
+  assert.equal(legendRows(without, t).length, 5);
+  assert.equal(legendRows(without, t).some((row) => row.kind === 'compaction'), false);
+  const emptyMap = layoutTiles(without, 880, 300);
+  assert.equal(emptyMap.tiles.some((tile) => tile.slot === 6), false);
+
+  const withCompaction = buildRecord([
+    { kind: 'system', tokens: 3_422, items: [] },
+    { kind: 'chat', tokens: 196, items: [] },
+    {
+      kind: 'compaction',
+      tokens: 800,
+      items: [
+        { tag: 'summary', name: '', count: 1, tokens: 600, order: 1 },
+        { tag: 'continuation', name: '', count: 1, tokens: 200, order: 2 }
+      ]
+    }
+  ]);
+  assert.equal(withCompaction.tokens, 3_422 + 196 + 800);
+  const legend = legendRows(withCompaction, t);
+  assert.equal(legend.length, 6);
+  const compaction = legend[5];
+  assert.equal(compaction.kind, 'compaction');
+  assert.equal(compaction.slot, 6);
+  assert.equal(compaction.label, '压缩');
+  assert.equal(compaction.tokens, 800);
+  const { tiles } = layoutTiles(withCompaction, 880, 300);
+  assert.ok(tiles.some((tile) => tile.slot === 6));
+  assert.equal(compactionPart(withCompaction)?.slot, 6);
+  assert.equal(compactionSummaryItem(withCompaction)?.tag, 'summary');
+  assert.equal(
+    contextItemLabel({ tag: 'summary', name: '', count: 1 }, t),
+    '压缩摘要'
+  );
+  assert.equal(
+    contextItemLabel({ tag: 'continuation', name: '', count: 1 }, t),
+    '续接'
+  );
+  assert.equal(
+    contextItemLabel({ tag: 'resumed', name: '', count: 1 }, t),
+    '续接工作'
+  );
+
+  const continuationOnly = buildRecord([
+    {
+      kind: 'compaction',
+      tokens: 200,
+      items: [{ tag: 'continuation', name: '', count: 1, tokens: 200, order: 1 }]
+    }
+  ]);
+  assert.equal(compactionPart(continuationOnly)?.slot, 6);
+  assert.equal(compactionSummaryItem(continuationOnly), undefined);
+
+  // A thread compacted after this request: thread-level marker only.
+  assert.equal(threadCompaction(without, true), true);
+  assert.equal(threadCompaction(withCompaction, true), false);
+  assert.equal(threadCompaction(null, true), true);
+  assert.equal(threadCompaction(without, false), false);
+  // Unobserved after compaction: even a prior checkpoint in the old snapshot
+  // is stale, so the header must not offer it as the current summary.
+  assert.equal(threadCompaction(withCompaction, true, false), true);
+});
+
 test('item labels follow the desktop tag rule; turn ordinal comes from count', () => {
   assert.equal(
     contextItemLabel({ tag: 'turn', name: '', count: 3 }, t),
@@ -99,7 +174,7 @@ test('item labels follow the desktop tag rule; turn ordinal comes from count', (
   );
   assert.equal(
     contextItemLabel({ tag: 'result', name: 'read_file', count: 1 }, t),
-    'read_file · 结果'
+    'read_file · 结果 #1'
   );
   assert.equal(
     contextItemLabel({ tag: 'tool', name: 'read_file', count: 1 }, t),

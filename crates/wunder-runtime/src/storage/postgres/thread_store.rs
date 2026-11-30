@@ -10,7 +10,8 @@
 use super::{PgConn, PostgresStorage};
 use crate::storage::rollout::{ROLLOUT_MAX_APPEND_BYTES, ROLLOUT_MAX_RECORD_BYTES};
 use crate::storage::thread_store::{
-    compact_model_context_payload, compact_replayed_model_message, strip_responses_reasoning_from_chat_event,
+    compact_model_context_payload, compact_replayed_model_message, replay_checkpoint,
+    strip_responses_reasoning_from_chat_event,
 };
 use crate::storage::StorageLifecycle;
 use anyhow::{anyhow, bail, Context, Result};
@@ -225,16 +226,7 @@ impl PostgresThreadStore {
         for record in context.records {
             match record.record {
                 CanonicalRecord::Compacted(checkpoint) => {
-                    messages.clear();
-                    messages.extend(
-                        checkpoint
-                            .retained_context
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .cloned()
-                            .filter_map(compact_replayed_model_message),
-                    );
+                    replay_checkpoint(checkpoint, &mut messages);
                 }
                 CanonicalRecord::ResponseItem(item) if excluding_turn != Some(&item.turn_id) => {
                     // Re-apply the projection at read time as well.  Stress

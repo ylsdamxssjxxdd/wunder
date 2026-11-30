@@ -344,6 +344,20 @@ pub struct WorkspaceRecord {
     pub updated_at: f64,
 }
 
+/// Snapshot of a workspace binding that was removed while archived threads
+/// still referenced it. Only the fields needed to put those threads back are
+/// kept: the display name and the folder they were working in.
+#[derive(Debug, Clone, Default)]
+pub struct RemovedWorkspaceRecord {
+    pub workspace_id: String,
+    pub name: String,
+    /// Folder the threads were bound to; empty for snapshots written before
+    /// the path was recorded.
+    pub root_path: String,
+    pub icon: String,
+    pub color: String,
+}
+
 /// Latest durable tail of one thread: the newest user turn plus the ThreadLog
 /// change cursor. Read in batch by the thread catalog so a page of threads
 /// costs one round trip instead of four queries per row.

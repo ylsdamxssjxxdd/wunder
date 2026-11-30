@@ -139,7 +139,7 @@ fn archived_threads_can_be_restored_or_deleted_but_active_threads_are_protected(
 
     // Restore returns the session to the active catalogue and removes it from
     // the archive projection without implicitly acquiring an execution lease.
-    api.restore_session(&restored.id)?;
+    api.restore_session(&restored.id, None)?;
     let page = api.expert_archives("__default__", 0)?;
     assert_eq!(page.total, 1);
     assert_eq!(page.items.len(), 1);
@@ -185,6 +185,98 @@ fn a_thread_with_live_work_is_refused_before_archiving() -> anyhow::Result<()> {
     api.state().monitor.mark_finished(&session.id);
     api.archive_session(&session.id)?;
     assert_eq!(api.list_archived_sessions(0, 50)?.1, 1);
+    Ok(())
+}
+
+/// Archiving a workspace deletes its row but keeps the folder in a snapshot.
+/// A restore must put the thread back where it came from — the old code only
+/// flipped the status, leaving the thread bound to a workspace that no longer
+/// existed, which made it invisible in the sidebar.
+#[test]
+fn restoring_a_thread_recreates_its_deleted_workspace_from_the_folder() -> anyhow::Result<()> {
+    let api = isolated_desktop()?;
+    let folder = tempfile::tempdir()?;
+    let workspace = api.create_workspace(
+        "样例工作区",
+        folder.path().to_string_lossy().as_ref(),
+        "",
+        "",
+    )?;
+    let session = api.create_session(Some(&workspace.workspace_id))?;
+    // Deleting the workspace archives its threads; the folder stays on disk.
+    let summary = api.delete_workspace(&workspace.workspace_id, false)?;
+    assert_eq!(summary.archived_threads, 1);
+    // The folder is still on disk, so the archive page does not have to ask
+    // for it: the recorded snapshot alone can put the thread back.
+    let page = api.expert_archives("__default__", 0)?;
+    let row = page
+        .items
+        .iter()
+        .find(|item| item.id == session.id)
+        .expect("archived thread listed");
+    assert!(!row.workspace_orphaned);
+    assert_eq!(row.workspace_name, workspace.name);
+    assert!(api
+        .list_workspaces()?
+        .iter()
+        .all(|row| row.workspace_id != workspace.workspace_id));
+
+    let restored = api.restore_session(&session.id, None)?;
+    assert_eq!(restored.workspace_id, workspace.workspace_id);
+    assert!(restored.workspace_restored, "{restored:?}");
+    assert!(!restored.rebound, "{restored:?}");
+    let recovered = api
+        .list_workspaces()?
+        .into_iter()
+        .find(|row| row.workspace_id == workspace.workspace_id)
+        .expect("workspace recovered");
+    assert_eq!(recovered.root_path, workspace.root_path);
+    assert_eq!(recovered.name, workspace.name);
+    assert!(api
+        .list_sessions(Some(&workspace.workspace_id))?
+        .iter()
+        .any(|row| row.id == session.id));
+    Ok(())
+}
+
+/// The recorded folder is gone and nothing was picked: the restore still has
+/// to succeed, so the thread is attached to the default workspace instead of
+/// disappearing into a dead binding.
+#[test]
+fn restoring_a_thread_whose_folder_is_gone_rebinds_to_a_live_workspace() -> anyhow::Result<()> {
+    let api = isolated_desktop()?;
+    let folder = tempfile::tempdir()?;
+    let workspace = api.create_workspace(
+        "临时工作区",
+        folder.path().to_string_lossy().as_ref(),
+        "",
+        "",
+    )?;
+    let session = api.create_session(Some(&workspace.workspace_id))?;
+    api.delete_workspace(&workspace.workspace_id, false)?;
+    drop(folder);
+    // The recorded folder is gone, so the archive page asks for a new one.
+    let page = api.expert_archives("__default__", 0)?;
+    assert!(page
+        .items
+        .iter()
+        .find(|item| item.id == session.id)
+        .expect("archived thread listed")
+        .workspace_orphaned);
+
+    let restored = api.restore_session(&session.id, None)?;
+    assert!(restored.rebound, "{restored:?}");
+    assert!(!restored.workspace_restored, "{restored:?}");
+    let live = api
+        .list_workspaces()?
+        .into_iter()
+        .find(|row| row.workspace_id == restored.workspace_id)
+        .expect("restored thread is bound to a live workspace");
+    assert_eq!(live.name, restored.workspace_name);
+    assert!(api
+        .list_sessions(Some(&restored.workspace_id))?
+        .iter()
+        .any(|row| row.id == session.id));
     Ok(())
 }
 

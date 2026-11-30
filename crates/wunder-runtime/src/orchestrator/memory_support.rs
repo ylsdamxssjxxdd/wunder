@@ -230,7 +230,6 @@ pub(super) fn new_compaction_id(run_mode: CompactionRunMode) -> String {
 #[derive(Debug)]
 pub(super) struct CompactionResult {
     pub(super) messages: Vec<Value>,
-    pub(super) compaction_id: Option<String>,
     pub(super) model_context_replaced: bool,
     pub(super) summary_speed: crate::core::llm_speed::LlmSpeedSummary,
 }
@@ -239,16 +238,14 @@ impl CompactionResult {
     pub(super) fn unchanged(messages: Vec<Value>) -> Self {
         Self {
             messages,
-            compaction_id: None,
             model_context_replaced: false,
             summary_speed: crate::core::llm_speed::LlmSpeedSummary::default(),
         }
     }
 
-    pub(super) fn compacted(messages: Vec<Value>, compaction_id: String) -> Self {
+    pub(super) fn compacted(messages: Vec<Value>) -> Self {
         Self {
             messages,
-            compaction_id: Some(compaction_id),
             model_context_replaced: true,
             summary_speed: crate::core::llm_speed::LlmSpeedSummary::default(),
         }
@@ -1144,7 +1141,10 @@ pub(super) fn classify_current_turn_progress(
     let trailing = messages
         .get(current_user_index.saturating_add(1)..)
         .unwrap_or(&[]);
-    progress.has_post_user_messages = !trailing.is_empty();
+    // A continuation already denotes progress, even on an immediate overflow
+    // retry before any more tools ran. Never replay the old task as fresh.
+    progress.has_post_user_messages = !trailing.is_empty()
+        || messages.get(current_user_index).is_some_and(is_compaction_continuation_message);
     for message in trailing {
         let Some(obj) = message.as_object() else {
             continue;
@@ -1405,6 +1405,7 @@ pub(super) fn build_current_turn_replay_message(
                 "role": "user",
                 "content": note,
             });
+            mark_compaction_continuation_message(&mut message);
             mark_current_user_message_inflight(&mut message);
             CurrentUserReplay {
                 message: Some(message),
@@ -1428,6 +1429,7 @@ pub(super) fn build_current_turn_replay_message(
                 "role": "user",
                 "content": note,
             });
+            mark_compaction_continuation_message(&mut message);
             mark_current_user_message_inflight(&mut message);
             CurrentUserReplay {
                 message: Some(message),

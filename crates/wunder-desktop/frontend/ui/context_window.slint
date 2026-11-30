@@ -5,7 +5,7 @@
 // 呈现，不在前端推算 token。
 import { Theme } from "design_tokens.slint";
 import { I18n } from "i18n.slint";
-import { ContextTile, ContextTileView, ContextColors, ContextText } from "context_tile.slint";
+import { ContextCompactionBadge, ContextTile, ContextTileView, ContextColors, ContextText } from "context_tile.slint";
 export { ContextTile, ContextColors, ContextText }
 import { ModalDialog } from "components.slint";
 import { ScrollView } from "std-widgets.slint";
@@ -57,6 +57,13 @@ export component ContextWindowPanel inherits Rectangle {
     in property <string> model-label: "";
     // 本线程已承载的对话轮次，摘要行一并展示。
     in property <int> turns: 0;
+    // 这次请求里有压缩检查点：无论压缩块多小，标题行都给出醒目标记。
+    in property <bool> has-compaction: false;
+    // 检查点里带有真正的摘要正文，标记才写「摘要」；只有续接时保持「已压缩」。
+    in property <bool> compaction-summary: false;
+    // 线程级已压缩标记（来自输入区同一标志）。它可能比这张图更新：刚手动
+    // 压缩时，这里记录的最后一次请求还没有压缩检查点。
+    in property <bool> thread-compacted: false;
     // Hover card of a tile; the strings are raw keys the panel words.
     in property <bool> tip-open: false;
     in property <string> tip-kind: "";
@@ -89,6 +96,7 @@ export component ContextWindowPanel inherits Rectangle {
     callback tile-leave();
     callback tile-open(int);
     callback legend-open(int);
+    callback compaction-open();
     callback map-resized(length, length);
     callback detail-row-toggle(int, int, string, string, int);
     callback detail-dismissed();
@@ -135,6 +143,18 @@ export component ContextWindowPanel inherits Rectangle {
                     text: I18n.cx_title;
                     color: Theme.text; font-size: Theme.font-md; font-weight: 700;
                     vertical-alignment: center;
+                }
+                // 压缩标记独立于地图块面：树图最小块放不下字时，也能在标题行
+                // 一眼看出这次请求带着压缩检查点；点了才打开摘要（有正文时）。
+                if root.has-compaction : ContextCompactionBadge {
+                    label: root.compaction-summary ? I18n.cx_item_summary : I18n.cx_compaction_badge;
+                    activated => { root.compaction-open(); }
+                }
+                // 刚手动压缩、但最后一次请求早于压缩：只报线程状态，不冒充
+                // 摘要入口，也不把旧请求的构成说成压缩检查点。
+                if !root.has-compaction && root.thread-compacted : ContextCompactionBadge {
+                    label: I18n.cx_thread_compacted;
+                    interactive: false;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Image {

@@ -143,9 +143,27 @@ impl NativeDesktop {
             PAGE_SIZE,
         )?;
         let workspaces = self.workspace_lookup();
+        let live = self.live_work();
+        // One folder probe per removed workspace on the page: the restore
+        // dialog only opens when the recorded folder cannot put the thread back
+        // by itself.
+        let mut needs_folder = std::collections::HashMap::new();
         let items = rows
             .into_iter()
-            .map(|row| self.session_with_stats(row, &workspaces, &self.live_work(), None))
+            .map(|row| {
+                let workspace_id = row.workspace_id.clone().unwrap_or_default();
+                let missing = !workspace_id.trim().is_empty()
+                    && workspaces.is_removed(workspace_id.as_str());
+                let orphaned = missing
+                    && *needs_folder
+                        .entry(workspace_id.clone())
+                        .or_insert_with(|| {
+                            self.archived_workspace_needs_folder(workspace_id.as_str())
+                        });
+                let mut session = self.session_with_stats(row, &workspaces, &live, None);
+                session.workspace_orphaned = orphaned;
+                session
+            })
             .collect();
         Ok(super::ArchivedThreadPage {
             items,

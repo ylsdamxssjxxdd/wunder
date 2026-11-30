@@ -2,14 +2,22 @@
 
 use crate::native::NativeContextWindow;
 
+/// The sixth palette slot: the checkpoint that replaced the thread's history.
+/// It is not a conversation role; it is shown as its own band so the user can
+/// see that old turns were folded into a summary instead of silently vanishing.
+pub const COMPACTION_SLOT: i32 = 6;
+pub const COMPACTION_KIND: &str = "compaction";
+
 /// Parts in the order the card lists them; the index is the palette slot the
-/// .slint side colours by.
-const PART_SLOTS: [(&str, i32); 5] = [
+/// .slint side colours by. Compaction is appended last so the original five
+/// keep their slots and colours.
+const PART_SLOTS: [(&str, i32); 6] = [
     ("system", 1),
     ("tools", 2),
     ("files", 3),
     ("results", 4),
     ("chat", 5),
+    (COMPACTION_KIND, COMPACTION_SLOT),
 ];
 
 /// Below these sizes a tile cannot carry its text any more (magpie's rules).
@@ -115,6 +123,21 @@ impl Record {
 
     pub fn part(&self, slot: i32) -> Option<&PartRecord> {
         self.parts.iter().find(|part| part.slot == slot)
+    }
+
+    /// The compaction checkpoint part, when this request carried one.
+    pub fn compaction(&self) -> Option<&PartRecord> {
+        self.part(COMPACTION_SLOT).filter(|part| part.tokens > 0)
+    }
+
+    /// The genuine summary text item, if the checkpoint has one. A compaction
+    /// that only carries continuation/assistant-resume rows has no summary to
+    /// open, and the shells must not call it one.
+    pub fn compaction_summary(&self) -> Option<&ItemRecord> {
+        self.compaction()?
+            .items
+            .iter()
+            .find(|item| item.tag == "summary" && item.tokens > 0)
     }
 
     /// The model this request went to, "provider › model" like the reference.

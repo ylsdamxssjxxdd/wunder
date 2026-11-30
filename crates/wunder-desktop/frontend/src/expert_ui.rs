@@ -325,6 +325,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
                                     title: r.title.into(),
                                     time: timestamp(r.updated_at).into(),
                                     workspace: r.workspace_name.into(),
+                                    workspace_orphaned: r.workspace_orphaned,
                                 })
                                 .collect(),
                         ));
@@ -498,17 +499,54 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         if id.trim().is_empty() {
             return;
         }
+        // A thread whose workspace was deleted has no recorded folder left
+        // (older archives predate the snapshot). Ask for it once, so the
+        // restored thread lands back in its own folder; cancelling falls back
+        // to the default workspace inside the façade.
+        let orphaned = app
+            .get_expert_archives()
+            .iter()
+            .find(|card| card.id == id.as_str())
+            .is_some_and(|card| card.workspace_orphaned);
+        let picked = orphaned
+            .then(|| {
+                crate::file_dialog::pick_directory(
+                    "选择原工作区的文件夹（取消则还原到默认工作区）",
+                )
+            })
+            .flatten();
         app.set_expert_saving(true);
         let api = restore_api.clone();
         let weak = app.as_weak();
         std::thread::spawn(move || {
-            let result = api.restore_session(&id);
+            let result = api.restore_session(&id, picked.as_deref());
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_expert_saving(false);
                 match result {
-                    Ok(()) => {
+                    Ok(restored) => {
                         app.set_archive_detail_open(false);
-                        crate::feedback::success(&app, "线程已还原", "Thread restored");
+                        let name = restored.workspace_name.trim();
+                        if restored.workspace_restored && !name.is_empty() {
+                            crate::feedback::success(
+                                &app,
+                                &format!("线程已还原，工作区「{name}」已按原文件夹恢复"),
+                                &format!("Thread restored; workspace \"{name}\" re-created"),
+                            );
+                        } else if restored.rebound && !name.is_empty() {
+                            crate::feedback::success(
+                                &app,
+                                &format!("线程已还原到「{name}」"),
+                                &format!("Thread restored to \"{name}\""),
+                            );
+                        } else {
+                            crate::feedback::success(&app, "线程已还原", "Thread restored");
+                        }
+                        // The archive row is gone; the thread is back in the
+                        // tree. Leave the archive page and open it after the
+                        // catalogue read lands, so the restore is visible
+                        // instead of silent.
+                        app.set_settings_open(false);
+                        crate::navigation_ui::request_thread_reveal(&app, &id);
                         app.invoke_refresh_expert();
                         app.invoke_refresh_chat();
                     }

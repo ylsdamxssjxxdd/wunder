@@ -10,7 +10,8 @@ use crate::storage::{
     MonitorSessionStats, MonitorStore, QuotaBalanceStore, RetentionStore, SessionGoalStore,
     SessionLockStore, SessionRunStore, StorageLifecycle, ThreadLogStore, ThreadOpenLeaseRecord,
     ThreadOpenLeaseStatus, ThreadOpenLeaseStore, UserAccountStore, UserRefreshTokenRecord,
-    UserRefreshTokenStore, UserWorldStore, VectorDocumentStore, WorkspaceRecord, WorkspaceStore,
+    UserRefreshTokenStore, UserWorldStore, VectorDocumentStore, RemovedWorkspaceRecord,
+    WorkspaceRecord, WorkspaceStore,
 };
 use rusqlite::OptionalExtension;
 use wunder_core::storage_backend::ThreadSnapshotWindow;
@@ -2426,14 +2427,14 @@ impl WorkspaceStore for SqliteStorage {
     fn delete_workspace(&self, user_id: &str, workspace_id: &str) -> Result<i64> {
         self.delete_workspace_impl(user_id, workspace_id)
     }
-    fn remember_workspace_name(&self, user_id: &str, workspace_id: &str, name: &str) -> Result<()> {
-        self.remember_workspace_name_impl(user_id, workspace_id, name)
+    fn remember_workspace_binding(&self, record: &WorkspaceRecord) -> Result<()> {
+        self.remember_workspace_binding_impl(record)
     }
-    fn removed_workspace_names(
+    fn removed_workspace_bindings(
         &self,
         user_id: &str,
-    ) -> Result<std::collections::HashMap<String, String>> {
-        self.removed_workspace_names_impl(user_id)
+    ) -> Result<Vec<RemovedWorkspaceRecord>> {
+        self.removed_workspace_bindings_impl(user_id)
     }
     fn purge_unused_workspace_names(&self, user_id: &str) -> Result<()> {
         self.purge_unused_workspace_names_impl(user_id)

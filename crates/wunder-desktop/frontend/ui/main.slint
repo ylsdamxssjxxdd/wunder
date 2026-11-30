@@ -1181,6 +1181,8 @@ export component MainWindow inherits Window {
     in-out property <bool> context-has-data: false;
     in-out property <string> context-model-label;
     in-out property <int> context-turns: 0;
+    in-out property <bool> context-has-compaction: false;
+    in-out property <bool> context-compaction-summary: false;
     // 方块/格子的悬停提示卡；文字由 Rust 按选中的条目填。
     in-out property <bool> context-tip-open: false;
     in-out property <string> context-tip-kind;
@@ -1210,6 +1212,7 @@ export component MainWindow inherits Window {
     callback context-tile-leave();
     callback context-tile-open(int);
     callback context-legend-open(int);
+    callback context-compaction-open();
     callback context-map-resized(length, length);
     callback context-detail-row-toggle(int, int, string, string, int);
     callback context-detail-dismissed();
@@ -2547,6 +2550,9 @@ export component MainWindow inherits Window {
         has-data: root.context-has-data;
         model-label: root.context-model-label;
         turns: root.context-turns;
+        has-compaction: root.context-has-compaction;
+        compaction-summary: root.context-compaction-summary;
+        thread-compacted: root.context-compacted;
         tip-open: root.context-tip-open;
         tip-kind: root.context-tip-kind;
         tip-slot: root.context-tip-slot;
@@ -2574,6 +2580,7 @@ export component MainWindow inherits Window {
         tile-leave => { root.context-tile-leave(); }
         tile-open(index) => { root.context-tile-open(index); }
         legend-open(slot) => { root.context-legend-open(slot); }
+        compaction-open => { root.context-compaction-open(); }
         map-resized(width, height) => { root.context-map-resized(width, height); }
         detail-row-toggle(index, slot, tag, name, count) => { root.context-detail-row-toggle(index, slot, tag, name, count); }
         detail-dismissed => { root.context-detail-dismissed(); }

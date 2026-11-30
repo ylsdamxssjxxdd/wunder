@@ -56,6 +56,15 @@ const PART_PALETTE: Record<number, Palette> = {
     value: '#7171B9',
     hoverFill: '#DEDCFA',
     hoverLine: '#918CF1'
+  },
+  6: {
+    ink: '#B45309',
+    fill: '#FEF3C7',
+    line: '#FDE68A',
+    name: '#92400E',
+    value: '#A16207',
+    hoverFill: '#FCE8B2',
+    hoverLine: '#F5C453'
   }
 };
 

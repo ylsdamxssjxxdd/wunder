@@ -7,14 +7,17 @@
 use wunder_server::context_window::{ContextItem, ContextWindowSnapshot};
 
 /// Fixed composition slots, in the desktop order: system, tools, images,
-/// results, chat. The engine snapshot only carries non-empty parts; the legend
-/// below is always padded to these five, missing parts read 0 / 0%.
-pub(crate) const SLOT_KINDS: [(&str, i32); 5] = [
+/// results, chat, then the compaction checkpoint. The engine snapshot only
+/// carries non-empty parts; the first five are always padded to 0 / 0%, while
+/// compaction appears only when the request actually carried a checkpoint — a
+/// zero-token sixth row would claim a compaction that never happened.
+pub(crate) const SLOT_KINDS: [(&str, i32); 6] = [
     ("system", 1),
     ("tools", 2),
     ("files", 3),
     ("results", 4),
     ("chat", 5),
+    ("compaction", 6),
 ];
 
 /// What the projection can honestly show.
@@ -64,6 +67,16 @@ pub(crate) struct ContextWindowView {
     pub turns: i64,
     pub parts: Vec<PartRow>,
     pub items: Vec<ItemRow>,
+    /// This request carried a compaction checkpoint.
+    pub has_compaction: bool,
+    /// The checkpoint has a genuine summary row, not only continuation/resume
+    /// rows: only then may the header say "summary".
+    pub has_compaction_summary: bool,
+    /// The thread itself is compacted, even when the recorded request predates
+    /// that compaction. This flag comes from the shell/composer state, not from
+    /// the composition above, so the panel can be honest without inventing a
+    /// summary entry.
+    pub thread_compacted: bool,
 }
 
 /// Whole-snapshot projection.
@@ -77,6 +90,7 @@ pub(crate) fn project(
     unobserved_after_compaction: bool,
     is_zh: bool,
 ) -> ContextWindowView {
+    let thread_compacted = unobserved_after_compaction;
     let Some(recorded) = snapshot else {
         return ContextWindowView {
             state: ContextState::Empty,
@@ -88,6 +102,9 @@ pub(crate) fn project(
             turns: 0,
             parts: Vec::new(),
             items: Vec::new(),
+            has_compaction: false,
+            has_compaction_summary: false,
+            thread_compacted,
         };
     };
 
@@ -116,6 +133,9 @@ pub(crate) fn project(
             turns: 0,
             parts: Vec::new(),
             items: Vec::new(),
+            has_compaction: false,
+            has_compaction_summary: false,
+            thread_compacted,
         },
         ContextState::UnobservedAfterCompaction => ContextWindowView {
             state,
@@ -127,10 +147,24 @@ pub(crate) fn project(
             turns: 0,
             parts: Vec::new(),
             items: Vec::new(),
+            has_compaction: false,
+            has_compaction_summary: false,
+            thread_compacted,
         },
         ContextState::Observed => {
+            let compaction_part = recorded
+                .parts
+                .iter()
+                .find(|part| part.kind == "compaction" && part.tokens > 0);
+            let has_compaction = compaction_part.is_some();
+            let has_compaction_summary = compaction_part.is_some_and(|part| {
+                part.items
+                    .iter()
+                    .any(|item| item.tag == "summary" && item.tokens > 0)
+            });
             let parts = SLOT_KINDS
                 .iter()
+                .filter(|(kind, _)| *kind != "compaction" || has_compaction)
                 .map(|(kind, slot)| {
                     let tokens = recorded
                         .parts
@@ -171,6 +205,9 @@ pub(crate) fn project(
                 turns: recorded.turns,
                 parts,
                 items,
+                has_compaction,
+                has_compaction_summary,
+                thread_compacted,
             }
         }
     }
@@ -270,6 +307,13 @@ pub(crate) fn part_label(kind: &str, is_zh: bool) -> &'static str {
                 "Chat"
             }
         }
+        "compaction" => {
+            if is_zh {
+                "压缩"
+            } else {
+                "Compaction"
+            }
+        }
         _ => {
             if is_zh {
                 "内容"
@@ -309,6 +353,14 @@ pub(crate) fn item_label(tag: &str, name: &str, count: i64, is_zh: bool) -> Stri
                 format!("Turn {count}")
             }
         }
+        "summary" => (if is_zh { "压缩摘要" } else { "Summary" }).to_string(),
+        "continuation" => (if is_zh { "续接" } else { "Continuation" }).to_string(),
+        "resumed" => (if is_zh {
+            "续接工作"
+        } else {
+            "Resumed work"
+        })
+        .to_string(),
         "image" if !name.is_empty() => name.to_string(),
         "image" => {
             let label = if is_zh { "图片" } else { "Images" };
@@ -338,6 +390,23 @@ pub(crate) fn no_request_notice(is_zh: bool) -> &'static str {
         "本线程还没有发出请求；第一次发送后，这里显示它实际占用的构成。"
     } else {
         "This thread hasn't sent a request yet. After the first send this shows what it was made of."
+    }
+}
+
+pub(crate) fn thread_compacted_badge(is_zh: bool) -> &'static str {
+    if is_zh {
+        "此线程已压缩"
+    } else {
+        "Thread compacted"
+    }
+}
+
+pub(crate) fn compaction_badge(has_summary: bool, is_zh: bool) -> &'static str {
+    match (has_summary, is_zh) {
+        (true, true) => "压缩摘要",
+        (true, false) => "Summary",
+        (false, true) => "已压缩",
+        (false, false) => "Compacted",
     }
 }
 
@@ -373,18 +442,28 @@ pub(crate) fn plain_text(view: &ContextWindowView, is_zh: bool) -> String {
             if view.window > 0 {
                 lines.push(window_line(view.window, is_zh));
             }
-            lines.push(no_request_notice(is_zh).to_string());
+            if view.thread_compacted {
+                lines.push(thread_compacted_badge(is_zh).to_string());
+            } else {
+                lines.push(no_request_notice(is_zh).to_string());
+            }
         }
         ContextState::UnobservedAfterCompaction => {
             if view.window > 0 {
                 lines.push(window_line(view.window, is_zh));
             }
+            lines.push(thread_compacted_badge(is_zh).to_string());
             lines.push(unobserved_notice(is_zh).to_string());
         }
         ContextState::Observed => {
             lines.push(summary_line(view.used, view.window, view.measured, is_zh));
             if view.turns > 0 {
                 lines.push(turns_line(view.turns, is_zh));
+            }
+            if view.has_compaction {
+                lines.push(compaction_badge(view.has_compaction_summary, is_zh).to_string());
+            } else if view.thread_compacted {
+                lines.push(thread_compacted_badge(is_zh).to_string());
             }
             lines.push(String::new());
             for part in &view.parts {
@@ -526,6 +605,18 @@ mod tests {
     }
 
     #[test]
+    fn compacted_thread_without_a_snapshot_reports_the_thread_state_not_a_summary() {
+        let view = project(None, 128_000, true, true);
+        assert_eq!(view.state, ContextState::Empty);
+        assert!(view.thread_compacted);
+        assert!(!view.has_compaction);
+        let text = plain_text(&view, true);
+        assert!(text.contains("此线程已压缩"));
+        assert!(!text.contains("本线程还没有发出请求"));
+        assert!(!text.contains("压缩摘要"));
+    }
+
+    #[test]
     fn observed_thread_pads_the_five_part_legend() {
         let recorded = snapshot(vec![
             part("system", 3_100, vec![]),
@@ -543,6 +634,45 @@ mod tests {
     }
 
     #[test]
+    fn a_compaction_checkpoint_appends_a_sixth_row_and_only_names_a_real_summary() {
+        let recorded = snapshot(vec![
+            part("system", 3_100, vec![]),
+            part("chat", 748, vec![]),
+            part(
+                "compaction",
+                1_200,
+                vec![
+                    item("summary", "", 1, 900, 0),
+                    item("continuation", "", 1, 300, 0),
+                ],
+            ),
+        ]);
+        let view = project(Some(recorded), 0, false, true);
+        assert_eq!(view.parts.len(), 6);
+        let last = view.parts.last().unwrap();
+        assert_eq!(last.slot, 6);
+        assert_eq!(last.label, "压缩");
+        assert!(view.has_compaction);
+        assert!(view.has_compaction_summary);
+        assert_eq!(item_label("summary", "", 1, true), "压缩摘要");
+        assert_eq!(item_label("resumed", "", 1, true), "续接工作");
+        assert!(plain_text(&view, true).contains("压缩摘要"));
+
+        // Continuation-only checkpoint: compacted, but no summary may be claimed.
+        let continuation_only = snapshot(vec![part(
+            "compaction",
+            300,
+            vec![item("continuation", "", 1, 300, 0)],
+        )]);
+        let view = project(Some(continuation_only), 0, false, true);
+        assert!(view.has_compaction);
+        assert!(!view.has_compaction_summary);
+        let text = plain_text(&view, true);
+        assert!(text.contains("已压缩"));
+        assert!(!text.contains("压缩摘要"));
+    }
+
+    #[test]
     fn unobserved_after_compaction_hides_every_number() {
         let recorded = snapshot(vec![part("system", 3_100, vec![])]);
         let view = project(Some(recorded), 128_000, true, true);
@@ -552,8 +682,10 @@ mod tests {
         assert!(view.parts.is_empty());
         assert!(view.items.is_empty());
         let text = plain_text(&view, true);
+        assert!(text.contains("此线程已压缩"));
         assert!(text.contains("压缩后尚未收到"));
         assert!(!text.contains("3.1K"));
+        assert!(!text.contains("压缩摘要"));
     }
 
     #[test]

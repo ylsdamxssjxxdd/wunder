@@ -296,6 +296,21 @@ pub struct QueuedInput {
     pub queue_id: String,
     pub reason: String,
     pub priority: i64,
+    /// How many turns of the same dispatch queue are ahead of this one.
+    /// Optional because older control records only ever said "queued"; a
+    /// missing rank must stay missing instead of reading as "0 ahead".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_ahead: Option<i64>,
+    /// Execution slots this turn waits behind. `wait_ahead` below is what the
+    /// bubble states; this is the capacity part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ahead: Option<i64>,
+    /// User-facing rank: `queue_ahead + active_ahead`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ahead: Option<i64>,
+    /// Parked turns in the dispatch queue, this one included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_total: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -501,5 +516,59 @@ mod tests {
             Some("执行失败".into())
         );
         assert!(ThreadFailureView::from_payload(&serde_json::json!({})).is_none());
+    }
+
+    /// The queue rank is a view contract, not an engine detail: a reloaded
+    /// thread reads it from the chat row's bounded control. Deserializing the
+    /// control into the typed row used to drop everything but queue_id /
+    /// reason / priority, so no surface could ever say how many turns are
+    /// ahead, and a rank-only change compared equal in the live-row diff.
+    #[test]
+    fn queued_input_keeps_the_wait_rank_through_the_typed_row() {
+        let row: ChatViewRow = serde_json::from_value(serde_json::json!({
+            "root_turn_id": "turn-root",
+            "user_round": 2,
+            "revision": 7,
+            "status": "queued",
+            "queued_input": {
+                "queue_id": "task-a",
+                "reason": "capacity",
+                "priority": 0,
+                "queue_ahead": 1,
+                "active_ahead": 1,
+                "wait_ahead": 2,
+                "queue_total": 2
+            },
+            "user": {"item_id": "turn-root:user", "content": "second"},
+            "assistant": {"item_id": "turn-root:assistant", "content": ""},
+            "workflow_count": 0,
+            "failed_count": 0,
+            "created_time": 1.0,
+            "updated_time": 1.0
+        }))
+        .expect("queued chat row");
+        let queued = row.queued_input.clone().expect("queued control");
+        assert_eq!(queued.queue_ahead, Some(1));
+        assert_eq!(queued.active_ahead, Some(1));
+        assert_eq!(queued.wait_ahead, Some(2));
+        assert_eq!(queued.queue_total, Some(2));
+        let serialized = serde_json::to_value(&row).expect("serialized row");
+        assert_eq!(
+            serialized["queued_input"]["wait_ahead"],
+            serde_json::json!(2)
+        );
+
+        // A control record written before the rank existed must stay absent
+        // instead of turning into "0 ahead" once it is projected again.
+        let legacy: QueuedInput = serde_json::from_value(serde_json::json!({
+            "queue_id": "task-a",
+            "reason": "wait",
+            "priority": 0
+        }))
+        .expect("legacy queued control");
+        assert_eq!(legacy.wait_ahead, None);
+        let serialized = serde_json::to_value(&legacy).expect("serialized control");
+        assert!(serialized.get("wait_ahead").is_none());
+        assert!(serialized.get("queue_total").is_none());
     }
 }

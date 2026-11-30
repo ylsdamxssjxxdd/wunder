@@ -13,6 +13,7 @@
       :process-revision="processRevision"
       :refresh-revision="processRefreshRevision"
       :status="processStatus"
+      :wait-ahead="resolveMessageQueueAhead(message)"
       :reasoning="processReasoning"
       :reasoning-item-id="processReasoningItemId"
       :reasoning-streaming="processReasoningStreaming"
@@ -258,6 +259,7 @@ import { computed, onBeforeUnmount, ref, triggerRef, watch } from 'vue';
 
 import MessageMarkdownBody from '@/components/chat/MessageMarkdownBody.vue';
 import MessageStats from '@/components/chat/MessageStats.vue';
+import { resolveMessageQueueAhead } from '@/utils/messageStats';
 import MessageTimelineBlocks from '@/components/chat/MessageTimelineBlocks.vue';
 import MessageTimelineTurnProcess from '@/components/chat/MessageTimelineTurnProcess.vue';
 import { resolveRuntimeMessageContentSource, resolveRuntimeMessageContentSubscriptionIds } from '@/components/chat/messageRuntimeContent';

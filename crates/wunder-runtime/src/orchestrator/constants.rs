@@ -8,6 +8,25 @@ pub const MODEL_CONTEXT_INTERNAL_META_TYPE: &str = "model_context_internal";
 /// `meta` itself is dropped from the wire projection, so without this flag a
 /// rebuilt history can no longer tell an engine follow-up from a person's turn.
 pub const INTERNAL_USER_FLAG: &str = "internal_user";
+/// Engine-only provenance. These fields live on model-context rows, never in
+/// the provider's ChatMessage or in the user's transcript.
+pub const COMPACTION_KIND_FIELD: &str = "compaction_kind";
+pub const COMPACTION_SUMMARY_KIND: &str = "summary";
+pub const COMPACTION_CONTINUATION_KIND: &str = "continuation";
+
+pub(crate) fn copy_compaction_kind(
+    from: &serde_json::Value,
+    to: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    if from.get("role").and_then(serde_json::Value::as_str) == Some("user") {
+        if let Some(kind @ (COMPACTION_SUMMARY_KIND | COMPACTION_CONTINUATION_KIND)) =
+            from.get(COMPACTION_KIND_FIELD).and_then(serde_json::Value::as_str)
+        {
+            to.insert(COMPACTION_KIND_FIELD.into(), kind.into());
+        }
+    }
+}
+
 pub const COMPACTION_META_TYPE: &str = "compaction_summary";
 pub const COMPACTION_REPLACEMENT_HISTORY_META_KEY: &str = "replacement_history";
 pub const COMPACTION_RATIO: f64 = 0.9;

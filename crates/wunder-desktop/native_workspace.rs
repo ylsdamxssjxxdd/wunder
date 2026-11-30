@@ -257,9 +257,10 @@ impl NativeDesktop {
         if delete_threads {
             summary.deleted_threads = self.discard_workspace_threads(cleaned)? as u64;
         } else {
-            // 归档的线程保留 workspace_id，但工作区行马上就没了。先记下名字，
-            // 归档列表才能说明这些线程原来在哪个工作区，而不是“未知工作区”。
-            storage.remember_workspace_name(self.user_id(), cleaned, &record.name)?;
+            // 归档的线程保留 workspace_id，但工作区行马上就没了。先把名字和
+            // 文件夹记下来：归档列表才说得清这些线程原来在哪，还原时也才知道
+            // 该把它们放回哪个文件夹。
+            storage.remember_workspace_binding(&record)?;
             summary.archived_threads = self.archive_workspace_threads(cleaned)? as u64;
         }
         storage.delete_workspace(self.user_id(), cleaned)?;
@@ -472,6 +473,128 @@ impl NativeDesktop {
             }
         }
         Ok(archived)
+    }
+
+    /// Re-establish the workspace an archived thread was bound to.
+    ///
+    /// A deleted workspace keeps no row, so the only way back is its recorded
+    /// snapshot (name + folder) or a folder the user picks while restoring.
+    /// Returns the workspace the thread should be bound to plus whether that
+    /// workspace row had to be created; `None` means neither candidate is
+    /// usable and the caller has to fall back.
+    pub(crate) fn recover_workspace_binding(
+        &self,
+        workspace_id: &str,
+        chosen_root: Option<&str>,
+    ) -> Result<Option<(WorkspaceRecord, bool)>> {
+        let storage = self.state().storage.as_ref();
+        let id = workspace_id.trim();
+        if !id.is_empty() {
+            if let Some(record) = storage.get_workspace(self.user_id(), id)? {
+                return Ok(Some((record, false)));
+            }
+        }
+        let snapshot = if id.is_empty() {
+            None
+        } else {
+            storage
+                .removed_workspace_bindings(self.user_id())?
+                .into_iter()
+                .find(|row| row.workspace_id == id)
+        };
+        // The recorded folder is the user's own binding, so it wins over a
+        // folder picked later; a moved folder only exists in the picker.
+        let mut candidates: Vec<&str> = Vec::new();
+        if let Some(row) = snapshot.as_ref() {
+            let recorded = row.root_path.trim();
+            if !recorded.is_empty() {
+                candidates.push(recorded);
+            }
+        }
+        if let Some(chosen) = chosen_root.map(str::trim).filter(|root| !root.is_empty()) {
+            if !candidates.contains(&chosen) {
+                candidates.push(chosen);
+            }
+        }
+        for candidate in candidates {
+            let Ok(root) = normalize_root(candidate) else {
+                continue;
+            };
+            if !root.is_dir() {
+                continue;
+            }
+            // The same folder may already belong to another workspace (the user
+            // re-added it by hand). Reuse that row instead of duplicating the
+            // directory under a second id.
+            let existing = storage
+                .list_workspaces(self.user_id())?
+                .into_iter()
+                .find(|row| paths_equal(Path::new(&row.root_path), &root));
+            if let Some(record) = existing {
+                return Ok(Some((record, false)));
+            }
+            let now = now_ts();
+            let workspace_id = if id.is_empty() {
+                format!("ws_{}", uuid::Uuid::new_v4().simple())
+            } else {
+                id.to_string()
+            };
+            let name = snapshot
+                .as_ref()
+                .map(|row| row.name.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    root.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "工作区".to_string());
+            let (auto_icon, auto_color) = random_workspace_visual();
+            let record = WorkspaceRecord {
+                workspace_id,
+                user_id: self.user_id().to_string(),
+                name,
+                root_path: root.to_string_lossy().into_owned(),
+                icon: snapshot
+                    .as_ref()
+                    .map(|row| normalize_choice(&row.icon, &auto_icon, WORKSPACE_ICONS))
+                    .unwrap_or(auto_icon),
+                color: snapshot
+                    .as_ref()
+                    .map(|row| normalize_choice(&row.color, &auto_color, WORKSPACE_COLORS))
+                    .unwrap_or(auto_color),
+                sort_index: storage.next_workspace_sort_index(self.user_id())?,
+                created_at: now,
+                updated_at: now,
+            };
+            storage.upsert_workspace(&record)?;
+            self.state()
+                .workspace
+                .register_workspace_root(&record.workspace_id, &record.root_path);
+            self.invalidate_workspace_projection();
+            return Ok(Some((record, true)));
+        }
+        Ok(None)
+    }
+
+    /// Whether restoring a thread bound to `workspace_id` must ask the reader
+    /// for a folder: the binding is gone and its recorded folder is unusable
+    /// (never recorded, moved away or deleted).
+    pub(crate) fn archived_workspace_needs_folder(&self, workspace_id: &str) -> bool {
+        let id = workspace_id.trim();
+        if id.is_empty() {
+            return true;
+        }
+        let Ok(bindings) = self.state().storage.removed_workspace_bindings(self.user_id()) else {
+            return true;
+        };
+        let Some(row) = bindings.into_iter().find(|row| row.workspace_id == id) else {
+            return true;
+        };
+        let recorded = row.root_path.trim();
+        if recorded.is_empty() {
+            return true;
+        }
+        !normalize_root(recorded).is_ok_and(|root| root.is_dir())
     }
 
     fn discard_workspace_threads(&self, workspace_id: &str) -> Result<usize> {

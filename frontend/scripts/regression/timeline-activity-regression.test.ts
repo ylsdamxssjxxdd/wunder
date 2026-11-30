@@ -14,6 +14,14 @@ test('process phases describe current activity and terminal state wins over stal
   assert.equal(processActivityLabel(null, 'waiting_user_input', t), 'messenger.thread.state.inquiry');
 });
 
+test('queued process header shows the supplied rank only while parked', () => {
+  const label = (key: string, args?: Record<string, unknown>) => `${key}:${args?.count ?? '-'}`;
+  assert.equal(processActivityLabel(null, 'queued', label, 2), 'messenger.messageStatus.queuedAhead:2');
+  assert.equal(processActivityLabel(null, 'queued', label, 0), 'messenger.messageStatus.queuedAhead:0');
+  assert.equal(processActivityLabel(null, 'queued', label), 'messenger.thread.state.pending:-');
+  assert.equal(processActivityLabel(null, 'waiting_input', label, 2), 'messenger.thread.state.inquiry:-');
+});
+
 test('live reasoning preview stays bounded and shows the latest stream tail', () => {
   const preview = reasoningPreview(`${'fixture earlier '.repeat(200)}fixture latest`);
   assert.ok(preview.length <= 641);

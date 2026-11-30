@@ -1,7 +1,7 @@
 import { Theme } from "../../wunder-desktop/frontend/ui/theme.slint";
 import { I18n } from "../../wunder-desktop/frontend/ui/i18n.slint";
 import { Action } from "../../wunder-desktop/frontend/ui/components.slint";
-import { ContextTileView } from "../../wunder-desktop/frontend/ui/context_tile.slint";
+import { ContextCompactionBadge, ContextTileView } from "../../wunder-desktop/frontend/ui/context_tile.slint";
 import { ContextDetailPanel } from "context_detail.slint";
 import { CtxPartRow, CtxItemRow, ContextTile, CtxTip, CtxColors, CtxText } from "context_common.slint";
 export { CtxPartRow, CtxItemRow, ContextTile, CtxTip }
@@ -69,6 +69,12 @@ export component ContextWindowPage inherits Rectangle {
     in property <string> pct-text: "";
     in property <string> model-label: "";
     in property <string> turns-text: "";
+    // 压缩标记放在标题行，压缩块再小也能看见；只有带真正摘要时才写「摘要」。
+    in property <bool> has-compaction: false;
+    in property <bool> compaction-summary: false;
+    // 线程级已压缩（输入区同一标志）：刚手动压缩时，最后一次请求的图里
+    // 还没有压缩检查点，只报线程状态，绝不给出假的摘要入口。
+    in property <bool> thread-compacted: false;
     // Detail panel opened from a tile.
     in property <bool> detail-open: false;
     in property <string> detail-kind: "";
@@ -97,6 +103,7 @@ export component ContextWindowPage inherits Rectangle {
     private property <length> press-y: 0px;
 
     callback back();
+    callback compaction-open();
     callback legend-open(int);
     callback tile-open(int, string, string, int);
     callback map-resized(length, length);
@@ -147,14 +154,23 @@ export component ContextWindowPage inherits Rectangle {
                         font-weight: 700;
                         vertical-alignment: center;
                         overflow: elide;
+                        horizontal-stretch: 0;
                     }
-                    // 估算 / 已计量 标记。
-                    Rectangle {
+                    if root.has-compaction : ContextCompactionBadge {
+                        label: root.compaction-summary ? I18n.cx_item_summary : I18n.cx_compaction_badge;
+                        activated => { root.compaction-open(); }
+                    }
+                    if !root.has-compaction && root.thread-compacted : ContextCompactionBadge {
+                        label: I18n.cx_thread_compacted;
+                        interactive: false;
+                    }
+                    // 估算 / 已计量 标记。窄屏且带压缩标记时整块不参与布局，
+                    // 优先保留压缩提示，避免把更重要的一条挤出屏幕。
+                    if root.has-data && (root.width >= 380px || (!root.has-compaction && !root.thread-compacted)) : Rectangle {
                         height: 18px;
                         width: state-text.preferred-width + 14px;
                         border-radius: 9px;
                         background: Theme.panel;
-                        visible: root.has-data;
                         state-text := Text {
                             x: 0px;
                             width: 100%;

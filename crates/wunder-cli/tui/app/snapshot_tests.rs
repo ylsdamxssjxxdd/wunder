@@ -1689,6 +1689,9 @@ fn context_treemap_view(is_zh: bool) -> crate::tui::context_window::ContextWindo
                 tokens: 540,
             },
         ],
+        has_compaction: false,
+        has_compaction_summary: false,
+        thread_compacted: false,
     }
 }
 

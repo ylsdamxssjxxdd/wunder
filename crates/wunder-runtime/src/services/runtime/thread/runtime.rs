@@ -1214,6 +1214,16 @@ impl ThreadRuntime {
             storage.update_agent_task_queue_payload(&task_id, &queue_payload)
         })
         .await?;
+        // Entry park: the accepted turn is already `queued` here, while the
+        // queue loop's first tick is still pending. A thread opened in that
+        // window (reload, second device) reads the turn control, so the rank
+        // has to be durable at admission, not only once the tick runs.
+        if let Err(error) = self
+            .publish_queue_wait(&record, &queue_stats, &wait_reason)
+            .await
+        {
+            warn!("publish queue entry failed: {error}");
+        }
         let queue_change_seq = self
             .emit_queue_event(&record.session_id, &record.user_id, "queue_enter", {
                 let mut payload = json!({
@@ -1350,7 +1360,12 @@ impl ThreadRuntime {
             || self.holds_session_lock(user_id, session).await
     }
 
-    async fn publish_queue_wait(&self, task: &AgentTaskRecord, stats: &QueueStats) -> Result<()> {
+    async fn publish_queue_wait(
+        &self,
+        task: &AgentTaskRecord,
+        stats: &QueueStats,
+        reason: &str,
+    ) -> Result<()> {
         let Some(turn) = task
             .request_payload
             .pointer("/config_overrides/__thread_log_turn_id")
@@ -1358,13 +1373,12 @@ impl ThreadRuntime {
         else {
             return Ok(());
         };
-        let reason = self
-            .queue_wait_reason(&task.user_id, &task.session_id)
-            .await;
         // The turn control is what a reloaded thread, a second device and the
         // process view read back. Without the rank here the only durable fact
         // is "queued", so the bubble could never say how many turns are ahead
-        // of it, no matter what the live frame carried.
+        // of it, no matter what the live frame carried. `reason` comes from the
+        // caller's single evaluation so the bubble and the queue frame cannot
+        // disagree about why this turn waits.
         self.orchestrator.committer.update_turn(&task.user_id, &task.session_id, turn,
             "queued", "", &json!({"queued_input": {
                 "queue_id": task.task_id, "reason": reason,
@@ -1451,7 +1465,10 @@ impl ThreadRuntime {
         // One stats pass feeds the durable turn control and the live frame so
         // the bubble and the admin row can never disagree about the rank.
         let stats = self.compute_queue_stats(task, total_pending).await;
-        if let Err(error) = self.publish_queue_wait(task, &stats).await {
+        let reason = self
+            .queue_wait_reason(&task.user_id, &task.session_id)
+            .await;
+        if let Err(error) = self.publish_queue_wait(task, &stats, reason).await {
             warn!("publish queue wait failed: {error}");
         }
         let payload = json!({"queue_ahead":stats.queue_ahead, "queue_total":stats.queue_total,
@@ -1486,8 +1503,8 @@ impl ThreadRuntime {
                 "queue_ahead": stats.queue_ahead,
                 "queue_total": stats.queue_total,
                 "active_ahead": stats.active_ahead,
-            "wait_ahead": stats.wait_ahead,
-            "reason": self.queue_wait_reason(&task.user_id, &task.session_id).await,
+                "wait_ahead": stats.wait_ahead,
+                "reason": reason,
             }),
         )
         .await;
@@ -2936,6 +2953,187 @@ mod tests {
         assert_eq!(record["status"], json!("queued"));
         assert_eq!(record["queue_ahead"], json!(0));
         assert_eq!(record["wait_ahead"], json!(1));
+        drop(occupied);
+    }
+
+    /// 位次是线程视图契约的一部分：容量已满时，同一用户的多个线程各自排队，
+    /// 视图必须序列化出「前方还有几个」；前面那一轮出队后位次要前移，开跑后
+    /// 排队控制必须消失。视图曾把控制记录反序列化成强类型 QueuedInput，只留
+    /// queue_id / reason / priority，位次在投影处被吞掉：刷新线程或第二台设备
+    /// 永远只能看到「排队中」，而且只改位次的实时帧比较也被判定为没变化。
+    #[tokio::test]
+    async fn capacity_queue_serializes_rank_and_advances_in_the_thread_view() {
+        use crate::state::{AppState, AppStateInitOptions};
+        use crate::storage::StorageBackend;
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.storage.backend = "sqlite".into();
+        config.storage.data_root = root.path().join("data").to_string_lossy().into_owned();
+        config.workspace.root = root.path().join("workspace").to_string_lossy().into_owned();
+        config.server.max_active_sessions = 1;
+        let store = ConfigStore::new(root.path().join("config.yaml"));
+        store
+            .update(|current| *current = config.clone())
+            .await
+            .unwrap();
+        let state = AppState::new_with_options(
+            store,
+            config,
+            AppStateInitOptions::cli_default().with_start_thread_runtime(false),
+        )
+        .unwrap();
+        let user = state
+            .user_store
+            .create_user(
+                "fixture-user",
+                None,
+                "fixture-password",
+                None,
+                None,
+                vec!["user".into()],
+                "active",
+                false,
+            )
+            .unwrap();
+        let runtime = &state.kernel.thread_runtime;
+        let occupied = runtime
+            .try_acquire_start_lease("fixture-busy", "fixture-busy-turn")
+            .await
+            .expect("occupy the only execution slot");
+        let submit = |session: &'static str, question: &'static str| WunderRequest {
+            user_id: user.user_id.clone(),
+            question: question.into(),
+            client_message_id: None,
+            tool_names: Vec::new(),
+            skip_tool_calls: false,
+            stream: true,
+            session_id: Some(session.into()),
+            agent_id: None,
+            workspace_container_id: None,
+            workspace_id: None,
+            model_name: None,
+            language: None,
+            config_overrides: None,
+            agent_prompt: None,
+            preview_skill: false,
+            attachments: None,
+            allow_queue: true,
+            is_admin: false,
+            enforce_runtime_queue: false,
+            approval_tx: None,
+        };
+        let first = match runtime
+            .submit_user_request(submit("fixture-rank-first", "first question"))
+            .await
+            .unwrap()
+        {
+            ThreadSubmitOutcome::Queued(info) => info,
+            _ => panic!("a full server must park the first turn"),
+        };
+        let second = match runtime
+            .submit_user_request(submit("fixture-rank-second", "second question"))
+            .await
+            .unwrap()
+        {
+            ThreadSubmitOutcome::Queued(info) => info,
+            _ => panic!("a full server must park the second turn"),
+        };
+        assert_eq!(first.wait_reason, "capacity");
+        assert_eq!(first.queue_ahead, 0);
+        assert_eq!(first.active_ahead, 1);
+        assert_eq!(first.wait_ahead, 1);
+        // Entry admits the first turn alone: its own snapshot is a queue of one.
+        assert_eq!(first.queue_total, 1);
+        assert_eq!(second.wait_reason, "capacity");
+        assert_eq!(second.queue_ahead, 1);
+        assert_eq!(second.wait_ahead, 2);
+        assert_eq!(second.queue_total, 2);
+        let page = |session: &str| {
+            serde_json::to_value(
+                state
+                    .storage
+                    .thread_view_page(&user.user_id, session, "chat", None, 12)
+                    .expect("thread view page"),
+            )
+            .expect("serialized page")
+        };
+        let queued_row = |page: &Value| {
+            page["chat"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["status"] == "queued"))
+                .unwrap_or_else(|| panic!("queued chat row: {page}"))
+                .clone()
+        };
+        // Entry park is already durable: no queue-loop tick has run yet, so the
+        // rank must come from the control written at admission.
+        let first_row = queued_row(&page("fixture-rank-first"));
+        assert_eq!(first_row["queued_input"]["reason"], json!("capacity"));
+        assert_eq!(first_row["queued_input"]["queue_ahead"], json!(0));
+        assert_eq!(first_row["queued_input"]["active_ahead"], json!(1));
+        assert_eq!(first_row["queued_input"]["wait_ahead"], json!(1));
+        // The control is the admission-time snapshot, written before the second
+        // thread existed; the queue loop republishes as the queue moves.
+        assert_eq!(first_row["queued_input"]["queue_total"], json!(1));
+        assert!(!first_row["root_turn_id"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty());
+        let second_row = queued_row(&page("fixture-rank-second"));
+        assert_eq!(second_row["queued_input"]["queue_ahead"], json!(1));
+        assert_eq!(second_row["queued_input"]["wait_ahead"], json!(2));
+        assert_eq!(second_row["queued_input"]["queue_total"], json!(2));
+        // 前一轮被派发后，后面那一轮的位次必须前移，而不是停在旧人数上。
+        let mut first_tasks = state
+            .storage
+            .list_agent_tasks_by_thread("thread_fixture-rank-first", Some("pending"), 8)
+            .unwrap();
+        let first_task = first_tasks.remove(0);
+        assert!(state
+            .storage
+            .claim_agent_task(&first_task.task_id, now_ts())
+            .unwrap());
+        let mut second_tasks = state
+            .storage
+            .list_agent_tasks_by_thread("thread_fixture-rank-second", Some("pending"), 8)
+            .unwrap();
+        let second_task = second_tasks.remove(0);
+        runtime.emit_queue_update(&second_task, 1).await;
+        let advanced = queued_row(&page("fixture-rank-second"));
+        assert_eq!(advanced["queued_input"]["queue_ahead"], json!(0));
+        assert_eq!(advanced["queued_input"]["wait_ahead"], json!(1));
+        assert_eq!(advanced["queued_input"]["queue_total"], json!(1));
+        // 开跑即离队：排队控制必须从视图里消失，不能继续挂着旧位次。
+        let first_turn = state
+            .storage
+            .find_thread_turn_id(&user.user_id, "fixture-rank-first", 1)
+            .unwrap()
+            .expect("first root turn");
+        runtime
+            .orchestrator
+            .committer
+            .update_turn(
+                &user.user_id,
+                "fixture-rank-first",
+                &first_turn,
+                "running",
+                "",
+                &json!({"session_id":"fixture-rank-first","turn_id":first_turn,"status":"running"}),
+            )
+            .await
+            .unwrap();
+        let started = page("fixture-rank-first");
+        let started_row = started["chat"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["root_turn_id"] == json!(first_turn))
+            })
+            .expect("started chat row");
+        assert_eq!(started_row["status"], json!("running"));
+        assert!(
+            started_row["queued_input"].is_null(),
+            "a started turn is no longer queued: {started_row}"
+        );
         drop(occupied);
     }
 

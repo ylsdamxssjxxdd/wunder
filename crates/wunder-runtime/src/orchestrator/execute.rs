@@ -922,6 +922,7 @@ impl Orchestrator {
                         request_overhead_tokens,
                         force_compaction_on_entry || admission_compaction_needed,
                         true,
+                        user_message_appended,
                         super::memory::CompactionRunMode::AutoLoop,
                         tools_payload,
                     ))
@@ -1192,60 +1193,21 @@ impl Orchestrator {
                                     request_overhead_tokens,
                                     true,
                                     true,
+                                    user_message_appended,
                                     super::memory::CompactionRunMode::OverflowRecovery,
                                     tools_payload,
                                 ))
                                 .await?;
-                            let overflow_recovery_compaction_id =
-                                compaction_result.compaction_id.clone();
-                            messages = compaction_result.messages;
+                            messages = context_manager.normalize_messages(compaction_result.messages);
+                            // The compactor already emitted the authoritative result, including
+                            // skipped/guard_only. A second unconditional `done` masked it.
                             if compaction_result.model_context_replaced {
-                                crate::services::tools::read_receipts::invalidate_session(
-                                    &session_id,
-                                );
+                                crate::services::tools::read_receipts::invalidate_session(&session_id);
+                                self.workspace.save_session_context_tokens_async(&user_id, &session_id, 0).await;
+                                persisted_context_tokens = 0;
+                                confirmed_context_occupancy_tokens = None;
                             }
-                            let _ = self
-                                .workspace
-                                .delete_session_context_overflow_async(&user_id, &session_id)
-                                .await;
-                            messages = context_manager.normalize_messages(messages);
-                            let recovered_tokens = 0_i64;
-                            let recovered_request_tokens = recovered_tokens;
-                            self.workspace
-                                .save_session_context_tokens_async(
-                                    &user_id,
-                                    &session_id,
-                                    recovered_tokens,
-                                )
-                                .await;
-                            persisted_context_tokens = recovered_tokens;
-                            confirmed_context_occupancy_tokens = None;
-                            let mut compaction_payload = json!({
-                                "reason": "overflow_recovery",
-                                "status": "done",
-                                "attempt": overflow_recovery_attempts,
-                                "max_attempts": MAX_CONTEXT_OVERFLOW_RECOVERY_ATTEMPTS,
-                                "context_tokens_after": recovered_tokens,
-                                "observed_context_tokens_after": recovered_tokens,
-                                "projected_request_tokens_after": recovered_request_tokens,
-                                "request_overhead_tokens": request_overhead_tokens,
-                                "context_usage_source": "unobserved_after_compaction",
-                            });
-                            if let Value::Object(ref mut map) = compaction_payload {
-                                if let Some(max_context) = compaction_llm_config
-                                    .max_context
-                                    .map(i64::from)
-                                    .filter(|value| *value > 0)
-                                {
-                                    map.insert("max_context".to_string(), json!(max_context));
-                                }
-                                super::memory::insert_compaction_id(
-                                    map,
-                                    overflow_recovery_compaction_id.as_deref(),
-                                );
-                                round_info.insert_into(map);
-                            }
-                            emitter.emit("compaction", compaction_payload).await;
+                            let _ = self.workspace.delete_session_context_overflow_async(&user_id, &session_id).await;
                         }
                         Err(err)
                             if err.code() == "LLM_IMAGE_UNSUPPORTED"

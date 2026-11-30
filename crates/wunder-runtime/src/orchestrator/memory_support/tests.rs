@@ -1264,7 +1264,7 @@ fn test_build_committed_replacement_history_from_rebuilt_strips_system_and_infli
         inflight_user,
     ];
 
-    let committed = build_committed_replacement_history_from_rebuilt(&rebuilt);
+    let committed = build_committed_replacement_history_from_rebuilt(&rebuilt, false);
 
     assert_eq!(committed.len(), 2);
     assert_eq!(committed[0]["role"], json!("assistant"));
@@ -1277,52 +1277,39 @@ fn test_build_committed_replacement_history_from_rebuilt_strips_system_and_infli
 }
 
 #[test]
-fn test_build_committed_replacement_history_from_rebuilt_strips_internal_compaction_artifacts() {
+fn test_committed_replacement_history_keeps_request_rows_verbatim() {
+    // The live request and the committed prefix must be the same bytes: rows
+    // are normalised once, before they enter the request (`normalize_interaction_rows`),
+    // and the commit copies them instead of re-normalising them.
     let mut inflight_user = json!({ "role": "user", "content": "current question" });
     mark_current_user_message_inflight(&mut inflight_user);
     let rebuilt = vec![
         json!({ "role": "system", "content": "system prompt" }),
         json!({
             "role": "assistant",
-            "content": "I will inspect the file.\nAssistant issued tool call(s): read_file",
-            "tool_calls": [{
-                "function": { "name": "read_file" }
-            }],
-            "tool_call_id": "call_1"
+            "content": "I will inspect the file.",
+            "tool_calls": [{ "id": "call_1", "function": { "name": "read_file" } }],
         }),
         json!({
             "role": "user",
-            "content": format!("{OBSERVATION_PREFIX}{}", json!({
-                "tool": "read_file",
-                "ok": true,
-                "data": {
-                    "results_jsonl": "{\"path\":\"/tmp/demo.txt\"}"
-                }
-            })),
-        }),
-        json!({
-            "role": "assistant",
-            "content": "Assistant issued tool call(s): read_file",
-            "tool_calls": [{
-                "function": { "name": "read_file" }
-            }]
-        }),
-        json!({
-            "role": "user",
-            "content": format!("{}\nsummary", i18n::t("history.compaction_prefix"))
+            "content": format!("{}\nsummary", i18n::t("history.compaction_prefix")),
         }),
         inflight_user,
     ];
 
-    let committed = build_committed_replacement_history_from_rebuilt(&rebuilt);
+    let committed = build_committed_replacement_history_from_rebuilt(&rebuilt, false);
 
     assert_eq!(
         committed,
         vec![
-            json!({ "role": "assistant", "content": "I will inspect the file." }),
+            json!({
+                "role": "assistant",
+                "content": "I will inspect the file.",
+                "tool_calls": [{ "id": "call_1", "function": { "name": "read_file" } }],
+            }),
             json!({
                 "role": "user",
-                "content": format!("{}\nsummary", i18n::t("history.compaction_prefix"))
+                "content": format!("{}\nsummary", i18n::t("history.compaction_prefix")),
             }),
         ]
     );
@@ -1344,7 +1331,7 @@ fn test_build_committed_replacement_history_from_rebuilt_strips_retained_markers
         }),
     ];
 
-    let committed = build_committed_replacement_history_from_rebuilt(&rebuilt);
+    let committed = build_committed_replacement_history_from_rebuilt(&rebuilt, false);
 
     assert_eq!(committed.len(), 3);
     assert!(committed.iter().all(|item| {
@@ -1504,3 +1491,6 @@ fn prune_replayed_tool_results_leaves_small_requests_untouched() {
     assert_eq!(prune_replayed_tool_results(&mut messages, 100_000), 0);
     assert_eq!(messages, before);
 }
+
+#[path = "replay_tests.rs"]
+mod replay;

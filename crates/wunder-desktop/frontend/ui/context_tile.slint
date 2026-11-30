@@ -30,6 +30,7 @@ export global ContextColors {
             : slot == 3 ? #10B981
             : slot == 4 ? #EA580C
             : slot == 5 ? #4F46E5
+            : slot == 6 ? #B45309
             : #A8AFB8;
     }
     public pure function fill(slot: int) -> color {
@@ -38,6 +39,7 @@ export global ContextColors {
             : slot == 3 ? #E5F7F1
             : slot == 4 ? #FDEDE4
             : slot == 5 ? #ECEBFC
+            : slot == 6 ? #FEF3C7
             : #F4F5F7;
     }
     public pure function line(slot: int) -> color {
@@ -46,6 +48,7 @@ export global ContextColors {
             : slot == 3 ? #C5E8D7
             : slot == 4 ? #F6D7C5
             : slot == 5 ? #D5D3F9
+            : slot == 6 ? #FDE68A
             : #E2E5E9;
     }
     // 方块上的两级文字：部位色向正文色/次要色各调一次，和参考实现一致。
@@ -55,6 +58,7 @@ export global ContextColors {
             : slot == 3 ? #148F68
             : slot == 4 ? #B14914
             : slot == 5 ? #423CB0
+            : slot == 6 ? #92400E
             : #6B7280;
     }
     public pure function value(slot: int) -> color {
@@ -63,6 +67,7 @@ export global ContextColors {
             : slot == 3 ? #57A18F
             : slot == 4 ? #B2795E
             : slot == 5 ? #7171B9
+            : slot == 6 ? #A16207
             : #9AA0A8;
     }
     // 悬浮时同色加深一档，和参考实现的 19% / 48% 混色对应。
@@ -72,6 +77,7 @@ export global ContextColors {
             : slot == 3 ? #D2F2E7
             : slot == 4 ? #FBDDCC
             : slot == 5 ? #DEDCFA
+            : slot == 6 ? #FCE8B2
             : #EEF0F3;
     }
     public pure function hover_line(slot: int) -> color {
@@ -80,6 +86,7 @@ export global ContextColors {
             : slot == 3 ? #67C9A6
             : slot == 4 ? #F2A275
             : slot == 5 ? #918CF1
+            : slot == 6 ? #F5C453
             : #D7DBE0;
     }
 }
@@ -96,6 +103,7 @@ export global ContextText {
             : slot == 3 ? I18n.cx_part_files
             : slot == 4 ? I18n.cx_part_results
             : slot == 5 ? I18n.cx_part_chat
+            : slot == 6 ? I18n.cx_part_compaction
             : I18n.cx_free;
     }
     public pure function item(tag: string, name: string, count: int) -> string {
@@ -104,11 +112,55 @@ export global ContextText {
         return tag == "tool" && name != "" ? name + " · " + I18n.cx_item_tool
             : tag == "result" ? I18n.cx_result(name, count)
             : tag == "turn" ? I18n.cx_turn(count)
+            : tag == "summary" ? I18n.cx_item_summary
+            : tag == "continuation" ? I18n.cx_item_continuation
+            : tag == "resumed" ? I18n.cx_item_resumed
             : name != "" ? name
             : tag == "prompt" ? I18n.cx_item_prompt
             : tag == "reminder" ? I18n.cx_item_reminder
             : tag == "image" ? (count <= 1 ? I18n.cx_part_files : I18n.cx_image(count))
             : I18n.cx_item_other;
+    }
+}
+
+// The amber checkpoint marker used by the card header. `interactive` is false
+// for a thread-level compacted marker with no checkpoint rows to open: that
+// marker must never look like a summary link.
+export component ContextCompactionBadge inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> interactive: true;
+    callback activated();
+
+    height: 20px;
+    width: badge-row.preferred-width;
+    border-radius: 10px;
+    background: #FEF3C7;
+    border-width: 1px;
+    border-color: #FDE68A;
+
+    badge-row := HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 4px;
+        alignment: center;
+        Image {
+            width: 11px;
+            height: 11px;
+            source: @image-url("../assets/icons/box-archive.svg");
+            colorize: #B45309;
+            image-fit: contain;
+        }
+        Text {
+            text: root.label;
+            color: #92400E;
+            font-size: Theme.font-2xs;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    if root.interactive : TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
     }
 }
 

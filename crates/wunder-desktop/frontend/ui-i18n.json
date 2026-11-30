@@ -2031,6 +2031,36 @@
   "en": "Chat"
  },
  {
+  "key": "cx_part_compaction",
+  "zh": "压缩",
+  "en": "Compaction"
+ },
+ {
+  "key": "cx_compaction_badge",
+  "zh": "已压缩",
+  "en": "Compacted"
+ },
+ {
+  "key": "cx_thread_compacted",
+  "zh": "此线程已压缩",
+  "en": "Thread compacted"
+ },
+ {
+  "key": "cx_item_summary",
+  "zh": "压缩摘要",
+  "en": "Summary"
+ },
+ {
+  "key": "cx_item_continuation",
+  "zh": "续接",
+  "en": "Continuation"
+ },
+ {
+  "key": "cx_item_resumed",
+  "zh": "续接工作",
+  "en": "Resumed work"
+ },
+ {
   "key": "cx_no_request",
   "zh": "本线程还没有发出请求；第一次发送后，这里显示它实际占用的构成。",
   "en": "This thread hasn't sent a request yet. After the first send this shows what it was made of."

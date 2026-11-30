@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::raw::{c_char, c_int, c_long, c_ulong};
 use std::slice;
 use std::sync::{Arc, Mutex};
@@ -134,6 +134,14 @@ pub struct EventProcessor {
     /// has seen one. Unmatched key events are only dropped as duplicates while
     /// this is fresh.
     pub(super) last_raw_key_at: Option<Instant>,
+    /// Keycodes the device still reports as pressed.
+    ///
+    /// The X server synthesizes autorepeat presses itself: they repeat without
+    /// a device-level report of their own, so they look exactly like the
+    /// duplicated IME echo the drop rule guards against. A press of a key in
+    /// this set is that autorepeat, unless its identity already went through
+    /// as an echo.
+    pub(super) held_raw_keys: HashSet<u32>,
     // Track filtered modifiers by keycode: X serials are not unique for events
     // delivered in quick succession, and matching those serials makes replay
     // trigger for ordinary input.
@@ -525,7 +533,23 @@ impl EventProcessor {
                 }
             }
         }
-        if raw_fresh {
+        // A press of a key the device still reports as held is the server's
+        // own autorepeat: holding Backspace or a letter has to keep deleting
+        // or inserting. Repeats never produce a device report of their own, so
+        // the duplicate rule below would otherwise swallow them for as long as
+        // the last real press stays fresh. An identity that already went
+        // through as an echo is a duplicated echo, not a repeat.
+        if id.2 as c_int == xlib::KeyPress && self.held_raw_keys.contains(&id.1) {
+            let already_echoed = self
+                .filtered_key_seq
+                .get(&id)
+                .map(|key| key.seqs.is_empty() && key.forwarded_at.elapsed() < ECHO_DEADLINE)
+                .unwrap_or(false);
+            if !already_echoed {
+                return KeyClaim::NewPress;
+            }
+        }
+        if raw_fresh && self.forwarding_keys_to_ime() {
             // No device report produced this event and no forwarded press is
             // waiting for an echo: Xlib handed the same echo back again.
             return KeyClaim::Duplicate;
@@ -537,6 +561,11 @@ impl EventProcessor {
         const MAX_PENDING: usize = 256;
         const MAX_AGE: Duration = Duration::from_millis(1500);
         let now = Instant::now();
+        if pressed {
+            self.held_raw_keys.insert(keycode);
+        } else {
+            self.held_raw_keys.remove(&keycode);
+        }
         while let Some(front) = self.raw_key_pendings.front() {
             if now.duration_since(front.at) > MAX_AGE {
                 self.raw_key_pendings.pop_front();

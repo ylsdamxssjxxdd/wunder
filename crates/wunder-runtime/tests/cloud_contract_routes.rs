@@ -1179,3 +1179,208 @@ async fn admin_preset_list_reports_bound_users_and_customizable_surface() {
         "asset-backed presets report a real updated_at: {preset}"
     );
 }
+
+/// The left thread list is the only queue-rank source for every thread the
+/// user owns, so the page row must carry the monitor position only while that
+/// thread is queued. Dequeue and inquiry write explicit nulls; a later page
+/// refresh can then clear the row without a per-thread request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_session_list_exposes_capacity_queue_rank_only_while_queued() {
+    let context = build_context(|_, _| {}).await;
+    let token = create_user_token(&context, "queue_rank_user");
+    let user_id = user_id_of(&context, "queue_rank_user");
+    let session_id = "session_capacity_queue";
+    context
+        .state
+        .user_store
+        .upsert_chat_session(&wunder_server::storage::ChatSessionRecord {
+            session_id: session_id.to_string(),
+            user_id: user_id.clone(),
+            title: "Queued thread".to_string(),
+            status: "active".to_string(),
+            created_at: 10.0,
+            updated_at: 10.0,
+            last_message_at: 10.0,
+            agent_id: None,
+            workspace_id: None,
+            tool_overrides: Vec::new(),
+            parent_session_id: None,
+            parent_message_id: None,
+            spawn_label: None,
+            spawned_by: None,
+        })
+        .expect("seed queued thread");
+    let other_session_id = "session_capacity_queue_other";
+    context
+        .state
+        .user_store
+        .upsert_chat_session(&wunder_server::storage::ChatSessionRecord {
+            session_id: other_session_id.to_string(),
+            user_id: user_id.clone(),
+            title: "Other queued thread".to_string(),
+            status: "active".to_string(),
+            created_at: 9.0,
+            updated_at: 9.0,
+            last_message_at: 9.0,
+            agent_id: None,
+            workspace_id: None,
+            tool_overrides: Vec::new(),
+            parent_session_id: None,
+            parent_message_id: None,
+            spawn_label: None,
+            spawned_by: None,
+        })
+        .expect("seed second queued thread");
+
+    context.state.monitor.register_queued(
+        session_id,
+        &user_id,
+        "",
+        "queued question",
+        false,
+        &json!({
+            "summary": "queued",
+            "queue_ahead": 1,
+            "wait_ahead": 3,
+            "queue_total": 6
+        }),
+    );
+    context.state.monitor.register_queued(
+        other_session_id,
+        &user_id,
+        "",
+        "other queued question",
+        false,
+        &json!({
+            "summary": "queued",
+            "queue_ahead": 0,
+            "wait_ahead": 1,
+            "queue_total": 6
+        }),
+    );
+
+    let read_row = |payload: &Value, id: &str| -> Value {
+        payload["data"]["items"]
+            .as_array()
+            .expect("session items")
+            .iter()
+            .find(|item| item["id"] == json!(id))
+            .cloned()
+            .expect("queued session row")
+    };
+
+    let (status, listed) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        "/wunder/chat/sessions?limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let queued = read_row(&listed, session_id);
+    assert_eq!(queued["runtime_status"], json!("queued"), "{queued}");
+    assert_eq!(queued["queue_ahead"], json!(1), "{queued}");
+    assert_eq!(queued["wait_ahead"], json!(3), "{queued}");
+    assert!(
+        queued.get("queue_total").is_none(),
+        "queue depth is global load and must not leak to a user row: {queued}"
+    );
+
+    // The rank is bound to each thread's own monitor record: the second
+    // queued thread keeps its position even though it shares the user.
+    let other = read_row(&listed, other_session_id);
+    assert_eq!(other["runtime_status"], json!("queued"), "{other}");
+    assert_eq!(other["wait_ahead"], json!(1), "{other}");
+
+    // Position changes arrive as another monitor edge and the next paginated
+    // read carries the new rank; other threads keep theirs.
+    context.state.monitor.register_queued(
+        session_id,
+        &user_id,
+        "",
+        "queued question",
+        false,
+        &json!({
+            "summary": "queued",
+            "queue_ahead": 0,
+            "wait_ahead": 2,
+            "queue_total": 5
+        }),
+    );
+    let (status, listed) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        "/wunder/chat/sessions?limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let moved = read_row(&listed, session_id);
+    assert_eq!(moved["wait_ahead"], json!(2), "{moved}");
+    assert_eq!(
+        read_row(&listed, other_session_id)["wait_ahead"],
+        json!(1),
+        "an unrelated thread's rank must not change"
+    );
+
+    // Dequeue: the live monitor status moves on and the position is cleared.
+    context
+        .state
+        .monitor
+        .record_event(session_id, "queue_start", &json!({}));
+    context.state.monitor.mark_running(session_id, None);
+    let (status, listed) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        "/wunder/chat/sessions?limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let running = read_row(&listed, session_id);
+    assert_eq!(running["runtime_status"], json!("running"), "{running}");
+    assert_eq!(running["wait_ahead"], Value::Null, "{running}");
+    assert_eq!(running["queue_ahead"], Value::Null, "{running}");
+    let other_after = read_row(&listed, other_session_id);
+    assert_eq!(
+        other_after["runtime_status"],
+        json!("queued"),
+        "{other_after}"
+    );
+    assert_eq!(other_after["wait_ahead"], json!(1), "{other_after}");
+
+    // Inquiry: the thread is now waiting for the user, not for capacity.
+    context.state.monitor.register_queued(
+        session_id,
+        &user_id,
+        "",
+        "queued again",
+        false,
+        &json!({
+            "queue_ahead": 0,
+            "wait_ahead": 2,
+            "queue_total": 4
+        }),
+    );
+    context.state.monitor.mark_question_panel(session_id);
+    let (status, listed) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        "/wunder/chat/sessions?limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let inquiring = read_row(&listed, session_id);
+    assert_eq!(
+        inquiring["runtime_status"],
+        json!("waiting_user_input"),
+        "{inquiring}"
+    );
+    assert_eq!(inquiring["wait_ahead"], Value::Null, "{inquiring}");
+    assert_eq!(inquiring["queue_ahead"], Value::Null, "{inquiring}");
+}

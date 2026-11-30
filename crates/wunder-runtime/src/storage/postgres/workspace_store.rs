@@ -1,5 +1,5 @@
 use super::PostgresStorage;
-use crate::storage::{StorageLifecycle, WorkspaceRecord};
+use crate::storage::{RemovedWorkspaceRecord, StorageLifecycle, WorkspaceRecord};
 use anyhow::Result;
 
 pub(super) trait PostgresWorkspaceStorage {
@@ -17,16 +17,11 @@ pub(super) trait PostgresWorkspaceStorage {
     ) -> Result<Option<WorkspaceRecord>>;
     fn next_workspace_sort_index_impl(&self, user_id: &str) -> Result<i64>;
     fn delete_workspace_impl(&self, user_id: &str, workspace_id: &str) -> Result<i64>;
-    fn remember_workspace_name_impl(
+    fn remember_workspace_binding_impl(&self, record: &WorkspaceRecord) -> Result<()>;
+    fn removed_workspace_bindings_impl(
         &self,
         user_id: &str,
-        workspace_id: &str,
-        name: &str,
-    ) -> Result<()>;
-    fn removed_workspace_names_impl(
-        &self,
-        user_id: &str,
-    ) -> Result<std::collections::HashMap<String, String>>;
+    ) -> Result<Vec<RemovedWorkspaceRecord>>;
     fn purge_unused_workspace_names_impl(&self, user_id: &str) -> Result<()>;
 }
 
@@ -144,42 +139,46 @@ impl PostgresWorkspaceStorage for PostgresStorage {
         Ok(affected as i64)
     }
 
-    fn remember_workspace_name_impl(
-        &self,
-        user_id: &str,
-        workspace_id: &str,
-        name: &str,
-    ) -> Result<()> {
+    fn remember_workspace_binding_impl(&self, record: &WorkspaceRecord) -> Result<()> {
         self.ensure_initialized()?;
-        let cleaned_user = user_id.trim();
-        let cleaned_id = workspace_id.trim();
-        let cleaned_name = name.trim();
+        let cleaned_user = record.user_id.trim();
+        let cleaned_id = record.workspace_id.trim();
+        let cleaned_name = record.name.trim();
         if cleaned_user.is_empty() || cleaned_id.is_empty() || cleaned_name.is_empty() {
             return Ok(());
         }
         let mut conn = self.conn()?;
         conn.execute(
-            "INSERT INTO workspace_labels (workspace_id, user_id, name) VALUES ($1, $2, $3) \
+            "INSERT INTO workspace_labels (workspace_id, user_id, name, root_path, icon, color) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT(workspace_id) DO UPDATE SET name = EXCLUDED.name, \
-             user_id = EXCLUDED.user_id",
-            &[&cleaned_id, &cleaned_user, &cleaned_name],
+             user_id = EXCLUDED.user_id, root_path = EXCLUDED.root_path, \
+             icon = EXCLUDED.icon, color = EXCLUDED.color",
+            &[
+                &cleaned_id,
+                &cleaned_user,
+                &cleaned_name,
+                &record.root_path.trim(),
+                &record.icon.trim(),
+                &record.color.trim(),
+            ],
         )?;
         Ok(())
     }
 
-    fn removed_workspace_names_impl(
+    fn removed_workspace_bindings_impl(
         &self,
         user_id: &str,
-    ) -> Result<std::collections::HashMap<String, String>> {
+    ) -> Result<Vec<RemovedWorkspaceRecord>> {
         self.ensure_initialized()?;
         let cleaned_user = user_id.trim();
-        let mut names = std::collections::HashMap::new();
+        let mut bindings = Vec::new();
         if cleaned_user.is_empty() {
-            return Ok(names);
+            return Ok(bindings);
         }
         let mut conn = self.conn()?;
         let rows = conn.query(
-            "SELECT l.workspace_id, l.name FROM workspace_labels l \
+            "SELECT l.workspace_id, l.name, l.root_path, l.icon, l.color FROM workspace_labels l \
              WHERE l.user_id = $1 AND EXISTS ( \
                SELECT 1 FROM chat_sessions s \
                WHERE s.workspace_id = l.workspace_id AND s.user_id = l.user_id \
@@ -187,9 +186,15 @@ impl PostgresWorkspaceStorage for PostgresStorage {
             &[&cleaned_user],
         )?;
         for row in &rows {
-            names.insert(row.get::<_, String>(0), row.get::<_, String>(1));
+            bindings.push(RemovedWorkspaceRecord {
+                workspace_id: row.get(0),
+                name: row.get(1),
+                root_path: row.get(2),
+                icon: row.get(3),
+                color: row.get(4),
+            });
         }
-        Ok(names)
+        Ok(bindings)
     }
 
     fn purge_unused_workspace_names_impl(&self, user_id: &str) -> Result<()> {
