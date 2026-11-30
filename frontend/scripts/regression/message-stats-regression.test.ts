@@ -736,7 +736,9 @@ test('message hydration restores queued workflow events from session detail proj
 
   assert.equal(entries.length, 1);
   assert.equal(entries[0]?.value.includes('Queued'), true);
-  assert.equal(entries[0]?.value.includes('0 ahead'), true);
+  // A capacity waiter at the front of the queue still has active slots ahead;
+  // the status must report the total wait rank, not queue_ahead (0).
+  assert.equal(entries[0]?.value.includes('1 ahead'), true);
   assert.notEqual(entries[0]?.value, t('messenger.messageStatus.requesting'));
   assert.equal(entries[0]?.iconClass, 'fa-solid fa-clock');
 });

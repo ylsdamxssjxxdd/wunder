@@ -203,6 +203,7 @@ async fn list_running_agents(
 
     const STATE_IDLE: &str = "idle";
     const STATE_WAITING: &str = "waiting";
+    const STATE_QUEUED: &str = "queued";
     const STATE_RUNNING: &str = "running";
     const STATE_CANCELLING: &str = "cancelling";
     const STATE_DONE: &str = "done";
@@ -216,6 +217,7 @@ async fn list_running_agents(
     fn state_rank(state: &str) -> i32 {
         match state {
             STATE_WAITING => 50,
+            STATE_QUEUED => 45,
             STATE_CANCELLING => 40,
             STATE_RUNNING => 30,
             STATE_ERROR => 20,
@@ -225,7 +227,7 @@ async fn list_running_agents(
     }
 
     fn is_waiting_state(state: &str) -> bool {
-        state == STATE_WAITING
+        state == STATE_WAITING || state == STATE_QUEUED
     }
 
     fn is_waiting_stale(candidate: &AgentStatusCandidate, now: f64) -> bool {
@@ -438,7 +440,7 @@ async fn list_running_agents(
             .unwrap_or("")
             .trim();
         let runtime_state = match status {
-            MonitorState::STATUS_QUEUED => STATE_WAITING,
+            MonitorState::STATUS_QUEUED => STATE_QUEUED,
             MonitorState::STATUS_WAITING => STATE_WAITING,
             MonitorState::STATUS_CANCELLING => STATE_CANCELLING,
             MonitorState::STATUS_RUNNING => STATE_RUNNING,
@@ -454,7 +456,7 @@ async fn list_running_agents(
         {
             continue;
         }
-        if runtime_state == STATE_WAITING {
+        if runtime_state == STATE_WAITING || runtime_state == STATE_QUEUED {
             let waiting_age = (now - updated_time).max(0.0);
             if updated_time <= 0.0 || waiting_age > WAITING_TTL_S {
                 continue;
@@ -517,11 +519,11 @@ async fn list_running_agents(
             continue;
         }
         let next = AgentStatusCandidate {
-            state: STATE_WAITING,
+            state: STATE_QUEUED,
             updated_time,
             session_id: task.session_id,
             expires_at: None,
-            pending_question: true,
+            pending_question: false,
             last_error: None,
         };
         if let Some(current) = status_by_agent.get(agent_id) {

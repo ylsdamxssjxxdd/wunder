@@ -51,7 +51,12 @@ export const resolveRuntimeDerivedStatus = (
     return 'waiting_approval';
   }
   const current = normalizeThreadRuntimeStatus(runtime.threadStatus);
-  if (current === 'queued' || isExplicitTerminalRuntimeStatus(current)) {
+  if (
+    current === 'queued' ||
+    current === 'waiting_user_input' ||
+    current === 'waiting_approval' ||
+    isExplicitTerminalRuntimeStatus(current)
+  ) {
     return current;
   }
   const loading = Boolean(input.loading) || hasRuntimeControllers(runtime);

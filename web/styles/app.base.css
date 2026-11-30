@@ -2288,10 +2288,25 @@ button.btn-with-icon[aria-busy="true"] i {
   color: #1d4ed8;
 }
 
-.monitor-status.queued,
-.monitor-status.waiting {
+.monitor-status.queued {
   background: #fef3c7;
   color: #b45309;
+}
+
+.monitor-status.waiting {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.monitor-queue-ahead {
+  display: inline-flex;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .monitor-status.cancelling {

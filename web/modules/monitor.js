@@ -13,8 +13,8 @@ import {
 } from "./utils.js?v=20251229-02";
 import { getWunderBase } from "./api.js";
 import { notify } from "./notify.js";
-import { appendQueuePriorityAction } from "./monitor-queue.js";
-import { getCurrentLanguage, t } from "./i18n.js?v=20261129-01";
+import { appendQueuePriorityAction } from "./monitor-queue.js?v=20261130-01";
+import { getCurrentLanguage, t } from "./i18n.js?v=20261130-01";
 import { openTrajectoryPage } from "./trajectory-view.js?v=20261118-01";
 import { filterRemovedSwarmTools } from "../shared/deprecated-tools.js";
 
@@ -1830,6 +1830,16 @@ const buildMonitorDetailMeta = (session, events, { userRoundTotal, itemTotal }) 
   add("fa-solid fa-user", t("monitor.detail.meta.userName"), session?.user_name || session?.username || session?.user_id);
   add("fa-solid fa-robot", t("monitor.detail.meta.agent"), resolveMonitorDetailAgentName(session));
   add("fa-solid fa-circle-info", t("monitor.detail.meta.status"), getSessionStatusLabel(session?.status));
+  if (statusMatches(session?.status, "queued")) {
+    const ahead = resolveQueuedAhead(session);
+    if (ahead !== null) {
+      add(
+        "fa-solid fa-list-ol",
+        t("monitor.detail.meta.queueAhead"),
+        t("monitor.queue.ahead", { count: ahead })
+      );
+    }
+  }
 
   const elapsedSeconds = resolveMonitorDetailElapsedSeconds(session, events);
   add(
@@ -2010,8 +2020,8 @@ const renderTokenTrendChart = () => {
   }
 };
 
-const ACTIVE_STATUSES = new Set(["running", "cancelling"]);
-const QUEUED_STATUSES = new Set(["queued", "waiting"]);
+const ACTIVE_STATUSES = new Set(["running", "cancelling", "waiting"]);
+const QUEUED_STATUSES = new Set(["queued"]);
 const TERMINAL_STATUSES = new Set(["finished", "error", "cancelled"]);
 
 const normalizeSessionStatus = (status) =>
@@ -2219,7 +2229,7 @@ const getSessionStatusLabel = (status) => {
     running: t("monitor.sessionStatus.running"),
     cancelling: t("monitor.sessionStatus.cancelling"),
     queued: t("monitor.sessionStatus.queued"),
-    waiting: t("monitor.sessionStatus.queued"),
+    waiting: t("monitor.sessionStatus.waiting"),
     finished: t("monitor.sessionStatus.finished"),
     error: t("monitor.sessionStatus.error"),
     cancelled: t("monitor.sessionStatus.cancelled"),
@@ -2234,6 +2244,17 @@ const buildStatusBadge = (status) => {
   span.className = `monitor-status ${className}`;
   span.textContent = getSessionStatusLabel(status);
   return span;
+};
+
+// User-facing wait rank: active execution slots plus queued turns ahead.
+// queue_ahead alone is 0 for the first capacity waiter, which is why the
+// admin view used to show a queued thread without any "ahead" count.
+const resolveQueuedAhead = (session) => {
+  for (const value of [session?.wait_ahead, session?.waitAhead, session?.queue_ahead, session?.queueAhead]) {
+    const parsed = Number.parseInt(String(value ?? ""), 10);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
 };
 
 const sortSessionsByUpdate = (sessions) =>
@@ -2474,6 +2495,15 @@ const renderMonitorTable = (body, emptyNode, sessions, options = {}) => {
     questionCell.textContent = session.question || "-";
     const statusCell = document.createElement("td");
     statusCell.appendChild(buildStatusBadge(session.status || ""));
+    if (statusMatches(session.status, "queued")) {
+      const ahead = resolveQueuedAhead(session);
+      if (ahead !== null) {
+        const aheadNode = document.createElement("span");
+        aheadNode.className = "monitor-queue-ahead";
+        aheadNode.textContent = t("monitor.queue.ahead", { count: ahead });
+        statusCell.appendChild(aheadNode);
+      }
+    }
     const tokenCell = document.createElement("td");
     tokenCell.textContent = formatTokenCount(resolveSessionConsumedTokens(session));
     const elapsedCell = document.createElement("td");

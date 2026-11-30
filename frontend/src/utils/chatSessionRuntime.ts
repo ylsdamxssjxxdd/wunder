@@ -44,10 +44,10 @@ export const normalizeThreadRuntimeStatus = (value: unknown): ThreadRuntimeStatu
   if (normalized === 'failed' || normalized === 'error') return 'failed';
   if (normalized === 'cancelled' || normalized === 'canceled' || normalized === 'interrupted') return 'cancelled';
   if (normalized === 'rejected' || normalized === 'stopped') return normalized as ThreadRuntimeStatus;
-  if (normalized === 'queued' || normalized === 'pending' || normalized === 'waiting') return 'queued';
+  if (normalized === 'queued' || normalized === 'pending') return 'queued';
   if (normalized === 'running' || normalized === 'cancelling') return 'running';
-  if (normalized === 'waiting_input') return 'waiting_user_input';
-  if (normalized === 'waiting_approval') return 'waiting_approval';
+  if (normalized === 'waiting' || normalized === 'waiting_input') return 'waiting_user_input';
+  if (normalized === 'waiting_approval' || normalized === 'approval_pending') return 'waiting_approval';
   if (normalized === 'waiting_user_input') return 'waiting_user_input';
   if (normalized === 'system_error') return 'system_error';
   return 'not_loaded';

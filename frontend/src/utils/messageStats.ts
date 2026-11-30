@@ -96,14 +96,10 @@ const resolveQueueAheadCount = (item: WorkflowItemLike | null | undefined): numb
         ? item.detail
         : null;
   const candidates = [
-    // queue_ahead counts waiting requests before this one. wait_ahead also
-    // includes occupied execution slots and must not inflate the queue rank.
-    item.queue_ahead,
-    item.queueAhead,
-    detail?.queue_ahead,
-    detail?.queueAhead,
-    detail?.data?.queue_ahead,
-    detail?.data?.queueAhead,
+    // wait_ahead is the user-facing rank: queued turns ahead plus the
+    // execution slots they are waiting behind. queue_ahead alone is 0 for the
+    // first capacity waiter, which made "queued · 0 ahead" lie about a full
+    // server.
     item.wait_ahead,
     item.waitAhead,
     item.active_wait_ahead,
@@ -116,6 +112,12 @@ const resolveQueueAheadCount = (item: WorkflowItemLike | null | undefined): numb
     detail?.data?.waitAhead,
     detail?.data?.active_wait_ahead,
     detail?.data?.activeWaitAhead,
+    item.queue_ahead,
+    item.queueAhead,
+    detail?.queue_ahead,
+    detail?.queueAhead,
+    detail?.data?.queue_ahead,
+    detail?.data?.queueAhead,
   ];
   for (const candidate of candidates) {
     const parsed = Number.parseInt(String(candidate ?? ''), 10);

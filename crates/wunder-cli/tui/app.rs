@@ -7920,7 +7920,7 @@ impl TuiApp {
         let (request, lease) = match thread_runtime.submit_user_request(request).await {
             Ok(wunder_server::ThreadSubmitOutcome::Run(request, lease)) => (*request, lease),
             Ok(wunder_server::ThreadSubmitOutcome::Queued(info)) => {
-                self.finish_queued_turn(info.queue_ahead);
+                self.finish_queued_turn(info.wait_ahead);
                 return Ok(());
             }
             Err(err) => {

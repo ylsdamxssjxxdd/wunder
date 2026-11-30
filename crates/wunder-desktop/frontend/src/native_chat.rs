@@ -6046,8 +6046,9 @@ fn apply_event(
         }
         "queued" | "queue_update" => {
             active.set_state(
-                data["queue_ahead"]
+                data["wait_ahead"]
                     .as_i64()
+                    .or_else(|| data["queue_ahead"].as_i64())
                     .map(|ahead| format!("模型请求正在排队 · 前方 {ahead} 个任务"))
                     .unwrap_or_else(|| "模型请求正在排队".into()),
                 Phase::Pending,

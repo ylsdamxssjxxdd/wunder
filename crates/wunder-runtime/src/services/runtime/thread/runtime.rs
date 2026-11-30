@@ -335,6 +335,16 @@ impl ThreadRuntime {
         let inquiry_turn_id = crate::storage::thread_admission::inquiry_turn_id(&json!({
             "inquiry_turn_id": request.config_overrides.as_ref().and_then(|value| value.get("__inquiry_turn_id"))
         }))?;
+        // Local interactive input means "send now". Read it before the internal
+        // markers are stripped: the flag itself must never reach the durable
+        // task payload, but stripping it first silently turned every answer
+        // typed while a question panel was open into a queued turn.
+        let interactive_reply = request
+            .config_overrides
+            .as_ref()
+            .and_then(|value| value.get("__interactive_chat"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if let Some(overrides) = request
             .config_overrides
             .as_mut()
@@ -425,12 +435,6 @@ impl ThreadRuntime {
         // 「现在就说」：线程停在问询面板上时它不该被排进队列——那个面板正是
         // 这句话要回答的东西，排队只会让它一直等到面板被点掉才发出去。
         // 后台投递、定时任务与云端请求不带这个标记，排队语义不变。
-        let interactive_reply = request
-            .config_overrides
-            .as_ref()
-            .and_then(|value| value.get("__interactive_chat"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let input = json!({
             "role": "user", "content": request.question,
             "client_message_id": request.client_message_id, "attachments": request.attachments,
@@ -1249,16 +1253,33 @@ impl ThreadRuntime {
             "queue_total": queue_stats.queue_total,
             "active_ahead": queue_stats.active_ahead,
             "wait_ahead": queue_stats.wait_ahead,
+            "reason": wait_reason.clone(),
             "queue_change_seq": queue_change_seq,
         });
-        // A parked question behind this thread's own execution is the input
-        // queue, not a queued thread. Only a real slot wait owns the monitor's
-        // queued state; otherwise the composer strip would show the question
-        // while the sidebar reports the running thread as queued.
-        if wait_reason != "input" {
-            self.monitor.mark_queued(&record.session_id, None);
-            self.monitor
-                .record_event(&record.session_id, "queue_enter", &queue_monitor_payload);
+        // Only a real global-slot wait owns the monitor's queued state. A turn
+        // parked behind this thread's own execution (or behind a question
+        // panel) is input, not a queued thread. Capacity waits also have to
+        // register a brand-new thread first: `mark_queued` only updates an
+        // existing row, so a first turn admitted into a full server used to be
+        // invisible to the admin monitor.
+        if wait_reason == "capacity" {
+            if self.monitor.contains_session(&record.session_id) {
+                self.monitor.mark_queued(&record.session_id, None);
+                self.monitor.record_event(
+                    &record.session_id,
+                    "queue_enter",
+                    &queue_monitor_payload,
+                );
+            } else {
+                self.monitor.register_queued(
+                    &record.session_id,
+                    &record.user_id,
+                    &record.agent_id,
+                    &request.question,
+                    request.is_admin,
+                    &queue_monitor_payload,
+                );
+            }
         }
         let _ = self.queue_tx.try_send(());
         Ok(QueueInfo {
@@ -1292,8 +1313,9 @@ impl ThreadRuntime {
 
     async fn queue_wait_reason(&self, user_id: &str, session: &str) -> &'static str {
         if self.session_has_live_execution(user_id, session).await {
-            "input"
-        } else if self.active_runtime_session_count()
+            return "input";
+        }
+        if self.active_runtime_session_count()
             >= self
                 .config_store
                 .get()
@@ -1302,10 +1324,21 @@ impl ThreadRuntime {
                 .max_active_sessions
                 .max(1)
         {
-            "capacity"
-        } else {
-            "scheduler"
+            return "capacity";
         }
+        // A thread parked on a question/approval panel is not competing for a
+        // global slot. Whatever arrives behind that panel belongs to the
+        // thread's own input queue, not to the capacity queue: reporting it as
+        // `scheduler` used to overwrite the panel's waiting state with a
+        // "queued" monitor record.
+        if self
+            .monitor
+            .session_status(session)
+            .is_some_and(|status| status == crate::monitor::MonitorState::STATUS_WAITING)
+        {
+            return "input";
+        }
+        "scheduler"
     }
 
     /// Whether this session is still executing its own turn. The in-process
@@ -2812,6 +2845,165 @@ mod tests {
         assert_eq!(info.wait_reason, "input");
         let record = state.monitor.get_record(session).expect("monitor record");
         assert_eq!(record["status"], json!("running"));
+    }
+
+    /// A first turn admitted into a full server used to disappear from the
+    /// admin monitor: enqueue only marked an existing record, and a brand-new
+    /// thread had none. The capacity wait must register the thread and expose
+    /// the user-facing rank (occupied slots included), not just queue_ahead.
+    #[tokio::test]
+    async fn capacity_queue_registers_new_session_and_reports_wait_rank() {
+        use crate::state::{AppState, AppStateInitOptions};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.storage.backend = "sqlite".into();
+        config.storage.data_root = root.path().join("data").to_string_lossy().into_owned();
+        config.workspace.root = root.path().join("workspace").to_string_lossy().into_owned();
+        config.server.max_active_sessions = 1;
+        let store = ConfigStore::new(root.path().join("config.yaml"));
+        store
+            .update(|current| *current = config.clone())
+            .await
+            .unwrap();
+        let state = AppState::new_with_options(
+            store,
+            config,
+            AppStateInitOptions::cli_default().with_start_thread_runtime(false),
+        )
+        .unwrap();
+        let user = state
+            .user_store
+            .create_user(
+                "fixture-user",
+                None,
+                "fixture-password",
+                None,
+                None,
+                vec!["user".into()],
+                "active",
+                false,
+            )
+            .unwrap();
+        let runtime = &state.kernel.thread_runtime;
+        let occupied = runtime
+            .try_acquire_start_lease("fixture-busy", "fixture-busy-turn")
+            .await
+            .expect("occupy the only execution slot");
+        let request = WunderRequest {
+            user_id: user.user_id.clone(),
+            question: "queued first turn".into(),
+            client_message_id: None,
+            tool_names: Vec::new(),
+            skip_tool_calls: false,
+            stream: true,
+            session_id: Some("fixture-queued-new".into()),
+            agent_id: None,
+            workspace_container_id: None,
+            workspace_id: None,
+            model_name: None,
+            language: None,
+            config_overrides: None,
+            agent_prompt: None,
+            preview_skill: false,
+            attachments: None,
+            allow_queue: true,
+            is_admin: false,
+            enforce_runtime_queue: false,
+            approval_tx: None,
+        };
+        let outcome = runtime.submit_user_request(request).await.unwrap();
+        let ThreadSubmitOutcome::Queued(info) = outcome else {
+            panic!("a full server must park the first turn");
+        };
+        assert_eq!(info.wait_reason, "capacity");
+        assert_eq!(info.queue_ahead, 0);
+        assert_eq!(info.active_ahead, 1);
+        assert_eq!(info.wait_ahead, 1);
+        let record = state
+            .monitor
+            .get_record("fixture-queued-new")
+            .expect("capacity wait must be visible to the admin monitor");
+        assert_eq!(record["status"], json!("queued"));
+        assert_eq!(record["queue_ahead"], json!(0));
+        assert_eq!(record["wait_ahead"], json!(1));
+        drop(occupied);
+    }
+
+    /// A thread parked on a question panel is not a capacity wait. Input sent
+    /// while the panel is open must stay in the thread's own input queue and
+    /// must not flip the admin monitor to "queued".
+    #[tokio::test]
+    async fn question_panel_input_never_owns_the_admin_queue_state() {
+        use crate::state::{AppState, AppStateInitOptions};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.storage.backend = "sqlite".into();
+        config.storage.data_root = root.path().join("data").to_string_lossy().into_owned();
+        config.workspace.root = root.path().join("workspace").to_string_lossy().into_owned();
+        let store = ConfigStore::new(root.path().join("config.yaml"));
+        store
+            .update(|current| *current = config.clone())
+            .await
+            .unwrap();
+        let state = AppState::new_with_options(
+            store,
+            config,
+            AppStateInitOptions::cli_default().with_start_thread_runtime(false),
+        )
+        .unwrap();
+        let user = state
+            .user_store
+            .create_user(
+                "fixture-user",
+                None,
+                "fixture-password",
+                None,
+                None,
+                vec!["user".into()],
+                "active",
+                false,
+            )
+            .unwrap();
+        let session = "fixture-panel-thread";
+        state
+            .monitor
+            .register(session, &user.user_id, "", "panel question", false);
+        state.monitor.mark_question_panel(session);
+        let request = WunderRequest {
+            user_id: user.user_id.clone(),
+            question: "answer while panel is open".into(),
+            client_message_id: None,
+            tool_names: Vec::new(),
+            skip_tool_calls: false,
+            stream: true,
+            session_id: Some(session.into()),
+            agent_id: None,
+            workspace_container_id: None,
+            workspace_id: None,
+            model_name: None,
+            language: None,
+            config_overrides: None,
+            agent_prompt: None,
+            preview_skill: false,
+            attachments: None,
+            allow_queue: true,
+            is_admin: false,
+            enforce_runtime_queue: false,
+            approval_tx: None,
+        };
+        let outcome = state
+            .kernel
+            .thread_runtime
+            .submit_user_request(request)
+            .await
+            .unwrap();
+        let ThreadSubmitOutcome::Queued(info) = outcome else {
+            panic!("a waiting panel must park further input until the panel is answered");
+        };
+        assert_eq!(info.wait_reason, "input");
+        let record = state.monitor.get_record(session).expect("monitor record");
+        assert_eq!(record["status"], json!("waiting"));
+        assert_eq!(record["stage"], json!("question_panel"));
     }
 
     /// Regression for desktop goal stalling: the goal is created while a

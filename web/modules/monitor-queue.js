@@ -3,7 +3,9 @@ import { notify } from './notify.js';
 import { t } from './i18n.js?v=20261016-01';
 
 export const appendQueuePriorityAction = (container, session, refresh) => {
-  if (!['queued', 'waiting'].includes(String(session.status || '').toLowerCase())) return;
+  // Only a real capacity wait owns a queue task. A thread parked on a
+  // question/approval panel has no pending queue row to promote.
+  if (String(session.status || '').toLowerCase() !== 'queued') return;
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = t('monitor.queue.priority');

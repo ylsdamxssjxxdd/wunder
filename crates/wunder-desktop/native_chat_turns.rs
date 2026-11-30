@@ -580,7 +580,12 @@ fn project_turn(root: &Value, items: &[Value]) -> Option<NativeChatTurn> {
             .iter()
             .rev()
             .find(|item| item["kind"] == "queue")
-            .and_then(|item| item["payload"]["queue_ahead"].as_i64())
+            .and_then(|item| {
+                let payload = &item["payload"];
+                payload["wait_ahead"]
+                    .as_i64()
+                    .or_else(|| payload["queue_ahead"].as_i64())
+            })
         {
             assistant.stats_status = format!("正在排队 · 前方 {ahead} 名");
         }

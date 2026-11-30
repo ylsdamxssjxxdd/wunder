@@ -55,7 +55,7 @@ test('runtime derived status preserves queued waiting state without controllers'
     streamLifecycle: 'idle'
   };
 
-  assert.equal(resolveRuntimeDerivedStatus({ runtime, loading: false }), 'queued');
+  assert.equal(resolveRuntimeDerivedStatus({ runtime, loading: false }), 'waiting_user_input');
 });
 
 test('runtime derived status preserves queued waiting state with a stale send controller', () => {

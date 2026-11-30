@@ -12068,6 +12068,11 @@ function installMessengerControllerLifecycleRuntimeMeta(ctx: MessengerController
               const runtimeItems: AgentRuntimeRemoteStatus[] = [];
               items.forEach((item: Record<string, unknown>) => {
                   const key = ctx.normalizeAgentId(item?.agent_id || (item?.is_default === true ? DEFAULT_AGENT_KEY : '')) || DEFAULT_AGENT_KEY;
+                  // Keep the panel state distinct from a capacity wait: the
+                  // aggregate AgentRuntimeState only has `pending`, but the
+                  // catalog row drives the thread indicator and must say
+                  // "awaiting answer" instead of "queued".
+                  const rawState = String(item?.state || '').trim().toLowerCase();
                   const state = ctx.normalizeRuntimeState(item?.state, item?.pending_question === true);
                   const sessionId = String(item?.session_id ?? item?.sessionId ?? '').trim();
                   stateMap.set(key, state);
@@ -12092,15 +12097,19 @@ function installMessengerControllerLifecycleRuntimeMeta(ctx: MessengerController
                   if (!sessionId || threadViewOwnsExecution(sessionId)) return;
                   const session = ctx.chatStore.sessions?.find((entry) => String(entry?.id || '').trim() === sessionId);
                   if (!session || session.runtime_head) return;
-                  const catalogStatus = item.state === 'running'
-                      ? 'running'
-                      : item.state === 'pending'
+                  const catalogStatus = rawState === 'waiting'
+                      ? 'waiting_user_input'
+                      : rawState === 'queued'
                           ? 'queued'
-                          : item.state === 'error'
-                              ? 'failed'
-                              : item.state === 'done'
-                                  ? 'completed'
-                                  : '';
+                          : item.state === 'running'
+                              ? 'running'
+                              : item.state === 'pending'
+                                  ? 'queued'
+                                  : item.state === 'error'
+                                      ? 'failed'
+                                      : item.state === 'done'
+                                          ? 'completed'
+                                          : '';
                   if (!catalogStatus) return;
                   session.runtime_status = catalogStatus;
                   session.runtimeStatus = catalogStatus;

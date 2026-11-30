@@ -181,6 +181,12 @@ struct SessionRecord {
     updated_time: f64,
     cancel_requested: bool,
     cancel_source: Option<String>,
+    /// Live queue position while this thread waits for a global execution
+    /// slot. `wait_ahead` is the user-facing rank (queued turns plus occupied
+    /// slots); `queue_ahead` alone is zero for the first capacity waiter.
+    queue_ahead: Option<i64>,
+    wait_ahead: Option<i64>,
+    queue_total: Option<i64>,
     ended_time: Option<f64>,
     // 实际运行时长：只累计 running 区间，轮次之间的空闲、排队和等待用户回答不计入。
     // None 表示旧记录未记录该字段，展示端按“未知”处理而不是用 wall clock 猜测。
@@ -295,6 +301,9 @@ impl SessionRecord {
             updated_time: now,
             cancel_requested: false,
             cancel_source: None,
+            queue_ahead: None,
+            wait_ahead: None,
+            queue_total: None,
             ended_time: None,
             active_elapsed_s: Some(0.0),
             active_since: Some(now),
@@ -330,12 +339,35 @@ impl SessionRecord {
             self.active_elapsed_s = Some(self.active_elapsed_s.unwrap_or(0.0) + span);
         }
         self.status = status.to_string();
+        if status != MonitorState::STATUS_QUEUED {
+            self.clear_queue_position();
+        }
         // 终态会话不会再产生事件，管理端详情也从线程日志读取；保留 event
         // 队列只会让每个已完成会话继续占住最多 500×8KB。清空后 mark_status
         // 追加的终态事件仍保留一条，足够列表/排障查看最后状态。
         if !MonitorState::is_active_status(status) {
             self.events = VecDeque::new();
             self.summary_cache = None;
+        }
+    }
+
+    fn clear_queue_position(&mut self) {
+        self.queue_ahead = None;
+        self.wait_ahead = None;
+        self.queue_total = None;
+    }
+
+    /// Queue edges carry the only authoritative position. Preserve the last
+    /// value when a position-less update (interjection, reorder) arrives.
+    fn apply_queue_position(&mut self, data: &Value) {
+        if let Some(value) = parse_i64_value(data.get("queue_ahead")) {
+            self.queue_ahead = Some(value.max(0));
+        }
+        if let Some(value) = parse_i64_value(data.get("wait_ahead")) {
+            self.wait_ahead = Some(value.max(0));
+        }
+        if let Some(value) = parse_i64_value(data.get("queue_total")) {
+            self.queue_total = Some(value.max(0));
         }
     }
 
@@ -445,6 +477,9 @@ impl SessionRecord {
             "elapsed_s": self.elapsed_s().map(round2),
             "cancel_requested": self.cancel_requested,
             "cancel_source": self.cancel_source,
+            "queue_ahead": self.queue_ahead,
+            "wait_ahead": self.wait_ahead,
+            "queue_total": self.queue_total,
             "user_rounds": self.user_rounds,
             "context_tokens": context_tokens,
             "context_occupancy_tokens": context_tokens,
@@ -480,6 +515,9 @@ impl SessionRecord {
         self.ended_time.map(f64::to_bits).hash(&mut hasher);
         self.active_elapsed_s.map(f64::to_bits).hash(&mut hasher);
         self.active_since.map(f64::to_bits).hash(&mut hasher);
+        self.queue_ahead.hash(&mut hasher);
+        self.wait_ahead.hash(&mut hasher);
+        self.queue_total.hash(&mut hasher);
         self.speed_totals
             .map(|totals| {
                 (
@@ -546,6 +584,9 @@ impl SessionRecord {
                 .map(|totals| totals.decode_duration_s),
             "cancel_requested": self.cancel_requested,
             "cancel_source": self.cancel_source,
+            "queue_ahead": self.queue_ahead,
+            "wait_ahead": self.wait_ahead,
+            "queue_total": self.queue_total,
             "user_rounds": self.user_rounds,
             "rounds": self.user_rounds,
             "model_round_high_water": self.model_round_high_water,
@@ -658,6 +699,9 @@ impl SessionRecord {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
+        let queue_ahead = payload.get("queue_ahead").and_then(Value::as_i64);
+        let wait_ahead = payload.get("wait_ahead").and_then(Value::as_i64);
+        let queue_total = payload.get("queue_total").and_then(Value::as_i64);
         let user_rounds = payload
             .get("user_rounds")
             .or_else(|| payload.get("rounds"))
@@ -789,6 +833,9 @@ impl SessionRecord {
             updated_time,
             cancel_requested,
             cancel_source,
+            queue_ahead,
+            wait_ahead,
+            queue_total,
             ended_time,
             active_elapsed_s,
             active_since,
@@ -1188,6 +1235,7 @@ impl MonitorState {
                         record.set_status_at(Self::STATUS_QUEUED, now);
                         record.stage = "queued".to_string();
                         record.summary = i18n::t("monitor.summary.queued");
+                        record.apply_queue_position(queue_payload);
                         record.updated_time = now;
                         record.ended_time = None;
                         self.append_event(record, "queue_enter", queue_payload, now);
@@ -1317,6 +1365,14 @@ impl MonitorState {
                     };
                     let mut pending_award = None;
                     record.updated_time = now;
+                    if matches!(event_type, "queued" | "queue_enter" | "queue_update") {
+                        record.apply_queue_position(data);
+                    } else if matches!(
+                        event_type,
+                        "queue_start" | "queue_finish" | "queue_cancel" | "queue_fail"
+                    ) {
+                        record.clear_queue_position();
+                    }
                     if event_type == "quota_usage" || event_type == "model_request_usage" {
                         if let Some(total) = data
                             .get("session_request_count")
@@ -2239,6 +2295,27 @@ impl MonitorState {
         })
     }
 
+    /// Cheap in-memory status probe for scheduler decisions. It never hydrates
+    /// from storage: a status that is not loaded here cannot arbitrate a queue.
+    pub fn session_status(&self, session_id: &str) -> Option<String> {
+        let cleaned = session_id.trim();
+        if cleaned.is_empty() {
+            return None;
+        }
+        self.sessions
+            .lock()
+            .get(cleaned)
+            .map(|record| record.status.clone())
+    }
+
+    /// Whether this process has a live monitor record for the session. Queue
+    /// admission uses this to decide between updating an existing record and
+    /// registering a brand-new thread before publishing its wait position.
+    pub fn contains_session(&self, session_id: &str) -> bool {
+        let cleaned = session_id.trim();
+        !cleaned.is_empty() && self.sessions.lock().contains_key(cleaned)
+    }
+
     pub fn get_record(&self, session_id: &str) -> Option<Value> {
         self.run_guarded(
             "monitor.get_record",
@@ -2630,6 +2707,7 @@ impl MonitorState {
                 let mut total_sessions = 0;
                 let mut active_sessions = 0;
                 let mut queued_sessions = 0;
+                let mut waiting_sessions = 0;
                 let mut finished_sessions = 0;
                 let mut error_sessions = 0;
                 let mut cancelled_sessions = 0;
@@ -2663,7 +2741,14 @@ impl MonitorState {
                         active_sessions += 1;
                         continue;
                     }
-                    if record.status == Self::STATUS_WAITING || record.status == "queued" {
+                    if record.status == Self::STATUS_WAITING {
+                        // A question/approval panel is an interactive pause,
+                        // not a capacity wait. Counting it as queued made the
+                        // admin overview report waiting threads as queued.
+                        waiting_sessions += 1;
+                        continue;
+                    }
+                    if record.status == Self::STATUS_QUEUED {
                         queued_sessions += 1;
                         continue;
                     }
@@ -2710,6 +2795,7 @@ impl MonitorState {
                 json!({
                     "active_sessions": active_sessions,
                     "queued_sessions": queued_sessions,
+                    "waiting_sessions": waiting_sessions,
                     "history_sessions": history_sessions,
                     "finished_sessions": finished_sessions,
                     "error_sessions": error_sessions,
@@ -2804,6 +2890,7 @@ impl MonitorState {
         json!({
             "active_sessions": 0,
             "queued_sessions": 0,
+            "waiting_sessions": 0,
             "history_sessions": 0,
             "finished_sessions": 0,
             "error_sessions": 0,
