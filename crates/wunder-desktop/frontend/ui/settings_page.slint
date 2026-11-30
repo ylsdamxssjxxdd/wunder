@@ -467,24 +467,38 @@ component ModelNameCandidateField inherits Rectangle {
     callback probe();
     callback selected(string);
     private property <bool> field-focused: false;
-    // 候选表原地展开在输入框下方，不用 PopupWindow：独立弹层窗口会夺走键盘
-    // 焦点，字段就只剩「点选候选」、再也打不进字。展开时表单向下让位，
-    // 焦点与插入符始终留在输入框里，可以边看候选边继续编辑。
+    // 候选表不再在表单里展开，改由设置页根层画成锚在输入框下方的浮层：
+    // 展开时表单高度不变，下面的控件不会被推走。这里仍然由焦点驱动——
+    // 光标始终留在输入框里，可以边看候选边继续编辑；也不用 PopupWindow，
+    // 独立弹层窗口会夺走键盘焦点，字段就再也打不进字。
     // 选中的候选留在列表里继续可点；回车或离开字段时收起，再打字会重新展开。
-    private property <bool> dismissed: false;
-    private property <bool> list-open: root.field-focused && root.enabled && !root.read-only
+    in-out property <bool> dismissed: false;
+    // 指针停在候选浮层上时也算展开：浮层不在字段的子树里，点击它可能让
+    // 输入框失焦，这里兜住，保证「按下—抬起」落在同一层上。
+    in-out property <bool> held: false;
+    out property <bool> menu-open: (root.field-focused || root.held) && root.enabled && !root.read-only
         && root.options.length > 0 && !root.dismissed;
-    private property <length> item-height: 30px;
-    // 超过 8 行就在列表内部滚动，避免一次把整张表单撑开。
-    private property <int> rows: min(root.options.length, 8);
-    // 指针所在行，让候选像下拉框一样有悬停反馈，而不是只在点击时响应。
-    private property <int> hover-index: -1;
+    // 浮层锚点（窗口坐标）与尺寸，由设置页根层读取。
+    out property <length> menu-x: field.absolute-position.x;
+    out property <length> menu-y: field.absolute-position.y;
+    out property <length> menu-width: field.width;
+    out property <length> field-height: field.height;
+    out property <length> item-height: 30px;
+    // 超过 8 行就在列表内部滚动，避免浮层铺满半屏。
+    out property <int> rows: min(root.options.length, 8);
+    // 字段在 `if` 作用域里，id 出不了那一层，浮层画在页面根层，所以把
+    // 「展开 + 锚点 + 尺寸」推给页面。滚动时绝对位置会变，靠 watch-* 跟着推。
+    callback state(bool, length, length, length, length, int);
+    private property <length> watch-x: field.absolute-position.x;
+    private property <length> watch-y: field.absolute-position.y;
+    changed watch-x => { root.state(root.menu-open, root.menu-x, root.menu-y, root.menu-width, root.field-height, root.rows); }
+    changed watch-y => { root.state(root.menu-open, root.menu-x, root.menu-y, root.menu-width, root.field-height, root.rows); }
+    changed menu-open => { root.state(root.menu-open, root.menu-x, root.menu-y, root.menu-width, root.field-height, root.rows); }
     width: 240px;
-    height: field.height + (root.list-open ? root.rows * root.item-height + 4px : 0px);
+    height: field.height;
 
     field := FormField {
-        // 无布局父级里未写 x/y 的子元素会被居中；列表展开后根高度变高，
-        // 输入框就会滑到列表下面去，所以这里显式钉在顶部。
+        // 无布局父级里未写 x/y 的子元素会被居中，这里显式钉在左上角。
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -497,7 +511,7 @@ component ModelNameCandidateField inherits Rectangle {
             root.field-focused = focused;
             // Candidates are provider-scoped; fetch them when the field takes
             // focus and nothing is cached yet. Options that arrive later open
-            // the inline list through the `list-open` binding.
+            // the page-level overlay through the `menu-open` binding.
             if focused {
                 root.dismissed = false;
                 if root.options.length == 0 {
@@ -509,64 +523,6 @@ component ModelNameCandidateField inherits Rectangle {
         // (picking another model in the list) must not pop the candidates back.
         edited => { root.dismissed = false; }
         committed => { root.dismissed = true; }
-    }
-
-    changed list-open => {
-        root.hover-index = -1;
-    }
-
-    if root.list-open : Rectangle {
-        x: 0px;
-        y: field.height;
-        width: parent.width;
-        height: root.rows * root.item-height + 4px;
-        border-radius: Theme.radius-sm;
-        background: Theme.surface;
-        border-width: 1px;
-        border-color: Theme.border-strong;
-        clip: true;
-        ScrollView {
-            x: 1px;
-            y: 1px;
-            width: parent.width - 2px;
-            height: parent.height - 2px;
-            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-            VerticalLayout {
-                padding: 1px;
-                for option[index] in root.options : Rectangle {
-                    height: root.item-height;
-                    background: root.hover-index == index
-                        ? Theme.hover
-                        : option == root.text ? Theme.accent-soft : transparent;
-                    Text {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: parent.height;
-                        text: option;
-                        color: option == root.text ? Theme.accent-deep : Theme.text;
-                        font-size: Theme.font-sm;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        changed has-hover => {
-                            if self.has-hover {
-                                root.hover-index = index;
-                            } else if root.hover-index == index {
-                                root.hover-index = -1;
-                            }
-                        }
-                        moved => { root.hover-index = index; }
-                        clicked => {
-                            root.text = option;
-                            root.selected(option);
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -910,6 +866,15 @@ export component SettingsPage inherits Rectangle {
     // 提供方下拉只列当前类型可用的预设（与管理端 PROVIDER_PRESETS_BY_TYPE 一致）。
     property <[string]> model-provider-options: ModelPresets.for-type(root.model-type-draft);
     in property <[string]> model-candidate-options: [];
+    // 模型名称候选浮层：字段在 `if` 作用域里，id 出不来，由它把「展开 +
+    // 锚点 + 尺寸」推到这里，页面根层据此画出不参与表单布局的浮层。
+    private property <bool> model-name-open: false;
+    private property <bool> model-name-held: false;
+    private property <length> model-name-x: 0px;
+    private property <length> model-name-y: 0px;
+    private property <length> model-name-width: 240px;
+    private property <length> model-name-height: 62px;
+    private property <int> model-name-rows: 0;
     in property <[string]> model-type-presets;
     in property <[string]> virtual-replay-logs;
     callback probe-model-context();
@@ -2041,12 +2006,24 @@ export component SettingsPage inherits Rectangle {
                                                         root.provider-changed(provider);
                                                     }
                                                 }
-                                                ModelNameCandidateField {
+                                                name-field := ModelNameCandidateField {
                                                     horizontal-stretch: 1;
                                                     placeholder: I18n.model_name_placeholder;
                                                     read-only: root.cloud-locked;
                                                     text <=> root.model-name-draft;
                                                     options: root.model-candidate-options;
+                                                    held <=> root.model-name-held;
+                                                    state(shown, ax, ay, aw, ah, rows) => {
+                                                        root.model-name-open = shown;
+                                                        root.model-name-x = ax;
+                                                        root.model-name-y = ay;
+                                                        root.model-name-width = aw;
+                                                        root.model-name-height = ah;
+                                                        root.model-name-rows = rows;
+                                                        if !shown {
+                                                            root.model-name-held = false;
+                                                        }
+                                                    }
                                                     probe => { root.probe-model-candidates(); }
                                                     selected(candidate) => { root.select-model-candidate(candidate); }
                                                 }
@@ -2767,6 +2744,65 @@ export component SettingsPage inherits Rectangle {
                 }
             }
         }
+    // 模型名称候选浮层：画在设置页根层、锚在输入框下方，不参与表单布局。
+    // 展开时下面的控件不再移位，光标也始终留在输入框里。
+    if root.model-name-open : name-menu := Rectangle {
+        private property <int> hover-index: -1;
+        x: root.model-name-x - root.absolute-position.x;
+        y: root.model-name-y - root.absolute-position.y + root.model-name-height + 2px;
+        width: root.model-name-width;
+        height: root.model-name-rows * 30px + 4px;
+        border-radius: Theme.radius-sm;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-color: #00000024; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+        clip: true;
+        ScrollView {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            VerticalLayout {
+                padding: 1px;
+                for option[index] in root.model-candidate-options : Rectangle {
+                    height: 30px;
+                    background: name-menu.hover-index == index
+                        ? Theme.hover
+                        : option == root.model-name-draft ? Theme.accent-soft : transparent;
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text: option;
+                        color: option == root.model-name-draft ? Theme.accent-deep : Theme.text;
+                        font-size: Theme.font-sm;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    option-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            if self.has-hover {
+                                name-menu.hover-index = index;
+                                root.model-name-held = true;
+                            } else if name-menu.hover-index == index {
+                                name-menu.hover-index = -1;
+                                root.model-name-held = false;
+                            }
+                        }
+                        moved => { name-menu.hover-index = index; root.model-name-held = true; }
+                        clicked => {
+                            root.model-name-draft = option;
+                            root.select-model-candidate(option);
+                        }
+                    }
+                }
+            }
+        }
+    }
     if root.data-restore-confirm : Rectangle { background: Theme.overlay; TouchArea { clicked => { root.data-restore-confirm = false; } scroll-event(event) => { return accept; } }
         Rectangle { width: min(420px, parent.width - 44px); height: 196px; border-radius: Theme.radius-lg; background: Theme.surface; border-width: 1px; border-color: Theme.border; TouchArea { }
             VerticalLayout { padding: 20px; spacing: 10px;
@@ -2791,4 +2827,3 @@ export component SettingsPage inherits Rectangle {
         }
     }
 }
-

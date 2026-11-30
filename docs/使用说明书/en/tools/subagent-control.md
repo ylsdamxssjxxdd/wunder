@@ -53,7 +53,7 @@ An interrupt only requests cancellation of the run and does not change session s
 
 ## Subagent models and concurrency caps
 
-Under Settings → Models → Advanced → Subagents, every conversational model exposes two capabilities:
+Desktop puts it under Settings → Models → Advanced → Subagents, Admin in the LLM section of the model form, and Android in the model editor; every conversational model exposes two capabilities:
 
 - Set as default subagent: off by default. Checking it makes that model the single default subagent model (checking another one clears the previous mark); when nothing is checked, subagents use the global default chat model.
 - Max subagents: how many subagents may run at once under one parent thread, 4 by default, editable from 1 to 64. Queued, running, and waiting child threads all occupy a slot, and a dispatch beyond the cap is rejected outright without leaving an empty session behind.

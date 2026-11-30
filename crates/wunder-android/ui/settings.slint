@@ -4559,6 +4559,16 @@ component ModelEditorPage inherits Rectangle {
     pure function probe-ok() -> bool {
         return !root.probing && root.draft.model != "" && (root.draft.base-url != "" || root.draft.provider != "");
     }
+    // 子智能体最大数目：空值按缺省 4 落库（原生 façade 同样把空串读成 4），
+    // 其余必须落在 1–64 且为整数；只有 LLM 有这组能力，其它类型不参与校验。
+    pure function subagent-max-valid() -> bool {
+        if root.draft.model-type != "llm" { return true; }
+        let raw = root.draft.subagent-max-concurrent;
+        if raw == "" { return true; }
+        if !raw.is-float() { return false; }
+        let value = raw.to-float();
+        return value >= 1.0 && value <= 64.0 && round(value) == value;
+    }
     pure function editor-subtitle() -> string {
         if root.draft.model == "" && root.draft.base-url == "" { return I18n.st_models_no_info; }
         if root.draft.base-url == "" { return root.draft.model; }
@@ -4583,7 +4593,7 @@ component ModelEditorPage inherits Rectangle {
                 icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/save.svg");
                 label: I18n.common_save;
                 primary: true;
-                enabled: !root.saving && root.draft.key != "" && root.draft.model != "";
+                enabled: !root.saving && root.draft.key != "" && root.draft.model != "" && root.subagent-max-valid();
                 clicked => { root.save(root.draft, root.secret); }
             }
             if !root.is-new : Action {
@@ -4789,6 +4799,30 @@ component ModelEditorPage inherits Rectangle {
                                 text: root.draft.tool-call-mode == "" ? "function_call" : root.draft.tool-call-mode;
                                 picked => { root.open-picker(8, "工具调用方式", root.draft.tool-call-mode); }
                             }
+                        }
+                        // 子智能体能力组：默认子智能体是全局单一席位，旧模型没有
+                        // 能力块时按「未勾选 / 4」投影；最大数目限制同一线程同时
+                        // 运行的子智能体数量，非法值在保存前就挡下。
+                        Rectangle { height: 1px; background: Theme.border; }
+                        Text {
+                            text: I18n.st_model_subagent_group;
+                            color: Theme.muted;
+                            font-size: Theme.font-xs;
+                            font-weight: 600;
+                        }
+                        SettingRow {
+                            label: I18n.st_model_subagent_default;
+                            note: I18n.st_model_subagent_hint;
+                            ThemeSwitch {
+                                checked: root.draft.subagent-enabled;
+                                toggled => { root.draft.subagent-enabled = !root.draft.subagent-enabled; }
+                            }
+                        }
+                        MobileFormField {
+                            label: I18n.st_model_subagent_max;
+                            placeholder: "4";
+                            error: root.subagent-max-valid() ? "" : I18n.st_model_subagent_max_invalid;
+                            text <=> root.draft.subagent-max-concurrent;
                         }
                         SettingRow {
                             label: "能力";

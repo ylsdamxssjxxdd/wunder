@@ -7,6 +7,7 @@ import { Theme, ModelCard, CommandTask, SubagentItem } from "theme.slint";
 import { I18n } from "i18n.slint";
 import { Action } from "components.slint";
 import { ContextText } from "context_tile.slint";
+import { ProviderBadge } from "provider_badge.slint";
 import { SubagentRow } from "subagent_dock.slint";
 import { ListView } from "std-widgets.slint";
 
@@ -478,6 +479,12 @@ export component NarrowModelSheet inherits Rectangle {
                         padding-right: 12px;
                         spacing: 10px;
                         cross-axis-alignment: center;
+                        // 行首画模型背后的厂商（虚拟模型：双面具；云端：云），
+                        // 与模型配置里的供应商徽标同为品牌色。
+                        ProviderBadge {
+                            size: 20px;
+                            provider: model.vendor;
+                        }
                         VerticalLayout {
                             horizontal-stretch: 1;
                             spacing: 2px;

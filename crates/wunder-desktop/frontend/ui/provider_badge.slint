@@ -2,6 +2,10 @@
 export component ProviderBadge inherits Rectangle {
     in property <string> provider;
     in property <length> size: 22px;
+    // 模型列表里只要厂商的轮廓：颜色跟行文字走，不抢品牌色。设置页的供应商
+    // 徽标保持品牌色（monochrome = false）。
+    in property <bool> monochrome: false;
+    in property <color> tint: #8a8f99;
     width: root.size;
     height: root.size;
     background: transparent;
@@ -20,7 +24,11 @@ export component ProviderBadge inherits Rectangle {
         id == "zai" || id == "minimax" || id == "xai" ||
         id == "cerebras" || id == "deepinfra" || id == "fireworks" ||
         id == "nvidia" || id == "perplexity" || id == "ollama" || id == "lmstudio" ||
-        id == "openrouter" || id == "siliconflow"
+        id == "openrouter" || id == "siliconflow" ||
+        id == "virtual" || id == "virtual_replay" || id == "virtual_llm" ||
+        id == "virtual_model" || id == "replay" || id == "jsonl_replay" ||
+        id == "mock_replay" || id == "cloud" || id == "wunder_cloud" ||
+        id == "wundercloud"
     }
 
     pure function provider-label(value: string) -> string {
@@ -45,7 +53,11 @@ export component ProviderBadge inherits Rectangle {
         id == "nvidia" ? "NV" :
         id == "perplexity" ? "PP" :
         id == "ollama" ? "OL" :
-        id == "lmstudio" ? "LS" : "AI"
+        id == "lmstudio" ? "LS" :
+        id == "virtual" || id == "virtual_replay" || id == "virtual_llm" ||
+        id == "virtual_model" || id == "replay" || id == "jsonl_replay" ||
+        id == "mock_replay" ? "VM" :
+        id == "cloud" || id == "wunder_cloud" || id == "wundercloud" ? "CL" : "AI"
     }
 
     pure function provider-color(value: string) -> color {
@@ -69,7 +81,11 @@ export component ProviderBadge inherits Rectangle {
         id == "nvidia" ? #6aa52d :
         id == "perplexity" ? #208b83 :
         id == "ollama" ? #4b5563 :
-        id == "lmstudio" ? #8b5cf6 : #64748b
+        id == "lmstudio" ? #8b5cf6 :
+        id == "virtual" || id == "virtual_replay" || id == "virtual_llm" ||
+        id == "virtual_model" || id == "replay" || id == "jsonl_replay" ||
+        id == "mock_replay" ? #6f5bd6 :
+        id == "cloud" || id == "wunder_cloud" || id == "wundercloud" ? #4a90d9 : #64748b
     }
 
     if has-provider-icon(root.provider) : Image {
@@ -99,16 +115,21 @@ export component ProviderBadge inherits Rectangle {
             id == "ollama" ? @image-url("../assets/provider-icons/ollama.svg") :
             id == "lmstudio" ? @image-url("../assets/provider-icons/lmstudio.svg") :
             id == "openrouter" ? @image-url("../assets/provider-icons/openrouter.svg") :
+            id == "virtual" || id == "virtual_replay" || id == "virtual_llm" ||
+            id == "virtual_model" || id == "replay" || id == "jsonl_replay" ||
+            id == "mock_replay" ? @image-url("../assets/provider-icons/virtual.svg") :
+            id == "cloud" || id == "wunder_cloud" || id == "wundercloud"
+                ? @image-url("../assets/provider-icons/wunder-cloud.svg") :
             @image-url("../assets/provider-icons/siliconflow.svg")
         }
-        colorize: provider-color(root.provider);
+        colorize: root.monochrome ? root.tint : provider-color(root.provider);
         image-fit: contain;
     }
     if !has-provider-icon(root.provider) : Text {
         width: parent.width;
         height: parent.height;
         text: provider-label(root.provider);
-        color: provider-color(root.provider);
+        color: root.monochrome ? root.tint : provider-color(root.provider);
         font-size: max(7px, root.size * 0.34);
         font-weight: 700;
         horizontal-alignment: center;

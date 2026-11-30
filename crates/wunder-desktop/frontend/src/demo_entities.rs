@@ -16,6 +16,7 @@ fn seed_models() -> Vec<ModelCard> {
         ModelCard {
             key: "demo-local".into(),
             provider: "本地".into(),
+            vendor: "openai_compatible".into(),
             model: "演示模型·本地".into(),
             base_url: "".into(),
             model_type: "llm".into(),
@@ -26,6 +27,7 @@ fn seed_models() -> Vec<ModelCard> {
         ModelCard {
             key: "demo-remote".into(),
             provider: "远端".into(),
+            vendor: "openai_compatible".into(),
             model: "演示模型·远端".into(),
             base_url: "".into(),
             model_type: "llm".into(),
@@ -36,6 +38,7 @@ fn seed_models() -> Vec<ModelCard> {
         ModelCard {
             key: "demo-voice".into(),
             provider: "本地".into(),
+            vendor: "openai_compatible".into(),
             model: "演示语音·转写".into(),
             base_url: "".into(),
             model_type: "asr".into(),
@@ -314,7 +317,13 @@ pub fn install(app: &MainWindow) {
             .or_else(|| models.iter().position(|entry| entry.key == stored));
         let entry = ModelCard {
             key: key.clone().into(),
-            provider: provider.into(),
+            provider: provider.clone().into(),
+            vendor: wunder_server::stable_core::model_vendor::resolve_vendor(
+                Some(provider.as_str()),
+                Some(base_url.as_str()),
+                Some(model.as_str()),
+            )
+            .into(),
             model: model.into(),
             base_url: base_url.into(),
             model_type: kind.into(),

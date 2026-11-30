@@ -1,6 +1,7 @@
 import { I18n } from "i18n.slint";
 import { Theme, ChatAttachment, CommandTask, SubagentItem, ModelCard, PlanStep, InquiryQuestion, QueueTurn, DraftRecall } from "theme.slint";
 import { Action } from "components.slint";
+import { ProviderBadge } from "provider_badge.slint";
 import { ContextText } from "context_tile.slint";
 import { HostHud } from "host_hud.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
@@ -219,12 +220,15 @@ component ModelPicker inherits Rectangle {
                     // until the session returns.
                     property <bool> cloud-muted: model.is-cloud && !root.cloud-ready;
                     accessible-action-default => { if !cloud-muted { root.select-model(index, model.key); root.open = false; } }
-                    // 模型行与触发器的图标保持一致：模型是「大脑」，不是机器人。
-                    Image {
-                        x: 12px; y: 13px; width: 14px; height: 14px;
-                        source: @image-url("../assets/icons/brain.svg");
-                        colorize: cloud-muted ? Theme.border : (model.key == root.current-key ? Theme.accent-ink : Theme.muted);
-                        image-fit: contain;
+                    // 行首是模型背后的厂商，保留品牌色（与模型配置里的供应商
+                    // 徽标一致）；虚拟模型是双面具，云端条目是云。只有「云端
+                    // 未登录」的行压成灰色，表示当前不可选。
+                    ProviderBadge {
+                        x: 12px; y: 13px;
+                        size: 14px;
+                        provider: model.vendor;
+                        monochrome: cloud-muted;
+                        tint: Theme.border;
                     }
                     Text {
                         x: 34px; y: 4px; width: parent.width - 108px; height: 17px;

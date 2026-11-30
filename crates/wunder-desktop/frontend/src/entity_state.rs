@@ -6,15 +6,25 @@ use slint::{ComponentHandle, Model};
 /// identity when the key field is blank.
 pub(crate) fn draft_model_card(app: &MainWindow, fallback_key: &str) -> ModelCard {
     let key = app.get_model_key_draft().trim().to_string();
+    let provider = app.get_model_provider_draft();
+    let base_url = app.get_model_base_url_draft();
+    let model = app.get_model_name_draft();
     ModelCard {
         key: if key.is_empty() {
             fallback_key.into()
         } else {
             key.into()
         },
-        provider: app.get_model_provider_draft(),
-        model: app.get_model_name_draft(),
-        base_url: app.get_model_base_url_draft(),
+        provider: provider.clone(),
+        // 草稿也立刻换图标：通用接入按 base_url / 模型名补成真实厂商。
+        vendor: wunder_server::stable_core::model_vendor::resolve_vendor(
+            Some(provider.as_str()),
+            Some(base_url.as_str()),
+            Some(model.as_str()),
+        )
+        .into(),
+        model,
+        base_url,
         model_type: app.get_model_type_draft(),
         is_default: false,
         is_cloud: false,
@@ -138,6 +148,7 @@ pub(crate) fn new_model_card(key: String) -> ModelCard {
     ModelCard {
         key: key.into(),
         provider: "openai_compatible".into(),
+        vendor: "openai_compatible".into(),
         model: "".into(),
         base_url: "".into(),
         model_type: "llm".into(),

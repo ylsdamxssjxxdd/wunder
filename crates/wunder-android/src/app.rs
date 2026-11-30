@@ -5248,6 +5248,7 @@ fn preview_model_card(
     let mut card = ModelCard::default();
     card.key = key.into();
     card.provider = "openai_compatible".into();
+    card.vendor = "openai_compatible".into();
     card.model = name.into();
     card.base_url = base_url.into();
     card.model_type = kind.into();

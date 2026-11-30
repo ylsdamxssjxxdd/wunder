@@ -2247,6 +2247,18 @@ fn resolve_available_models(
             {
                 item.insert("source".to_string(), json!(source));
             }
+            // 图标看的不是接入方式而是厂商：通用接入会按 base_url / 模型名补齐，
+            // 虚拟模型与云端条目各有独立标识。
+            if let Some(cfg) = model {
+                item.insert(
+                    "vendor".to_string(),
+                    json!(crate::stable_core::model_vendor::resolve_vendor(
+                        cfg.provider.as_deref(),
+                        cfg.base_url.as_deref(),
+                        cfg.model.as_deref(),
+                    )),
+                );
+            }
             item.insert(
                 "is_default".to_string(),
                 json!(!default_key.is_empty() && name == default_key),

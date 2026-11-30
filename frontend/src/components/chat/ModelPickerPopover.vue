@@ -39,7 +39,14 @@
           <span class="composer-model-row-check" aria-hidden="true">
             <i v-if="isActiveModel(item)" class="fa-solid fa-check"></i>
           </span>
-          <i :class="[resolveModelIcon(item), 'composer-model-row-icon']" aria-hidden="true"></i>
+          <span
+            class="composer-model-row-icon"
+            :style="{
+              '--composer-model-icon': `url('${resolveModelIcon(item)}')`,
+              '--composer-model-icon-color': resolveModelIconColor(item)
+            }"
+            aria-hidden="true"
+          ></span>
           <span class="composer-model-row-main">
             <span class="composer-model-row-name" :title="item.name">{{ item.name }}</span>
             <span v-if="resolveModelTags(item).length" class="composer-model-row-tags">
@@ -65,6 +72,7 @@ import { computed, type PropType } from 'vue';
 
 import { useI18n } from '@/i18n';
 import type { ComposerModelOption } from '@/components/chat/composerModelCatalog';
+import { modelVendorColor, modelVendorIconUrl } from '@/components/chat/modelVendorIcon';
 
 const props = defineProps({
   items: {
@@ -117,11 +125,12 @@ const isActiveModel = (item: ComposerModelOption): boolean => {
   return item.id.toLowerCase() === active || item.name.toLowerCase() === active;
 };
 
-const resolveModelIcon = (item: ComposerModelOption): string => {
-  if (item.source === 'system') return 'fa-solid fa-server';
-  if (item.source === 'user') return 'fa-solid fa-user-gear';
-  return 'fa-solid fa-brain';
-};
+const resolveModelIcon = (item: ComposerModelOption): string =>
+  modelVendorIconUrl(item.vendor || item.source);
+
+// 与模型配置里的供应商徽标同一份品牌色表：列表里的图标是彩色的。
+const resolveModelIconColor = (item: ComposerModelOption): string =>
+  modelVendorColor(item.vendor || item.source);
 
 const formatContext = (tokens: number): string => {
   if (tokens >= 1000000) {
@@ -279,9 +288,11 @@ const resolveModelTags = (item: ComposerModelOption): Array<{
 .composer-model-row-icon {
   flex-shrink: 0;
   width: 14px;
-  color: var(--mz-text-muted, #8a8f99);
-  font-size: 12px;
-  text-align: center;
+  height: 14px;
+  /* 只取供应商图标的形状，颜色用供应商品牌色（与模型配置里的徽标一致）。 */
+  background-color: var(--composer-model-icon-color, currentColor);
+  -webkit-mask: var(--composer-model-icon) center / contain no-repeat;
+  mask: var(--composer-model-icon) center / contain no-repeat;
 }
 
 .composer-model-row-main {

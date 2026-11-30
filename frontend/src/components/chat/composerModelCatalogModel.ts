@@ -15,6 +15,8 @@ export type ComposerModelOption = {
   name: string;
   context: number | null;
   source: string;
+  /** Icon key: the real vendor behind a generic `openai_compatible` entry. */
+  vendor: string;
   isDefault: boolean;
 };
 
@@ -85,6 +87,7 @@ const normalizeModelItem = (raw: unknown, defaultModelName: string): ComposerMod
       name,
       context: null,
       source: '',
+      vendor: '',
       isDefault: Boolean(defaultModelName) && name.toLowerCase() === defaultModelName.toLowerCase()
     };
   }
@@ -93,11 +96,13 @@ const normalizeModelItem = (raw: unknown, defaultModelName: string): ComposerMod
   const name = String(record.name ?? record.label ?? '').trim() || id;
   if (!id && !name) return null;
   const isDefaultFlag = record.is_default ?? record.isDefault;
+  const source = String(record.source ?? '').trim().toLowerCase();
   return {
     id: id || name,
     name: name || id,
     context: normalizeContext(record.context ?? record.max_context ?? record.maxContext),
-    source: String(record.source ?? '').trim().toLowerCase(),
+    source,
+    vendor: String(record.vendor ?? record.provider ?? source).trim().toLowerCase(),
     isDefault:
       isDefaultFlag === undefined || isDefaultFlag === null
         ? Boolean(defaultModelName) && (id || name).toLowerCase() === defaultModelName.toLowerCase()

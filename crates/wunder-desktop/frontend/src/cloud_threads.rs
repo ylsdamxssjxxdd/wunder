@@ -991,6 +991,7 @@ fn refresh(app: &MainWindow, api: Arc<NativeDesktop>, preserve: Option<String>) 
                                     key: key.clone().into(),
                                     model: key.into(),
                                     provider: "cloud".into(),
+                                    vendor: "cloud".into(),
                                     is_cloud: true,
                                     ..Default::default()
                                 })

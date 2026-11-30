@@ -698,6 +698,8 @@ h1 {
 .provider-badge-perplexity { color: #208b83; -webkit-mask-image: url('/assets/provider-icons/perplexity.svg'); mask-image: url('/assets/provider-icons/perplexity.svg'); }
 .provider-badge-ollama { color: #4b5563; -webkit-mask-image: url('/assets/provider-icons/ollama.svg'); mask-image: url('/assets/provider-icons/ollama.svg'); }
 .provider-badge-lmstudio { color: #8b5cf6; -webkit-mask-image: url('/assets/provider-icons/lmstudio.svg'); mask-image: url('/assets/provider-icons/lmstudio.svg'); }
+.provider-badge-virtual { color: #6f5bd6; -webkit-mask-image: url('/assets/provider-icons/virtual.svg'); mask-image: url('/assets/provider-icons/virtual.svg'); }
+.provider-badge-cloud { color: #4a90d9; -webkit-mask-image: url('/assets/provider-icons/wunder-cloud.svg'); mask-image: url('/assets/provider-icons/wunder-cloud.svg'); }
 .provider-badge-default { color: #64748b; -webkit-mask-image: url('/assets/provider-icons/compatible.svg'); mask-image: url('/assets/provider-icons/compatible.svg'); }
 .provider-badge img { display: none; }
 

@@ -3154,6 +3154,19 @@
                       <option value="freeform_call" data-i18n="llm.toolCallMode.freeformCall">freeform_call</option>
                     </select>
                   </div>
+                  <div id="llmSubagentRows">
+                    <div class="form-row checkbox-row">
+                      <input id="llmSubagentEnabled" type="checkbox" />
+                      <label for="llmSubagentEnabled" data-i18n="llm.field.subagentEnabled">设为默认子智能体</label>
+                    </div>
+                    <div class="form-row">
+                      <label for="llmSubagentMax" data-i18n="llm.field.subagentMax">子智能体最大数目</label>
+                      <input id="llmSubagentMax" type="number" min="1" max="64" step="1" placeholder="4" />
+                    </div>
+                    <div class="settings-field-hint" data-i18n="llm.field.subagentHint">
+                      未勾选时使用默认对话模型作为子智能体；最大数目取值 1–64。
+                    </div>
+                  </div>
                   <div class="form-row">
                     <label for="llmReasoningEffort" data-i18n="llm.field.reasoningEffort">思考等级</label>
                     <select id="llmReasoningEffort">

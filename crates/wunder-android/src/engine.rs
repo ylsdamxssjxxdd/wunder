@@ -8717,6 +8717,14 @@ fn model_edit<'a>(card: &'a ModelCard, secret: &'a str, original_key: &'a str) -
         video_flow_shift: card.video_flow_shift.as_str(),
         video_frame_interpolation: card.video_frame_interpolation,
         video_sync_mode: card.video_sync_mode,
+        // 子智能体能力块只属于 LLM：非 LLM 不写启用、并发留空（原生侧按
+        // 缺省 4 落库、能力块置 None），避免切换类型后残留一个假开启。
+        subagent_enabled: card.subagent_enabled && card.model_type == "llm",
+        subagent_max_concurrent: if card.model_type == "llm" {
+            card.subagent_max_concurrent.as_str()
+        } else {
+            ""
+        },
     }
 }
 
@@ -8724,6 +8732,7 @@ fn new_model_card() -> ModelCard {
     ModelCard {
         key: "".into(),
         provider: "openai_compatible".into(),
+        vendor: "".into(),
         model: "".into(),
         base_url: "".into(),
         model_type: "llm".into(),
@@ -8770,6 +8779,10 @@ fn new_model_card() -> ModelCard {
         video_flow_shift: "".into(),
         video_frame_interpolation: false,
         video_sync_mode: false,
+        // 新建模型按「未勾选默认子智能体、并发 4」起步，与旧配置读出来的
+        // 缺省投影一致（`DEFAULT_SUBAGENT_MAX_CONCURRENT`）。
+        subagent_enabled: false,
+        subagent_max_concurrent: "4".into(),
     }
 }
 
@@ -8777,6 +8790,7 @@ fn model_card(record: &wunder_desktop::ModelRecord) -> ModelCard {
     ModelCard {
         key: record.key.as_str().into(),
         provider: record.provider.as_str().into(),
+        vendor: record.vendor.as_str().into(),
         model: record.model.as_str().into(),
         base_url: record.base_url.as_str().into(),
         model_type: record.model_type.as_str().into(),
@@ -8827,6 +8841,8 @@ fn model_card(record: &wunder_desktop::ModelRecord) -> ModelCard {
         video_flow_shift: record.video_flow_shift.as_str().into(),
         video_frame_interpolation: record.video_frame_interpolation,
         video_sync_mode: record.video_sync_mode,
+        subagent_enabled: record.subagent_enabled,
+        subagent_max_concurrent: record.subagent_max_concurrent.as_str().into(),
     }
 }
 

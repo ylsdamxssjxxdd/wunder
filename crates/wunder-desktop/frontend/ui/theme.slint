@@ -433,7 +433,7 @@ export struct AgentCard {
     preset-question-count: int
 }
 export struct ToolCard { name: string, title: string, description: string, category: string, enabled: bool, icon: string, tone: string }
-export struct ModelCard { key: string, provider: string, model: string, base-url: string, model-type: string, is-default: bool, is-cloud: bool, disabled: bool,
+export struct ModelCard { key: string, provider: string, vendor: string, model: string, base-url: string, model-type: string, is-default: bool, is-cloud: bool, disabled: bool,
     temperature: string, timeout-s: string, max-output: string, thinking-token-budget: string, max-rounds: string, max-context: string,
     history-compaction-ratio: string, reasoning-effort: string, simulation-speed: string,
     support-vision: bool, support-hearing: bool, stream-include-usage: bool, api-mode: string, tool-call-mode: string,

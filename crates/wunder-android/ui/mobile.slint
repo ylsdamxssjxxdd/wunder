@@ -12,6 +12,7 @@ export { DeviceScale, Theme, TimelineRow, ChatAttachment, ModelCard, MdBlock, Md
 import { TimelineView } from "../../../crates/wunder-desktop/frontend/ui/timeline.slint";
 import { RuntimeStatus } from "../../../crates/wunder-desktop/frontend/ui/runtime_status.slint";
 import { Composer, GoalBanner, InquiryPanel, ModelSetupBanner, StatusDock } from "../../../crates/wunder-desktop/frontend/ui/composer.slint";
+import { ProviderBadge } from "../../../crates/wunder-desktop/frontend/ui/provider_badge.slint";
 import { Action, ConfirmDialog } from "../../../crates/wunder-desktop/frontend/ui/components.slint";
 import { MobileFormField } from "form_field.slint";
 import { MobileSettings } from "settings.slint";
@@ -2827,6 +2828,12 @@ export component MobileWindow inherits Window {
                                 padding-right: 12px;
                                 spacing: 10px;
                                 cross-axis-alignment: center;
+                                // 行首画模型背后的厂商（虚拟模型：双面具；云端：云），
+                                // 与模型配置里的供应商徽标同为品牌色。
+                                ProviderBadge {
+                                    size: 20px;
+                                    provider: model.vendor;
+                                }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     spacing: 2px;

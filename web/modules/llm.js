@@ -85,12 +85,14 @@ const PROVIDER_BADGES = {
   zai: ["GLM", "provider-badge-zai"], minimax: ["MM", "provider-badge-minimax"], xai: ["X", "provider-badge-xai"],
   cerebras: ["CB", "provider-badge-cerebras"], deepinfra: ["DI", "provider-badge-deepinfra"], fireworks: ["FW", "provider-badge-fireworks"],
   nvidia: ["NV", "provider-badge-nvidia"], perplexity: ["PP", "provider-badge-perplexity"], ollama: ["OL", "provider-badge-ollama"], lmstudio: ["LS", "provider-badge-lmstudio"],
+  [VIRTUAL_REPLAY_PROVIDER_ID]: ["VM", "provider-badge-virtual"], cloud: ["CL", "provider-badge-cloud"],
 };
 const PROVIDER_ICONS = {
   openai: "openai.svg", openai_compatible: "compatible.svg", anthropic: "anthropic.svg", google: "google.svg", google_vertex: "google-vertex.svg",
   deepseek: "deepseek.svg", qwen: "qwen.svg", moonshot: "moonshotai.svg", groq: "groq.svg", mistral: "mistral.svg", together: "togetherai.svg",
   zai: "zai.svg", minimax: "minimax.svg", xai: "xai.svg", cerebras: "cerebras.svg", deepinfra: "deepinfra.svg", fireworks: "fireworks-ai.svg",
   nvidia: "nvidia.svg", perplexity: "perplexity.svg", ollama: "ollama.svg", lmstudio: "lmstudio.svg", openrouter: "openrouter.svg", siliconflow: "siliconflow.svg",
+  [VIRTUAL_REPLAY_PROVIDER_ID]: "virtual.svg",
 };
 const providerBadge = (provider) => PROVIDER_BADGES[normalizeProviderId(provider)] || ["AI", "provider-badge-default"];
 const providerIcon = (provider) => PROVIDER_ICONS[normalizeProviderId(provider)] || "compatible.svg";
@@ -841,10 +843,37 @@ const updateVirtualReplayVisibility = () => {
   }
 };
 
+// 子智能体能力块：并发上限默认 4，合法区间 1..=64（与核心配置保持一致）。
+const SUBAGENT_DEFAULT_MAX_CONCURRENT = 4;
+const SUBAGENT_MAX_CONCURRENT_LIMIT = 64;
+
+const parseSubagentMaxConcurrent = (value) => {
+  if (value === null || value === undefined || String(value).trim() === "") {
+    return null;
+  }
+  const parsed = Number(String(value).trim());
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > SUBAGENT_MAX_CONCURRENT_LIMIT) {
+    return null;
+  }
+  return parsed;
+};
+
+// child_model 管理端不提供编辑，仅原样保留，避免整份覆盖保存时丢失。
+const normalizeSubagentConfig = (raw) => {
+  const childModel = String(raw?.child_model ?? "").trim();
+  return {
+    enabled: raw?.enabled === true,
+    max_concurrent:
+      parseSubagentMaxConcurrent(raw?.max_concurrent) ?? SUBAGENT_DEFAULT_MAX_CONCURRENT,
+    child_model: childModel || null,
+  };
+};
+
 const normalizeLlmConfig = (raw) => {
   const modelType = normalizeModelType(raw?.model_type);
   const provider = normalizeProviderId(raw?.provider || getDefaultProviderIdForType(modelType));
   return {
+    subagent: normalizeSubagentConfig(raw?.subagent),
     simulation_speed: normalizeSimulationSpeed(raw?.simulation_speed),
     simulation: raw?.simulation ?? {},
     enable: raw?.enable !== false,
@@ -1054,6 +1083,12 @@ const clearLlmForm = () => {
   if (elements.llmToolCallMode) {
     elements.llmToolCallMode.value = "function_call";
   }
+  if (elements.llmSubagentEnabled) {
+    elements.llmSubagentEnabled.checked = false;
+  }
+  if (elements.llmSubagentMax) {
+    elements.llmSubagentMax.value = String(SUBAGENT_DEFAULT_MAX_CONCURRENT);
+  }
   if (elements.llmReasoningEffort) {
     elements.llmReasoningEffort.value = "";
   }
@@ -1127,6 +1162,7 @@ const updateLlmTypeVisibility = (modelType) => {
   toggle(elements.llmVideoRows, isVideo);
   toggle(elements.llmConnectionOnlyHint, !showGeneration);
   toggle(elements.llmCapabilitiesCard, isLlm);
+  toggle(elements.llmSubagentRows, isLlm);
   toggle(elements.llmCompactionCard, isLlm);
   if (elements.llmGenerationTitle && showGeneration) {
     const titleKey =
@@ -1184,6 +1220,12 @@ const applyLlmConfigToForm = (name, config) => {
   }
   if (elements.llmToolCallMode) {
     elements.llmToolCallMode.value = toolCallModeForApiMode(llm.api_mode);
+  }
+  if (elements.llmSubagentEnabled) {
+    elements.llmSubagentEnabled.checked = llm.subagent.enabled === true;
+  }
+  if (elements.llmSubagentMax) {
+    elements.llmSubagentMax.value = String(llm.subagent.max_concurrent);
   }
   if (elements.llmReasoningEffort) {
     elements.llmReasoningEffort.value = normalizeReasoningEffort(llm.reasoning_effort);
@@ -1393,6 +1435,12 @@ const renderLlmList = () => {
       badge.innerHTML = `<i class="fa-solid fa-star"></i>${t("llm.defaultBadge")}`;
       title.appendChild(badge);
     }
+    if (modelType === "llm" && config?.subagent?.enabled === true) {
+      const subagentTag = document.createElement("span");
+      subagentTag.className = "llm-subagent-tag";
+      subagentTag.textContent = t("llm.subagentBadge");
+      title.appendChild(subagentTag);
+    }
     if (config?.enable === false) {
       const disabledTag = document.createElement("span");
       disabledTag.className = "llm-disabled-tag";
@@ -1438,6 +1486,14 @@ const buildLlmConfigFromForm = (baseConfig) => {
     ? String(elements.llmVirtualReplaySelect?.value || elements.llmModel.value || "").trim()
     : elements.llmModel.value.trim();
   const timeoutValue = Number.isFinite(timeout) ? timeout : 120;
+  // 子智能体最大数目：留空按默认 4，填了就必须是 1..64 的整数。
+  const subagentMaxRaw = String(elements.llmSubagentMax?.value ?? "").trim();
+  const subagentMaxConcurrent = subagentMaxRaw
+    ? parseSubagentMaxConcurrent(subagentMaxRaw)
+    : SUBAGENT_DEFAULT_MAX_CONCURRENT;
+  if (modelType === "llm" && subagentMaxConcurrent === null) {
+    throw new Error(t("llm.field.subagentMaxInvalid"));
+  }
   const reasoningEffort = normalizeReasoningEffort(
     elements.llmReasoningEffort?.value || base.reasoning_effort
   );
@@ -1501,6 +1557,12 @@ const buildLlmConfigFromForm = (baseConfig) => {
   }
   return {
     ...commonConfig,
+    // 子智能体块仅对话模型拥有；child_model 不在表单里，沿用原值。
+    subagent: {
+      enabled: elements.llmSubagentEnabled?.checked === true,
+      max_concurrent: subagentMaxConcurrent ?? SUBAGENT_DEFAULT_MAX_CONCURRENT,
+      child_model: base.subagent?.child_model || null,
+    },
     temperature: Number.isFinite(temperature) ? temperature : 0.7,
     timeout_s: timeoutValue,
     max_rounds: Number.isFinite(maxRounds) && maxRounds > 0 ? maxRounds : base.max_rounds ?? 1000,
@@ -1623,6 +1685,12 @@ const buildLlmConfigForPayload = (rawConfig) => {
   }
   return {
     ...commonConfig,
+    // 服务端用整份 llm 覆盖保存，对话模型必须显式带上子智能体块，否则已有标记会被清空。
+    subagent: {
+      enabled: config.subagent?.enabled === true,
+      max_concurrent: config.subagent?.max_concurrent ?? SUBAGENT_DEFAULT_MAX_CONCURRENT,
+      child_model: config.subagent?.child_model || null,
+    },
     api_mode: config.api_mode || undefined,
     temperature: config.temperature,
     timeout_s: config.timeout_s,
@@ -2122,6 +2190,28 @@ const commitActiveConfigEdits = () => {
   state.llm.activeName = desiredName;
 };
 
+// 子智能体是全局单一席位：保存前只保留一个 enabled，优先当前选中的模型。
+const enforceSingleSubagentSeat = (models, preferredName) => {
+  const enabledNames = Object.keys(models).filter(
+    (name) => models[name]?.subagent?.enabled === true
+  );
+  if (enabledNames.length <= 1) {
+    return;
+  }
+  const keeper = enabledNames.includes(preferredName) ? preferredName : enabledNames[0];
+  enabledNames
+    .filter((name) => name !== keeper)
+    .forEach((name) => {
+      models[name].subagent = { ...models[name].subagent, enabled: false };
+      if (state.llm.configs[name]?.subagent) {
+        state.llm.configs[name].subagent = {
+          ...state.llm.configs[name].subagent,
+          enabled: false,
+        };
+      }
+    });
+};
+
 const buildLlmPayload = () => {
   const models = {};
   state.llm.order.forEach((name) => {
@@ -2129,6 +2219,7 @@ const buildLlmPayload = () => {
       models[name] = buildLlmConfigForPayload(state.llm.configs[name]);
     }
   });
+  enforceSingleSubagentSeat(models, state.llm.activeName);
   const defaultName = resolveDefaultLlmName(
     state.llm.defaultName,
     state.llm.configs,
@@ -2348,6 +2439,28 @@ const handleEnableToggle = () => {
   updateDetailHeader();
 };
 
+// 子智能体全局单一席位：勾选当前模型时立即清掉其它模型的标记。
+const handleSubagentEnableToggle = () => {
+  const activeName = state.llm.activeName;
+  if (!activeName || !state.llm.configs[activeName]) {
+    return;
+  }
+  const enabled = elements.llmSubagentEnabled?.checked === true;
+  if (enabled) {
+    Object.entries(state.llm.configs).forEach(([name, config]) => {
+      if (name !== activeName && config?.subagent?.enabled === true) {
+        config.subagent = { ...config.subagent, enabled: false };
+      }
+    });
+  }
+  const current = state.llm.configs[activeName];
+  state.llm.configs[activeName] = {
+    ...current,
+    subagent: { ...current.subagent, enabled },
+  };
+  renderLlmList();
+};
+
 const handleNameEdit = () => {
   const activeName = state.llm.activeName;
   if (!activeName) {
@@ -2459,6 +2572,7 @@ export const initLlmPanel = () => {
   elements.llmDeleteBtn?.addEventListener("click", handleDeleteConfig);
   elements.llmSetDefaultBtn?.addEventListener("click", handleSetDefault);
   elements.llmEnableToggle?.addEventListener("change", handleEnableToggle);
+  elements.llmSubagentEnabled?.addEventListener("change", handleSubagentEnableToggle);
   elements.llmConfigName?.addEventListener("input", handleNameEdit);
   elements.llmModelType?.addEventListener("change", () => {
     handleModelTypeChange();

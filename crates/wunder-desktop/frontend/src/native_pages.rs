@@ -1337,6 +1337,7 @@ fn to_model_card(model: wunder_desktop::ModelRecord) -> crate::ModelCard {
     crate::ModelCard {
         key: model.key.into(),
         provider: model.provider.into(),
+        vendor: model.vendor.into(),
         model: model.model.into(),
         base_url: model.base_url.into(),
         model_type: model.model_type.into(),

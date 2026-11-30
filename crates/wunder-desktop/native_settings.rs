@@ -11,6 +11,9 @@ use wunder_server::config::{Config, LlmConfig};
 pub struct ModelRecord {
     pub key: String,
     pub provider: String,
+    /// 图标用的供应商标识：通用接入（`openai_compatible`）会按 base_url /
+    /// 模型名补成真实厂商，虚拟模型是 `virtual`，云端条目是 `cloud`。
+    pub vendor: String,
     pub model: String,
     pub base_url: String,
     pub model_type: String,
@@ -1382,6 +1385,11 @@ fn project(
             ModelRecord {
                 key: key.clone(),
                 provider: value.provider.clone().unwrap_or_default(),
+                vendor: wunder_server::stable_core::model_vendor::resolve_vendor(
+                    value.provider.as_deref(),
+                    value.base_url.as_deref(),
+                    value.model.as_deref(),
+                ),
                 model: value.model.clone().unwrap_or_default(),
                 base_url: value.base_url.clone().unwrap_or_default(),
                 model_type: kind.into(),

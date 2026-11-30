@@ -145,33 +145,45 @@ pub fn run(
                         app.get_settings_model_key() == created,
                         "the second added model was not selected",
                     )?;
-                    app.set_model_key_draft("test-model".into());
+                    // 不能叫 test-model：隔离运行时本身就预置了同名的
+                    // 本地模型，改名会撞上「配置名称已存在」。
+                    app.set_model_key_draft("alt-model".into());
                     app.set_model_name_draft("sample-other".into());
                     app.invoke_save_model();
                     assert_state(app.get_saving(), "second model save did not begin")?;
                     phase = 7;
                 }
                 7 => {
-                    let other = app.get_models().iter().find(|model| model.key == "test-model");
+                    let other = app.get_models().iter().find(|model| model.key == "alt-model");
                     if other.is_none() { return Ok(false) }
-                    app.invoke_set_default_model("test-model".into());
-                    assert_state(app.get_saving(), "set-default did not begin")?;
+                    app.invoke_set_default_model("alt-model".into());
+                    assert_state(
+                        app.get_saving(),
+                        &format!(
+                            "set-default did not begin (unsaved {:?}, error {:?}, loading {}/{}/{})",
+                            crate::model_editor::has_unsaved(&app),
+                            app.get_model_save_error(),
+                            app.get_saving(),
+                            app.get_settings_loading(),
+                            app.get_agents_loading(),
+                        ),
+                    )?;
                     phase = 8;
                 }
                 8 => {
-                    let other = app.get_models().iter().find(|model| model.key == "test-model");
+                    let other = app.get_models().iter().find(|model| model.key == "alt-model");
                     let Some(other) = other else { return Ok(false) };
                     if !other.is_default { return Ok(false) }
                     assert_state(!saved.as_ref().is_some_and(|model| model.is_default), "old default survived the switch")?;
-                    crate::entity_state::restore_model(&app, "test-model");
-                    app.invoke_delete_model("test-model".into());
+                    crate::entity_state::restore_model(&app, "alt-model");
+                    app.invoke_delete_model("alt-model".into());
                     phase = 9;
                 }
                 9 => {
-                    if app.get_models().iter().any(|model| model.key == "test-model") { return Ok(false) }
+                    if app.get_models().iter().any(|model| model.key == "alt-model") { return Ok(false) }
                     assert_state(saved.as_ref().is_some_and(|model| model.is_default), "default was not promoted")?;
                     assert_state(app.get_composer_models().iter().any(|model| model.key == "extra-model"), "composer lost the surviving model")?;
-                    assert_state(!app.get_composer_models().iter().any(|model| model.key == "test-model"), "composer retained the deleted model")?;
+                    assert_state(!app.get_composer_models().iter().any(|model| model.key == "alt-model"), "composer retained the deleted model")?;
                     // 改名只能在选中该行时提交。
                     crate::entity_state::restore_model(&app, "extra-model");
                     app.set_model_key_draft("renamed-extra".into());
@@ -250,12 +262,12 @@ pub fn run(
                         "model popover geometry is not usable for pointer input",
                     )?;
                     // Row geometry mirrors composer.slint: 8px popover padding
-                    // + 20px context row + 6px spacing + 1px divider + 6px
-                    // spacing above row 0, then 40px per row.
+                    // above row 0 (the context readout row was removed), then
+                    // 40px per row.
                     let index = app.get_composer_models().iter()
                         .position(|model| model.key == "threadless-model")
                         .ok_or("second model missing from the composer catalogue")?;
-                    crate::smoke::click(&app, menu_x + 150.0, menu_y + 61.0 + 40.0 * index as f32)?;
+                    crate::smoke::click(&app, menu_x + 150.0, menu_y + 28.0 + 40.0 * index as f32)?;
                     phase = 15;
                 }
                 15 => {
@@ -283,7 +295,7 @@ pub fn run(
                     let index = app.get_composer_models().iter()
                         .position(|model| model.key == "threadless-model")
                         .ok_or("second model missing from the composer catalogue")?;
-                    crate::smoke::click(&app, menu_x + 150.0, menu_y + 61.0 + 40.0 * index as f32)?;
+                    crate::smoke::click(&app, menu_x + 150.0, menu_y + 28.0 + 40.0 * index as f32)?;
                     phase = 18;
                 }
                 18 => {
