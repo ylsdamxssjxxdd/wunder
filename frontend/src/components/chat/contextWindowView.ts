@@ -695,13 +695,13 @@ export function layoutTiles(
     ? { x: usedLength, y: 0, w: w - usedLength, h }
     : { x: 0, y: usedLength, w, h: h - usedLength };
 
-  // A padded zero-token compaction slot is a legend placeholder, never a tile:
-  // drawing it would give a compaction that did not happen a block on the map.
-  // The first five keep their existing zero-token floor behaviour. Sort by
-  // value so squarify can keep every part closer to square; the fixed slot
-  // order is presentation-only and the legend still lists the stable order.
+  // Only parts that actually occupy tokens get a tile. A zero-token part (no
+  // images, no tool results in this request) must not be floored into a small
+  // block: the map shows real occupancy, the legend still lists the part.
+  // Sort by value so squarify can keep every part closer to square; the fixed
+  // slot order is presentation-only and the legend still lists the stable order.
   const drawable = record.parts
-    .filter((part) => part.kind !== 'compaction' || part.tokens > 0)
+    .filter((part) => part.tokens > 0)
     .slice()
     .sort((a, b) => b.tokens - a.tokens);
   const partEntries: Entry[] = drawable.map((part) => {

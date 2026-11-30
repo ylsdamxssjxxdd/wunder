@@ -110,6 +110,7 @@
           @legend-click="onLegendClick"
           @legend-enter="onLegendEnter"
           @legend-free-enter="onLegendFreeEnter"
+          @legend-leave="onLegendLeave"
         />
 
         <div v-else-if="!unobserved" class="cx-state cx-state--empty">{{ t('chat.contextWindow.noRequest') }}</div>
@@ -213,7 +214,6 @@ const legacySummaryText = ref('');
 const compactionDetail = ref<CompactionDetailState | null>(null);
 
 const focusSlot = ref(0);
-const focusItem = ref(-1);
 const hoveredTile = ref(-1);
 const tip = ref<ContextTip | null>(null);
 const tipRect = ref<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -385,7 +385,6 @@ const resolveErrorMessage = (error: unknown): string => {
 const clearMapFocus = (): void => {
   hoveredTile.value = -1;
   focusSlot.value = 0;
-  focusItem.value = -1;
   tip.value = null;
   tipRect.value = null;
 };
@@ -399,19 +398,20 @@ const onTileEnter = (index: number): void => {
   if (!tile) return;
   hoveredTile.value = index;
   focusSlot.value = tile.kind === 'free' ? -1 : tile.slot;
-  focusItem.value = tile.kind === 'item' ? tile.item : -1;
   tip.value = laid.value.tips[index] ?? null;
   tipRect.value = { x: tile.x, y: tile.y, w: tile.w, h: tile.h };
 };
 
 const onLegendEnter = (slot: number): void => {
   focusSlot.value = slot;
-  focusItem.value = -1;
 };
 
 const onLegendFreeEnter = (): void => {
   focusSlot.value = -1;
-  focusItem.value = -1;
+};
+
+const onLegendLeave = (): void => {
+  focusSlot.value = 0;
 };
 
 // ---- Click targets ---------------------------------------------------------
@@ -862,16 +862,6 @@ const tileValue = (tile: ContextTile): string => {
   return tile.tokensText;
 };
 
-const tileOpacity = (tile: ContextTile, index: number): number => {
-  if (hoveredTile.value >= 0) return hoveredTile.value === index ? 1 : 0.55;
-  if (focusSlot.value === 0) return 1;
-  if (tile.kind === 'free') return focusSlot.value === -1 ? 1 : 0.55;
-  if (tile.slot === focusSlot.value) {
-    if (focusItem.value < 0 || tile.kind === 'part' || tile.item === focusItem.value) return 1;
-  }
-  return 0.55;
-};
-
 // Inner text width follows the measured tile rect minus the 9px horizontal
 // padding on each side (desktop slint rule); no parent flex shrink chain.
 const tileTextWidth = (tile: ContextTile): number => {
@@ -881,7 +871,12 @@ const tileTextWidth = (tile: ContextTile): number => {
 
 const tileStyle = (tile: ContextTile, index: number): Record<string, string> => {
   const palette = paletteFor(tile.slot);
-  const hover = hoveredTile.value === index;
+  // 悬停只加亮这一块，其余方块保持原样；图例悬停同样只加亮对应部位。
+  const focused =
+    hoveredTile.value < 0 &&
+    focusSlot.value !== 0 &&
+    (focusSlot.value === -1 ? tile.kind === 'free' : tile.slot === focusSlot.value);
+  const active = hoveredTile.value === index || focused;
   const left = tile.x * mapWidth.value + 1.5;
   const top = tile.y * mapHeight.value + 1.5;
   const width = Math.max(0, tile.w * mapWidth.value - 3);
@@ -893,10 +888,9 @@ const tileStyle = (tile: ContextTile, index: number): Record<string, string> => 
     height: `${height}px`,
     paddingTop: tile.showValue ? '7px' : '5px',
     paddingBottom: tile.showValue ? '7px' : '5px',
-    backgroundColor: tile.kind === 'free' ? '#FAFBFC' : hover ? palette.hoverFill : palette.fill,
-    borderColor: tile.kind === 'free' ? '#E6E8EB' : hover ? palette.ink : palette.line,
-    opacity: String(tileOpacity(tile, index)),
-    zIndex: hover ? '3' : ''
+    backgroundColor: tile.kind === 'free' ? '#FAFBFC' : active ? palette.hoverFill : palette.fill,
+    borderColor: tile.kind === 'free' ? '#E6E8EB' : active ? palette.ink : palette.line,
+    zIndex: active ? '3' : ''
   };
 };
 

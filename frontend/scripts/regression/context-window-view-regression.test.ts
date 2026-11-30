@@ -233,6 +233,23 @@ test('empty snapshot has no data and lays out no tiles', () => {
   assert.equal(tiles.length, 0);
 });
 
+test('a zero-token part stays out of the map while keeping its legend row', () => {
+  const record = buildRecord([
+    { kind: 'system', tokens: 3_422, items: [] },
+    { kind: 'files', tokens: 0, items: [] },
+    { kind: 'results', tokens: 0, items: [] },
+    { kind: 'chat', tokens: 196, items: [] }
+  ]);
+  const { tiles } = layoutTiles(record, 880, 300);
+  assert.equal(tiles.some((tile) => tile.slot === 3), false);
+  assert.equal(tiles.some((tile) => tile.slot === 4), false);
+  // system + chat + the free remainder only.
+  assert.equal(tiles.length, 3);
+  const legend = legendRows(record, t);
+  assert.equal(legend.find((row) => row.slot === 3)?.tokens, 0);
+  assert.equal(legend.find((row) => row.slot === 4)?.tokens, 0);
+});
+
 test('two-level treemap lays out part/item/more tiles and a free remainder', () => {
   const record = buildRecord(sampleParts());
   const { tiles, tips } = layoutTiles(record, 880, 300);

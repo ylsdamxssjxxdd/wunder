@@ -115,9 +115,8 @@ export component ContextWindowPanel inherits Rectangle {
     private property <length> card-w: min(920px, root.width - 24px);
     // 卡片高度：最多 720px，也不超出窗口可用高度。
     private property <length> card-height: min(720px, root.height - 24px);
-    // 悬停时其余方块变暗，指向的那一块（同部位的格子）保持原色。
+    // 图例悬停时只给对应部位的方块描边加亮，其余方块保持原样。
     private property <int> focus-slot: 0;
-    private property <int> focus-item: -1;
     // 悬浮的是地图上的哪一块：参考实现只点亮当前这一块，不点亮同部位
     // 的其它块。
     private property <int> hovered-tile: -1;
@@ -242,23 +241,23 @@ export component ContextWindowPanel inherits Rectangle {
                     // 树图：部位一块、其内条目再切一块，空余空间斜纹
                     for tile-data[i] in root.tiles : ContextTileView {
                         tile: tile-data;
-                        active: tile-hit.has-hover;
+                        // 悬停只加亮这一块，不让其它块变淡；图例悬停同样只
+                        // 加亮对应部位。
+                        active: tile-hit.has-hover
+                            || (root.hovered-tile < 0 && root.focus-slot != 0
+                                && (root.focus-slot == -1
+                                    ? tile-data.kind == "free"
+                                    : tile-data.slot == root.focus-slot));
                         x: tile-data.x * chart.inner-w + 1.5px;
                         y: tile-data.y * chart.inner-h + 1.5px;
                         width: max(0px, tile-data.w * chart.inner-w - 3px);
                         height: max(0px, tile-data.h * chart.inner-h - 3px);
-                        opacity: root.hovered-tile >= 0 ? (root.hovered-tile == i ? 1.0 : 0.32)
-                            : root.focus-slot == 0 ? 1.0
-                            : tile-data.kind == "free" ? (root.focus-slot == -1 ? 1.0 : 0.32)
-                            : tile-data.slot == root.focus-slot ? (root.focus-item < 0 || tile-data.kind == "part" || tile-data.item == root.focus-item ? 1.0 : 0.32)
-                            : 0.32;
                         tile-hit := TouchArea {
                             mouse-cursor: tile-data.kind == "free" ? default : pointer;
                             changed has-hover => {
                                 if (self.has-hover) {
                                     root.hovered-tile = i;
                                     root.focus-slot = tile-data.kind == "free" ? -1 : tile-data.slot;
-                                    root.focus-item = tile-data.kind == "item" ? tile-data.item : -1;
                                     root.pointer-on-map = true;
                                     root.tip-x = tile-data.x * chart.inner-w;
                                     root.tip-y = tile-data.y * chart.inner-h;
@@ -269,7 +268,6 @@ export component ContextWindowPanel inherits Rectangle {
                                     root.pointer-on-map = false;
                                     root.hovered-tile = -1;
                                     root.focus-slot = 0;
-                                    root.focus-item = -1;
                                     root.tile-leave();
                                 }
                             }
@@ -431,10 +429,8 @@ export component ContextWindowPanel inherits Rectangle {
                                 if (self.has-hover) {
                                     root.hovered-tile = -1;
                                     root.focus-slot = part.slot;
-                                    root.focus-item = -1;
                                 } else {
                                     root.focus-slot = 0;
-                                    root.focus-item = -1;
                                 }
                             }
                             clicked => { root.legend-open(part.slot); }
@@ -471,10 +467,8 @@ export component ContextWindowPanel inherits Rectangle {
                                 if (self.has-hover) {
                                     root.hovered-tile = -1;
                                     root.focus-slot = -1;
-                                    root.focus-item = -1;
                                 } else {
                                     root.focus-slot = 0;
-                                    root.focus-item = -1;
                                 }
                             }
                         }

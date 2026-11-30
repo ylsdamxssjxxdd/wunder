@@ -14,6 +14,7 @@ const emit = defineEmits<{
   'legend-click': [slot: number];
   'legend-enter': [slot: number];
   'legend-free-enter': [];
+  'legend-leave': [];
 }>();
 
 const { t } = useI18n();
@@ -28,7 +29,7 @@ const { t } = useI18n();
       :class="{ 'is-compaction': entry.kind === 'compaction' }"
       type="button"
       @mouseenter="emit('legend-enter', entry.slot)"
-      @mouseleave="emit('legend-free-enter')"
+      @mouseleave="emit('legend-leave')"
       @click="emit('legend-click', entry.slot)"
     >
       <span class="cx-legend-dot" :style="{ background: paletteFor(entry.slot).ink }"></span>
@@ -40,7 +41,7 @@ const { t } = useI18n();
       class="cx-legend-row"
       type="button"
       @mouseenter="emit('legend-free-enter')"
-      @mouseleave="emit('legend-free-enter')"
+      @mouseleave="emit('legend-leave')"
     >
       <span class="cx-legend-dot cx-legend-dot--free"></span>
       <span class="cx-legend-label">{{ t('chat.contextWindow.free') }}</span>
