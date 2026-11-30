@@ -286,6 +286,22 @@ test('排队让位与剪枝真的接在渲染与撤下路径上', () => {
   assert.ok(/emit\('withdrawn', result\.item\)/.test(strip), '撤下后没有广播 withdrawn');
   assert.ok(/handleWithdraw\(item, false\)/.test(strip), '删除路径没有走同一条撤下逻辑');
 
+  // 排队条必须回答「前方还有多少」：按本会话派发序取行号，不能拿全局 wait_ahead
+  // 去和只有两三条的列表对账，否则条数会比看得见的行还多。
+  assert.ok(strip.includes('data-testid="chat-queue-ahead"'), '排队条没有位次标签');
+  assert.ok(/aheadLabel\(index\)/.test(strip), '位次标签没有按本会话行号计算');
+  assert.ok(!/aheadLabel\(item, index\)/.test(strip), '位次标签不应回退到全局 wait_ahead');
+  assert.ok(strip.includes("t('chat.composer.queue.ahead'"), '位次标签缺少「前方 N 个」文案');
+  assert.ok(strip.includes("t('chat.composer.queue.next'"), '队首缺少「下一条」文案');
+  assert.ok(
+    readSource('i18n/messages/zh-CN.ts').includes("'chat.composer.queue.ahead': '前方 {count} 个'"),
+    '中文缺少排队位次文案'
+  );
+  assert.ok(
+    readSource('i18n/messages/en-US.ts').includes("'chat.composer.queue.ahead': '{count} ahead'"),
+    '英文缺少排队位次文案'
+  );
+
   const composer = readSource('components/chat/ChatComposer.vue');
   assert.ok(
     /@withdrawn="handleQueueTurnWithdrawn"/.test(composer) &&

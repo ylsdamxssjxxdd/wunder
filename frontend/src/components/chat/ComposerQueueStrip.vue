@@ -23,6 +23,7 @@
         <span class="composer-queue-text" :title="item.content || t('chat.composer.queue.attachmentOnly')">
           {{ item.content || t('chat.composer.queue.attachmentOnly') }}
         </span>
+        <span class="composer-queue-ahead" data-testid="chat-queue-ahead">{{ aheadLabel(index) }}</span>
         <div class="composer-queue-actions">
           <button
             class="composer-queue-action composer-queue-action--label"
@@ -104,6 +105,21 @@ watch(
 
 const resolveQueueId = (event: DragEvent): string =>
   String(event?.dataTransfer?.getData('application/x-wunder-queue') || '').trim();
+
+/**
+ * 排队条里的「前方还有多少」按本会话的派发序算：列表本身已经排好，行号就是
+ * 还在它前面的条数，第一行就是「下一条」。
+ *
+ * 引擎的 wait_ahead 是全局排队名次（还会把其它会话正在执行的任务算进来），
+ * 直接展示会和眼前只有两三条的列表对不上；容量等待本来也不进这条排队条，
+ * 它的「前方 N 个」在时间线的排队提示里。
+ */
+const aheadLabel = (index: number): string => {
+  const ahead = Number.isFinite(index) && index > 0 ? Math.floor(index) : 0;
+  return ahead > 0
+    ? t('chat.composer.queue.ahead', { count: ahead })
+    : t('chat.composer.queue.next');
+};
 
 const handleDragStart = (queueId: string, event: DragEvent) => {
   draggingId.value = queueId;
@@ -261,6 +277,17 @@ const handleRemove = (item: QueuedTurn) => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.composer-queue-ahead {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--wunder-bg-soft, #f1f2f4);
+  color: var(--wunder-text-muted, #8a8f99);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 
 .composer-queue-actions {

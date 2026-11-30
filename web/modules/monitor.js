@@ -2250,7 +2250,7 @@ const buildStatusBadge = (status) => {
 // queue_ahead alone is 0 for the first capacity waiter, which is why the
 // admin view used to show a queued thread without any "ahead" count.
 const resolveQueuedAhead = (session) => {
-  for (const value of [session?.wait_ahead, session?.waitAhead, session?.queue_ahead, session?.queueAhead]) {
+  for (const value of [session?.wait_ahead, session?.waitAhead, session?.active_ahead, session?.activeAhead, session?.queue_ahead, session?.queueAhead]) {
     const parsed = Number.parseInt(String(value ?? ""), 10);
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }

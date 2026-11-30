@@ -112,6 +112,14 @@ const resolveQueueAheadCount = (item: WorkflowItemLike | null | undefined): numb
     detail?.data?.waitAhead,
     detail?.data?.active_wait_ahead,
     detail?.data?.activeWaitAhead,
+    // Older queue frames carried only the occupied-slot count. It is still a
+    // better "ahead" answer than the in-queue rank, which is 0 at the head.
+    item.active_ahead,
+    item.activeAhead,
+    detail?.active_ahead,
+    detail?.activeAhead,
+    detail?.data?.active_ahead,
+    detail?.data?.activeAhead,
     item.queue_ahead,
     item.queueAhead,
     detail?.queue_ahead,

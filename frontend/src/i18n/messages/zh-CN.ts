@@ -2248,6 +2248,8 @@ export default {
   'chat.composer.moreActions': '更多操作',
   'chat.composer.queue.title': '排队中',
   'chat.composer.queue.count': '共 {count} 条',
+  'chat.composer.queue.ahead': '前方 {count} 个',
+  'chat.composer.queue.next': '下一条',
   'chat.composer.queue.interject': '插话',
   'chat.composer.queue.interjectHint': '立即中断当前回复并优先发送这一条',
   'chat.composer.queue.edit': '编辑',
