@@ -49,6 +49,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { useI18n } from '@/i18n';
 import { normalizeChatTimestampMs } from '@/utils/chatTiming';
+import { resolveMessageQueueAhead } from '@/utils/messageStats';
 import { shouldDisplayTransientRetry } from '@/utils/retryVisibility';
 import { readQueueSchedulingState } from '@/utils/queueScheduling';
 
@@ -347,7 +348,11 @@ const parseQueueAhead = (item: WorkflowItemLike | null) => {
   return null;
 };
 
-const queueAheadCount = computed(() => parseQueueAhead(latestQueue.value.item));
+// The queue frame is not always present: a reloaded thread only has the turn's
+// `queued_input` control, so read the rank from the message as a fallback.
+const queueAheadCount = computed(
+  () => parseQueueAhead(latestQueue.value.item) ?? resolveMessageQueueAhead(props.message)
+);
 const schedulingState = computed(() => readQueueSchedulingState(latestQueue.value.item?.detail));
 
 const title = computed(() => {

@@ -130,6 +130,13 @@ pub(crate) fn bounded_control_json(
             if let Some(priority) = queued["priority"].as_i64() {
                 bounded.insert("priority".into(), json!(priority));
             }
+            // 排队位次：重开线程、第二台设备和管理端都从这里读「前方还有
+            // 多少个」。只放有界整数，随排队位置重写，不复制任何正文。
+            for key in ["queue_ahead", "active_ahead", "wait_ahead", "queue_total"] {
+                if let Some(value) = queued[key].as_i64() {
+                    bounded.insert(key.into(), json!(value.max(0)));
+                }
+            }
             if !bounded.is_empty() {
                 bounded.entry("queue_id").or_insert_with(|| json!(""));
                 bounded.entry("reason").or_insert_with(|| json!(""));
@@ -1340,14 +1347,15 @@ mod tests {
             .unwrap();
         let turn = accepted["turn_id"].as_str().unwrap();
         let payload = json!({"queued_input":{"queue_id":"fixture-task","reason":"wait",
-            "priority":1,"body":"must not be stored"},"other":"must not be stored"});
+            "priority":1,"queue_ahead":0,"active_ahead":4,"wait_ahead":4,"queue_total":9,
+            "body":"must not be stored"},"other":"must not be stored"});
         assert!(admissions
             .update_with_control("fixture-thread", turn, "queued", false, &payload)
             .unwrap());
         assert!(!admissions
             .update_with_control("fixture-thread", turn, "queued", false, &payload)
             .unwrap());
-        let mut changed = payload;
+        let mut changed = payload.clone();
         changed["queued_input"]["reason"] = json!("界".repeat(1000));
         assert!(admissions
             .update_with_control("fixture-thread", turn, "queued", false, &changed)
@@ -1356,6 +1364,21 @@ mod tests {
         assert!(queued["queued_input"]["body"].is_null());
         assert!(queued["queued_input"]["reason"].as_str().unwrap().len() <= 1024);
         assert!(queued["other"].is_null());
+        // 「前方还有多少个」是界面唯一能说出排队位置的持久事实，必须留在
+        // 白名单里；位次一变就要重写控制记录，否则界面停在旧人数。
+        assert_eq!(queued["queued_input"]["wait_ahead"], json!(4));
+        assert_eq!(queued["queued_input"]["active_ahead"], json!(4));
+        assert_eq!(queued["queued_input"]["queue_total"], json!(9));
+        let mut advanced = changed.clone();
+        advanced["queued_input"]["wait_ahead"] = json!(3);
+        advanced["queued_input"]["active_ahead"] = json!(3);
+        assert!(admissions
+            .update_with_control("fixture-thread", turn, "queued", false, &advanced)
+            .unwrap());
+        assert_eq!(
+            admissions.turn("fixture-thread", turn).unwrap().unwrap()["queued_input"]["wait_ahead"],
+            json!(3)
+        );
         assert!(admissions
             .pending("fixture-thread", turn)
             .unwrap()

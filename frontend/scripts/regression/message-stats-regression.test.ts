@@ -698,6 +698,35 @@ test('message stats keeps explicit queued status ahead of requesting fallback', 
   assert.equal(entries[0]?.iconClass, 'fa-solid fa-clock');
 });
 
+test('message stats reads the queue rank from the turn control when no queue frame is present', () => {
+  const t = createTranslator();
+  // 重开线程、第二台设备或首帧比占位气泡先到时，工作流里还没有排队条目，
+  // 位次只落在轮次控制的 queued_input 上；这里丢了它就只剩一句「排队中」。
+  const entries = buildAssistantMessageStatsEntries(
+    {
+      role: 'assistant',
+      status: 'queued',
+      runtime_status: 'queued',
+      stream_incomplete: true,
+      workflowItems: [],
+      queued_input: {
+        queue_id: 'task-a',
+        reason: 'capacity',
+        priority: 0,
+        queue_ahead: 0,
+        active_ahead: 4,
+        wait_ahead: 4,
+        queue_total: 4
+      },
+      stats: {}
+    },
+    t
+  );
+
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0]?.value, 'Queued · 4 ahead');
+});
+
 test('message hydration restores queued workflow events from session detail projection', async () => {
   ensureBrowserRuntimeStub();
   const { hydrateMessage } = await import('../../src/stores/chatMessageHydration');

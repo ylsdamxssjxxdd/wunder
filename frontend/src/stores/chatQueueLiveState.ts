@@ -94,7 +94,7 @@ export const consumeQueueItem = (sessionId: string, payload: unknown, eventType:
 export function reconcileChatQueueRows(sessionId: string, rows: Array<{
   root_turn_id: string; client_message_id?: string; status: string; revision?: number;
   user?: {content:string;attachments?:unknown[]};
-  queued_input?: {queue_id:string;reason:string;priority:number} | null;
+  queued_input?: {queue_id:string;reason:string;priority:number;queue_ahead?:number|null;active_ahead?:number|null;wait_ahead?:number|null;queue_total?:number|null} | null;
 }>, epoch?: number): void {
   const target=queue(sessionId);
   if(epoch !== undefined && target.epoch !== epoch) {

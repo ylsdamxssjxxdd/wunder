@@ -1350,7 +1350,7 @@ impl ThreadRuntime {
             || self.holds_session_lock(user_id, session).await
     }
 
-    async fn publish_queue_wait(&self, task: &AgentTaskRecord) -> Result<()> {
+    async fn publish_queue_wait(&self, task: &AgentTaskRecord, stats: &QueueStats) -> Result<()> {
         let Some(turn) = task
             .request_payload
             .pointer("/config_overrides/__thread_log_turn_id")
@@ -1361,10 +1361,18 @@ impl ThreadRuntime {
         let reason = self
             .queue_wait_reason(&task.user_id, &task.session_id)
             .await;
+        // The turn control is what a reloaded thread, a second device and the
+        // process view read back. Without the rank here the only durable fact
+        // is "queued", so the bubble could never say how many turns are ahead
+        // of it, no matter what the live frame carried.
         self.orchestrator.committer.update_turn(&task.user_id, &task.session_id, turn,
             "queued", "", &json!({"queued_input": {
                 "queue_id": task.task_id, "reason": reason,
-                "priority": task.request_payload.get("queue_priority").and_then(Value::as_i64).unwrap_or(0)
+                "priority": task.request_payload.get("queue_priority").and_then(Value::as_i64).unwrap_or(0),
+                "queue_ahead": stats.queue_ahead,
+                "active_ahead": stats.active_ahead,
+                "wait_ahead": stats.wait_ahead,
+                "queue_total": stats.queue_total
             }})).await?;
         Ok(())
     }
@@ -1440,10 +1448,12 @@ impl ThreadRuntime {
     }
 
     async fn emit_queue_update(&self, task: &AgentTaskRecord, total_pending: usize) {
-        if let Err(error) = self.publish_queue_wait(task).await {
+        // One stats pass feeds the durable turn control and the live frame so
+        // the bubble and the admin row can never disagree about the rank.
+        let stats = self.compute_queue_stats(task, total_pending).await;
+        if let Err(error) = self.publish_queue_wait(task, &stats).await {
             warn!("publish queue wait failed: {error}");
         }
-        let stats = self.compute_queue_stats(task, total_pending).await;
         let payload = json!({"queue_ahead":stats.queue_ahead, "queue_total":stats.queue_total,
             "active_ahead":stats.active_ahead, "wait_ahead":stats.wait_ahead});
         if payload.as_object().is_some_and(|fields| {

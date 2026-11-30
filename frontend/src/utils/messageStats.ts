@@ -79,6 +79,37 @@ const formatCompactElapsed = (milliseconds: number): string => {
   return restMinutes > 0 ? `${hours}h ${restMinutes}m` : `${hours}h`;
 };
 
+/**
+ * `wait_ahead` is the user-facing rank: queued turns ahead plus the execution
+ * slots they wait behind. `queue_ahead` alone is 0 for the first capacity
+ * waiter, which used to make "queued · 0 ahead" lie about a full server;
+ * `active_ahead` is the older frame's occupied-slot count. The rank kind wins
+ * over the source: a hydrated item carries `queue_ahead` while only its detail
+ * still has `wait_ahead`.
+ */
+const QUEUE_AHEAD_KEYS = [
+  ['wait_ahead', 'waitAhead', 'active_wait_ahead', 'activeWaitAhead'],
+  ['active_ahead', 'activeAhead'],
+  ['queue_ahead', 'queueAhead'],
+] as const;
+
+const pickQueueAhead = (
+  sources: Array<Record<string, any> | null | undefined>
+): number | null => {
+  for (const keys of QUEUE_AHEAD_KEYS) {
+    for (const source of sources) {
+      if (!source) continue;
+      for (const key of keys) {
+        const parsed = Number.parseInt(String(source[key] ?? ''), 10);
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          return parsed;
+        }
+      }
+    }
+  }
+  return null;
+};
+
 const resolveQueueAheadCount = (item: WorkflowItemLike | null | undefined): number | null => {
   if (!item) return null;
   const eventType = normalizeWorkflowEventType(item.eventType ?? item.event);
@@ -95,45 +126,23 @@ const resolveQueueAheadCount = (item: WorkflowItemLike | null | undefined): numb
       : item.detail && typeof item.detail === 'object'
         ? item.detail
         : null;
-  const candidates = [
-    // wait_ahead is the user-facing rank: queued turns ahead plus the
-    // execution slots they are waiting behind. queue_ahead alone is 0 for the
-    // first capacity waiter, which made "queued · 0 ahead" lie about a full
-    // server.
-    item.wait_ahead,
-    item.waitAhead,
-    item.active_wait_ahead,
-    item.activeWaitAhead,
-    detail?.wait_ahead,
-    detail?.waitAhead,
-    detail?.active_wait_ahead,
-    detail?.activeWaitAhead,
-    detail?.data?.wait_ahead,
-    detail?.data?.waitAhead,
-    detail?.data?.active_wait_ahead,
-    detail?.data?.activeWaitAhead,
-    // Older queue frames carried only the occupied-slot count. It is still a
-    // better "ahead" answer than the in-queue rank, which is 0 at the head.
-    item.active_ahead,
-    item.activeAhead,
-    detail?.active_ahead,
-    detail?.activeAhead,
-    detail?.data?.active_ahead,
-    detail?.data?.activeAhead,
-    item.queue_ahead,
-    item.queueAhead,
-    detail?.queue_ahead,
-    detail?.queueAhead,
-    detail?.data?.queue_ahead,
-    detail?.data?.queueAhead,
-  ];
-  for (const candidate of candidates) {
-    const parsed = Number.parseInt(String(candidate ?? ''), 10);
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return parsed;
-    }
-  }
-  return null;
+  return pickQueueAhead([item, detail, detail?.data]);
+};
+
+/**
+ * The rank is also written to the turn control record (`queued_input`), which
+ * is what a reloaded thread, a second device or a row that arrives before the
+ * placeholder bubble reads back. Without it those paths could only say
+ * "queued" no matter what the live queue frame carried.
+ */
+export const resolveMessageQueueAhead = (
+  message: Record<string, any> | null | undefined
+): number | null => {
+  if (!message) return null;
+  return pickQueueAhead([
+    message.queued_input ?? message.queuedInput,
+    message.queue_wait ?? message.queueWait
+  ]);
 };
 
 const normalizeSpeed = (speed: number): number | null => {
@@ -889,7 +898,7 @@ const resolveAssistantStatusEntry = (
     if (scheduling === 'pausing' || scheduling === 'suspended') {
       return buildStatusEntry(t(scheduling === 'pausing' ? 'chat.waiting.queuePausingTitle' : 'chat.waiting.queueSuspendedTitle'), 'muted', true, 'fa-solid fa-clock');
     }
-    const queueAhead = resolveQueueAheadCount(latestQueue.item);
+    const queueAhead = resolveQueueAheadCount(latestQueue.item) ?? resolveMessageQueueAhead(message);
     const queuedLabel =
       queueAhead !== null
         ? t('messenger.messageStatus.queuedAhead', { count: queueAhead })
@@ -897,7 +906,7 @@ const resolveAssistantStatusEntry = (
     return buildStatusEntry(queuedLabel, 'muted', true, 'fa-solid fa-clock');
   }
   if (latestQueue.index >= 0 && latestQueue.index >= latestRequest.index && latestQueue.index >= latestOutput.index && latestQueue.item?.eventType !== 'queue_start') {
-    const queueAhead = resolveQueueAheadCount(latestQueue.item);
+    const queueAhead = resolveQueueAheadCount(latestQueue.item) ?? resolveMessageQueueAhead(message);
     const queuedLabel =
       queueAhead !== null
         ? t('messenger.messageStatus.queuedAhead', { count: queueAhead })

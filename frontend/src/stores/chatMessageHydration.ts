@@ -160,13 +160,18 @@ const hydrateQueueWorkflowItems = (message: Record<string, any>) => {
       const eventType = normalizeWorkflowEventType(record.event ?? record.eventType);
       if (!QUEUE_WORKFLOW_EVENT_TYPES.has(eventType)) return null;
       const data = asRecord(record.data) || {};
+      // 位次按 wait_ahead 优先：它是用户可感知的「前方还有多少个」；
+      // queue_ahead 只是队列内名次，容量等待的队首恒为 0，先读它会把
+      // 重开线程后的气泡写成「前方 0 个」。
       const queueAhead = parseQueueAheadValue(
-        data.queue_ahead,
-        data.queueAhead,
         data.wait_ahead,
         data.waitAhead,
         data.active_wait_ahead,
-        data.activeWaitAhead
+        data.activeWaitAhead,
+        data.active_ahead,
+        data.activeAhead,
+        data.queue_ahead,
+        data.queueAhead
       );
       return {
         id: `queue:${String(data.queue_id ?? data.queueId ?? index)}`,
