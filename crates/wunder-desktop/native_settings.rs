@@ -264,6 +264,32 @@ impl NativeDesktop {
         )?)
     }
 
+    pub fn last_open_session(&self) -> Option<String> {
+        let _guard = self.settings_lock.lock().ok()?;
+        load_desktop_settings(&self.desktop.settings_path)
+            .ok()
+            .map(|settings| settings.last_open_session)
+            .filter(|session| !session.trim().is_empty())
+    }
+
+    pub fn remember_open_session(&self, session_id: &str) -> Result<()> {
+        let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return Ok(());
+        }
+        let _guard = self
+            .settings_lock
+            .lock()
+            .map_err(|_| anyhow!("配置锁不可用"))?;
+        let mut settings = load_desktop_settings(&self.desktop.settings_path)?;
+        if settings.last_open_session == session_id {
+            return Ok(());
+        }
+        settings.last_open_session = session_id.to_string();
+        settings.updated_at = super::now_ts();
+        save_desktop_settings(&self.desktop.settings_path, &settings)
+    }
+
     /// Persisted UI preferences: accent palette, composer send key and chat
     /// font size. The Slint shell renders every accepted value live.
     pub fn save_preferences(

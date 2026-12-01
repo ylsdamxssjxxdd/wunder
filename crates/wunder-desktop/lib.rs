@@ -44,6 +44,7 @@ pub use wunder_server::tools::tool_verbs;
 /// 工具结果的折叠文案（动作、目标、输出摘要）同源。安卓版实时工具条目在没有
 /// 流附带的 `display_result` 时用它兜底，避免展开后只剩一个空面板。
 pub use wunder_server::tool_result_display;
+pub use wunder_server::stable_core::{trajectory_axis, trajectory_usage};
 
 /// Adopt a portable installation root as WUNDER_HOME before any path is
 /// resolved. Call this at the very start of a local-form process; an explicit

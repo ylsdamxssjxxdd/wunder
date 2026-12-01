@@ -90,6 +90,9 @@ pub enum Command {
         title: String,
     },
     ArchiveSession(String),
+    ToggleSessionSelection(String),
+    ClearSessionSelection,
+    ArchiveSelectedSessions(bool),
     RestoreSession(String),
     DeleteArchivedSession(String),
     RefreshArchived,
@@ -1088,6 +1091,7 @@ pub struct Shared {
     pub images_inflight: std::collections::HashSet<String>,
     pub images_rev: u64,
     pub sessions: Vec<MobileSession>,
+    pub selected_sessions: std::collections::HashSet<String>,
     pub archived_sessions: Vec<MobileSession>,
     pub archived_total: i64,
     pub preset_questions: Vec<String>,
@@ -1099,6 +1103,8 @@ pub struct Shared {
     pub trajectory_items: Vec<TrajectoryItem>,
     pub trajectory_audit: TrajectoryAudit,
     pub trajectory_segments: Vec<TrajectorySegment>,
+    pub trajectory_ticks: Vec<crate::TrajectoryTick>,
+    pub trajectory_boundaries: Vec<crate::TrajectoryBoundary>,
     pub trajectory_bars: Vec<TrajectoryBar>,
     pub trajectory_filter: i32,
     /// System prompt preview opened by the greeting's eye button.
@@ -1502,12 +1508,11 @@ fn run(
     #[cfg(target_os = "android")]
     maybe_auto_install_ubuntu(&desktop, &shared);
 
-    let initial = shared
-        .lock()
-        .unwrap()
-        .sessions
-        .first()
-        .map(|session| session.id.clone());
+    let remembered = desktop.last_open_session();
+    let initial = {
+        let state = shared.lock().unwrap();
+        initial_session_id(&state.sessions, remembered.as_deref())
+    };
     let session = match initial {
         Some(id) => id.to_string(),
         None => {
@@ -1591,58 +1596,32 @@ fn run(
                 }
                 Err(error) => notify(&shared, format!("无法重命名会话：{error}")),
             },
-            Command::ArchiveSession(id) => match desktop.archive_session(&id) {
-                Ok(()) => {
-                    let current = shared.lock().unwrap().session_id.clone();
-                    refresh_archived(&desktop, &shared);
-                    if current == id {
-                        // The archived thread can no longer be selected; fall
-                        // back to the newest remaining thread in the same
-                        // workspace, or a fresh one there.
-                        let workspace = shared
-                            .lock()
-                            .map(|state| state.selected_workspace.clone())
-                            .unwrap_or_default();
-                        let workspace_arg =
-                            (!workspace.trim().is_empty()).then_some(workspace.as_str());
-                        let next = desktop
-                            .list_sessions(workspace_arg)
-                            .ok()
-                            .and_then(|list| list.first().map(|session| session.id.clone()));
-                        let next = match next {
-                            Some(id) => Some(id),
-                            None => {
-                                let workspace = shared.lock().unwrap().selected_workspace.clone();
-                                desktop
-                                    .create_session(
-                                        (!workspace.trim().is_empty())
-                                            .then_some(workspace.as_str()),
-                                    )
-                                    .ok()
-                                    .map(|session| session.id)
-                            }
-                        };
-                        match next {
-                            Some(next) => {
-                                if let Err(error) = select_session(
-                                    &desktop,
-                                    &shared,
-                                    &next,
-                                    &generation,
-                                    &mut watch_cancel,
-                                ) {
-                                    notify(&shared, format!("无法打开会话：{error}"));
-                                }
-                            }
-                            None => notify(&shared, "会话已归档，但没有可用会话"),
-                        }
-                    } else {
-                        refresh_sessions(&desktop, &shared, Some(&current));
-                    }
-                    notify(&shared, "会话已归档");
+            Command::ArchiveSession(id) => archive_local_sessions(
+                &desktop,
+                &shared,
+                vec![id],
+                &generation,
+                &mut watch_cancel,
+            ),
+            Command::ToggleSessionSelection(id) => toggle_session_selection(&shared, &id),
+            Command::ClearSessionSelection => clear_session_selection(&shared),
+            Command::ArchiveSelectedSessions(cloud) => {
+                let ids = shared
+                    .lock()
+                    .map(|state| state.selected_sessions.iter().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                if cloud {
+                    archive_cloud_sessions(&desktop, &shared, ids);
+                } else {
+                    archive_local_sessions(
+                        &desktop,
+                        &shared,
+                        ids,
+                        &generation,
+                        &mut watch_cancel,
+                    );
                 }
-                Err(error) => notify(&shared, format!("无法归档会话：{error}")),
-            },
+            }
             Command::RestoreSession(id) => match desktop.restore_session(&id, None) {
                 Ok(restored) => {
                     let active = shared.lock().unwrap().session_id.clone();
@@ -4354,6 +4333,133 @@ fn clear_detail_calls_locked(state: &mut Shared) {
     state.ctx_call_page = 1;
 }
 
+fn archive_local_sessions(
+    desktop: &Arc<NativeDesktop>,
+    shared: &Arc<Mutex<Shared>>,
+    ids: Vec<String>,
+    generation: &Arc<AtomicU64>,
+    watch_cancel: &mut Option<NativeThreadWatchCancel>,
+) {
+    if ids.is_empty() {
+        return;
+    }
+    let requested = ids.len();
+    let current = shared.lock().unwrap().session_id.clone();
+    let mut archived = Vec::new();
+    let mut failed = 0usize;
+    for id in ids {
+        match desktop.archive_session(&id) {
+            Ok(()) => archived.push(id),
+            Err(error) => {
+                failed += 1;
+                log::warn!("archive session failed: {error:#}");
+            }
+        }
+    }
+    if let Ok(mut state) = shared.lock() {
+        for id in &archived {
+            state.selected_sessions.remove(id);
+        }
+        sync_session_selection(&mut state);
+        state.sessions_rev = state.sessions_rev.wrapping_add(1);
+        state.touch();
+    }
+    refresh_archived(desktop, shared);
+    if archived.iter().any(|id| id == &current) {
+        let workspace = shared
+            .lock()
+            .map(|state| state.selected_workspace.clone())
+            .unwrap_or_default();
+        let workspace_arg = (!workspace.trim().is_empty()).then_some(workspace.as_str());
+        let next = desktop
+            .list_sessions(workspace_arg)
+            .ok()
+            .and_then(|list| list.first().map(|session| session.id.clone()));
+        let next = match next {
+            Some(id) => Some(id),
+            None => {
+                let workspace = shared.lock().unwrap().selected_workspace.clone();
+                desktop
+                    .create_session((!workspace.trim().is_empty()).then_some(workspace.as_str()))
+                    .ok()
+                    .map(|session| session.id)
+            }
+        };
+        match next {
+            Some(next) => {
+                if let Err(error) = select_session(
+                    desktop,
+                    shared,
+                    &next,
+                    generation,
+                    watch_cancel,
+                ) {
+                    notify(shared, format!("无法打开会话：{error}"));
+                }
+            }
+            None => notify(shared, "会话已归档，但没有可用会话"),
+        }
+    } else {
+        refresh_sessions(desktop, shared, Some(&current));
+    }
+    if requested == 1 && archived.len() == 1 {
+        notify(shared, "会话已归档");
+    } else if !archived.is_empty() {
+        notify(
+            shared,
+            if failed > 0 {
+                format!("已归档 {} 个线程，{} 个失败", archived.len(), failed)
+            } else {
+                format!("已归档 {} 个线程", archived.len())
+            },
+        );
+    } else {
+        notify(shared, "线程归档失败");
+    }
+}
+
+fn archive_cloud_sessions(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    let active = shared.lock().unwrap().cloud_active.id.clone();
+    let mut archived = Vec::new();
+    let mut failed = 0usize;
+    for id in ids {
+        match desktop.cloud_thread_archive(&id) {
+            Ok(()) => archived.push(id),
+            Err(error) => {
+                failed += 1;
+                log::warn!("archive cloud session failed: {error:#}");
+            }
+        }
+    }
+    if let Ok(mut state) = shared.lock() {
+        for id in &archived {
+            state.selected_sessions.remove(id);
+        }
+        if archived.iter().any(|id| id == &active) {
+            state.cloud_active = crate::cloud::CloudActive::default();
+            state.cloud_active_rev = state.cloud_active_rev.wrapping_add(1);
+        }
+        state.cloud_threads_rev = state.cloud_threads_rev.wrapping_add(1);
+        state.touch();
+    }
+    crate::cloud::refresh_threads(desktop, shared);
+    if !archived.is_empty() {
+        notify(
+            shared,
+            if failed > 0 {
+                format!("已归档 {} 个线程，{} 个失败", archived.len(), failed)
+            } else {
+                format!("已归档 {} 个线程", archived.len())
+            },
+        );
+    } else {
+        notify(shared, "线程归档失败");
+    }
+}
+
 fn select_session(
     desktop: &Arc<NativeDesktop>,
     shared: &Arc<Mutex<Shared>>,
@@ -4371,6 +4477,9 @@ fn select_session(
         return Ok(());
     }
     let snapshot = desktop.read_chat_snapshot(session)?;
+    if let Err(error) = desktop.remember_open_session(&snapshot.session.id) {
+        log::warn!("remember open session failed: {error:#}");
+    }
     // The compact thread-open snapshot deliberately carries no rounds, so it
     // cannot feed the inline work-process rows the phone renders. Seed the
     // transcript from the detailed projection and keep the compact copy only
@@ -5075,6 +5184,7 @@ fn refresh_sessions(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, active
             state.sessions = sessions;
             state.sessions_rev = state.sessions_rev.wrapping_add(1);
         }
+        sync_session_selection(&mut state);
         if let Some(models) = models {
             // A failed settings read must keep the last known catalogue: an
             // empty replacement would blank the model chip and the list.
@@ -5107,6 +5217,47 @@ fn refresh_sessions(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, active
     }
 }
 
+pub(crate) fn sync_session_selection(state: &mut Shared) {
+    let visible: std::collections::HashSet<String> = if state.target == 1 {
+        state.cloud_threads.iter().map(|session| session.id.to_string()).collect()
+    } else {
+        state.sessions.iter().map(|session| session.id.to_string()).collect()
+    };
+    state.selected_sessions.retain(|id| visible.contains(id));
+    for session in state.sessions.iter_mut().chain(state.cloud_threads.iter_mut()) {
+        session.selected = state.selected_sessions.contains(session.id.as_str());
+    }
+}
+
+fn toggle_session_selection(shared: &Arc<Mutex<Shared>>, id: &str) {
+    if let Ok(mut state) = shared.lock() {
+        if !state.selected_sessions.remove(id) {
+            state.selected_sessions.insert(id.to_string());
+        }
+        sync_session_selection(&mut state);
+        state.sessions_rev = state.sessions_rev.wrapping_add(1);
+        state.cloud_threads_rev = state.cloud_threads_rev.wrapping_add(1);
+        state.touch();
+    }
+}
+
+fn clear_session_selection(shared: &Arc<Mutex<Shared>>) {
+    if let Ok(mut state) = shared.lock() {
+        state.selected_sessions.clear();
+        sync_session_selection(&mut state);
+        state.sessions_rev = state.sessions_rev.wrapping_add(1);
+        state.cloud_threads_rev = state.cloud_threads_rev.wrapping_add(1);
+        state.touch();
+    }
+}
+
+fn initial_session_id(sessions: &[MobileSession], remembered: Option<&str>) -> Option<String> {
+    remembered
+        .and_then(|id| sessions.iter().find(|session| session.id == id))
+        .or_else(|| sessions.first())
+        .map(|session| session.id.to_string())
+}
+
 fn session_cards(
     list: &[wunder_desktop::NativeSession],
     active: Option<&str>,
@@ -5124,6 +5275,7 @@ fn session_cards(
             time: project::session_time(session.updated_at).into(),
             status: session.runtime_status.as_str().into(),
             active: active == Some(session.id.as_str()),
+            selected: false,
         })
         .collect()
 }
@@ -8339,6 +8491,8 @@ fn load_trajectory(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, id: &st
         state.trajectory_items.clear();
         state.trajectory_audit = TrajectoryAudit::default();
         state.trajectory_segments.clear();
+        state.trajectory_ticks.clear();
+        state.trajectory_boundaries.clear();
         state.trajectory_bars.clear();
         state.trajectory_filter = 0;
         state.trajectory_rev = state.trajectory_rev.wrapping_add(1);
@@ -8355,6 +8509,8 @@ fn load_trajectory(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, id: &st
             state.trajectory_items = projection.items;
             state.trajectory_audit = projection.audit;
             state.trajectory_segments = projection.segments;
+            state.trajectory_ticks = projection.ticks;
+            state.trajectory_boundaries = projection.boundaries;
             state.trajectory_bars = projection.bars;
         }
         Err(error) => {
@@ -8424,345 +8580,7 @@ fn load_prompt_preview(desktop: &Arc<NativeDesktop>, shared: &Arc<Mutex<Shared>>
         .ok();
 }
 
-pub(crate) struct TrajectoryProjection {
-    pub(crate) items: Vec<TrajectoryItem>,
-    pub(crate) audit: TrajectoryAudit,
-    pub(crate) segments: Vec<TrajectorySegment>,
-    pub(crate) bars: Vec<TrajectoryBar>,
-}
-
-/// One timed row before it is normalized into a timeline span and a duration
-/// bar. `title` labels the bar when the user taps it.
-struct TrajectorySpanPoint {
-    start: f64,
-    duration: f64,
-    kind: i32,
-    lane: i32,
-    boundary: bool,
-    failed: bool,
-    time: String,
-    title: String,
-}
-
-/// Mirror the desktop three-lane timeline: input, model, tool/subagent.
-fn trajectory_lane(kind: i32) -> i32 {
-    match kind {
-        1 | 4 => 1,
-        2 | 3 => 2,
-        _ => 0,
-    }
-}
-
-/// Approximate the wrapped line count of a detail dump at the detail font.
-/// ASCII glyphs count one cell and wide glyphs two; 52 cells matches the
-/// phone's detail panel with a safety margin. The cap keeps a malformed
-/// payload from asking for an unbounded panel.
-fn detail_line_estimate(text: &str) -> i32 {
-    const CELLS_PER_LINE: usize = 52;
-    let mut lines = 0usize;
-    for line in text.lines() {
-        let cells: usize = line
-            .chars()
-            .map(|ch| if ch.is_ascii() { 1 } else { 2 })
-            .sum();
-        lines += cells.div_ceil(CELLS_PER_LINE).max(1);
-    }
-    lines.clamp(1, 60) as i32
-}
-
-/// Project the bounded trajectory page into single-line rows plus the
-/// page-level audit facts (span, consumption, failures) the top strip shows.
-pub(crate) fn trajectory_projection(page: &serde_json::Value) -> TrajectoryProjection {
-    let rows = page
-        .get("trajectory")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut items = Vec::with_capacity(rows.len());
-    let mut current_turn = i64::MIN;
-    let mut span_start = f64::INFINITY;
-    let mut span_end = f64::NEG_INFINITY;
-    let mut spans: Vec<TrajectorySpanPoint> = Vec::with_capacity(rows.len());
-    let mut tokens = 0i64;
-    let mut tools = 0i32;
-    let mut runs = 0i32;
-    let mut failed_count = 0i32;
-    let mut turns = std::collections::BTreeSet::new();
-    for row in &rows {
-        let raw_kind = row
-            .get("kind")
-            .and_then(|value| value.as_str())
-            .unwrap_or("context");
-        let (kind, title) = trajectory_kind(raw_kind);
-        let tool = row
-            .get("tool_name")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        let title = if tool.is_empty() {
-            title.to_string()
-        } else {
-            format!("{title} · {tool}")
-        };
-        let summary = row
-            .get("summary")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let mut detail = String::new();
-        if let Some(args) = row.get("args_preview").and_then(|value| value.as_str()) {
-            if !args.trim().is_empty() {
-                detail.push_str("参数\n");
-                detail.push_str(args.trim());
-            }
-        }
-        if let Some(result) = row.get("result_preview").and_then(|value| value.as_str()) {
-            if !result.trim().is_empty() {
-                if !detail.is_empty() {
-                    detail.push_str("\n\n");
-                }
-                detail.push_str("结果\n");
-                detail.push_str(result.trim());
-            }
-        }
-        let raw_status = row
-            .get("status")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        let detail = truncate_chars(detail, 900);
-        let failed = matches!(raw_status, "failed" | "error" | "rejected");
-        let status = match raw_status {
-            "completed" | "complete" | "ok" => "完成",
-            "failed" | "error" | "rejected" => "失败",
-            "running" | "streaming" => "运行中",
-            "queued" | "pending" => "排队中",
-            "cancelled" | "canceled" | "stopped" => "已停止",
-            other => other,
-        }
-        .to_string();
-        let turn = row
-            .get("user_round")
-            .and_then(|value| value.as_i64())
-            .unwrap_or(0);
-        let group = if turn != current_turn {
-            current_turn = turn;
-            if turn > 0 {
-                format!("第 {turn} 轮")
-            } else {
-                "会话准备".to_string()
-            }
-        } else {
-            String::new()
-        };
-        let started = row
-            .get("started_at")
-            .and_then(|value| value.as_f64())
-            .unwrap_or(0.0);
-        let duration = row
-            .get("completed_at")
-            .and_then(|value| value.as_f64())
-            .filter(|end| *end > started)
-            .map(|end| end - started)
-            .or_else(|| row_duration(row))
-            .unwrap_or(0.0);
-        let consumed = row_tokens(row);
-        let time = format_clock(started);
-        let duration_text = format_duration(duration);
-        let mut meta = Vec::new();
-        if !time.is_empty() {
-            meta.push(format!("开始 {time}"));
-        }
-        if !duration_text.is_empty() {
-            meta.push(format!("耗时 {duration_text}"));
-        }
-        if consumed > 0 {
-            meta.push(format!("消耗 {}", format_tokens(consumed)));
-        }
-        if !status.is_empty() {
-            meta.push(format!("状态 {status}"));
-        }
-        let boundary = !group.is_empty() && turn > 0;
-        let detail_lines = detail_line_estimate(&detail);
-        items.push(TrajectoryItem {
-            group: group.into(),
-            kind,
-            title: title.into(),
-            summary: summary.into(),
-            detail: detail.into(),
-            detail_lines,
-            status: status.into(),
-            time: time.into(),
-            failed,
-            meta: meta.join(" · ").into(),
-            round: turn.clamp(0, i64::from(i32::MAX)) as i32,
-        });
-
-        if failed {
-            failed_count = failed_count.saturating_add(1);
-        }
-        match kind {
-            2 => tools = tools.saturating_add(1),
-            1 => runs = runs.saturating_add(1),
-            _ => {}
-        }
-        if turn > 0 {
-            turns.insert(turn);
-        }
-        tokens = tokens.saturating_add(consumed);
-        if started.is_finite() && started > 0.0 {
-            span_start = span_start.min(started);
-            span_end = span_end.max(started + duration.max(0.0));
-            let (time, title) = items
-                .last()
-                .map(|item| (item.time.to_string(), item.title.to_string()))
-                .unwrap_or_default();
-            spans.push(TrajectorySpanPoint {
-                start: started,
-                duration: duration.max(0.0),
-                kind,
-                lane: trajectory_lane(kind),
-                boundary,
-                failed,
-                time,
-                title,
-            });
-        }
-    }
-
-    if spans.is_empty() || !span_start.is_finite() || !span_end.is_finite() {
-        return TrajectoryProjection {
-            items,
-            audit: TrajectoryAudit::default(),
-            segments: Vec::new(),
-            bars: Vec::new(),
-        };
-    }
-    let span = (span_end - span_start).max(0.0);
-    let domain = if span > 0.0 { span } else { 1.0 };
-    let segments = spans
-        .iter()
-        .map(|point| TrajectorySegment {
-            offset: ((point.start - span_start) / domain).clamp(0.0, 1.0) as f32,
-            width: (point.duration / domain).clamp(0.0, 1.0) as f32,
-            kind: point.kind,
-            lane: point.lane,
-            boundary: point.boundary,
-            failed: point.failed,
-        })
-        .collect();
-    // Per-step duration histogram. Only model / tool / subagent work consumes
-    // time in a way the chart is meant to compare; prompts and system rows
-    // stay on the timeline but get no bar.
-    let max_duration = spans
-        .iter()
-        .filter(|point| matches!(point.kind, 1 | 2 | 3))
-        .map(|point| point.duration)
-        .fold(0.0, f64::max);
-    let bars = spans
-        .iter()
-        .filter(|point| matches!(point.kind, 1 | 2 | 3))
-        .map(|point| {
-            let reported = point.duration > 0.0;
-            let mut label = Vec::new();
-            if !point.time.is_empty() {
-                label.push(point.time.clone());
-            }
-            label.push(point.title.clone());
-            label.push(if reported {
-                format_duration(point.duration)
-            } else {
-                "耗时未知".to_string()
-            });
-            TrajectoryBar {
-                ratio: if reported && max_duration > 0.0 {
-                    (point.duration / max_duration).clamp(0.0, 1.0) as f32
-                } else {
-                    0.0
-                },
-                kind: point.kind,
-                failed: point.failed,
-                reported,
-                peak: reported && point.duration >= max_duration,
-                label: label.join(" · ").into(),
-            }
-        })
-        .collect();
-    let mut summary = Vec::new();
-    if tokens > 0 {
-        summary.push(format!("消耗 {}", format_tokens(tokens)));
-    }
-    summary.push(format!("工具 {tools}"));
-    if runs > 0 {
-        summary.push(format!("模型 {runs}"));
-    }
-    if !turns.is_empty() {
-        summary.push(format!("{} 轮", turns.len()));
-    }
-    TrajectoryProjection {
-        items,
-        audit: TrajectoryAudit {
-            enabled: true,
-            start: format_clock(span_start).into(),
-            end: format_clock(span_end).into(),
-            span: format_duration(span).into(),
-            peak: if max_duration > 0.0 {
-                format_duration(max_duration)
-            } else {
-                String::new()
-            }
-            .into(),
-            summary: summary.join(" · ").into(),
-            failed: failed_count,
-        },
-        segments,
-        bars,
-    }
-}
-
-/// Token usage carried on the trajectory row's bounded `stats` projection.
-/// Tool rows have no stats; assistant rows carry one request each.
-fn row_tokens(row: &serde_json::Value) -> i64 {
-    let stats = row.get("stats");
-    stat_number(stats, "request_consumed_tokens")
-        .or_else(|| stat_number(stats, "consumed_tokens"))
-        .or_else(|| usage_number(stats, "total_tokens"))
-        .unwrap_or(0.0)
-        .round()
-        .clamp(0.0, i32::MAX as f64) as i64
-}
-
-/// Own-step duration when the row has no explicit start/end pair. Provider
-/// messages persist prefill/decode separately; tool rows carry none.
-fn row_duration(row: &serde_json::Value) -> Option<f64> {
-    let stats = row.get("stats");
-    if let Some(value) = stat_number(stats, "interaction_duration_s") {
-        return Some(value);
-    }
-    let prefill = stat_number(stats, "prefill_duration_s").unwrap_or(0.0);
-    let decode = stat_number(stats, "decode_duration_s").unwrap_or(0.0);
-    if prefill + decode > 0.0 {
-        return Some(prefill + decode);
-    }
-    stat_number(stats, "duration_s")
-}
-
-fn stat_number(stats: Option<&serde_json::Value>, key: &str) -> Option<f64> {
-    json_number(stats?.get(key)?)
-}
-
-fn usage_number(stats: Option<&serde_json::Value>, key: &str) -> Option<f64> {
-    let stats = stats?;
-    ["usage", "round_usage", "roundUsage"]
-        .iter()
-        .find_map(|usage| json_number(stats.get(*usage)?.get(key)?))
-}
-
-fn json_number(value: &serde_json::Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
-        .filter(|number| number.is_finite() && *number >= 0.0)
-}
+pub(crate) use crate::trajectory::trajectory_projection;
 
 fn format_duration(seconds: f64) -> String {
     if !seconds.is_finite() || seconds <= 0.0 {
@@ -8781,31 +8599,6 @@ fn format_duration(seconds: f64) -> String {
     format!("{}h {:02}m", total / 3600, total % 3600 / 60)
 }
 
-fn format_tokens(tokens: i64) -> String {
-    if tokens >= 1_000_000 {
-        return format!("{:.1}M", tokens as f64 / 1_000_000.0);
-    }
-    if tokens >= 10_000 {
-        return format!("{:.0}k", tokens as f64 / 1_000.0);
-    }
-    if tokens >= 1_000 {
-        return format!("{:.1}k", tokens as f64 / 1_000.0);
-    }
-    tokens.to_string()
-}
-
-fn trajectory_kind(raw: &str) -> (i32, &'static str) {
-    match raw {
-        "user_message" | "user" => (0, "用户消息"),
-        "assistant_message" | "assistant" => (1, "模型回复"),
-        "tool_call" | "tool_result" | "tool_message" | "tool" => (2, "工具调用"),
-        "subagent" | "subagent_run" | "subagent_message" => (3, "子智能体"),
-        "compaction" | "compacted" | "compaction_summary" => (4, "上下文压缩"),
-        "system_message" | "system" => (5, "系统提示"),
-        _ => (6, "上下文"),
-    }
-}
-
 fn truncate_chars(mut text: String, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text;
@@ -8815,23 +8608,6 @@ fn truncate_chars(mut text: String, limit: usize) -> String {
     text
 }
 
-fn format_clock(seconds: f64) -> String {
-    let millis = (seconds * 1000.0).round() as i64;
-    if millis <= 0 {
-        return String::new();
-    }
-    let Some(time) =
-        chrono::DateTime::from_timestamp(millis / 1000, ((millis % 1000) * 1_000_000) as u32)
-    else {
-        return String::new();
-    };
-    let local = time.with_timezone(&chrono::Local);
-    if local.date_naive() == chrono::Local::now().date_naive() {
-        local.format("%H:%M:%S").to_string()
-    } else {
-        local.format("%m-%d %H:%M").to_string()
-    }
-}
 
 fn open_model_editor(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, key: Option<&str>) {
     let settings = desktop.get_desktop_settings();
@@ -10566,6 +10342,42 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn session_fixture(id: &str) -> MobileSession {
+        MobileSession {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn startup_prefers_the_remembered_visible_session() {
+        let sessions = vec![session_fixture("newest"), session_fixture("remembered")];
+        assert_eq!(
+            initial_session_id(&sessions, Some("remembered")).as_deref(),
+            Some("remembered")
+        );
+        assert_eq!(
+            initial_session_id(&sessions, Some("archived")).as_deref(),
+            Some("newest")
+        );
+    }
+
+    #[test]
+    fn session_selection_tracks_only_visible_rows_and_can_be_cleared() {
+        let mut state = Shared::default();
+        state.sessions = vec![session_fixture("a"), session_fixture("b")];
+        let shared = Arc::new(Mutex::new(state));
+        toggle_session_selection(&shared, "a");
+        toggle_session_selection(&shared, "b");
+        assert_eq!(shared.lock().unwrap().selected_sessions.len(), 2);
+        assert!(shared.lock().unwrap().sessions.iter().all(|row| row.selected));
+        clear_session_selection(&shared);
+        let state = shared.lock().unwrap();
+        assert!(state.selected_sessions.is_empty());
+        assert!(state.sessions.iter().all(|row| !row.selected));
+    }
+
     fn model_card_fixture(key: &str, is_default: bool) -> ModelCard {
         ModelCard {
             key: key.into(),
@@ -11133,101 +10945,7 @@ mod tests {
         assert!(items[0].detail.ends_with('…'));
     }
 
-    #[test]
-    fn trajectory_detail_line_estimate_counts_wrapped_rows() {
-        assert_eq!(detail_line_estimate(""), 1);
-        assert_eq!(detail_line_estimate("短"), 1);
-        assert_eq!(detail_line_estimate("a\nb"), 2);
-        assert_eq!(detail_line_estimate(&"x".repeat(52)), 1);
-        assert_eq!(detail_line_estimate(&"x".repeat(53)), 2);
-        assert_eq!(detail_line_estimate(&"字".repeat(53)), 3);
-        assert_eq!(detail_line_estimate(&"x".repeat(10_000)), 60);
-    }
 
-    #[test]
-    fn trajectory_audit_sums_consumption_and_keeps_the_time_bar() {
-        let page = json!({
-            "trajectory": [
-                {
-                    "kind": "user_message", "user_round": 1, "status": "completed",
-                    "summary": "开始", "started_at": 1_700_000_000.0,
-                    "completed_at": 1_700_000_001.0
-                },
-                {
-                    "kind": "assistant_message", "user_round": 1, "status": "completed",
-                    "summary": "回复", "started_at": 1_700_000_005.0,
-                    "completed_at": 1_700_000_009.2,
-                    "stats": {"request_consumed_tokens": 1240}
-                },
-                {
-                    "kind": "tool_call", "user_round": 1, "status": "failed",
-                    "tool_name": "shell", "summary": "失败",
-                    "started_at": 1_700_000_010.0, "completed_at": 1_700_000_010.8
-                },
-                {
-                    "kind": "assistant_message", "user_round": 2, "status": "completed",
-                    "summary": "继续", "started_at": 1_700_000_020.0,
-                    "completed_at": 1_700_000_023.0,
-                    "stats": {"usage": {"total_tokens": "860"}}
-                }
-            ]
-        });
-        let projection = trajectory_projection(&page);
-        assert!(projection.audit.enabled);
-        assert_eq!(projection.audit.failed, 1);
-        assert_eq!(projection.audit.span.as_str(), "23.0s");
-        assert_eq!(projection.audit.peak.as_str(), "4.2s");
-        assert!(projection.audit.summary.contains("消耗 2.1k"));
-        assert!(projection.audit.summary.contains("工具 1"));
-        assert!(projection.audit.summary.contains("模型 2"));
-        assert!(projection.audit.summary.contains("2 轮"));
-        assert_eq!(projection.segments.len(), 4);
-        assert_eq!(projection.segments[0].lane, 0);
-        assert_eq!(projection.segments[1].lane, 1);
-        assert_eq!(projection.segments[2].lane, 2);
-        assert_eq!(projection.segments[3].lane, 1);
-        assert!(projection.segments[0].boundary);
-        assert!(!projection.segments[1].boundary);
-        assert!(!projection.segments[2].boundary);
-        assert!(projection.segments[3].boundary);
-        assert!((projection.segments[0].offset - 0.0).abs() < f32::EPSILON);
-        assert!((projection.segments[3].offset - 20.0 / 23.0).abs() < 0.001);
-        assert!((projection.segments[3].width - 3.0 / 23.0).abs() < 0.001);
-        assert_eq!(projection.bars.len(), 3);
-        assert!(projection.bars[0].reported && projection.bars[0].peak);
-        assert!((projection.bars[0].ratio - 1.0).abs() < f32::EPSILON);
-        assert_eq!(projection.bars[1].kind, 2);
-        assert!(projection.bars[1].failed);
-        assert!((projection.bars[1].ratio - 0.8 / 4.2).abs() < 0.001);
-        assert!((projection.bars[2].ratio - 3.0 / 4.2).abs() < 0.001);
-        assert!(projection.bars[0].label.contains("4.2s"));
-        assert!(projection.bars[0].label.contains("模型回复"));
-    }
-
-    #[test]
-    fn trajectory_bars_mark_unreported_steps_and_lanes() {
-        let page = json!({
-            "trajectory": [
-                {
-                    "kind": "tool_call", "user_round": 1, "status": "completed",
-                    "tool_name": "shell", "started_at": 100.0
-                },
-                {
-                    "kind": "assistant_message", "user_round": 1, "status": "completed",
-                    "started_at": 110.0, "completed_at": 112.0
-                }
-            ]
-        });
-        let projection = trajectory_projection(&page);
-        assert_eq!(projection.segments[0].lane, 2);
-        assert_eq!(projection.segments[1].lane, 1);
-        assert_eq!(projection.bars.len(), 2);
-        assert!(!projection.bars[0].reported);
-        assert_eq!(projection.bars[0].ratio, 0.0);
-        assert!(projection.bars[0].label.contains("耗时未知"));
-        assert!(projection.bars[1].reported && projection.bars[1].peak);
-        assert!((projection.bars[1].ratio - 1.0).abs() < f32::EPSILON);
-    }
 
     #[test]
     fn trajectory_rows_carry_expanded_audit_meta() {

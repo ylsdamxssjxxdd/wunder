@@ -10,7 +10,7 @@ export { I18n }
 import { DeviceScale, Theme, TimelineRow, ChatAttachment, ModelCard, MdBlock, MdCell, Conversation, TurnStatMetric, InquiryQuestion, CommandTask, SubagentItem, TurnMark, PlanStep, QueueTurn } from "../../../crates/wunder-desktop/frontend/ui/theme.slint";
 export { DeviceScale, Theme, TimelineRow, ChatAttachment, ModelCard, MdBlock, MdCell, Conversation, TurnStatMetric, InquiryQuestion }
 import { TimelineView } from "../../../crates/wunder-desktop/frontend/ui/timeline.slint";
-import { RuntimeStatus } from "../../../crates/wunder-desktop/frontend/ui/runtime_status.slint";
+
 import { Composer, GoalBanner, InquiryPanel, ModelSetupBanner, StatusDock } from "../../../crates/wunder-desktop/frontend/ui/composer.slint";
 import { ProviderBadge } from "../../../crates/wunder-desktop/frontend/ui/provider_badge.slint";
 import { Action, ConfirmDialog } from "../../../crates/wunder-desktop/frontend/ui/components.slint";
@@ -18,13 +18,14 @@ import { MobileFormField } from "form_field.slint";
 import { MobileSettings } from "settings.slint";
 import { MobileToast } from "toast.slint";
 import { EnvSetupPage } from "env_setup.slint";
-import { TrajectoryPage, TrajectoryItem, TrajectoryAudit, TrajectorySegment, TrajectoryBar } from "trajectory.slint";
+import { TrajectoryPage, TrajectoryItem, TrajectoryAudit, TrajectorySegment, TrajectoryTick, TrajectoryBoundary, TrajectoryBar } from "trajectory.slint";
 import { WorkspacePage, WorkspaceFile } from "workspace.slint";
 import { WorkspacesPage } from "workspaces.slint";
 import { MobileWorkspace } from "workspace_model.slint";
 import { WorkspaceVisual } from "../../../crates/wunder-desktop/frontend/ui/workspace_visual.slint";
-export { TrajectoryItem, TrajectoryAudit, TrajectorySegment, MobileWorkspace }
+export { TrajectoryItem, TrajectoryAudit, TrajectorySegment, TrajectoryTick, TrajectoryBoundary, MobileWorkspace }
 import { MobileSession, MobileBackup, MobilePermission } from "session_model.slint";
+import { SessionList } from "session_list.slint";
 export { MobileSession, MobileBackup, MobilePermission }
 import { MobileHelpRow } from "help_model.slint";
 import { MobileTool, MobileToolGroup, MobileToolResource, MobileToolFile, MobileMcpDraft, MobileKnowledgeDraft } from "tools_model.slint";
@@ -40,21 +41,6 @@ import {
 import { ListView, ScrollView } from "std-widgets.slint";
 
 
-// 线程状态点：抽屉里的 status 是运行时的状态短语（`finished`、`任务完成`、
-// `后台运行中`…），和桌面侧栏一样先归一成状态机再用色，不能只比对 "running"，
-// 否则正常跑完的线程会落进最后的灰色分支。
-component ThreadStateDot inherits Rectangle {
-    in property <string> status: "";
-    private property <string> state: RuntimeStatus.normalize(root.status);
-    width: 8px;
-    height: 8px;
-    border-radius: 4px;
-    background: root.state == "error" ? Theme.danger
-        : root.state == "done" ? Theme.success
-        : root.state == "running" ? Theme.accent
-        : root.state == "pending" ? Theme.warning
-        : Theme.border-strong;
-}
 
 // One row of the mobile thread drawer. The projection lives in Rust; this is
 // a flat, bounded card so a long thread list stays cheap to scroll.
@@ -119,8 +105,7 @@ component PresetRow inherits Rectangle {
     accessible-label: root.question;
 }
 
-// Direct row action in the drawer. Thread rows show rename / trajectory /
-// archive inline instead of hiding three taps behind an ellipsis sheet.
+// Direct row action for workspace and working-directory controls.
 component RowIconButton inherits Rectangle {
     in property <image> icon;
     in property <string> tip;
@@ -308,6 +293,11 @@ export component MobileWindow inherits Window {
     in-out property <bool> rename-open: false;
     in-out property <string> rename-id: "";
     in-out property <string> rename-title: "";
+    in-out property <bool> thread-sheet-open: false;
+    in-out property <string> thread-sheet-id: "";
+    in-out property <string> thread-sheet-title: "";
+    in-out property <bool> thread-selection-mode: false;
+    in property <int> selected-thread-count: 0;
 
     // ---- transcript --------------------------------------------------
     in-out property <[TimelineRow]> rows: [];
@@ -387,9 +377,12 @@ export component MobileWindow inherits Window {
     in property <bool> trajectory-loading: false;
     in property <string> trajectory-error: "";
     in property <[TrajectoryItem]> trajectory-items: [];
-    in property <TrajectoryAudit> trajectory-audit: { enabled: false, start: "", end: "", span: "", peak: "", summary: "", failed: 0 };
+    in property <TrajectoryAudit> trajectory-audit;
     in property <[TrajectorySegment]> trajectory-segments: [];
+    in property <[TrajectoryTick]> trajectory-ticks: [];
+    in property <[TrajectoryBoundary]> trajectory-boundaries: [];
     in property <[TrajectoryBar]> trajectory-bars: [];
+    in-out property <bool> trajectory-token-total: true;
     in-out property <int> trajectory-filter: 0;
     in-out property <int> trajectory-expanded: -1;
 
@@ -771,6 +764,9 @@ export component MobileWindow inherits Window {
     callback new-session();
     callback rename-session(string, string);
     callback archive-session(string);
+    callback toggle-session-selection(string);
+    callback clear-session-selection();
+    callback archive-selected-sessions();
     callback restore-session(string);
     callback delete-archived-session(string);
     callback refresh-archived();
@@ -966,6 +962,7 @@ export component MobileWindow inherits Window {
         + (root.file-delete-open ? 1 : 0)
         + (root.file-move-open ? 1 : 0)
         + (root.rename-open ? 1 : 0)
+        + (root.thread-sheet-open ? 1 : 0)
         + (root.model-sheet-open ? 1 : 0)
         + (root.plus-sheet-open ? 1 : 0)
         + (root.prompt-preview-open ? 1 : 0)
@@ -1015,6 +1012,19 @@ export component MobileWindow inherits Window {
         root.archive-session(id);
     }
 
+    function open-thread-actions(id: string, title: string) {
+        root.thread-sheet-id = id;
+        root.thread-sheet-title = title;
+        root.thread-sheet-open = true;
+    }
+
+    function set-thread-selection(enabled: bool) {
+        root.thread-selection-mode = enabled;
+        if !enabled {
+            root.clear-session-selection();
+        }
+    }
+
     function begin-file-rename() {
         root.file-rename-path = root.file-pending.path;
         root.file-rename-name = root.file-pending.name;
@@ -1047,6 +1057,8 @@ export component MobileWindow inherits Window {
         } else {
             root.workspace-sheet-open = false;
             root.workspace-delete-armed = false;
+            root.thread-sheet-open = false;
+            root.set-thread-selection(false);
         }
     }
 
@@ -1747,92 +1759,16 @@ export component MobileWindow inherits Window {
                     background: Theme.border;
                 }
 
-                if root.sessions.length == 0 : Rectangle {
+                SessionList {
                     vertical-stretch: 1;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 6px;
-                        Text {
-                            text: "该工作区还没有线程";
-                            color: Theme.text-secondary;
-                            font-size: Theme.font-sm;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: "点上方工作区行的 + 新建";
-                            color: Theme.muted;
-                            font-size: Theme.font-2xs;
-                            horizontal-alignment: center;
-                        }
-                    }
-                }
-
-                if root.sessions.length > 0 : ListView {
-                    vertical-stretch: 1;
-                    for session in root.sessions : Rectangle {
-                        height: 54px;
-                        background: session.active ? Theme.selected : (touch.has-hover ? Theme.hover : transparent);
-                        touch := TouchArea {
-                            clicked => { root.select-session(session.id); }
-                        }
-                        HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 6px;
-                            padding-top: 6px;
-                            padding-bottom: 6px;
-                            spacing: 6px;
-                            cross-axis-alignment: center;
-
-                            // Status dot mirrors the sidebar's state machine
-                            // (done / running / pending / error / idle).
-                            ThreadStateDot {
-                                status: session.status;
-                            }
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 1px;
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    Text {
-                                        text: session.title;
-                                        color: Theme.text;
-                                        font-size: Theme.font-md;
-                                        font-weight: session.active ? 600 : 400;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                    }
-                                    Text {
-                                        text: session.time;
-                                        color: Theme.muted;
-                                        font-size: Theme.font-2xs;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-
-                            // The three actions sit directly on the row and stay a
-                            // tight group, mirroring a compact overflow menu.
-                            HorizontalLayout {
-                                spacing: 0px;
-                                RowIconButton {
-                                    icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/fa-pen-to-square.svg");
-                                    tip: "重命名";
-                                    clicked => { root.rename-thread(session.id, session.title); }
-                                }
-                                if root.settings-chat-target == 0 : RowIconButton {
-                                    icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/fa-route.svg");
-                                    tip: "线程轨迹";
-                                    clicked => { root.open-thread-trajectory(session.id, session.title); }
-                                }
-                                RowIconButton {
-                                    icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/box-archive.svg");
-                                    tip: "归档";
-                                    clicked => { root.archive-thread(session.id); }
-                                }
-                            }
-                        }
-                    }
+                    sessions: root.sessions;
+                    selection-mode: root.thread-selection-mode;
+                    selected-count: root.selected-thread-count;
+                    select-session(id) => { root.select-session(id); }
+                    toggle-session(id) => { root.toggle-session-selection(id); }
+                    archive-selected() => { root.archive-selected-sessions(); }
+                    selection-mode-changed(enabled) => { root.set-thread-selection(enabled); }
+                    open-actions(id, title) => { root.open-thread-actions(id, title); }
                 }
 
                 Rectangle {
@@ -2678,6 +2614,64 @@ export component MobileWindow inherits Window {
         }
 
         // ---- session action sheet --------------------------------------
+        if root.thread-sheet-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.overlay;
+            TouchArea { clicked => { root.thread-sheet-open = false; } }
+            Rectangle {
+                x: 8px;
+                y: parent.height - self.height - 8px - root.inset-bottom;
+                width: parent.width - 16px;
+                height: sheet-column.preferred-height + 16px;
+                border-radius: Theme.radius-lg;
+                background: Theme.surface;
+                drop-shadow-color: #00000033;
+                drop-shadow-blur: 24px;
+                TouchArea { }
+                sheet-column := VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    HorizontalLayout { height: 4px; alignment: center; Rectangle { width: 40px; height: 4px; border-radius: 2px; background: Theme.border; } }
+                    Text {
+                        height: 42px;
+                        text: root.thread-sheet-title;
+                        color: Theme.text;
+                        font-size: Theme.font-md;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    SheetAction {
+                        icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/fa-pen-to-square.svg");
+                        label: "重命名";
+                        clicked => {
+                            root.thread-sheet-open = false;
+                            root.rename-thread(root.thread-sheet-id, root.thread-sheet-title);
+                        }
+                    }
+                    if root.settings-chat-target == 0 : SheetAction {
+                        icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/fa-route.svg");
+                        label: "线程轨迹";
+                        clicked => {
+                            root.thread-sheet-open = false;
+                            root.open-thread-trajectory(root.thread-sheet-id, root.thread-sheet-title);
+                        }
+                    }
+                    SheetAction {
+                        icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/box-archive.svg");
+                        label: "归档";
+                        clicked => {
+                            root.thread-sheet-open = false;
+                            root.archive-thread(root.thread-sheet-id);
+                        }
+                    }
+                }
+            }
+        }
+
         // ---- model picker sheet -----------------------------------------
         if root.model-sheet-open : Rectangle {
             width: 100%;
@@ -3461,7 +3455,10 @@ export component MobileWindow inherits Window {
             items: root.trajectory-items;
             audit: root.trajectory-audit;
             segments: root.trajectory-segments;
+            ticks: root.trajectory-ticks;
+            boundaries: root.trajectory-boundaries;
             bars: root.trajectory-bars;
+            token-total <=> root.trajectory-token-total;
             filter <=> root.trajectory-filter;
             filter-changed(filter) => { root.trajectory-filter-changed(filter); }
             expanded <=> root.trajectory-expanded;

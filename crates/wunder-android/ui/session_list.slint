@@ -1,0 +1,179 @@
+import { Theme } from "../../../crates/wunder-desktop/frontend/ui/theme.slint";
+import { RuntimeStatus } from "../../../crates/wunder-desktop/frontend/ui/runtime_status.slint";
+import { Action } from "../../../crates/wunder-desktop/frontend/ui/components.slint";
+import { MobileSession } from "session_model.slint";
+import { ListView } from "std-widgets.slint";
+
+component ThreadStateDot inherits Rectangle {
+    in property <string> status;
+    private property <string> state: RuntimeStatus.normalize(root.status);
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.state == "error" ? Theme.danger
+        : root.state == "done" ? Theme.success
+        : root.state == "running" ? Theme.accent
+        : root.state == "pending" ? Theme.warning
+        : Theme.border-strong;
+}
+
+export component SessionList inherits Rectangle {
+    in property <[MobileSession]> sessions;
+    in property <bool> selection-mode;
+    in property <int> selected-count;
+    callback select-session(string);
+    callback toggle-session(string);
+    callback archive-selected();
+    callback selection-mode-changed(bool);
+    callback open-actions(string, string);
+
+    VerticalLayout {
+        spacing: 0px;
+        Rectangle {
+            height: 40px;
+            background: Theme.panel;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.selection-mode ? "已选 " + root.selected-count + " 个线程" : "线程";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.selection-mode : Action {
+                    width: 62px;
+                    height: 30px;
+                    label: "归档";
+                    show-label: true;
+                    primary: true;
+                    enabled: root.selected-count > 0;
+                    icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/box-archive.svg");
+                    clicked => {
+                        root.archive-selected();
+                        root.selection-mode-changed(false);
+                    }
+                }
+                Action {
+                    width: root.selection-mode ? 30px : 58px;
+                    height: 30px;
+                    icon-size: 15px;
+                    label: root.selection-mode ? "取消多选" : "多选";
+                    show-label: !root.selection-mode;
+                    icon: root.selection-mode
+                        ? @image-url("../../../crates/wunder-desktop/frontend/assets/icons/xmark.svg")
+                        : @image-url("../../../crates/wunder-desktop/frontend/assets/icons/list-check.svg");
+                    clicked => { root.selection-mode-changed(!root.selection-mode); }
+                }
+            }
+        }
+
+        if root.sessions.length == 0 : Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: "该工作区还没有线程";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-sm;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "点上方工作区行的 + 新建";
+                    color: Theme.muted;
+                    font-size: Theme.font-2xs;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        if root.sessions.length > 0 : ListView {
+            vertical-stretch: 1;
+            for session in root.sessions : Rectangle {
+                height: 54px;
+                background: root.selection-mode && session.selected ? Theme.accent-soft
+                    : session.active ? Theme.selected : (touch.has-hover ? Theme.hover : transparent);
+                touch := TouchArea {
+                    clicked => {
+                        if root.selection-mode {
+                            root.toggle-session(session.id);
+                        } else {
+                            root.select-session(session.id);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 6px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+                    if root.selection-mode : Rectangle {
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        border-width: 1.5px;
+                        border-color: session.selected ? Theme.accent : Theme.border-strong;
+                        background: session.selected ? Theme.accent : transparent;
+                        if session.selected : Image {
+                            x: 4px;
+                            y: 4px;
+                            width: 12px;
+                            height: 12px;
+                            source: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/check.svg");
+                            colorize: #ffffff;
+                        }
+                    }
+                    ThreadStateDot { status: session.status; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 1px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: session.title;
+                                color: Theme.text;
+                                font-size: Theme.font-md;
+                                font-weight: session.active ? 600 : 400;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: session.time;
+                                color: Theme.muted;
+                                font-size: Theme.font-2xs;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if !root.selection-mode : Rectangle {
+                        width: 28px;
+                        height: 32px;
+                        border-radius: 6px;
+                        background: more-touch.has-hover ? Theme.hover : transparent;
+                        more-touch := TouchArea {
+                            clicked => { root.open-actions(session.id, session.title); }
+                        }
+                        Image {
+                            x: 7px;
+                            y: 9px;
+                            width: 14px;
+                            height: 14px;
+                            source: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/more-vertical.svg");
+                            colorize: Theme.muted;
+                        }
+                        accessible-role: button;
+                        accessible-label: "更多线程操作";
+                    }
+                }
+            }
+        }
+    }
+}

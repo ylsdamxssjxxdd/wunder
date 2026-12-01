@@ -35,6 +35,7 @@ mod permissions;
 #[cfg(target_os = "android")]
 mod phone;
 mod project;
+mod trajectory;
 #[cfg(target_os = "android")]
 mod screen;
 mod ubuntu;

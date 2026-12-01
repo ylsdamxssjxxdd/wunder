@@ -121,6 +121,8 @@ pub struct DesktopSettings {
     pub font_size: i32,
     #[serde(default)]
     pub lan_mesh: DesktopLanMeshSettings,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_open_session: String,
     pub updated_at: f64,
 }
 
@@ -165,6 +167,7 @@ impl Default for DesktopSettings {
             send_key: default_send_key(),
             font_size: default_font_size(),
             lan_mesh: DesktopLanMeshSettings::default(),
+            last_open_session: String::new(),
             updated_at: now_ts(),
         }
     }

@@ -180,6 +180,7 @@ pub fn build_preview() -> MobileWindow {
         time: "10-28 18:40".into(),
         status: "idle".into(),
         active: false,
+        selected: false,
     }]));
     ui.set_archived_sessions(ModelRc::from(archived.clone()));
     ui.set_archived_total(1);
@@ -239,6 +240,62 @@ pub fn build_preview() -> MobileWindow {
             ui.set_archived_total(archived_for_archive.row_count() as i32);
         }
     });
+    let sessions_for_toggle = sessions.clone();
+    let ui_for_toggle = ui.as_weak();
+    ui.on_toggle_session_selection(move |id| {
+        for index in 0..sessions_for_toggle.row_count() {
+            if let Some(mut session) = sessions_for_toggle.row_data(index) {
+                if session.id == id {
+                    session.selected = !session.selected;
+                    sessions_for_toggle.set_row_data(index, session);
+                    break;
+                }
+            }
+        }
+        if let Some(ui) = ui_for_toggle.upgrade() {
+            let count = (0..sessions_for_toggle.row_count())
+                .filter(|index| sessions_for_toggle.row_data(*index).is_some_and(|row| row.selected))
+                .count();
+            ui.set_selected_thread_count(count as i32);
+        }
+    });
+    let sessions_for_clear = sessions.clone();
+    let ui_for_clear = ui.as_weak();
+    ui.on_clear_session_selection(move || {
+        for index in 0..sessions_for_clear.row_count() {
+            if let Some(mut session) = sessions_for_clear.row_data(index) {
+                if session.selected {
+                    session.selected = false;
+                    sessions_for_clear.set_row_data(index, session);
+                }
+            }
+        }
+        if let Some(ui) = ui_for_clear.upgrade() {
+            ui.set_selected_thread_count(0);
+        }
+    });
+    let sessions_for_batch = sessions.clone();
+    let archived_for_batch = archived.clone();
+    let ui_for_batch = ui.as_weak();
+    ui.on_archive_selected_sessions(move || {
+        for index in (0..sessions_for_batch.row_count()).rev() {
+            if sessions_for_batch
+                .row_data(index)
+                .is_some_and(|session| session.selected)
+            {
+                let mut row = sessions_for_batch.row_data(index).unwrap();
+                row.active = false;
+                row.selected = false;
+                sessions_for_batch.remove(index);
+                archived_for_batch.push(row);
+            }
+        }
+        if let Some(ui) = ui_for_batch.upgrade() {
+            ui.set_selected_thread_count(0);
+            ui.set_archived_total(archived_for_batch.row_count() as i32);
+        }
+    });
+
     let sessions_for_restore = sessions.clone();
     let archived_for_restore = archived.clone();
     let ui_for_restore = ui.as_weak();
@@ -335,9 +392,11 @@ pub fn build_preview() -> MobileWindow {
             ui.set_trajectory_loading(false);
             ui.set_trajectory_filter(0);
             ui.set_trajectory_items(ModelRc::from(Rc::new(VecModel::from(preview_trajectory()))));
-            let (audit, segments, bars) = preview_trajectory_audit();
+            let (audit, segments, ticks, boundaries, bars) = preview_trajectory_audit();
             ui.set_trajectory_audit(audit);
             ui.set_trajectory_segments(ModelRc::from(Rc::new(VecModel::from(segments))));
+            ui.set_trajectory_ticks(ModelRc::from(Rc::new(VecModel::from(ticks))));
+            ui.set_trajectory_boundaries(ModelRc::from(Rc::new(VecModel::from(boundaries))));
             ui.set_trajectory_bars(ModelRc::from(Rc::new(VecModel::from(bars))));
         }
     });
@@ -582,6 +641,7 @@ fn preview_sessions() -> Vec<MobileSession> {
             time: "11-06 14:20".into(),
             status: "running".into(),
             active: true,
+            selected: false,
         },
         MobileSession {
             id: "preview-2".into(),
@@ -590,6 +650,7 @@ fn preview_sessions() -> Vec<MobileSession> {
             time: "11-05 09:12".into(),
             status: "idle".into(),
             active: false,
+            selected: false,
         },
         MobileSession {
             id: "preview-3".into(),
@@ -599,6 +660,7 @@ fn preview_sessions() -> Vec<MobileSession> {
             // A finished run keeps its green mark, like the desktop sidebar.
             status: "finished".into(),
             active: false,
+            selected: false,
         },
     ]
 }
@@ -660,7 +722,7 @@ fn preview_trajectory_page() -> serde_json::Value {
                 "summary": "先确认聊天组件的复用边界，再处理单窗口约束。",
                 "started_at": at(5.0), "completed_at": at(9.2),
                 "stats": {
-                    "request_consumed_tokens": 1240,
+                    "usage": {"input_tokens": 900, "cache_read_tokens": 200, "cache_write_tokens": 60, "output_tokens": 80},
                     "prefill_duration_s": 0.8, "decode_duration_s": 3.4
                 }
             },
@@ -686,7 +748,7 @@ fn preview_trajectory_page() -> serde_json::Value {
                 "summary": "加号改为底部功能面板，会话行增加操作入口。",
                 "started_at": at(377.0), "completed_at": at(380.4),
                 "stats": {
-                    "request_consumed_tokens": 2100,
+                    "usage": {"input_tokens": 1500, "cache_read_tokens": 400, "output_tokens": 200},
                     "prefill_duration_s": 0.6, "decode_duration_s": 2.8
                 }
             },
@@ -713,10 +775,18 @@ fn preview_trajectory() -> Vec<crate::TrajectoryItem> {
 fn preview_trajectory_audit() -> (
     crate::TrajectoryAudit,
     Vec<crate::TrajectorySegment>,
+    Vec<crate::TrajectoryTick>,
+    Vec<crate::TrajectoryBoundary>,
     Vec<crate::TrajectoryBar>,
 ) {
     let projection = engine::trajectory_projection(&preview_trajectory_page());
-    (projection.audit, projection.segments, projection.bars)
+    (
+        projection.audit,
+        projection.segments,
+        projection.ticks,
+        projection.boundaries,
+        projection.bars,
+    )
 }
 
 /// 预览用的二维码示意位图。预览进程不联网、也不会真的被扫，三只定位角加
@@ -884,6 +954,24 @@ fn wire_callbacks(
         } else {
             let _ = sender.send(Command::ArchiveSession(id.to_string()));
         }
+    });
+
+    let sender = commands.clone();
+    ui.on_toggle_session_selection(move |id| {
+        let _ = sender.send(Command::ToggleSessionSelection(id.to_string()));
+    });
+    let sender = commands.clone();
+    ui.on_clear_session_selection(move || {
+        let _ = sender.send(Command::ClearSessionSelection);
+    });
+    let sender = commands.clone();
+    let weak = ui.as_weak();
+    ui.on_archive_selected_sessions(move || {
+        let cloud = weak
+            .upgrade()
+            .map(|ui| ui.get_settings_chat_target() == 1)
+            .unwrap_or(false);
+        let _ = sender.send(Command::ArchiveSelectedSessions(cloud));
     });
 
     let sender = commands.clone();
@@ -3089,6 +3177,7 @@ fn start_tick(
             last_rev = state.rev;
         }
 
+        ui.set_selected_thread_count(state.selected_sessions.len() as i32);
         if state.target == 0 && state.sessions_rev != last_sessions {
             ui.set_sessions(ModelRc::from(Rc::new(VecModel::from(
                 state.sessions.clone(),
@@ -3556,6 +3645,12 @@ fn start_tick(
             ui.set_trajectory_audit(state.trajectory_audit.clone());
             ui.set_trajectory_segments(ModelRc::from(Rc::new(VecModel::from(
                 state.trajectory_segments.clone(),
+            ))));
+            ui.set_trajectory_ticks(ModelRc::from(Rc::new(VecModel::from(
+                state.trajectory_ticks.clone(),
+            ))));
+            ui.set_trajectory_boundaries(ModelRc::from(Rc::new(VecModel::from(
+                state.trajectory_boundaries.clone(),
             ))));
             ui.set_trajectory_bars(ModelRc::from(Rc::new(VecModel::from(
                 state.trajectory_bars.clone(),
@@ -4424,6 +4519,8 @@ fn handle_back(
         ui.set_file_move_open(false);
     } else if ui.get_file_sheet_open() {
         ui.set_file_sheet_open(false);
+    } else if ui.get_thread_sheet_open() {
+        ui.set_thread_sheet_open(false);
     } else if ui.get_prompt_preview_open() {
         ui.set_prompt_preview_open(false);
     } else if ui.get_device_sheet_open() {
@@ -4518,7 +4615,12 @@ fn handle_back(
             ui.invoke_close_settings();
         }
     } else if ui.get_drawer_open() {
-        ui.set_drawer_open(false);
+        if ui.get_thread_selection_mode() {
+            ui.set_thread_selection_mode(false);
+            ui.invoke_clear_session_selection();
+        } else {
+            ui.set_drawer_open(false);
+        }
     } else {
         closed = false;
     }
@@ -4556,6 +4658,7 @@ pub fn install_preview_data(
             time: "11-06 14:20".into(),
             status: "running".into(),
             active: true,
+            selected: false,
         },
         MobileSession {
             id: "preview-2".into(),
@@ -4564,6 +4667,7 @@ pub fn install_preview_data(
             time: "11-05 09:12".into(),
             status: "idle".into(),
             active: false,
+            selected: false,
         },
     ];
     ui.set_sessions(ModelRc::from(Rc::new(VecModel::from(sessions))));
@@ -5313,6 +5417,18 @@ pub fn open_preview_page(ui: &MobileWindow, page: &str) {
         "drawer" => {
             ui.set_drawer_open(true);
         }
+        "drawer-selection" => {
+            ui.set_drawer_open(true);
+            ui.set_thread_selection_mode(true);
+            ui.invoke_toggle_session_selection("preview-1".into());
+            ui.invoke_toggle_session_selection("preview-2".into());
+        }
+        "thread-actions" => {
+            ui.set_drawer_open(true);
+            ui.set_thread_sheet_id("preview-1".into());
+            ui.set_thread_sheet_title("移动端聊天区对齐".into());
+            ui.set_thread_sheet_open(true);
+        }
         // 加号面板：`plus` 是三个入口，`plus-presets` 展开第二页的预设问题列表。
         "plus" => {
             ui.set_plus_sheet_open(true);
@@ -5369,6 +5485,10 @@ pub fn open_preview_page(ui: &MobileWindow, page: &str) {
         }
         "settings" => {
             ui.set_settings_page(0);
+            ui.set_settings_open(true);
+        }
+        "archived" => {
+            ui.set_settings_page(5);
             ui.set_settings_open(true);
         }
         // 通用偏好页（主题、字号、语言）：核对没有「发送键」后的表单高度。
@@ -5792,9 +5912,11 @@ pub fn open_preview_page(ui: &MobileWindow, page: &str) {
                 &preview_trajectory(),
                 filter,
             )))));
-            let (audit, segments, bars) = preview_trajectory_audit();
+            let (audit, segments, ticks, boundaries, bars) = preview_trajectory_audit();
             ui.set_trajectory_audit(audit);
             ui.set_trajectory_segments(ModelRc::from(Rc::new(VecModel::from(segments))));
+            ui.set_trajectory_ticks(ModelRc::from(Rc::new(VecModel::from(ticks))));
+            ui.set_trajectory_boundaries(ModelRc::from(Rc::new(VecModel::from(boundaries))));
             ui.set_trajectory_bars(ModelRc::from(Rc::new(VecModel::from(bars))));
             ui.set_trajectory_open(true);
         }

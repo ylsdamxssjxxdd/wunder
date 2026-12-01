@@ -121,6 +121,22 @@ fn preferences_validate_and_persist() {
     );
 }
 
+#[test]
+fn last_open_session_survives_preference_writes() {
+    let _serial = serial();
+    let runtime = start_isolated().expect("isolated runtime");
+    let first = runtime.create_session(None).expect("first session");
+    let second = runtime.create_session(None).expect("second session");
+    runtime.remember_open_session(&second.id).expect("remember");
+    assert_eq!(runtime.last_open_session().as_deref(), Some(second.id.as_str()));
+    runtime
+        .save_preferences("mountain", "enter", 16, "github")
+        .expect("save unrelated preferences");
+    assert_eq!(runtime.last_open_session().as_deref(), Some(second.id.as_str()));
+    runtime.remember_open_session(&first.id).expect("remember switch");
+    assert_eq!(runtime.last_open_session().as_deref(), Some(first.id.as_str()));
+}
+
 /// 本地运行时页把 node / bash 的探测结论直接填进输入框：结论必须是绝对路径，
 /// 不能只是一个 PATH 里的裸命令名。
 #[test]

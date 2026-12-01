@@ -39,6 +39,36 @@ pub(super) fn with_test_desktop(test: impl FnOnce(Arc<NativeDesktop>, &std::path
 }
 
 #[test]
+fn batch_archive_moves_the_active_thread_to_a_remaining_session() {
+    with_test_desktop(|desktop, _| {
+        let first = desktop.create_session(None).unwrap().id;
+        let second = desktop.create_session(None).unwrap().id;
+        let third = desktop.create_session(None).unwrap().id;
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let generation = Arc::new(AtomicU64::new(0));
+        let mut watch = None;
+        select_session(&desktop, &shared, &first, &generation, &mut watch).unwrap();
+        archive_local_sessions(
+            &desktop,
+            &shared,
+            vec![first.clone(), second.clone()],
+            &generation,
+            &mut watch,
+        );
+        let state = shared.lock().unwrap();
+        assert_eq!(state.session_id, third);
+        assert!(state.selected_sessions.is_empty());
+        assert!(!state.sessions.iter().any(|row| row.id == first || row.id == second));
+        assert!(state.archived_sessions.iter().any(|row| row.id == first));
+        assert!(state.archived_sessions.iter().any(|row| row.id == second));
+        drop(state);
+        if let Some(watch) = watch {
+            watch.cancel();
+        }
+    });
+}
+
+#[test]
 fn running_thread_reopens_while_its_execution_lock_is_live() {
     with_test_desktop(|desktop, _| {
         let session = desktop.create_session(None).unwrap().id;

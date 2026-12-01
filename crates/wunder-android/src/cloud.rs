@@ -236,6 +236,7 @@ pub fn refresh_threads(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
                     time: String::new().into(),
                     status: thread.status.into(),
                     active: false,
+                    selected: false,
                 })
                 .map(|mut session| {
                     if session.id.as_str() == active {
@@ -246,6 +247,7 @@ pub fn refresh_threads(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
                 .collect::<Vec<_>>();
             if let Ok(mut state) = shared.lock() {
                 state.cloud_threads = sessions;
+                crate::engine::sync_session_selection(&mut state);
                 state.cloud_threads_rev = state.cloud_threads_rev.wrapping_add(1);
                 state.touch();
             }

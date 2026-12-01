@@ -28,40 +28,38 @@ export struct TrajectoryItem {
     round: int,
 }
 
-// One normalized span on the audit time bar. Values are 0..1 across the
-// loaded window, so the UI never recomputes a time domain. Lanes mirror the
-// desktop timeline: 0 input, 1 model, 2 tool/subagent.
 export struct TrajectorySegment {
     offset: float,
     width: float,
     kind: int,
     lane: int,
-    // First row of a user turn; draws the desktop-style boundary line.
-    boundary: bool,
     failed: bool,
+    item-index: int,
 }
 
-// One per-step duration bar. The ratio is relative to the longest step in the
-// loaded window; unreported steps render as a baseline tick.
+export struct TrajectoryTick { pos: float, label: string }
+export struct TrajectoryBoundary { pos: float, label: string }
+
 export struct TrajectoryBar {
     ratio: float,
+    delta-ratio: float,
+    cache-ratio: float,
     kind: int,
     failed: bool,
     reported: bool,
-    peak: bool,
     label: string,
+    item-index: int,
 }
 
-// Page-level audit facts: the span, the consumption, and the failure count.
 export struct TrajectoryAudit {
     enabled: bool,
     start: string,
     end: string,
     span: string,
-    // Longest single step, used as the histogram's default caption.
-    peak: string,
     summary: string,
     failed: int,
+    token-summary: string,
+    delta-summary: string,
 }
 
 global TrajTone {
@@ -110,23 +108,19 @@ component FilterChip inherits Rectangle {
     }
 }
 
-// Time range + three-lane timeline + per-step duration histogram. This strip
-// is the only always-visible auditing surface on the page. Bars stay touch-
-// sized and scroll horizontally when a thread has many steps.
 component AuditBar inherits Rectangle {
     in property <TrajectoryAudit> audit;
     in property <[TrajectorySegment]> segments: [];
+    in property <[TrajectoryTick]> ticks: [];
+    in property <[TrajectoryBoundary]> boundaries: [];
     in property <[TrajectoryBar]> bars: [];
+    in-out property <bool> token-total: true;
     in-out property <int> selected-bar: -1;
-    height: root.audit.enabled ? (root.bars.length > 0 ? 140px : 76px) : 0px;
+    height: root.audit.enabled ? (root.bars.length > 0 ? (root.selected-bar >= 0 ? 224px : 196px) : 126px) : 0px;
     visible: root.audit.enabled;
     background: Theme.surface;
 
-    // A reload or filter change swaps the whole bar list; drop the stale
-    // selection so the caption never describes a different step.
-    changed bars => {
-        root.selected-bar = -1;
-    }
+    changed bars => { root.selected-bar = -1; }
 
     VerticalLayout {
         padding-left: 12px;
@@ -135,15 +129,10 @@ component AuditBar inherits Rectangle {
         padding-bottom: 8px;
         spacing: 4px;
 
-        // Clock range with the total elapsed time in the middle.
         HorizontalLayout {
+            height: 18px;
             spacing: 6px;
-            Text {
-                text: root.audit.start;
-                color: Theme.muted;
-                font-size: Theme.font-2xs;
-                vertical-alignment: center;
-            }
+            Text { text: root.audit.start; color: Theme.muted; font-size: Theme.font-2xs; vertical-alignment: center; }
             Rectangle { horizontal-stretch: 1; }
             if root.audit.span != "" : Text {
                 text: "总耗时 " + root.audit.span;
@@ -153,156 +142,157 @@ component AuditBar inherits Rectangle {
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
-            Text {
-                text: root.audit.end;
-                color: Theme.muted;
-                font-size: Theme.font-2xs;
-                vertical-alignment: center;
-            }
+            Text { text: root.audit.end; color: Theme.muted; font-size: Theme.font-2xs; vertical-alignment: center; }
         }
 
-        // Compact three-lane timeline: input / model / tool, with quarter grid
-        // lines. Lanes keep overlapping model and tool work visible instead of
-        // drawing every span on one line.
-        track := Rectangle {
-            height: 22px;
-            border-radius: 4px;
-            background: Theme.panel;
-            clip: true;
+        HorizontalLayout {
+            height: 70px;
+            spacing: 0px;
             Rectangle {
-                x: track.width * 0.25;
-                width: 0.5px;
-                height: 100%;
-                background: Theme.border;
-                opacity: 0.55;
+                width: 42px;
+                Text { x: 0px; y: 2px; width: 38px; height: 14px; text: "Δt"; color: Theme.muted; font-family: Theme.font-mono; font-size: 9px; horizontal-alignment: right; }
+                Text { x: 0px; y: 35px; width: 38px; height: 10px; text: "输入"; color: Theme.muted; font-size: 9px; horizontal-alignment: right; }
+                Text { x: 0px; y: 47px; width: 38px; height: 10px; text: "模型"; color: Theme.muted; font-size: 9px; horizontal-alignment: right; }
+                Text { x: 0px; y: 59px; width: 38px; height: 10px; text: "工具"; color: Theme.muted; font-size: 9px; horizontal-alignment: right; }
             }
-            Rectangle {
-                x: track.width * 0.5;
-                width: 0.5px;
-                height: 100%;
-                background: Theme.border;
-                opacity: 0.55;
-            }
-            Rectangle {
-                x: track.width * 0.75;
-                width: 0.5px;
-                height: 100%;
-                background: Theme.border;
-                opacity: 0.55;
-            }
-            Rectangle { y: 7px; width: 100%; height: 1px; background: Theme.border; opacity: 0.35; }
-            Rectangle { y: 14px; width: 100%; height: 1px; background: Theme.border; opacity: 0.35; }
-            for segment[index] in root.segments : Rectangle {
-                visible: segment.boundary;
-                x: track.width * segment.offset;
-                width: 0.5px;
-                height: 100%;
-                background: Theme.border-strong;
-                opacity: 0.55;
-            }
-            for segment[index] in root.segments : Rectangle {
-                // Zero-duration rows at the very end still get a visible
-                // marker instead of being clipped past the track edge.
-                x: min(track.width - max(2px, track.width * segment.width), track.width * segment.offset);
-                y: 1px + segment.lane * 7px;
-                width: max(2px, track.width * segment.width);
-                height: 5px;
-                border-radius: 1.5px;
-                background: segment.failed ? Theme.danger : TrajTone.color(segment.kind);
-            }
-        }
-
-        if root.bars.length > 0 : HorizontalLayout {
-            spacing: 6px;
-            Text {
-                text: "单步耗时";
-                color: Theme.muted;
-                font-size: Theme.font-2xs;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            Text {
-                text: root.selected-bar >= 0 && root.selected-bar < root.bars.length
-                    ? root.bars[root.selected-bar].label
-                    : root.audit.peak != ""
-                        ? "峰值 " + root.audit.peak + " · 点按柱查看"
-                        : "点按柱查看单步耗时";
-                color: root.selected-bar >= 0 ? Theme.text-secondary : Theme.muted;
-                font-size: Theme.font-2xs;
-                overflow: elide;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-            }
-        }
-
-        if root.bars.length > 0 : Rectangle {
-            height: 42px;
-            clip: true;
-            chart-scroll := ScrollView {
-                width: 100%;
-                height: 100%;
-                vertical-scrollbar-policy: always-off;
-                horizontal-scrollbar-policy: as-needed;
-                mouse-drag-pan-enabled: true;
-                content-width: max(self.visible-width, 8px + 7px * root.bars.length);
-                content-height: self.visible-height;
-                HorizontalLayout {
-                    width: max(chart-scroll.visible-width, 8px + 7px * root.bars.length);
-                    padding-left: 4px;
-                    padding-right: 4px;
-                    padding-top: 2px;
-                    padding-bottom: 10px;
-                    spacing: 1px;
-                    for bar[i] in root.bars : bar-cell := Rectangle {
-                        horizontal-stretch: 1;
-                        min-width: 5px;
-                        // Baseline under every step, so unreported durations
-                        // still read as a tick rather than an empty gap.
-                        Rectangle {
-                            y: parent.height - 1px;
-                            width: 100%;
-                            height: 1px;
-                            background: Theme.border;
-                        }
-                        bar-fill := Rectangle {
-                            y: parent.height - self.height;
-                            width: 100%;
-                            height: bar.reported ? max(2px, parent.height * max(0.04, bar.ratio)) : 2px;
-                            border-radius: 1px;
-                            background: bar.failed ? Theme.danger : bar.peak ? Theme.warning : TrajTone.color(bar.kind);
-                            opacity: bar.reported ? 1.0 : 0.45;
-                        }
-                        if bar-touch.has-hover || root.selected-bar == i : Rectangle {
-                            x: -2px;
-                            y: bar-fill.y - 2px;
-                            width: parent.width + 4px;
-                            height: bar-fill.height + 4px;
-                            border-radius: 3px;
-                            border-width: 1px;
-                            border-color: root.selected-bar == i ? Theme.warning : bar.peak ? Theme.warning : TrajTone.color(bar.kind);
-                            background: transparent;
-                        }
-                        bar-touch := TouchArea {
-                            clicked => { root.selected-bar = i; }
-                        }
-                        accessible-role: button;
-                        accessible-label: bar.label;
-                    }
+            track := Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                for tick in root.ticks : Text {
+                    x: clamp(tick.pos * parent.width - self.preferred-width / 2, 0px, parent.width - self.preferred-width);
+                    y: 0px;
+                    height: 14px;
+                    text: tick.label;
+                    color: Theme.muted;
+                    font-family: Theme.font-mono;
+                    font-size: 9px;
+                }
+                for boundary in root.boundaries : Text {
+                    x: clamp(boundary.pos * parent.width - self.preferred-width / 2, 0px, parent.width - self.preferred-width);
+                    y: 14px;
+                    height: 12px;
+                    text: boundary.label;
+                    color: Theme.muted;
+                    font-family: Theme.font-mono;
+                    font-size: 8px;
+                }
+                Rectangle { y: 30px; width: 100%; height: 40px; background: Theme.panel; }
+                for boundary in root.boundaries : Rectangle {
+                    x: boundary.pos * parent.width;
+                    y: 30px;
+                    width: 0.5px;
+                    height: 40px;
+                    background: Theme.border;
+                }
+                for segment in root.segments : Rectangle {
+                    x: min(parent.width - max(2px, parent.width * segment.width), parent.width * segment.offset);
+                    y: 34px + segment.lane * 12px;
+                    width: max(2px, parent.width * segment.width);
+                    height: 8px;
+                    border-radius: 1px;
+                    background: segment.failed ? Theme.danger : TrajTone.color(segment.kind);
                 }
             }
         }
 
+        if root.bars.length > 0 : HorizontalLayout {
+            height: 58px;
+            spacing: 0px;
+            Rectangle {
+                width: 42px;
+                Text {
+                    x: 0px;
+                    width: 38px;
+                    height: parent.height;
+                    text: root.token-total ? "总消耗" : "新增占用";
+                    color: Theme.accent-ink;
+                    font-size: 9px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.token-total = !root.token-total; root.selected-bar = -1; } }
+            }
+            token-band := Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                chart-scroll := ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    vertical-scrollbar-policy: always-off;
+                    horizontal-scrollbar-policy: as-needed;
+                    mouse-drag-pan-enabled: true;
+                    content-width: max(self.visible-width, 8px + 7px * root.bars.length);
+                    content-height: self.visible-height;
+                    HorizontalLayout {
+                        width: max(chart-scroll.visible-width, 8px + 7px * root.bars.length);
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        padding-top: 4px;
+                        padding-bottom: 12px;
+                        spacing: 1px;
+                        for bar[i] in root.bars : bar-cell := Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 6px;
+                            max-width: 28px;
+                            property <float> ratio: root.token-total ? bar.ratio : bar.delta-ratio;
+                            bar-fill := Rectangle {
+                                y: parent.height - self.height;
+                                width: 100%;
+                                height: bar.reported ? max(2px, parent.height * max(0.04, bar-cell.ratio)) : 2px;
+                                border-radius: 1px;
+                                background: !bar.reported ? Theme.muted : bar.failed ? Theme.danger : #4176E6;
+                                opacity: bar.reported ? 1.0 : 0.45;
+                            }
+                            if root.token-total && bar.reported && bar.cache-ratio > 0 : Rectangle {
+                                y: parent.height - self.height;
+                                width: 100%;
+                                height: bar-fill.height * bar.cache-ratio;
+                                border-radius: 1px;
+                                background: #DD8629;
+                            }
+                            if bar-touch.has-hover || root.selected-bar == i : Rectangle {
+                                x: -2px;
+                                y: bar-fill.y - 2px;
+                                width: parent.width + 4px;
+                                height: bar-fill.height + 4px;
+                                border-radius: 3px;
+                                border-width: 1px;
+                                border-color: root.selected-bar == i ? Theme.warning : Theme.accent;
+                                background: transparent;
+                            }
+                            bar-touch := TouchArea { clicked => { root.selected-bar = i; } }
+                            accessible-role: button;
+                            accessible-label: bar.label;
+                        }
+                    }
+                }
+            }
+            Text {
+                width: 64px;
+                text: root.token-total ? root.audit.token-summary : root.audit.delta-summary;
+                color: Theme.muted;
+                font-family: Theme.font-mono;
+                font-size: 9px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
         HorizontalLayout {
+            height: root.selected-bar >= 0 ? 50px : 22px;
             spacing: 8px;
             Text {
                 horizontal-stretch: 1;
-                text: root.audit.summary;
+                text: root.selected-bar >= 0 && root.selected-bar < root.bars.length
+                    ? root.bars[root.selected-bar].label : root.audit.summary;
                 color: Theme.text-secondary;
                 font-size: Theme.font-2xs;
                 overflow: elide;
+                wrap: root.selected-bar >= 0 ? word-wrap : no-wrap;
                 vertical-alignment: center;
             }
-            if root.audit.failed > 0 : Text {
+            if root.selected-bar < 0 && root.audit.failed > 0 : Text {
                 text: "" + root.audit.failed + " 失败";
                 color: Theme.danger;
                 font-size: Theme.font-2xs;
@@ -311,12 +301,7 @@ component AuditBar inherits Rectangle {
             }
         }
     }
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        width: 100%;
-        background: Theme.border;
-    }
+    Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: Theme.border; }
 }
 
 // One-line ledger row. The summary and body are mounted only after the row is
@@ -478,9 +463,12 @@ export component TrajectoryPage inherits Rectangle {
     in property <bool> loading: false;
     in property <string> error: "";
     in property <[TrajectoryItem]> items: [];
-    in property <TrajectoryAudit> audit: { enabled: false, start: "", end: "", span: "", peak: "", summary: "", failed: 0 };
+    in property <TrajectoryAudit> audit;
     in property <[TrajectorySegment]> segments: [];
+    in property <[TrajectoryTick]> ticks: [];
+    in property <[TrajectoryBoundary]> boundaries: [];
     in property <[TrajectoryBar]> bars: [];
+    in-out property <bool> token-total: true;
     // 0 all, 1 conversation, 2 tools, 3 system. The Rust projection applies
     // the filter so turn group labels survive when their user row is hidden.
     in-out property <int> filter: 0;
@@ -575,7 +563,10 @@ export component TrajectoryPage inherits Rectangle {
         AuditBar {
             audit: root.audit;
             segments: root.segments;
+            ticks: root.ticks;
+            boundaries: root.boundaries;
             bars: root.bars;
+            token-total <=> root.token-total;
         }
 
         // Touch-first filter strip: one thumb-sized row instead of desktop
