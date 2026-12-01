@@ -39,6 +39,26 @@ pub(super) fn with_test_desktop(test: impl FnOnce(Arc<NativeDesktop>, &std::path
 }
 
 #[test]
+fn an_unchanged_catalogue_still_restores_an_unpinned_thread_model() {
+    with_test_desktop(|desktop, _| {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        refresh_sessions(&desktop, &shared, None);
+        let expected = shared.lock().unwrap().model_key.clone();
+        assert!(!expected.is_empty());
+        {
+            let mut state = shared.lock().unwrap();
+            state.model_key.clear();
+            state.model_name.clear();
+            state.model_pinned = false;
+        }
+        refresh_sessions(&desktop, &shared, None);
+        let state = shared.lock().unwrap();
+        assert_eq!(state.model_key, expected);
+        assert_eq!(state.model_name, expected);
+    });
+}
+
+#[test]
 fn batch_archive_moves_the_active_thread_to_a_remaining_session() {
     with_test_desktop(|desktop, _| {
         let first = desktop.create_session(None).unwrap().id;

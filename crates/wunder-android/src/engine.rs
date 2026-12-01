@@ -5087,14 +5087,31 @@ fn is_llm_card(model: &ModelCard) -> bool {
     model.model_type.eq_ignore_ascii_case("llm")
 }
 
-/// Conversational default among the projected cards. Per-type defaults live in
-/// separate config slots, so the general `is_default` flag alone could pick an
-/// embedding/ASR entry the composer must never show.
-fn default_llm_key(models: &[ModelCard]) -> Option<String> {
-    models
+/// Resolve the conversational model like the native agent projection: use its
+/// validated key, then the default seat, then the first enabled chat model.
+fn default_llm_key(models: &[ModelCard], agent_model: Option<&str>) -> Option<String> {
+    let available = |key: &str| {
+        models
+            .iter()
+            .any(|model| model.key == key && !model.disabled && is_llm_card(model))
+    };
+    if let Some(key) = agent_model.map(str::trim).filter(|key| available(key)) {
+        return Some(key.to_string());
+    }
+    if let Some(key) = models
         .iter()
         .find(|model| model.is_default && !model.disabled && is_llm_card(model))
         .map(|model| model.key.to_string())
+    {
+        return Some(key);
+    }
+    let mut candidates: Vec<&str> = models
+        .iter()
+        .filter(|model| !model.disabled && is_llm_card(model))
+        .map(|model| model.key.as_str())
+        .collect();
+    candidates.sort_unstable();
+    candidates.first().map(|key| key.to_string())
 }
 
 /// Keep the composer label in step with the catalogue. A thread that picked a
@@ -5106,6 +5123,7 @@ fn reconcile_model_selection(
     state: &mut Shared,
     models: &[ModelCard],
     renamed: Option<(&str, &str)>,
+    agent_model: Option<&str>,
 ) {
     if let Some((old, new)) = renamed {
         if state.model_key == old {
@@ -5121,7 +5139,7 @@ fn reconcile_model_selection(
     if state.model_pinned && present {
         return;
     }
-    let next = default_llm_key(models).unwrap_or_default();
+    let next = default_llm_key(models, agent_model).unwrap_or_default();
     if state.model_key == next && state.model_name == next && !state.model_pinned {
         return;
     }
@@ -5146,7 +5164,7 @@ fn apply_model_settings(
     // A save/delete that did not move the catalogue must not re-publish it:
     // replacing the identical Slint list resets the model sheet for nothing.
     if state.models != models {
-        reconcile_model_selection(&mut state, &models, renamed);
+        reconcile_model_selection(&mut state, &models, renamed, None);
         state.models = models;
         state.models_rev = state.models_rev.wrapping_add(1);
     }
@@ -5175,6 +5193,14 @@ fn refresh_sessions(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, active
     let models = settings
         .as_ref()
         .map(|settings| settings.models.iter().map(model_card).collect::<Vec<_>>());
+    let agent_model = models.as_ref().and_then(|cards| {
+        let has_default = cards
+            .iter()
+            .any(|model| model.is_default && !model.disabled && is_llm_card(model));
+        (!has_default)
+            .then(|| desktop.default_agent().ok().map(|agent| agent.model))
+            .flatten()
+    });
     if let Ok(mut state) = shared.lock() {
         // Refresh calls arrive on drawer open, thread switches, renames and
         // after every turn. Replacing an identical list rebuilt the Slint
@@ -5186,10 +5212,12 @@ fn refresh_sessions(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, active
         }
         sync_session_selection(&mut state);
         if let Some(models) = models {
+            // Resolve on every thread switch, not only when the catalogue
+            // changes: pinned and unpinned threads can share the same list.
+            reconcile_model_selection(&mut state, &models, None, agent_model.as_deref());
             // A failed settings read must keep the last known catalogue: an
             // empty replacement would blank the model chip and the list.
             if state.models != models {
-                reconcile_model_selection(&mut state, &models, None);
                 state.models = models;
                 state.models_rev = state.models_rev.wrapping_add(1);
             }
@@ -10397,7 +10425,7 @@ mod tests {
         state.model_name = "doomed".into();
         state.model_pinned = true;
         let models = vec![model_card_fixture("spare", true)];
-        reconcile_model_selection(&mut state, &models, None);
+        reconcile_model_selection(&mut state, &models, None, None);
         assert_eq!(state.model_key, "spare");
         assert_eq!(state.model_name, "spare");
         assert!(!state.model_pinned);
@@ -10414,9 +10442,36 @@ mod tests {
             model_card_fixture("old-default", false),
             model_card_fixture("new-default", true),
         ];
-        reconcile_model_selection(&mut state, &models, None);
+        reconcile_model_selection(&mut state, &models, None, None);
         assert_eq!(state.model_key, "new-default");
         assert_eq!(state.model_name, "new-default");
+    }
+
+    #[test]
+    fn an_unpinned_thread_recovers_the_agent_model_without_a_default_pointer() {
+        let mut state = Shared::default();
+        let models = vec![
+            model_card_fixture("first-model", false),
+            model_card_fixture("configured-model", false),
+        ];
+        reconcile_model_selection(&mut state, &models, None, Some("configured-model"));
+        assert_eq!(state.model_key, "configured-model");
+        assert_eq!(state.model_name, "configured-model");
+        assert!(!state.model_pinned);
+    }
+
+    #[test]
+    fn a_missing_default_falls_back_to_the_first_available_chat_model() {
+        let mut disabled = model_card_fixture("a-disabled", false);
+        disabled.disabled = true;
+        let mut embedding = model_card_fixture("b-embedding", false);
+        embedding.model_type = "embedding".into();
+        let models = vec![
+            disabled,
+            embedding,
+            model_card_fixture("c-chat", false),
+        ];
+        assert_eq!(default_llm_key(&models, None).as_deref(), Some("c-chat"));
     }
 
     /// 改名不应把钉住该模型的线程甩回默认模型。
@@ -10430,7 +10485,7 @@ mod tests {
             model_card_fixture("new-key", false),
             model_card_fixture("spare", true),
         ];
-        reconcile_model_selection(&mut state, &models, Some(("old-key", "new-key")));
+        reconcile_model_selection(&mut state, &models, Some(("old-key", "new-key")), None);
         assert_eq!(state.model_key, "new-key");
         assert_eq!(state.model_name, "new-key");
         assert!(state.model_pinned);
@@ -10442,7 +10497,7 @@ mod tests {
         let mut embedding = model_card_fixture("embedding-model", true);
         embedding.model_type = "embedding".into();
         let models = vec![embedding, model_card_fixture("chat-model", true)];
-        assert_eq!(default_llm_key(&models).as_deref(), Some("chat-model"));
+        assert_eq!(default_llm_key(&models, None).as_deref(), Some("chat-model"));
     }
 
     /// 线程钉住的模型被改成非会话类型后，运行时已不再采用这个钉住，输入框
@@ -10456,7 +10511,7 @@ mod tests {
         let mut embedding = model_card_fixture("embedding-model", false);
         embedding.model_type = "embedding".into();
         let models = vec![embedding, model_card_fixture("chat-model", true)];
-        reconcile_model_selection(&mut state, &models, None);
+        reconcile_model_selection(&mut state, &models, None, None);
         assert_eq!(state.model_key, "chat-model");
         assert!(!state.model_pinned);
     }
