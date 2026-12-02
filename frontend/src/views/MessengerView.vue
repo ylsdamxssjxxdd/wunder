@@ -152,7 +152,7 @@
             data-testid="messenger-message-list"
             :class="{
               'is-messages': hasActiveThread || localThreadActive,
-              'is-agent': resolvedMessageConversationKind === 'agent' || localThreadActive
+              'is-agent': chatComposerConversationKind === 'agent' || localThreadActive
             }"
             @scroll.passive="handleMessageListScroll"
             @click="handleMessageContentClick"
@@ -753,7 +753,6 @@ const openAgentById = controller.openAgentById;
 const openSessionTrajectory = controller.openSessionTrajectory;
 const renameTimelineSession = controller.renameTimelineSession;
 const resolveAgentRuntimeState = controller.resolveAgentRuntimeState;
-const resolvedMessageConversationKind = controller.resolvedMessageConversationKind;
 const resourcePreviewContent = controller.resourcePreviewContent;
 const resourcePreviewHint = controller.resourcePreviewHint;
 const resourcePreviewKind = controller.resourcePreviewKind;

@@ -195,7 +195,7 @@ test('设置页：11 分类可进入并可返回', async ({ page, request }) => 
   expect(pageErrors, `page errors: ${pageErrors.join(' | ')}`).toEqual([]);
 });
 
-test('设置浮窗：背景输入区保持挂载且布局不跳变', async ({ page, request }) => {
+test('设置浮窗：背景聊天与输入区保持原位', async ({ page, request }) => {
   const username = `e2e_settings_composer_${Date.now().toString(36)}`;
   const password = 'Passw0rd!23';
   const registered = await request.post('/wunder/auth/register', {
@@ -218,9 +218,24 @@ test('设置浮窗：背景输入区保持挂载且布局不跳变', async ({ pa
 
   const composerInput = page.locator('[data-testid="chat-composer-input"]').first();
   const composerFooter = page.locator('.messenger-chat-footer').first();
+  const messageList = page.locator('[data-testid="messenger-message-list"]').first();
+  const readBackgroundChatState = async () => messageList.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const panel = element.querySelector('.messenger-message-panel');
+    const panelRect = panel?.getBoundingClientRect();
+    return {
+      className: element.className,
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      panelRect: panelRect ? { x: panelRect.x, y: panelRect.y, width: panelRect.width, height: panelRect.height } : null,
+      scrollTop: element.scrollTop,
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight
+    };
+  });
   await expect(composerInput).toBeVisible({ timeout: 30_000 });
   const composerFooterBox = await composerFooter.boundingBox();
   expect(composerFooterBox).not.toBeNull();
+  const backgroundChatBefore = await readBackgroundChatState();
 
   const overlay = page.locator('[data-testid="messenger-settings"]').first();
   const settingsButton = page.locator('.messenger-sidebar-settings').first();
@@ -237,8 +252,11 @@ test('设置浮窗：背景输入区保持挂载且布局不跳变', async ({ pa
   const settingsComposerFooterBox = await composerFooter.boundingBox();
   expect(settingsComposerFooterBox).not.toBeNull();
   expect(settingsComposerFooterBox!.height).toBe(composerFooterBox!.height);
+  expect(settingsComposerFooterBox!.y).toBe(composerFooterBox!.y);
+  expect(await readBackgroundChatState()).toEqual(backgroundChatBefore);
 
   await page.locator('[data-testid="settings-close"]').first().click();
   await expect(overlay).toHaveCount(0);
   await expect(composerInput).toBeVisible();
+  expect(await readBackgroundChatState()).toEqual(backgroundChatBefore);
 });
