@@ -93,7 +93,7 @@ async fn watch(
             sink.send(Message::Text(json!({"type":"connect","request_id":"cloud_connect","payload":{"protocol_version":1}}).to_string().into())).await?;
             let mut subscribed = false;
             let opened = tokio::time::Instant::now();
-            let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+            let mut heartbeat = crate::runtime_tuning::coalescing_interval(Duration::from_secs(15));
             let mut last_received = tokio::time::Instant::now();
             loop {
                 tokio::select! {

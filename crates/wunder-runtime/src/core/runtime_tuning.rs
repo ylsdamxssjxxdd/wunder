@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 use std::fs;
 use std::thread;
+use std::time::Duration;
 
 use super::blocking;
 
@@ -61,6 +62,23 @@ pub fn available_parallelism() -> usize {
         .unwrap_or(2)
         .max(1);
     cgroup_cpu_parallelism().map_or(host_parallelism, |quota| host_parallelism.min(quota))
+}
+
+/// Periodic observations and heartbeats need the latest state, not every tick
+/// that elapsed while the process was asleep or the executor was stalled.
+pub fn coalescing_interval(period: Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
+}
+
+pub fn coalescing_interval_at(
+    start: tokio::time::Instant,
+    period: Duration,
+) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval_at(start, period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
 }
 
 #[cfg(target_os = "linux")]
@@ -169,9 +187,24 @@ fn normalize_thread_count(raw: Option<&str>, default_value: usize, max_value: us
 #[cfg(test)]
 mod tests {
     use super::{
-        blocking, default_server_blocking_threads, normalize_thread_count, parse_cgroup_v2_cpu_max,
-        parse_cpu_quota,
+        blocking, coalescing_interval, default_server_blocking_threads, normalize_thread_count,
+        parse_cgroup_v2_cpu_max, parse_cpu_quota,
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn periodic_tick_skips_time_spent_asleep() {
+        let mut ticker = coalescing_interval(std::time::Duration::from_secs(1));
+        ticker.tick().await;
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+
+        ticker.tick().await;
+        assert!(
+            tokio::time::timeout(std::time::Duration::ZERO, ticker.tick())
+                .await
+                .is_err(),
+            "one resumed observation must not be followed by a missed-tick burst"
+        );
+    }
 
     #[test]
     fn blocking_pool_floor_covers_every_class_reserve() {

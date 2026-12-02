@@ -329,16 +329,13 @@ impl WindowFlags {
             style &= !WS_OVERLAPPEDWINDOW;
         }
 
-        // Winit normally retains WS_CAPTION and WS_SYSMENU for an undecorated
-        // top-level so the frame can participate in Windows' snap behavior;
-        // WM_NCCALCSIZE then covers the non-client area. That works on modern
-        // Windows, but after a frame refresh Win7 may briefly paint the latent
-        // system caption control before the custom client chrome receives its
-        // input. A frameless application already owns those controls, so keep
-        // WS_SIZEBOX for edge resizing/snap but remove every native caption
-        // style from the actual HWND.
+        // WM_NCCALCSIZE makes the non-client area client area, so the caption
+        // itself must stay hidden behind the application's custom chrome. The
+        // command styles are independent: WS_MINIMIZEBOX lets the taskbar
+        // toggle minimize/restore, while WS_SIZEBOX, WS_MAXIMIZEBOX and
+        // WS_SYSMENU keep the native move/snap layouts available.
         if !self.contains(WindowFlags::MARKER_DECORATIONS) {
-            style &= !(WS_CAPTION | WS_BORDER | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+            style &= !(WS_CAPTION | WS_BORDER);
             style_ex &= !WS_EX_WINDOWEDGE;
         }
 
@@ -567,5 +564,28 @@ impl CursorFlags {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frameless_chrome_keeps_taskbar_and_snap_command_styles() {
+        let flags = WindowFlags::RESIZABLE
+            | WindowFlags::MINIMIZABLE
+            | WindowFlags::MAXIMIZABLE
+            | WindowFlags::CLOSABLE
+            | WindowFlags::ON_TASKBAR;
+        let (style, style_ex) = flags.to_window_styles();
+
+        assert_eq!(style & WS_CAPTION, 0);
+        assert_eq!(style_ex & WS_EX_WINDOWEDGE, 0);
+        assert_ne!(style & WS_MINIMIZEBOX, 0);
+        assert_ne!(style & WS_MAXIMIZEBOX, 0);
+        assert_ne!(style & WS_SYSMENU, 0);
+        assert_ne!(style & WS_SIZEBOX, 0);
+        assert_ne!(style_ex & WS_EX_APPWINDOW, 0);
     }
 }

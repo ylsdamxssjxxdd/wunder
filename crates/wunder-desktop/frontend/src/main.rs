@@ -54,6 +54,7 @@ mod os_drag;
 mod pet_settings;
 mod pet_window;
 mod pointer_chase;
+mod power;
 mod runtime_phase;
 mod runtime_settings;
 mod screen_capture;
@@ -146,6 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     startup_log("font_ready", startup_boot);
 
     let app = MainWindow::new()?;
+    power::install(&app);
     startup_log("main_window_new", startup_boot);
     // 右键菜单画在窗口内，不用原生 Win32 菜单。TrackPopupMenu 会在 UI 线程跑
     // 嵌套模态循环：菜单开着期间不出帧、不跑定时器，流式输出的回复会整段冻住。
@@ -474,12 +476,7 @@ fn install_composer_popover_dismissal(app: &MainWindow, sidebar_context: sidebar
                         app.global::<Theme>().get_radius_lg(),
                     );
                 }
-                let weak = weak.clone();
-                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-                    if let Some(app) = weak.upgrade() {
-                        native_chat::resume_rendering(&app);
-                    }
-                });
+                power::request_resume();
                 return EventResult::Propagate;
             }
             winit::event::WindowEvent::CursorMoved { position, .. } => {
@@ -1413,6 +1410,7 @@ fn install_slint_platform() -> Result<(), Box<dyn std::error::Error>> {
     // notice, screenshot selector, help, terminal) keep the system frame.
     let frameless_first_window = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let backend = i_slint_backend_winit::Backend::builder()
+        .with_event_loop_builder(power::event_loop_builder())
         .with_renderer_name("software")
         .with_window_attributes_hook({
             let frameless_first_window = std::sync::Arc::clone(&frameless_first_window);
@@ -1479,14 +1477,10 @@ fn install_slint_platform() -> Result<(), Box<dyn std::error::Error>> {
                     .with_min_inner_size(winit::dpi::LogicalSize::new(MIN_WINDOW_W, MIN_WINDOW_H))
                     .with_title("wunder 桌面版")
                     .with_decorations(!frameless)
-                    // A frameless window owns its caption buttons in client
-                    // content; a latent system button can surface after the
-                    // first minimize/maximize transition on Win7 otherwise.
-                    .with_enabled_buttons(if frameless {
-                        winit::window::WindowButtons::empty()
-                    } else {
-                        winit::window::WindowButtons::all()
-                    });
+                    // Custom chrome hides the native caption, not the window's
+                    // command styles: the shell needs them for taskbar
+                    // minimize/restore and snap layouts.
+                    .with_enabled_buttons(winit::window::WindowButtons::all());
                 attributes
             }
         })
@@ -1556,6 +1550,36 @@ mod window_frame_tests {
             (width - 5, height - 5),
         ] {
             assert_frame(at(x, y), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod context_color_tests {
+    use crate::{ContextColors, MainWindow};
+    use slint::ComponentHandle;
+
+    fn channels(color: slint::Color) -> u32 {
+        u32::from(color.red()) + u32::from(color.green()) + u32::from(color.blue())
+    }
+
+    #[test]
+    fn tiles_are_visibly_colored_at_rest_and_darken_on_hover() {
+        let _ui = crate::test_support::lock();
+        crate::register_bundled_font().expect("register bundled font");
+        let app = MainWindow::new().expect("create main window");
+        let colors = app.global::<ContextColors>();
+        for slot in 1..=6 {
+            let rest = colors.invoke_fill(slot);
+            let hover = colors.invoke_hover_fill(slot);
+            assert!(
+                765 - channels(rest) >= 55,
+                "slot {slot} is too close to white at rest: {rest:?}"
+            );
+            assert!(
+                channels(hover) < channels(rest),
+                "slot {slot} hover must remain a visible highlight: {rest:?} -> {hover:?}"
+            );
         }
     }
 }

@@ -2,7 +2,7 @@ diff --git a/src/platform_impl/windows/window.rs b/src/platform_impl/windows/win
 index 23fec32..13fc73f 100644
 --- a/src/platform_impl/windows/window.rs
 +++ b/src/platform_impl/windows/window.rs
-@@ -1,1580 +1,1601 @@
+@@ -1,1580 +1,1611 @@
 -#![cfg(windows_platform)]
 -
 -use std::cell::Cell;
@@ -1619,14 +1619,14 @@ index 23fec32..13fc73f 100644
 +    CreateWindowExW, EnableMenuItem, FlashWindowEx, GetClientRect, GetCursorPos,
 +    GetForegroundWindow, GetSystemMenu, GetSystemMetrics, GetWindowPlacement, GetWindowTextLengthW,
 +    GetWindowTextW, IsWindowVisible, LoadCursorW, PeekMessageW, PostMessageW, RegisterClassExW,
-+    SetCursor, SetCursorPos, SetForegroundWindow, SetMenuDefaultItem, SetWindowDisplayAffinity,
-+    SetWindowPlacement, SetWindowPos, SetWindowTextW, TrackPopupMenu, CS_HREDRAW, CS_VREDRAW,
-+    CW_USEDEFAULT, FLASHWINFO, FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY,
-+    GWLP_HINSTANCE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
-+    HTTOPLEFT, HTTOPRIGHT, MENU_ITEM_STATE, MFS_DISABLED, MFS_ENABLED, MF_BYCOMMAND, NID_READY,
-+    PM_NOREMOVE, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_DIGITIZER,
-+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN, TPM_RETURNCMD,
-+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCLBUTTONDOWN, WM_SYSCOMMAND, WNDCLASSEXW,
++    SendMessageW, SetCursor, SetCursorPos, SetForegroundWindow, SetMenuDefaultItem,
++    SetWindowDisplayAffinity, SetWindowPlacement, SetWindowPos, SetWindowTextW, TrackPopupMenu,
++    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, FLASHWINFO, FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG,
++    FLASHW_TRAY, GWLP_HINSTANCE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT,
++    HTTOP, HTTOPLEFT, HTTOPRIGHT, MENU_ITEM_STATE, MFS_DISABLED, MFS_ENABLED, MF_BYCOMMAND,
++    NID_READY, PM_NOREMOVE, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE,
++    SM_DIGITIZER, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN,
++    TPM_RETURNCMD, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCLBUTTONDOWN, WM_SYSCOMMAND, WNDCLASSEXW,
 +};
 +
 +use tracing::warn;
@@ -2104,8 +2104,18 @@ index 23fec32..13fc73f 100644
 +            unsafe { ReleaseCapture() };
 +
 +            unsafe {
-+                PostMessageW(window, WM_NCLBUTTONDOWN, wparam, &points as *const _ as LPARAM)
-+            };
++                // A posted request has no completion path when Win7 accepts the
++                // message without entering a native size/move loop. The next
++                // gesture then sees `dragging` forever and returns immediately.
++                // Dispatch synchronously instead: WM_EXITSIZEMOVE normally clears
++                // the flag, and the marker check also releases a request that
++                // never entered the loop. An active nested loop keeps its flag.
++                SendMessageW(window, WM_NCLBUTTONDOWN, wparam, &points as *const _ as LPARAM);
++                let mut guard = window_state.lock().unwrap();
++                if !guard.window_flags.contains(WindowFlags::MARKER_IN_SIZE_MOVE) {
++                    guard.dragging = false;
++                }
++            }
 +        });
 +    }
 +

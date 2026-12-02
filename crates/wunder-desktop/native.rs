@@ -864,7 +864,9 @@ impl NativeDesktop {
         args.native_runtime = true;
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(8)
+                // 桌面版常驻在老机器上；休眠恢复时多个到期任务会被同时唤醒，
+                // 固定 8 线程只会放大 CPU 竞争与 32 位进程的栈地址占用。
+                .worker_threads(wunder_server::runtime_tuning::available_parallelism().min(4))
                 .enable_all()
                 .build()?,
         );

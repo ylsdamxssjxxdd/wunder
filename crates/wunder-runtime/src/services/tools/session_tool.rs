@@ -499,7 +499,7 @@ pub(crate) async fn sessions_spawn(context: &ToolContext<'_>, args: &Value) -> R
         emitter.emit("progress", wait_payload);
     }
     let start_wait = Instant::now();
-    let mut heartbeat = tokio::time::interval_at(
+    let mut heartbeat = crate::runtime_tuning::coalescing_interval_at(
         tokio::time::Instant::now() + Duration::from_secs(5),
         Duration::from_secs(5),
     );

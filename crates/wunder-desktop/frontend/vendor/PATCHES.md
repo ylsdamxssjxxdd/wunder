@@ -226,6 +226,12 @@ that is no longer required rather than carrying it forward blindly.
 - `platform/windows.rs` exposes `with_no_activate`, and
   `platform_impl/windows/window.rs` stores the right-button state used by the
   event loop.
+- `platform_impl/windows/window_state.rs` hides only the native caption for
+  custom chrome. It retains the minimize/maximize/system-menu command styles
+  and thick frame required by taskbar minimize/restore and Windows snap layouts.
+- `platform_impl/windows/window.rs` synchronously dispatches native move/resize
+  and clears `dragging` when no size/move loop was entered. A posted request that
+  Win7 drops can therefore no longer block every later edge-resize gesture.
 - Linux X11 XIM callbacks use the `c_char`-portable signature for aarch64;
   this is required for the ARM64 Linux build.
 - `platform_impl/linux/x11/` keeps the XIM echo machinery: forwarded keys are

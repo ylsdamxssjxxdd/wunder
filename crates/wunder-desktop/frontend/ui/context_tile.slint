@@ -53,22 +53,22 @@ export global ContextColors {
             : #A8AFB8;
     }
     public pure function fill(slot: int) -> color {
-        return slot == 1 ? #F2EDFE
-            : slot == 2 ? #E5F5FD
-            : slot == 3 ? #E5F7F1
-            : slot == 4 ? #FDEDE4
-            : slot == 5 ? #ECEBFC
-            : slot == 6 ? #FEF3C7
-            : #F4F5F7;
+        return slot == 1 ? #E9E0FD
+            : slot == 2 ? #D1EEFB
+            : slot == 3 ? #D2F2E7
+            : slot == 4 ? #FBDDCC
+            : slot == 5 ? #DEDCFA
+            : slot == 6 ? #FCE8B2
+            : #EEF0F3;
     }
     public pure function line(slot: int) -> color {
-        return slot == 1 ? #E3D8FD
-            : slot == 2 ? #C5E9FA
-            : slot == 3 ? #C5E8D7
-            : slot == 4 ? #F6D7C5
-            : slot == 5 ? #D5D3F9
-            : slot == 6 ? #FDE68A
-            : #E2E5E9;
+        return slot == 1 ? #BBA6F6
+            : slot == 2 ? #82D0F4
+            : slot == 3 ? #67C9A6
+            : slot == 4 ? #F2A275
+            : slot == 5 ? #918CF1
+            : slot == 6 ? #F5C453
+            : #D7DBE0;
     }
     // 方块上的两级文字：部位色向正文色/次要色各调一次，和参考实现一致。
     public pure function name(slot: int) -> color {
@@ -89,24 +89,24 @@ export global ContextColors {
             : slot == 6 ? #A16207
             : #9AA0A8;
     }
-    // 悬浮时同色加深一档，和参考实现的 19% / 48% 混色对应。
+    // 常态已能分辨部位色；悬浮只在同色上再加深一档。
     public pure function hover_fill(slot: int) -> color {
-        return slot == 1 ? #E9E0FD
-            : slot == 2 ? #D1EEFB
-            : slot == 3 ? #D2F2E7
-            : slot == 4 ? #FBDDCC
-            : slot == 5 ? #DEDCFA
-            : slot == 6 ? #FCE8B2
-            : #EEF0F3;
+        return slot == 1 ? #DCCFFD
+            : slot == 2 ? #BDE5F9
+            : slot == 3 ? #BDEADA
+            : slot == 4 ? #F8CDB6
+            : slot == 5 ? #CFCBF7
+            : slot == 6 ? #F9DE96
+            : #E4E8ED;
     }
     public pure function hover_line(slot: int) -> color {
-        return slot == 1 ? #BBA6F6
-            : slot == 2 ? #82D0F4
-            : slot == 3 ? #67C9A6
-            : slot == 4 ? #F2A275
-            : slot == 5 ? #918CF1
-            : slot == 6 ? #F5C453
-            : #D7DBE0;
+        return slot == 1 ? #A98FF2
+            : slot == 2 ? #68C3EF
+            : slot == 3 ? #52BE97
+            : slot == 4 ? #ED8B58
+            : slot == 5 ? #837BEA
+            : slot == 6 ? #EFB43E
+            : #C5CCD4;
     }
 }
 
