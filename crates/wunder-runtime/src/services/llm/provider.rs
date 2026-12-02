@@ -5,16 +5,15 @@ use serde::Serialize;
 use url::Url;
 
 use super::{
-    DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_GROQ_BASE_URL,
-    DEFAULT_CEREBRAS_BASE_URL, DEFAULT_DEEPINFRA_BASE_URL, DEFAULT_FIREWORKS_BASE_URL,
-    DEFAULT_GOOGLE_BASE_URL, DEFAULT_GOOGLE_VERTEX_BASE_URL, DEFAULT_LMSTUDIO_BASE_URL,
-    DEFAULT_MINIMAX_BASE_URL, DEFAULT_MISTRAL_BASE_URL, DEFAULT_MOONSHOT_BASE_URL,
-    DEFAULT_NVIDIA_BASE_URL, DEFAULT_PERPLEXITY_BASE_URL,
-    DEFAULT_ZAI_BASE_URL, DEFAULT_XAI_BASE_URL,
+    build_headers, OpenAiApiMode, DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_CEREBRAS_BASE_URL,
+    DEFAULT_DEEPINFRA_BASE_URL, DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MESSAGES_BASE_URL,
+    DEFAULT_FIREWORKS_BASE_URL, DEFAULT_GOOGLE_BASE_URL, DEFAULT_GOOGLE_VERTEX_BASE_URL,
+    DEFAULT_GROQ_BASE_URL, DEFAULT_LMSTUDIO_BASE_URL, DEFAULT_MINIMAX_BASE_URL,
+    DEFAULT_MISTRAL_BASE_URL, DEFAULT_MOONSHOT_BASE_URL, DEFAULT_NVIDIA_BASE_URL,
     DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
-    DEFAULT_QWEN_BASE_URL, DEFAULT_SILICONFLOW_BASE_URL, DEFAULT_TOGETHER_BASE_URL,
-    DEFAULT_VLLM_OMNI_BASE_URL, DEFAULT_WHISPER_CPP_BASE_URL, MESSAGES_RESOURCE,
-    OPENAI_COMPAT_RESOURCE_SUFFIXES, OpenAiApiMode, build_headers,
+    DEFAULT_PERPLEXITY_BASE_URL, DEFAULT_QWEN_BASE_URL, DEFAULT_SILICONFLOW_BASE_URL,
+    DEFAULT_TOGETHER_BASE_URL, DEFAULT_VLLM_OMNI_BASE_URL, DEFAULT_WHISPER_CPP_BASE_URL,
+    DEFAULT_XAI_BASE_URL, DEFAULT_ZAI_BASE_URL, MESSAGES_RESOURCE, OPENAI_COMPAT_RESOURCE_SUFFIXES,
 };
 
 pub fn normalize_provider(provider: Option<&str>) -> String {
@@ -33,6 +32,7 @@ pub fn normalize_provider(provider: Option<&str>) -> String {
         "google" | "gemini" => "google".to_string(),
         "claude" => "anthropic".to_string(),
         "anthropic_api" => "anthropic".to_string(),
+        "deepseek_messages" | "deepseek_anthropic" => "deepseek_messages".to_string(),
         "openrouter" => "openrouter".to_string(),
         "silicon_flow" => "siliconflow".to_string(),
         "siliconflow" => "siliconflow".to_string(),
@@ -78,12 +78,24 @@ pub(super) fn should_strip_openai_tool_schema(provider: Option<&str>) -> bool {
     normalize_provider(provider) == "openai"
 }
 
+pub fn uses_anthropic_messages(config: &LlmModelConfig) -> bool {
+    matches!(
+        normalize_provider(config.provider.as_deref()).as_str(),
+        "anthropic" | "deepseek_messages"
+    )
+}
+
+pub fn uses_deepseek_messages(config: &LlmModelConfig) -> bool {
+    normalize_provider(config.provider.as_deref()) == "deepseek_messages"
+}
+
 /// Provider presets for configuration UIs: normalized provider key plus its
 /// default base URL. `provider_default_base_url` reads from this list so the
 /// presets and URL resolution cannot drift apart.
 pub const PROVIDER_PRESETS: &[(&str, &str)] = &[
     ("openai", DEFAULT_OPENAI_BASE_URL),
     ("anthropic", DEFAULT_ANTHROPIC_BASE_URL),
+    ("deepseek_messages", DEFAULT_DEEPSEEK_MESSAGES_BASE_URL),
     ("google", DEFAULT_GOOGLE_BASE_URL),
     ("google_vertex", DEFAULT_GOOGLE_VERTEX_BASE_URL),
     ("openai_compatible", ""),
@@ -171,10 +183,7 @@ const OPENROUTER_MODELS: &[&str] = &[
     "deepseek/deepseek-v4.1-flash-1017",
     "moonshotai/kimi-k3.1-pro",
 ];
-const DEEPSEEK_MODELS: &[&str] = &[
-    "deepseek-flash",
-    "deepseek-v4-pro",
-];
+const DEEPSEEK_MODELS: &[&str] = &["deepseek-flash", "deepseek-v4-pro"];
 const QWEN_MODELS: &[&str] = &[
     "qwen4-max",
     "qwen3.8-max",
@@ -190,11 +199,7 @@ const QWEN_MODELS: &[&str] = &[
     "qwen-plus",
     "qwen-flash",
 ];
-const MOONSHOT_MODELS: &[&str] = &[
-    "kimi-k3.1-pro",
-    "kimi-k3.1-pro-highspeed",
-    "kimi-k3",
-];
+const MOONSHOT_MODELS: &[&str] = &["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"];
 const GROQ_MODELS: &[&str] = &[
     "openai/gpt-oss-safeguard-20b",
     "openai/gpt-oss-120b",
@@ -242,14 +247,32 @@ const OLLAMA_MODELS: &[&str] = &[
     "gpt-oss:120b",
     "gpt-oss:20b",
 ];
-const GOOGLE_MODELS: &[&str] = &["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash"];
-const ZAI_MODELS: &[&str] = &["glm-5.3-flashx-legal", "glm-5.3-flashx", "glm-5.3-flash", "glm-5.3"];
+const GOOGLE_MODELS: &[&str] = &[
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-3.8-flash",
+];
+const ZAI_MODELS: &[&str] = &[
+    "glm-5.3-flashx-legal",
+    "glm-5.3-flashx",
+    "glm-5.3-flash",
+    "glm-5.3",
+];
 const MINIMAX_MODELS: &[&str] = &["MiniMax-M3.1-Flash", "MiniMax-M3"];
 const XAI_MODELS: &[&str] = &["grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"];
 const CEREBRAS_MODELS: &[&str] = &["qwen-3.8-27b", "gpt-oss-120b"];
-const DEEPINFRA_MODELS: &[&str] = &["Qwen/Qwen4-Max", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "moonshotai/Kimi-K3.1-Pro"];
+const DEEPINFRA_MODELS: &[&str] = &[
+    "Qwen/Qwen4-Max",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "moonshotai/Kimi-K3.1-Pro",
+];
 const FIREWORKS_MODELS: &[&str] = &[];
-const NVIDIA_MODELS: &[&str] = &["nvidia/nemotron-3.5-super-vl-120b-a12b", "minimaxai/minimax-m3.1-flash", "z-ai/glm-5.3-flash"];
+const NVIDIA_MODELS: &[&str] = &[
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "minimaxai/minimax-m3.1-flash",
+    "z-ai/glm-5.3-flash",
+];
 const PERPLEXITY_MODELS: &[&str] = &[];
 
 pub fn model_candidates_for_provider(provider: &str) -> Vec<ModelCandidate> {
@@ -258,7 +281,7 @@ pub fn model_candidates_for_provider(provider: &str) -> Vec<ModelCandidate> {
         "openai" => OPENAI_MODELS,
         "anthropic" => ANTHROPIC_MODELS,
         "openrouter" => OPENROUTER_MODELS,
-        "deepseek" => DEEPSEEK_MODELS,
+        "deepseek" | "deepseek_messages" => DEEPSEEK_MODELS,
         "qwen" => QWEN_MODELS,
         "moonshot" => MOONSHOT_MODELS,
         "groq" => GROQ_MODELS,
@@ -289,7 +312,9 @@ pub fn model_candidate_for(provider: &str, model: &str, source: &str) -> ModelCa
         provider.as_str(),
         "openai" | "openai_compatible" | crate::services::cloud::CLOUD_PROVIDER
     );
-    let api_mode = if responses_provider && is_openai_responses_model(Some(model)) {
+    let api_mode = if provider == "deepseek_messages" {
+        "messages"
+    } else if responses_provider && is_openai_responses_model(Some(model)) {
         "responses"
     } else {
         "chat_completions"
@@ -319,7 +344,9 @@ pub fn merge_model_candidates(
     for model in remote_models {
         let candidate = model_candidate_for(provider, &model, "remote");
         if let Some(existing) = merged.iter_mut().find(|item| {
-            item.model.trim().eq_ignore_ascii_case(candidate.model.trim())
+            item.model
+                .trim()
+                .eq_ignore_ascii_case(candidate.model.trim())
         }) {
             existing.source = "preset+remote".to_string();
         } else {
@@ -333,6 +360,7 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
     match provider {
         "openai" => Some(DEFAULT_OPENAI_BASE_URL),
         "anthropic" => Some(DEFAULT_ANTHROPIC_BASE_URL),
+        "deepseek_messages" => Some(DEFAULT_DEEPSEEK_MESSAGES_BASE_URL),
         "openrouter" => Some(DEFAULT_OPENROUTER_BASE_URL),
         "siliconflow" => Some(DEFAULT_SILICONFLOW_BASE_URL),
         "deepseek" => Some(DEFAULT_DEEPSEEK_BASE_URL),
@@ -399,7 +427,11 @@ mod provider_preset_tests {
 
     #[test]
     fn model_candidates_merge_case_insensitively_and_sync_responses_mode() {
-        let presets = vec![model_candidate_for("openai_compatible", "gpt-6.2-sol", "preset")];
+        let presets = vec![model_candidate_for(
+            "openai_compatible",
+            "gpt-6.2-sol",
+            "preset",
+        )];
         let merged = merge_model_candidates(
             "openai_compatible",
             presets,
@@ -438,9 +470,15 @@ mod provider_preset_tests {
         assert!(openai.iter().all(|item| item.api_mode == "responses"));
 
         let anthropic = model_candidates_for_provider("anthropic");
-        assert!(anthropic.iter().any(|item| item.model == "claude-sonnet-5.5"));
-        assert!(anthropic.iter().any(|item| item.model == "claude-fable-5-2"));
-        assert!(!anthropic.iter().any(|item| item.model == "claude-sonnet-4-5"));
+        assert!(anthropic
+            .iter()
+            .any(|item| item.model == "claude-sonnet-5.5"));
+        assert!(anthropic
+            .iter()
+            .any(|item| item.model == "claude-fable-5-2"));
+        assert!(!anthropic
+            .iter()
+            .any(|item| item.model == "claude-sonnet-4-5"));
     }
 
     #[test]
@@ -575,6 +613,11 @@ pub(super) fn build_openai_resource_endpoint(base_url: &str, resource: &str) -> 
 pub(super) fn build_anthropic_messages_endpoint(base_url: &str) -> Option<String> {
     let normalized_base = normalize_anthropic_base_url(base_url)?;
     Some(format!("{normalized_base}/{MESSAGES_RESOURCE}"))
+}
+
+pub(super) fn build_anthropic_files_endpoint(base_url: &str) -> Option<String> {
+    let normalized_base = normalize_anthropic_base_url(base_url)?;
+    Some(format!("{normalized_base}/files"))
 }
 
 pub(super) fn parse_url_without_query_fragment(value: &str) -> Option<Url> {
@@ -729,9 +772,8 @@ pub(super) fn normalize_anthropic_base_url(base_url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_openai_resource_endpoint, is_openai_compatible_provider,
-        is_openai_responses_model, normalize_anthropic_base_url, normalize_base_url,
-        normalize_provider,
+        build_openai_resource_endpoint, is_openai_compatible_provider, is_openai_responses_model,
+        normalize_anthropic_base_url, normalize_base_url, normalize_provider,
         should_strip_openai_tool_schema,
     };
     use crate::services::llm::CHAT_COMPLETIONS_RESOURCE;
@@ -816,11 +858,9 @@ mod tests {
         assert!(is_openai_compatible_provider("wunder_cloud"));
         assert!(is_openai_compatible_provider("cloud"));
         assert!(super::provider_default_base_url(crate::services::cloud::CLOUD_PROVIDER).is_none());
-        assert!(
-            !super::PROVIDER_PRESETS
-                .iter()
-                .any(|(provider, _)| *provider == crate::services::cloud::CLOUD_PROVIDER)
-        );
+        assert!(!super::PROVIDER_PRESETS
+            .iter()
+            .any(|(provider, _)| *provider == crate::services::cloud::CLOUD_PROVIDER));
     }
 
     #[test]
@@ -838,6 +878,23 @@ mod tests {
         }
         assert!(!is_openai_responses_model(Some("gpt-4.1")));
         assert!(!is_openai_responses_model(Some("custom-gpt6ish")));
+    }
+
+    #[test]
+    fn deepseek_messages_uses_native_messages_protocol() {
+        let config = crate::config::LlmModelConfig {
+            provider: Some("deepseek_messages".to_string()),
+            ..Default::default()
+        };
+        assert!(super::uses_anthropic_messages(&config));
+        assert!(super::uses_deepseek_messages(&config));
+        assert_eq!(
+            super::resolve_base_url(&config).as_deref(),
+            Some("https://api.deepseek.com/anthropic")
+        );
+        assert!(super::model_candidates_for_provider("deepseek_messages")
+            .iter()
+            .all(|candidate| candidate.api_mode == "messages"));
     }
 
     #[test]

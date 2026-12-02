@@ -21,16 +21,16 @@ use crate::services::chat_payload_sanitizer::{
     omitted_image_placeholder_with_path,
 };
 
-pub const DEFAULT_MAX_CONTEXT_IMAGES: usize = 16;
-/// Total inline image data-URL bytes kept in one request. Base64 inflates raw
-/// image bytes by ~1/3, so this leaves room for text and tool schemas under a
-/// 32 MiB provider body ceiling.
-pub const DEFAULT_MAX_CONTEXT_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFAULT_MAX_CONTEXT_IMAGES: usize = 600;
+/// 与 DeepSeek Messages 内联降级预算一致；文件引用路由也先按此上限决定
+/// 哪些图片需要卸载，上传失败时不会退化成无界 base64 历史。
+pub const DEFAULT_MAX_CONTEXT_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 pub const DEFAULT_MAX_VERSIONS_PER_PATH: usize = 1;
-/// 单个用户轮次内最多内联的图片数（含工具回读）。必须小于总预算，否则
-/// 本轮读图仍会把历史图逐张挤出去。
-pub const DEFAULT_MAX_CURRENT_TURN_IMAGES: usize = 8;
+/// 不按用户轮次额外限制图片数量；只有全局预算才触发批量卸载。
+pub const DEFAULT_MAX_CURRENT_TURN_IMAGES: usize = 0;
 pub const DEFAULT_MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+const IMAGE_OFFLOAD_COUNT_QUANTUM: usize = 20;
+const INLINE_IMAGE_OFFLOAD_BYTE_QUANTUM: usize = 10 * 1024 * 1024;
 
 /// The newest images are always kept even when an old history is over budget;
 /// they are the ones the current turn is actually looking at.
@@ -386,9 +386,9 @@ fn enforce_image_budget_with_limits(
     let mut image_count = remaining.len();
     let mut image_bytes: usize = remaining.iter().map(|&index| parts[index].url_len).sum();
 
-    // 当前用户轮次使用高低水位：第 9 张图到来时（默认高水位 8）一次降到
-    // 4 张，而不是每来一张就只改一条旧消息。降级本身不可避免地会打断一次
-    // 前缀，但随后 4 次读图都能严格追加，实测不再出现连续的大面积缓存未命中。
+    // 显式配置当前轮次上限时也使用高低水位：例如高水位 8 触发后一次降到
+    // 4 张，而不是每来一张就只改一条旧消息。默认不启用轮次上限，只有全局
+    // 600 张 / 20 MiB 预算才会触发卸载。
     if max_current_turn_images > 0 {
         // 名额按本轮所有图计算，但用户亲手附的图受保护，只有工具回读产生的
         // 跟进图会被淘汰。
@@ -417,10 +417,12 @@ fn enforce_image_budget_with_limits(
         }
     }
 
-    // 总预算也预留 1/4 的追加空间。若只降到恰好等于上限，下一次读图又会
-    // 立刻改写最旧历史，形成另一个逐张滑动窗口。
-    let count_low_watermark = max_images.saturating_sub((max_images / 4).max(1));
-    let bytes_low_watermark = max_bytes.saturating_sub(max_bytes / 4);
+    // 总预算按固定量子预留追加空间：默认 600 张超限时卸 20 张，20 MiB
+    // 超限时卸 10 MiB，避免刚降到上限又被下一张图立即触发。
+    let count_low_watermark =
+        max_images.saturating_sub((max_images / 4).max(1).min(IMAGE_OFFLOAD_COUNT_QUANTUM));
+    let bytes_low_watermark =
+        max_bytes.saturating_sub((max_bytes / 2).min(INLINE_IMAGE_OFFLOAD_BYTE_QUANTUM));
     if image_count > max_images || image_bytes > max_bytes {
         while image_count > count_low_watermark || image_bytes > bytes_low_watermark {
             let Some(turn) = oldest_evictable_turn(&remaining, &parts, &newest_keep) else {
@@ -742,7 +744,10 @@ mod tests {
             bytes <= DEFAULT_MAX_CONTEXT_IMAGE_BYTES,
             "inline bytes {bytes} 超出默认预算"
         );
-        assert!(report.budget_images_removed > 0, "超预算时必须裁掉旧图");
+        assert_eq!(
+            report.budget_images_removed, 0,
+            "100 张小图仍在 600 张 / 20 MiB 预算内，不应制造缓存断点"
+        );
     }
 
     fn image(url: &str) -> Value {
@@ -981,13 +986,34 @@ mod tests {
     }
 
     #[test]
+    fn default_budget_keeps_normal_visual_iteration_append_only() {
+        let defaults = ImageContextPolicy::from_config(&LlmModelConfig::default());
+        let mut messages = vec![message(vec![serde_json::json!({
+            "type": "text",
+            "text": "连续检查渲染结果"
+        })])];
+
+        for index in 0..32 {
+            let previous = messages.clone();
+            messages.push(followup(
+                &format!("/tmp/default_{index}.png"),
+                &format!("data:image/png;base64,{}{index}", "D".repeat(1000)),
+            ));
+            let report = enforce_image_budget(&mut messages, &defaults);
+            assert_eq!(report.budget_images_removed, 0);
+            assert_eq!(messages[..previous.len()], previous);
+        }
+        assert_eq!(inline_image_stats(&messages).0, 32);
+    }
+
+    #[test]
     fn current_turn_budget_amortizes_prefix_rewrites() {
         let mut messages = vec![message(vec![serde_json::json!({
             "type": "text",
             "text": "连续检查渲染结果"
         })])];
         let mut limits = policy(64, 24 * 1024 * 1024, 1);
-        limits.max_current_turn_images = DEFAULT_MAX_CURRENT_TURN_IMAGES;
+        limits.max_current_turn_images = 8;
         let mut divergences = Vec::new();
 
         for index in 0..20 {
@@ -1001,7 +1027,7 @@ mod tests {
                 divergences.push(index);
             }
             assert!(
-                inline_image_stats(&messages).0 <= DEFAULT_MAX_CURRENT_TURN_IMAGES,
+                inline_image_stats(&messages).0 <= 8,
                 "第 {} 张后仍超过当前轮次高水位",
                 index + 1
             );

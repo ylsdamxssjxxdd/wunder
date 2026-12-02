@@ -2,18 +2,18 @@
 use crate::config::LlmModelConfig;
 use crate::schemas::TokenUsage;
 use crate::services::cloud::{
-    CLOUD_PROVIDER, CLOUD_QUEUE_JITTER_MS, CLOUD_QUEUE_MAX_WAIT_SECS, CloudQuotaInsufficient,
-    CloudSessionExpired, network_error_summary, shared as cloud_shared,
+    network_error_summary, shared as cloud_shared, CloudQuotaInsufficient, CloudSessionExpired,
+    CLOUD_PROVIDER, CLOUD_QUEUE_JITTER_MS, CLOUD_QUEUE_MAX_WAIT_SECS,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{anyhow, Context, Result};
 use futures::StreamExt;
 use reqwest::Client;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::warn;
 
@@ -21,8 +21,9 @@ mod admission;
 pub(crate) mod benchmark;
 mod context_probe;
 mod failure;
+mod image_files;
 pub(crate) use failure::{
-    LlmHttpError, LlmPayloadError, ProviderFailureKind, summarize_llm_transport_error,
+    summarize_llm_transport_error, LlmHttpError, LlmPayloadError, ProviderFailureKind,
 };
 #[cfg(test)]
 mod failure_tests;
@@ -49,25 +50,25 @@ mod stream_decode;
 mod stream_tool;
 #[cfg(test)]
 use context_probe::normalize_root_url;
+use context_probe::{build_headers, normalize_api_key_token};
 pub use context_probe::{
     discover_openai_models, discover_provider_models, probe_openai_context_window,
 };
-use context_probe::{build_headers, normalize_api_key_token};
 use payload::{
     build_responses_input, normalize_chat_tool_definition, normalize_responses_tool_definition,
     sanitize_chat_messages,
 };
-pub use provider::{
-    ModelCandidate, PROVIDER_PRESETS, build_model_auth_headers,
-    build_openai_model_resource_endpoint,
-    model_candidates_for_provider, merge_model_candidates, model_candidate_for,
-    is_openai_compatible_provider, normalize_openai_api_mode, normalize_provider,
-    provider_default_base_url, resolve_model_base_url, resolve_openai_api_mode,
-    should_disable_streaming_for_native_tools, supports_model_discovery,
-};
 use provider::{
     build_anthropic_messages_endpoint, build_openai_resource_endpoint, resolve_base_url,
     should_strip_openai_tool_schema,
+};
+pub use provider::{
+    build_model_auth_headers, build_openai_model_resource_endpoint, is_openai_compatible_provider,
+    merge_model_candidates, model_candidate_for, model_candidates_for_provider,
+    normalize_openai_api_mode, normalize_provider, provider_default_base_url,
+    resolve_model_base_url, resolve_openai_api_mode, should_disable_streaming_for_native_tools,
+    supports_model_discovery, uses_anthropic_messages, uses_deepseek_messages, ModelCandidate,
+    PROVIDER_PRESETS,
 };
 #[cfg(test)]
 use response::extract_tool_calls;
@@ -79,11 +80,11 @@ use response::{
 #[cfg(test)]
 use stream_tool::merge_stream_delta_field;
 use stream_tool::{
-    StreamToolCall, StreamToolFieldMode, finalize_stream_tool_calls, merge_stream_tool_call_item,
-    resolve_stream_tool_call_arguments, resolve_stream_tool_call_name,
-    update_responses_custom_tool_input, update_responses_tool_call_arguments,
-    update_responses_tool_call_from_item,
-    update_stream_tool_calls_delta, update_stream_tool_calls_snapshot, upsert_normalized_tool_calls,
+    finalize_stream_tool_calls, merge_stream_tool_call_item, resolve_stream_tool_call_arguments,
+    resolve_stream_tool_call_name, update_responses_custom_tool_input,
+    update_responses_tool_call_arguments, update_responses_tool_call_from_item,
+    update_stream_tool_calls_delta, update_stream_tool_calls_snapshot,
+    upsert_normalized_tool_calls, StreamToolCall, StreamToolFieldMode,
 };
 
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
@@ -91,6 +92,7 @@ const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 const DEFAULT_SILICONFLOW_BASE_URL: &str = "https://api.siliconflow.cn/v1";
 const DEFAULT_DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
+const DEFAULT_DEEPSEEK_MESSAGES_BASE_URL: &str = "https://api.deepseek.com/anthropic";
 const DEFAULT_MOONSHOT_BASE_URL: &str = "https://api.moonshot.ai/v1";
 const DEFAULT_QWEN_BASE_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 const DEFAULT_GROQ_BASE_URL: &str = "https://api.groq.com/openai/v1";
@@ -382,6 +384,23 @@ fn apply_thinking_budget(payload: &mut Value, config: &LlmModelConfig) {
 /// Anthropic 的思考预算在 `thinking` 对象里，且要求 budget ≥ 1024、
 /// max_tokens > budget；开启扩展思考时 temperature 必须为 1。
 fn apply_anthropic_thinking(payload: &mut Value, config: &LlmModelConfig) {
+    if uses_deepseek_messages(config) {
+        if disable_thinking_requested(config) {
+            payload["thinking"] = json!({ "type": "disabled" });
+            return;
+        }
+        payload["thinking"] = json!({ "type": "enabled" });
+        let effort = normalize_reasoning_effort(config.reasoning_effort.as_deref())
+            .and_then(|value| match value.as_str() {
+                "minimal" | "low" => Some("low"),
+                "xhigh" => Some("max"),
+                "medium" | "high" => Some("high"),
+                _ => None,
+            })
+            .unwrap_or("high");
+        payload["output_config"] = json!({ "effort": effort });
+        return;
+    }
     if disable_thinking_requested(config) {
         return;
     }
@@ -1090,6 +1109,7 @@ pub struct LlmClient {
     previous_anthropic_cache_tail: Option<Value>,
     anthropic_cache_tail_sink: Option<AnthropicCacheTailSink>,
     anthropic_static_ttl_1h: bool,
+    provider_file_store: Option<Arc<crate::workspace::WorkspaceManager>>,
 }
 
 impl LlmClient {
@@ -1104,6 +1124,7 @@ impl LlmClient {
             previous_anthropic_cache_tail: None,
             anthropic_cache_tail_sink: None,
             anthropic_static_ttl_1h: false,
+            provider_file_store: None,
         }
     }
 
@@ -1116,6 +1137,14 @@ impl LlmClient {
 
     pub(crate) fn with_prompt_cache_key(mut self, key: String) -> Self {
         self.prompt_cache_key = Some(key);
+        self
+    }
+
+    pub(crate) fn with_provider_file_store(
+        mut self,
+        store: Arc<crate::workspace::WorkspaceManager>,
+    ) -> Self {
+        self.provider_file_store = Some(store);
         self
     }
 
@@ -1146,7 +1175,7 @@ impl LlmClient {
     }
 
     fn is_anthropic_provider(&self) -> bool {
-        normalize_provider(self.config.provider.as_deref()) == "anthropic"
+        uses_anthropic_messages(&self.config)
     }
 
     fn with_reasoning_effort(&self, effort: Option<String>) -> Self {
@@ -1178,7 +1207,7 @@ impl LlmClient {
             return self
                 .http
                 .post(self.endpoint())
-                .headers(self.headers())
+                .headers(self.payload_headers(payload))
                 .json(payload)
                 .send()
                 .await
@@ -1208,7 +1237,7 @@ impl LlmClient {
             // The config snapshot carries the token from synthesis time; the
             // live session token wins so queue retries and post-refresh calls
             // always present the freshest credential.
-            let mut header_map = self.headers();
+            let mut header_map = self.payload_headers(payload);
             if let Some(token) = used_token.as_deref() {
                 header_map.remove(reqwest::header::AUTHORIZATION);
                 if let Ok(value) = format!("Bearer {token}").parse() {
@@ -1379,7 +1408,8 @@ impl LlmClient {
     ) -> Result<LlmResponse> {
         let api_mode = self.api_mode();
         self.admit_request().await?;
-        let payload = self.build_payload(messages, false, false, tools);
+        let prepared_messages = self.prepare_provider_images(messages).await;
+        let payload = self.build_payload(&prepared_messages, false, false, tools);
         let response = self.send_request_aware(&payload).await?;
         let status = response.status();
         let body_text = response.text().await.map_err(|error| {
@@ -1558,11 +1588,12 @@ impl LlmClient {
         F: FnMut(String, String) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
+        let prepared_messages = self.prepare_provider_images(messages).await;
         let mut include_usage = self.config.stream_include_usage.unwrap_or(true);
         let mut usage_fallback = include_usage;
         loop {
             self.admit_request().await?;
-            let payload = self.build_payload(messages, true, include_usage, tools);
+            let payload = self.build_payload(&prepared_messages, true, include_usage, tools);
             let response = self.send_request_aware(&payload).await?;
             let status = response.status();
             if !status.is_success() {
@@ -1772,6 +1803,23 @@ impl LlmClient {
             }));
         }
     }
+    async fn prepare_provider_images(&self, messages: &[ChatMessage]) -> Vec<ChatMessage> {
+        if !uses_deepseek_messages(&self.config) {
+            return messages.to_vec();
+        }
+        image_files::prepare_file_references(
+            &self.http,
+            &self.config,
+            self.provider_file_store.as_deref(),
+            messages,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            warn!("DeepSeek image upload failed; using bounded inline images: {error:#}");
+            messages.to_vec()
+        })
+    }
+
     fn api_mode(&self) -> OpenAiApiMode {
         resolve_openai_api_mode(&self.config)
     }
@@ -1824,6 +1872,19 @@ impl LlmClient {
         headers
     }
 
+    fn payload_headers(&self, payload: &Value) -> reqwest::header::HeaderMap {
+        let mut headers = self.headers();
+        if uses_deepseek_messages(&self.config) && image_files::has_file_reference(payload) {
+            if let Ok(value) = image_files::FILES_BETA_HEADER.parse() {
+                headers.insert(
+                    reqwest::header::HeaderName::from_static("anthropic-beta"),
+                    value,
+                );
+            }
+        }
+        headers
+    }
+
     pub fn build_request_payload(&self, messages: &[ChatMessage], stream: bool) -> Value {
         self.build_payload(
             messages,
@@ -1858,9 +1919,7 @@ impl LlmClient {
             return self.build_anthropic_payload(messages, stream, include_usage, tools);
         }
         match self.api_mode() {
-            OpenAiApiMode::Responses => {
-                self.build_responses_payload(messages, stream, tools)
-            }
+            OpenAiApiMode::Responses => self.build_responses_payload(messages, stream, tools),
             OpenAiApiMode::ChatCompletions => {
                 self.build_chat_payload(messages, stream, include_usage, tools)
             }
@@ -1912,11 +1971,13 @@ impl LlmClient {
         if let Some(sink) = self.anthropic_cache_tail_sink.as_ref() {
             *sink.lock() = current_tail;
         }
-        apply_anthropic_prompt_cache_with_state(
-            &mut payload,
-            self.previous_anthropic_cache_tail.as_ref(),
-            self.anthropic_static_ttl_1h,
-        );
+        if !uses_deepseek_messages(&self.config) {
+            apply_anthropic_prompt_cache_with_state(
+                &mut payload,
+                self.previous_anthropic_cache_tail.as_ref(),
+                self.anthropic_static_ttl_1h,
+            );
+        }
         payload
     }
 
@@ -2801,7 +2862,11 @@ where
         }
         "response.output_item.added" => {
             if let Some(item) = payload.get("item") {
-                update_responses_tool_call_from_item(tool_calls_accumulator, item, StreamToolFieldMode::Snapshot);
+                update_responses_tool_call_from_item(
+                    tool_calls_accumulator,
+                    item,
+                    StreamToolFieldMode::Snapshot,
+                );
                 if let Some(preview_delta) = sync_visible_final_response_tool_delta(
                     combined,
                     reasoning_combined,
@@ -2817,9 +2882,15 @@ where
         "response.output_item.done" => {
             if let Some(item) = payload.get("item") {
                 if let Some(index) = payload.get("output_index").and_then(Value::as_u64) {
-                    final_response_preview.responses_output.record(index as usize, item);
+                    final_response_preview
+                        .responses_output
+                        .record(index as usize, item);
                 }
-                update_responses_tool_call_from_item(tool_calls_accumulator, item, StreamToolFieldMode::Final);
+                update_responses_tool_call_from_item(
+                    tool_calls_accumulator,
+                    item,
+                    StreamToolFieldMode::Final,
+                );
             }
         }
         "response.custom_tool_call_input.delta" => {
@@ -2837,7 +2908,11 @@ where
             );
         }
         "response.function_call_arguments.delta" => {
-            update_responses_tool_call_arguments(tool_calls_accumulator, payload, StreamToolFieldMode::Delta);
+            update_responses_tool_call_arguments(
+                tool_calls_accumulator,
+                payload,
+                StreamToolFieldMode::Delta,
+            );
             if let Some(preview_delta) = sync_visible_final_response_tool_delta(
                 combined,
                 reasoning_combined,
@@ -2850,7 +2925,11 @@ where
             }
         }
         "response.function_call_arguments.done" => {
-            update_responses_tool_call_arguments(tool_calls_accumulator, payload, StreamToolFieldMode::Final);
+            update_responses_tool_call_arguments(
+                tool_calls_accumulator,
+                payload,
+                StreamToolFieldMode::Final,
+            );
             if let Some(preview_delta) = sync_visible_final_response_tool_delta(
                 combined,
                 reasoning_combined,
@@ -2867,7 +2946,9 @@ where
                 if let Some(new_usage) = normalize_usage(response.get("usage")) {
                     *usage = Some(new_usage);
                 }
-                final_response_preview.responses_output.record_response(response);
+                final_response_preview
+                    .responses_output
+                    .record_response(response);
                 let (text, reasoning, tool_calls) = extract_responses_output(response);
                 if combined.is_empty() && !text.is_empty() {
                     combined.push_str(&text);
@@ -2897,7 +2978,9 @@ where
     }
 
     if payload_type.is_empty() && payload.get("output").is_some() {
-        final_response_preview.responses_output.record_response(payload);
+        final_response_preview
+            .responses_output
+            .record_response(payload);
         let (text, reasoning, tool_calls) = extract_responses_output(payload);
         if combined.is_empty() && !text.is_empty() {
             combined.push_str(&text);
@@ -3173,8 +3256,8 @@ mod tests {
 
     #[tokio::test]
     async fn embed_texts_retries_without_encoding_format_when_rejected() {
-        use axum::Router;
         use axum::routing::post;
+        use axum::Router;
         use tokio::net::TcpListener;
 
         let app = Router::new().route(
@@ -4486,11 +4569,11 @@ mod tests {
 
     #[tokio::test]
     async fn stream_complete_accepts_finished_tail_without_done_or_newline() {
-        use axum::Router;
         use axum::body::Body;
         use axum::http::StatusCode;
         use axum::response::Response;
         use axum::routing::post;
+        use axum::Router;
         use bytes::Bytes;
         use futures::stream;
         use tokio::net::TcpListener;
@@ -4564,11 +4647,11 @@ mod tests {
 
     #[tokio::test]
     async fn stream_forwards_each_delta_immediately_within_one_network_chunk() {
-        use axum::Router;
         use axum::body::Body;
         use axum::http::StatusCode;
         use axum::response::Response;
         use axum::routing::post;
+        use axum::Router;
         use std::sync::{Arc, Mutex as StdMutex};
         use tokio::net::TcpListener;
 
@@ -4650,11 +4733,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stream_release_probe() {
-        use axum::Router;
         use axum::body::Body;
         use axum::http::StatusCode;
         use axum::response::Response;
         use axum::routing::post;
+        use axum::Router;
         use std::sync::{Arc, Mutex as StdMutex};
         use tokio::net::TcpListener;
 
@@ -4837,11 +4920,11 @@ mod tests {
 
     #[tokio::test]
     async fn stream_budget_exhaustion_aborts_and_resends_without_thinking() {
-        use axum::Router;
         use axum::body::Body;
         use axum::http::StatusCode;
         use axum::response::Response;
         use axum::routing::post;
+        use axum::Router;
         use bytes::Bytes;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex as StdMutex};
@@ -4942,11 +5025,11 @@ mod tests {
 
     #[tokio::test]
     async fn stream_budget_resend_failure_falls_back_to_masked_retry() {
-        use axum::Router;
         use axum::body::Body;
         use axum::http::StatusCode;
         use axum::response::Response;
         use axum::routing::post;
+        use axum::Router;
         use bytes::Bytes;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex as StdMutex};
@@ -5047,11 +5130,11 @@ mod tests {
 
     #[tokio::test]
     async fn stream_thinking_only_length_response_resends_without_thinking() {
-        use axum::Router;
         use axum::body::Body;
         use axum::http::StatusCode;
         use axum::response::Response;
         use axum::routing::post;
+        use axum::Router;
         use bytes::Bytes;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex as StdMutex};
@@ -5146,8 +5229,8 @@ mod tests {
         use axum::http::StatusCode;
         use axum::routing::post;
         use axum::{Json, Router};
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         use tokio::net::TcpListener;
 
         #[derive(Clone)]
@@ -5337,8 +5420,8 @@ mod tests {
         use axum::http::StatusCode;
         use axum::routing::post;
         use axum::{Json, Router};
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         use tokio::net::TcpListener;
 
         #[derive(Clone)]
@@ -5849,11 +5932,9 @@ mod tests {
             payload["chat_template_kwargs"]["enable_thinking"],
             Value::Bool(false)
         );
-        assert!(
-            payload["chat_template_kwargs"]
-                .get("reasoning_effort")
-                .is_none()
-        );
+        assert!(payload["chat_template_kwargs"]
+            .get("reasoning_effort")
+            .is_none());
     }
 
     #[test]

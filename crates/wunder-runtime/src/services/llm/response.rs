@@ -1,9 +1,9 @@
 use super::payload::normalize_tool_arguments_json;
-use super::{ChatMessage, extract_stream_text};
+use super::{extract_stream_text, ChatMessage};
 use crate::core::json_schema::normalize_tool_input_schema;
 use crate::core::tool_args::sanitize_tool_call_payload;
 use crate::tools::is_freeform_tool_name;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub(super) fn build_anthropic_messages(messages: &[ChatMessage]) -> (Option<String>, Vec<Value>) {
     let mut system_parts = Vec::new();
@@ -52,36 +52,43 @@ pub(super) fn build_anthropic_messages(messages: &[ChatMessage]) -> (Option<Stri
                     .as_deref()
                     .map(str::trim)
                     .filter(|value| !value.is_empty());
-                let text = flatten_message_text(&message.content);
+                let content = anthropic_content_blocks(&message.content);
                 let blocks = if let Some(tool_use_id) = tool_use_id {
+                    let has_media = content
+                        .iter()
+                        .any(|block| block.get("type").and_then(Value::as_str) != Some("text"));
+                    let content = if has_media {
+                        Value::Array(content)
+                    } else {
+                        Value::String(flatten_message_text(&message.content))
+                    };
                     vec![json!({
                         "type": "tool_result",
                         "tool_use_id": tool_use_id,
-                        "content": text,
+                        "content": content,
                     })]
-                } else if text.trim().is_empty() {
-                    Vec::new()
                 } else {
-                    vec![json!({
-                        "type": "text",
-                        "text": text,
-                    })]
+                    content
                 };
                 append_anthropic_message(&mut output, "user", blocks);
             }
             _ => {
-                let text = flatten_message_text(&message.content);
-                if text.trim().is_empty() {
+                let mut blocks = anthropic_content_blocks(&message.content);
+                let has_media = blocks
+                    .iter()
+                    .any(|block| block.get("type").and_then(Value::as_str) != Some("text"));
+                if !has_media {
+                    let text = flatten_message_text(&message.content);
+                    blocks = if text.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![json!({ "type": "text", "text": text })]
+                    };
+                }
+                if blocks.is_empty() {
                     continue;
                 }
-                append_anthropic_message(
-                    &mut output,
-                    "user",
-                    vec![json!({
-                        "type": "text",
-                        "text": text,
-                    })],
-                );
+                append_anthropic_message(&mut output, "user", blocks);
             }
         }
     }
@@ -125,6 +132,52 @@ fn append_anthropic_message(messages: &mut Vec<Value>, role: &str, blocks: Vec<V
         "role": role,
         "content": blocks,
     }));
+}
+
+fn anthropic_content_blocks(content: &Value) -> Vec<Value> {
+    match content {
+        Value::String(text) if !text.trim().is_empty() => {
+            vec![json!({ "type": "text", "text": text })]
+        }
+        Value::Array(parts) => parts.iter().filter_map(anthropic_content_block).collect(),
+        Value::Object(_) => anthropic_content_block(content).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn anthropic_content_block(part: &Value) -> Option<Value> {
+    if let Some(text) = part.as_str() {
+        return (!text.trim().is_empty()).then(|| json!({ "type": "text", "text": text }));
+    }
+    if part.get("type").and_then(Value::as_str) == Some("image") && part.get("source").is_some() {
+        return Some(part.clone());
+    }
+    if let Some(text) = part.get("text").and_then(Value::as_str) {
+        return (!text.trim().is_empty()).then(|| json!({ "type": "text", "text": text }));
+    }
+    if part.get("type").and_then(Value::as_str) != Some("image_url") {
+        return None;
+    }
+    let url = match part.get("image_url")? {
+        Value::String(url) => url.as_str(),
+        Value::Object(map) => map.get("url")?.as_str()?,
+        _ => return None,
+    };
+    let (metadata, data) = url.split_once(',')?;
+    let media_type = metadata
+        .strip_prefix("data:")
+        .and_then(|value| value.split(';').next())
+        .filter(|value| value.to_ascii_lowercase().starts_with("image/"))?;
+    if !metadata
+        .split(';')
+        .any(|token| token.eq_ignore_ascii_case("base64"))
+    {
+        return None;
+    }
+    Some(json!({
+        "type": "image",
+        "source": { "type": "base64", "media_type": media_type, "data": data }
+    }))
 }
 
 fn flatten_message_text(content: &Value) -> String {
@@ -606,4 +659,52 @@ pub(super) fn is_false_tool_stop_reason(value: Option<&Value>) -> bool {
         raw.to_ascii_lowercase().as_str(),
         "tool_calls" | "tool_call" | "function_call" | "tooluse" | "tool_use"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(role: &str, content: Value) -> ChatMessage {
+        ChatMessage {
+            role: role.to_string(),
+            content,
+            reasoning_content: None,
+            anthropic_thinking_blocks: None,
+            responses_reasoning: None,
+            tool_calls: None,
+            tool_call_id: (role == "tool").then(|| "call-1".to_string()),
+        }
+    }
+
+    #[test]
+    fn anthropic_messages_keep_inline_and_file_images() {
+        let messages = vec![
+            message(
+                "user",
+                json!([
+                    { "type": "text", "text": "inspect" },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } }
+                ]),
+            ),
+            message(
+                "tool",
+                json!([
+                    { "type": "text", "text": "stored" },
+                    { "type": "image", "source": { "type": "file", "file_id": "file-1" } }
+                ]),
+            ),
+        ];
+
+        let (_, output) = build_anthropic_messages(&messages);
+
+        assert_eq!(
+            output[0].pointer("/content/1/source/type"),
+            Some(&json!("base64"))
+        );
+        assert_eq!(
+            output[0].pointer("/content/2/content/1/source/file_id"),
+            Some(&json!("file-1"))
+        );
+    }
 }

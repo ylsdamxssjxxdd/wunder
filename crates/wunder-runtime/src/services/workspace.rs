@@ -800,6 +800,27 @@ impl WorkspaceManager {
         format!("{prefix}:{safe_user}:{safe_session}")
     }
 
+    pub fn load_provider_file_uploads(&self, scope: &str) -> Value {
+        let key = format!("provider_file_uploads:v1:{scope}");
+        self.storage
+            .get_meta(&key)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))
+    }
+
+    pub fn save_provider_file_uploads(&self, scope: &str, uploads: &Value) {
+        if !uploads.is_object() {
+            return;
+        }
+        let key = format!("provider_file_uploads:v1:{scope}");
+        if let Ok(serialized) = serde_json::to_string(uploads) {
+            let _ = self.storage.set_meta(&key, &serialized);
+        }
+    }
+
     fn session_context_tokens_key(&self, user_id: &str, session_id: &str) -> String {
         self.session_meta_key("session_context_tokens", user_id, session_id)
     }
@@ -968,13 +989,9 @@ impl WorkspaceManager {
         session_id: &str,
     ) -> Option<crate::context_window::CompactionRecord> {
         let key = self.session_compaction_display_key(user_id, session_id);
-        self.storage
-            .get_meta(&key)
-            .ok()
-            .flatten()
-            .and_then(|raw| {
-                serde_json::from_str::<crate::context_window::CompactionRecord>(raw.trim()).ok()
-            })
+        self.storage.get_meta(&key).ok().flatten().and_then(|raw| {
+            serde_json::from_str::<crate::context_window::CompactionRecord>(raw.trim()).ok()
+        })
     }
 
     /// Publish what a compaction that has just committed did.
@@ -1972,7 +1989,10 @@ impl WorkspaceManager {
     /// The last confirmed composition remains readable (including its item keys)
     /// while the next request is in flight. An epoch with no confirmed count
     /// (first use or post-compaction) can publish the estimate immediately.
-    pub(crate) async fn begin_context_window(self: &Arc<Self>, user: &str, session: &str,
+    pub(crate) async fn begin_context_window(
+        self: &Arc<Self>,
+        user: &str,
+        session: &str,
         snapshot: crate::context_window::ContextWindowSnapshot,
     ) -> Option<crate::context_window::ContextWindowSnapshot> {
         let (ws, u, s) = (self.clone(), user.to_owned(), session.to_owned());
@@ -1982,24 +2002,44 @@ impl WorkspaceManager {
                 ws.remember_context_texts(&u, &s, &snapshot);
             }
             Ok(snapshot)
-        }).await.ok()
+        })
+        .await
+        .ok()
     }
 
-    fn has_confirmed_window(&self, u: &str, s: &str, next: &crate::context_window::ContextWindowSnapshot) -> bool {
-        self.load_session_context_tokens(u,s) > 0 && self.load_session_context_window(u,s)
-            .is_some_and(|old| old.measured && old.model == next.model && old.provider == next.provider && old.window == next.window)
+    fn has_confirmed_window(
+        &self,
+        u: &str,
+        s: &str,
+        next: &crate::context_window::ContextWindowSnapshot,
+    ) -> bool {
+        self.load_session_context_tokens(u, s) > 0
+            && self.load_session_context_window(u, s).is_some_and(|old| {
+                old.measured
+                    && old.model == next.model
+                    && old.provider == next.provider
+                    && old.window == next.window
+            })
     }
 
-    pub(crate) async fn confirm_context_window(self: &Arc<Self>, user: &str, session: &str,
-        pending: Option<crate::context_window::ContextWindowSnapshot>, total: Option<i64>) {
-        let (Some(mut snapshot), Some(total)) = (pending, total.filter(|n| *n > 0)) else {return};
+    pub(crate) async fn confirm_context_window(
+        self: &Arc<Self>,
+        user: &str,
+        session: &str,
+        pending: Option<crate::context_window::ContextWindowSnapshot>,
+        total: Option<i64>,
+    ) {
+        let (Some(mut snapshot), Some(total)) = (pending, total.filter(|n| *n > 0)) else {
+            return;
+        };
         let (ws, u, s) = (self.clone(), user.to_owned(), session.to_owned());
         let _ = run_workspace_db("workspace.confirm_context_window", move || {
             snapshot.rescale(total);
-            ws.save_session_context_window(&u,&s,&snapshot);
-            ws.context_texts.put(&u,&s,snapshot);
+            ws.save_session_context_window(&u, &s, &snapshot);
+            ws.context_texts.put(&u, &s, snapshot);
             Ok(())
-        }).await;
+        })
+        .await;
     }
 
     pub async fn load_session_compacted_async(
@@ -2392,12 +2432,7 @@ impl WorkspaceManager {
     /// call had none. `None` when this thread's cached request has no such
     /// call: an old key, another thread, a restart or an evicted entry all read
     /// as "not known here" instead of returning someone else's arguments.
-    pub fn context_call_text(
-        &self,
-        user_id: &str,
-        session_id: &str,
-        key: &str,
-    ) -> Option<String> {
+    pub fn context_call_text(&self, user_id: &str, session_id: &str, key: &str) -> Option<String> {
         self.context_texts.call_text(user_id, session_id, key)
     }
 
@@ -3292,7 +3327,11 @@ impl WorkspaceManager {
         {
             let cache = self.tree_cache.lock();
             tree_entries = cache.cache.len();
-            tree_bytes = cache.cache.values().map(|entry| entry.tree.len()).sum::<usize>();
+            tree_bytes = cache
+                .cache
+                .values()
+                .map(|entry| entry.tree.len())
+                .sum::<usize>();
             tree_dirty = cache.dirty.len();
         }
         let search_users;
@@ -3301,7 +3340,10 @@ impl WorkspaceManager {
         {
             let cache = self.search_cache.lock();
             search_users = cache.len();
-            search_items = cache.values().map(|index| index.entries.len()).sum::<usize>();
+            search_items = cache
+                .values()
+                .map(|index| index.entries.len())
+                .sum::<usize>();
             search_bytes = cache
                 .values()
                 .flat_map(|index| index.entries.iter())
@@ -4353,29 +4395,61 @@ mod tests {
 
     #[tokio::test]
     async fn confirmed_window_is_not_replaced_by_the_next_estimate() {
-        use crate::context_window::{ContextPart, ContextItem, ContextWindowSnapshot};
+        use crate::context_window::{ContextItem, ContextPart, ContextWindowSnapshot};
         let (ws, _dir) = build_workspace_manager();
         let ws = Arc::new(ws);
-        let make = |n, text: &str| ContextWindowSnapshot {model:"sample".into(), window:200_000,tokens:n,
-            parts:vec![ContextPart {kind:"chat".into(),tokens:n,items:vec![ContextItem {tag:"turn".into(),count:1,tokens:n,text:text.into(),..Default::default()}]}],..Default::default()};
-        let (u,s)=("owner","sample");
-        let first=ws.begin_context_window(u,s,make(130_000,"first")).await;
-        assert!(!ws.load_session_context_window(u,s).unwrap().measured);
-        ws.confirm_context_window(u,s,first,Some(120_000)).await;
-        ws.save_session_context_tokens(u,s,120_000);
-        let next=ws.begin_context_window(u,s,make(131_000,"second")).await;
-        assert_eq!(ws.load_session_context_window(u,s).unwrap().tokens,120_000);
-        assert_eq!(ws.context_text(u,s,5,"turn","",1).as_deref(),Some("first"));
-        ws.confirm_context_window(u,s,next,Some(119_000)).await;
-        assert_eq!(ws.load_session_context_window(u,s).unwrap().tokens,119_000);
-        assert_eq!(ws.context_text(u,s,5,"turn","",1).as_deref(),Some("second"));
-        let pending=ws.begin_context_window(u,s,make(140_000,"no usage")).await;
-        ws.confirm_context_window(u,s,pending,None).await;
-        assert_eq!(ws.load_session_context_window(u,s).unwrap().tokens,119_000);
-        ws.save_session_context_tokens(u,s,0); // compaction starts a new occupancy epoch
-        let _pending=ws.begin_context_window(u,s,make(12_000,"summary")).await;
-        let fresh=ws.load_session_context_window(u,s).unwrap();
-        assert_eq!((fresh.measured,fresh.tokens),(false,12_000));
+        let make = |n, text: &str| ContextWindowSnapshot {
+            model: "sample".into(),
+            window: 200_000,
+            tokens: n,
+            parts: vec![ContextPart {
+                kind: "chat".into(),
+                tokens: n,
+                items: vec![ContextItem {
+                    tag: "turn".into(),
+                    count: 1,
+                    tokens: n,
+                    text: text.into(),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+        let (u, s) = ("owner", "sample");
+        let first = ws.begin_context_window(u, s, make(130_000, "first")).await;
+        assert!(!ws.load_session_context_window(u, s).unwrap().measured);
+        ws.confirm_context_window(u, s, first, Some(120_000)).await;
+        ws.save_session_context_tokens(u, s, 120_000);
+        let next = ws.begin_context_window(u, s, make(131_000, "second")).await;
+        assert_eq!(
+            ws.load_session_context_window(u, s).unwrap().tokens,
+            120_000
+        );
+        assert_eq!(
+            ws.context_text(u, s, 5, "turn", "", 1).as_deref(),
+            Some("first")
+        );
+        ws.confirm_context_window(u, s, next, Some(119_000)).await;
+        assert_eq!(
+            ws.load_session_context_window(u, s).unwrap().tokens,
+            119_000
+        );
+        assert_eq!(
+            ws.context_text(u, s, 5, "turn", "", 1).as_deref(),
+            Some("second")
+        );
+        let pending = ws
+            .begin_context_window(u, s, make(140_000, "no usage"))
+            .await;
+        ws.confirm_context_window(u, s, pending, None).await;
+        assert_eq!(
+            ws.load_session_context_window(u, s).unwrap().tokens,
+            119_000
+        );
+        ws.save_session_context_tokens(u, s, 0); // compaction starts a new occupancy epoch
+        let _pending = ws.begin_context_window(u, s, make(12_000, "summary")).await;
+        let fresh = ws.load_session_context_window(u, s).unwrap();
+        assert_eq!((fresh.measured, fresh.tokens), (false, 12_000));
     }
 
     fn seed_thread_context(
@@ -5264,7 +5338,8 @@ mod tests {
             .is_none());
 
         let prefix = crate::i18n::t("history.compaction_prefix");
-        let summary = format!("{prefix}\n## 当前进展\n- 已生成 out/report.md\n## 剩余待办\n- 复核数字");
+        let summary =
+            format!("{prefix}\n## 当前进展\n- 已生成 out/report.md\n## 剩余待办\n- 复核数字");
         let store = crate::storage::thread_store::LocalThreadStore::open(dir.path()).unwrap();
         let turn = storage
             .find_thread_turn_id(user, session, 1)
@@ -5491,10 +5566,9 @@ mod tests {
                 })
             })
             .collect();
-        crate::storage::canonical_thread_log::wait(store.append_canonical(
-            &ThreadId::new(session).unwrap(),
-            tail,
-        ))
+        crate::storage::canonical_thread_log::wait(
+            store.append_canonical(&ThreadId::new(session).unwrap(), tail),
+        )
         .expect("tail commit")
         .expect("append tail");
 

@@ -681,7 +681,8 @@ impl Orchestrator {
             "model": effective_config.model.as_deref(),
         }));
         let client = build_llm_client(&effective_config, self.http.clone())
-            .with_prompt_cache_key(format!("wunder:{cache_key}"));
+            .with_prompt_cache_key(format!("wunder:{cache_key}"))
+            .with_provider_file_store(self.workspace.clone());
         let mut client = if virtual_replay {
             client
         } else {
@@ -703,9 +704,7 @@ impl Orchestrator {
                 None
             };
         let mut anthropic_cache_sink = None;
-        if user_question.is_some()
-            && crate::llm::normalize_provider(effective_config.provider.as_deref()) == "anthropic"
-        {
+        if user_question.is_some() && crate::llm::uses_anthropic_messages(&effective_config) {
             let state = self
                 .workspace
                 .load_session_anthropic_cache_state(user_id, session_id);
@@ -759,13 +758,14 @@ impl Orchestrator {
         });
         let mut chat_messages =
             sanitize_chat_messages_for_request(&self.build_chat_messages(&request_messages));
-        if crate::llm::normalize_provider(effective_config.provider.as_deref()) != "anthropic" {
+        if !crate::llm::uses_anthropic_messages(&effective_config) {
             for message in &mut chat_messages.messages {
                 message.anthropic_thinking_blocks = None;
             }
         }
-        if crate::llm::resolve_openai_api_mode(&effective_config) != crate::llm::OpenAiApiMode::Responses
-            || crate::llm::normalize_provider(effective_config.provider.as_deref()) == "anthropic"
+        if crate::llm::resolve_openai_api_mode(&effective_config)
+            != crate::llm::OpenAiApiMode::Responses
+            || crate::llm::uses_anthropic_messages(&effective_config)
         {
             for message in &mut chat_messages.messages {
                 message.responses_reasoning = None;
@@ -829,8 +829,12 @@ impl Orchestrator {
                 tools,
                 Some(&user_kinds),
             );
-            self.workspace.begin_context_window(user_id, session_id, snapshot).await
-        } else { None };
+            self.workspace
+                .begin_context_window(user_id, session_id, snapshot)
+                .await
+        } else {
+            None
+        };
         let native_tools_attached = tools.is_some_and(|items| !items.is_empty());
         let stream_disabled_reason = crate::llm::should_disable_streaming_for_native_tools(
             &effective_config,
@@ -1186,8 +1190,14 @@ impl Orchestrator {
                     virtual_turn.finish_reason.clone(),
                     &usage,
                 );
-                self.workspace.confirm_context_window(user_id, session_id, pending_window.take(),
-                    super::usage_accounting::simulated_request_context_tokens(&usage)).await;
+                self.workspace
+                    .confirm_context_window(
+                        user_id,
+                        session_id,
+                        pending_window.take(),
+                        super::usage_accounting::simulated_request_context_tokens(&usage),
+                    )
+                    .await;
                 if emit_events {
                     let mut output_payload = json!({
                         "content": content,
@@ -1407,8 +1417,14 @@ impl Orchestrator {
                     output.transport_recovery_used = transport_recovery_used;
                     output.anthropic_thinking_blocks = anthropic_thinking_blocks;
                     output.responses_reasoning = responses_reasoning;
-                    self.workspace.confirm_context_window(user_id, session_id, pending_window.take(),
-                        super::usage_accounting::request_context_tokens(&usage)).await;
+                    self.workspace
+                        .confirm_context_window(
+                            user_id,
+                            session_id,
+                            pending_window.take(),
+                            super::usage_accounting::request_context_tokens(&usage),
+                        )
+                        .await;
                     if emit_events {
                         let tool_calls_snapshot = tool_calls.clone();
                         let mut output_payload = json!({
@@ -1790,7 +1806,8 @@ fn is_tool_protocol_error_text(message: &str) -> bool {
     if mentions_tool && normalized.contains("未返回完整") {
         return true;
     }
-    if normalized.contains("符合工具选择要求") || normalized.contains("工具选择要求") {
+    if normalized.contains("符合工具选择要求") || normalized.contains("工具选择要求")
+    {
         return true;
     }
     mentions_tool
