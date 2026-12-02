@@ -329,11 +329,13 @@ impl WindowFlags {
             style &= !WS_OVERLAPPEDWINDOW;
         }
 
-        // Keep the overlapped caption styles on the real HWND: Windows uses
-        // them for native move, taskbar commands and Aero Snap. WM_NCCALCSIZE
-        // still maps the whole frame to client pixels, so only the custom Slint
-        // chrome is visible. The extended edge is unnecessary for that path.
+        // WM_NCCALCSIZE makes the non-client area client area, so the caption
+        // itself must stay hidden behind the application's custom chrome. The
+        // command styles are independent: WS_MINIMIZEBOX lets the taskbar
+        // toggle minimize/restore, while WS_SIZEBOX, WS_MAXIMIZEBOX and
+        // WS_SYSMENU keep the native move layouts available.
         if !self.contains(WindowFlags::MARKER_DECORATIONS) {
+            style &= !(WS_CAPTION | WS_BORDER);
             style_ex &= !WS_EX_WINDOWEDGE;
         }
 
@@ -460,8 +462,8 @@ impl WindowFlags {
             // Frameless style implemented by manually overriding the non-client area in
             // `WM_NCCALCSIZE`.
             if !self.contains(WindowFlags::MARKER_DECORATIONS) {
-                // Keep WS_SIZEBOX on the real HWND for edge resize and snap,
-                // but omit it from the synthetic client-size calculation: the
+                // Keep WS_SIZEBOX on the real HWND for edge resizing, but
+                // omit it from the synthetic client-size calculation: the
                 // WM_NCCALCSIZE override already makes that border client area.
                 style &= !(WS_CAPTION
                     | WS_BORDER
@@ -570,7 +572,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frameless_chrome_keeps_taskbar_and_snap_command_styles() {
+    fn frameless_chrome_keeps_taskbar_commands_without_native_caption() {
         let flags = WindowFlags::RESIZABLE
             | WindowFlags::MINIMIZABLE
             | WindowFlags::MAXIMIZABLE
@@ -578,7 +580,7 @@ mod tests {
             | WindowFlags::ON_TASKBAR;
         let (style, style_ex) = flags.to_window_styles();
 
-        assert_ne!(style & WS_CAPTION, 0);
+        assert_eq!(style & WS_CAPTION, 0);
         assert_eq!(style_ex & WS_EX_WINDOWEDGE, 0);
         assert_ne!(style & WS_MINIMIZEBOX, 0);
         assert_ne!(style & WS_MAXIMIZEBOX, 0);

@@ -46,8 +46,8 @@ pub struct ImageContextPolicy {
     pub max_total_bytes: usize,
     pub max_versions_per_path: usize,
     pub max_request_bytes: usize,
-    /// 当前用户轮次（含工具回读）最多内联的图片数。超出后从这一轮最旧的
-    /// 图片开始降级：新图入场不再挤掉历史，前缀断点因此只出现在本轮尾部。
+    /// 当前用户轮次（含工具回读）的内联图片高水位。超出后批量降级到一半，
+    /// 给后续读图留出只追加消息的空间，避免每一张新图都打断前缀缓存。
     pub max_current_turn_images: usize,
 }
 
@@ -277,8 +277,7 @@ pub fn omit_all_inline_images(messages: &mut [Value]) -> ImageBudgetReport {
             })
             .is_some();
         if replaced {
-            report.capability_images_removed =
-                report.capability_images_removed.saturating_add(1);
+            report.capability_images_removed = report.capability_images_removed.saturating_add(1);
             report.images_after = report.images_after.saturating_sub(1);
             report.bytes_after = report.bytes_after.saturating_sub(part.url_len);
         }
@@ -387,9 +386,9 @@ fn enforce_image_budget_with_limits(
     let mut image_count = remaining.len();
     let mut image_bytes: usize = remaining.iter().map(|&index| parts[index].url_len).sum();
 
-    // 当前用户轮次封顶：本轮（最新用户消息 + 它的工具回读）读的图只占
-    // `max_current_turn_images` 个名额，超出就从本轮最旧的开始降级。这样新图
-    // 入场不会挤掉历史轮次的图，前缀断点只出现在本轮尾部，跨轮前缀保持稳定。
+    // 当前用户轮次使用高低水位：第 9 张图到来时（默认高水位 8）一次降到
+    // 4 张，而不是每来一张就只改一条旧消息。降级本身不可避免地会打断一次
+    // 前缀，但随后 4 次读图都能严格追加，实测不再出现连续的大面积缓存未命中。
     if max_current_turn_images > 0 {
         // 名额按本轮所有图计算，但用户亲手附的图受保护，只有工具回读产生的
         // 跟进图会被淘汰。
@@ -403,8 +402,9 @@ fn enforce_image_budget_with_limits(
             .filter(|index| parts[*index].in_current_turn && !parts[*index].protected)
             .collect();
         if current_total > max_current_turn_images {
-            let excess = current_total - max_current_turn_images;
-            for index in turn_indexes.into_iter().take(excess) {
+            let low_watermark = max_current_turn_images / 2;
+            let remove_count = current_total.saturating_sub(low_watermark);
+            for index in turn_indexes.into_iter().take(remove_count) {
                 let Some(position) = remaining.iter().position(|entry| *entry == index) else {
                     continue;
                 };
@@ -417,35 +417,41 @@ fn enforce_image_budget_with_limits(
         }
     }
 
-    while image_count > max_images || image_bytes > max_bytes {
-        let Some(turn) = oldest_evictable_turn(&remaining, &parts, &newest_keep) else {
-            break;
-        };
-        // Prefer evicting the whole turn; if that would drop more than needed
-        // and the turn is large, drop its oldest images one by one so the
-        // request still fits the ceiling.
-        let turn_indexes: Vec<usize> = remaining
-            .iter()
-            .copied()
-            .filter(|index| parts[*index].turn == turn)
-            .collect();
-        let turn_bytes: usize = turn_indexes.iter().map(|index| parts[*index].url_len).sum();
-        let can_drop_turn = image_count - turn_indexes.len() >= min_keep_images
-            && image_bytes.saturating_sub(turn_bytes) <= max_bytes;
-        let drop_indexes: Vec<usize> = if can_drop_turn {
-            turn_indexes
-        } else {
-            turn_indexes.into_iter().take(1).collect()
-        };
-        for index in drop_indexes {
-            let Some(position) = remaining.iter().position(|entry| *entry == index) else {
-                continue;
+    // 总预算也预留 1/4 的追加空间。若只降到恰好等于上限，下一次读图又会
+    // 立刻改写最旧历史，形成另一个逐张滑动窗口。
+    let count_low_watermark = max_images.saturating_sub((max_images / 4).max(1));
+    let bytes_low_watermark = max_bytes.saturating_sub(max_bytes / 4);
+    if image_count > max_images || image_bytes > max_bytes {
+        while image_count > count_low_watermark || image_bytes > bytes_low_watermark {
+            let Some(turn) = oldest_evictable_turn(&remaining, &parts, &newest_keep) else {
+                break;
             };
-            remaining.remove(position);
-            image_count = image_count.saturating_sub(1);
-            image_bytes = image_bytes.saturating_sub(parts[index].url_len);
-            reasons.insert(index, DemoteReason::Budget);
-            report.budget_images_removed = report.budget_images_removed.saturating_add(1);
+            // Prefer evicting the whole turn; if that would drop more than needed
+            // and the turn is large, drop its oldest images one by one so the
+            // request still fits the ceiling.
+            let turn_indexes: Vec<usize> = remaining
+                .iter()
+                .copied()
+                .filter(|index| parts[*index].turn == turn)
+                .collect();
+            let turn_bytes: usize = turn_indexes.iter().map(|index| parts[*index].url_len).sum();
+            let can_drop_turn = image_count - turn_indexes.len() >= min_keep_images
+                && image_bytes.saturating_sub(turn_bytes) <= bytes_low_watermark;
+            let drop_indexes: Vec<usize> = if can_drop_turn {
+                turn_indexes
+            } else {
+                turn_indexes.into_iter().take(1).collect()
+            };
+            for index in drop_indexes {
+                let Some(position) = remaining.iter().position(|entry| *entry == index) else {
+                    continue;
+                };
+                remaining.remove(position);
+                image_count = image_count.saturating_sub(1);
+                image_bytes = image_bytes.saturating_sub(parts[index].url_len);
+                reasons.insert(index, DemoteReason::Budget);
+                report.budget_images_removed = report.budget_images_removed.saturating_add(1);
+            }
         }
     }
 
@@ -634,12 +640,10 @@ pub(crate) fn parts_are_engine_followup(content: &[Value]) -> bool {
 
 fn is_followup_prompt_text(text: &str) -> bool {
     FOLLOWUP_PROMPT_KEYS.iter().any(|key| {
-        crate::i18n::get_known_prefixes(key)
-            .iter()
-            .any(|template| {
-                let template = template.trim();
-                !template.is_empty() && text.starts_with(template)
-            })
+        crate::i18n::get_known_prefixes(key).iter().any(|template| {
+            let template = template.trim();
+            !template.is_empty() && text.starts_with(template)
+        })
     })
 }
 
@@ -855,7 +859,8 @@ mod tests {
                 )
             })
             .collect();
-        let limits = policy(4, 24 * 1024 * 1024, 1);
+        let mut limits = policy(4, 24 * 1024 * 1024, 1);
+        limits.max_current_turn_images = 0;
 
         enforce_image_budget(&mut messages, &limits);
         let first: Vec<bool> = messages
@@ -960,7 +965,7 @@ mod tests {
 
         let report = enforce_image_budget(&mut messages, &limits);
 
-        assert_eq!(report.budget_images_removed, 6);
+        assert_eq!(report.budget_images_removed, 8);
         for entry in &messages[..4] {
             assert_eq!(
                 entry["content"][2]["type"], "image_url",
@@ -971,8 +976,71 @@ mod tests {
             .iter()
             .filter(|entry| entry["content"][1]["type"] == "image_url")
             .count();
-        assert_eq!(round_inline, 4, "本轮只保留最新 4 张");
-        assert_eq!(inline_image_stats(&messages).0, 8);
+        assert_eq!(round_inline, 2, "高水位 4 触发后降到低水位 2");
+        assert_eq!(inline_image_stats(&messages).0, 6);
+    }
+
+    #[test]
+    fn current_turn_budget_amortizes_prefix_rewrites() {
+        let mut messages = vec![message(vec![serde_json::json!({
+            "type": "text",
+            "text": "连续检查渲染结果"
+        })])];
+        let mut limits = policy(64, 24 * 1024 * 1024, 1);
+        limits.max_current_turn_images = DEFAULT_MAX_CURRENT_TURN_IMAGES;
+        let mut divergences = Vec::new();
+
+        for index in 0..20 {
+            let previous = messages.clone();
+            messages.push(followup(
+                &format!("/tmp/current_{index}.png"),
+                &format!("data:image/png;base64,{}{index}", "C".repeat(1000)),
+            ));
+            enforce_image_budget(&mut messages, &limits);
+            if messages[..previous.len()] != previous {
+                divergences.push(index);
+            }
+            assert!(
+                inline_image_stats(&messages).0 <= DEFAULT_MAX_CURRENT_TURN_IMAGES,
+                "第 {} 张后仍超过当前轮次高水位",
+                index + 1
+            );
+        }
+
+        assert_eq!(
+            divergences,
+            vec![8, 13, 18],
+            "只有高水位触发的批量降级可以改写旧前缀"
+        );
+    }
+
+    #[test]
+    fn total_budget_amortizes_prefix_rewrites() {
+        let mut messages = Vec::new();
+        let mut limits = policy(8, 24 * 1024 * 1024, 1);
+        limits.max_current_turn_images = 0;
+        let mut divergences = Vec::new();
+
+        for index in 0..20 {
+            let previous = messages.clone();
+            messages.push(message(vec![
+                serde_json::json!({ "type": "text", "text": format!("历史轮次 {index}") }),
+                image(&format!(
+                    "data:image/png;base64,{}{index}",
+                    "T".repeat(1000)
+                )),
+            ]));
+            enforce_image_budget(&mut messages, &limits);
+            if messages[..previous.len()] != previous {
+                divergences.push(index);
+            }
+        }
+
+        assert_eq!(
+            divergences,
+            vec![8, 11, 14, 17],
+            "总预算应在高水位 8 触发、低水位 6 停止"
+        );
     }
 
     #[test]

@@ -2243,8 +2243,8 @@ unsafe fn public_window_callback_inner(
                     unsafe { lose_active_focus(window, userdata) };
                 }
             }
-            // A frameless window retains WS_SIZEBOX for native snap and edge
-            // resize. DefWindowProc would repaint a native activation border
+            // A frameless window retains WS_SIZEBOX for native edge resizing.
+            // DefWindowProc would repaint a native activation border
             // before Slint presents its next custom frame.
             result = if frameless {
                 ProcResult::Value(1)
@@ -2318,8 +2318,8 @@ unsafe fn public_window_callback_inner(
             let window_state = userdata.window_state_lock();
             let window_flags = window_state.window_flags;
 
-            // The native undecorated style retains WS_SIZEBOX so that snap
-            // and edge resizing still work. Unlike a regular captioned frame,
+            // The native undecorated style retains WS_SIZEBOX so that edge
+            // resizing still works. Unlike a regular captioned frame,
             // however, our WM_NCCALCSIZE path makes the whole outer rectangle
             // client content. Letting Windows maximize that rectangle to
             // rcMonitor therefore extends the software surface underneath the

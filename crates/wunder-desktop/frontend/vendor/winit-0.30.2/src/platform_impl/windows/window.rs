@@ -522,10 +522,10 @@ impl Window {
 
             unsafe {
                 // Keep the native move loop out of the caller's stack. A
-                // synchronous send remains inside that loop through edge snap,
+                // synchronous send remains inside that loop at screen edges,
                 // blocking Slint's event delivery until another system key
-                // interrupts it. Posting lets Windows own dragging and Aero
-                // Snap while the application event loop stays responsive.
+                // interrupts it. Posting lets Windows own dragging while the
+                // application event loop stays responsive.
                 if PostMessageW(window, WM_NCLBUTTONDOWN, wparam, &points as *const _ as LPARAM)
                     == 0
                 {
