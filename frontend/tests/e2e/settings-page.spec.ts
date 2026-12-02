@@ -2,15 +2,15 @@
 import { test, expect } from '@playwright/test';
 
 /**
- * 设置页 11 分类（方案 §九）真实渲染自检。
+ * 设置浮窗真实渲染自检。
  *
  * 与 `shell-layout.spec.ts` 同样的思路：不看 class 是否存在，而是走真实登录、
  * 真实后端，断言**几何与可见内容**，并留一张截图供人工走查。
  *
  * 覆盖点：
- * 1. 左栏底部「设置」进入全屏设置页（左导航 260px + 右内容卡片）
+ * 1. 左栏底部「设置」打开浮窗（左导航 + 右内容卡片）
  * 2. 11 个分类导航项齐全，逐一点击后右侧内容区有可见内容且无 pageerror
- * 3. 「返回应用」回到聊天区（设置覆盖层消失）
+ * 3. 关闭浮窗回到聊天区，背景输入区全程保持挂载且高度不变
  *
  * 每个分类都是独立异步 chunk，因此逐项断言同时验证了「按需挂载」不会 404。
  */
@@ -193,4 +193,52 @@ test('设置页：11 分类可进入并可返回', async ({ page, request }) => 
   await expect(page.locator('.messenger-sidebar-settings')).toHaveCount(1);
 
   expect(pageErrors, `page errors: ${pageErrors.join(' | ')}`).toEqual([]);
+});
+
+test('设置浮窗：背景输入区保持挂载且布局不跳变', async ({ page, request }) => {
+  const username = `e2e_settings_composer_${Date.now().toString(36)}`;
+  const password = 'Passw0rd!23';
+  const registered = await request.post('/wunder/auth/register', {
+    data: { username, password }
+  });
+  expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/login');
+  const loginForm = page.locator('.auth-form').first();
+  await loginForm.locator('input[type="text"]').first().fill(username);
+  await loginForm.locator('input[type="password"]').first().fill(password);
+  await loginForm.locator('button[type="submit"]').first().click();
+  await expect(page.locator('.messenger-view').first()).toBeVisible({ timeout: 30_000 });
+
+  const announcementDismiss = page.locator('.mz-dialog button', { hasText: /知道了|Got it/ }).first();
+  if (await announcementDismiss.count()) {
+    await announcementDismiss.click({ timeout: 5_000 }).catch(() => undefined);
+  }
+
+  const composerInput = page.locator('[data-testid="chat-composer-input"]').first();
+  const composerFooter = page.locator('.messenger-chat-footer').first();
+  await expect(composerInput).toBeVisible({ timeout: 30_000 });
+  const composerFooterBox = await composerFooter.boundingBox();
+  expect(composerFooterBox).not.toBeNull();
+
+  const overlay = page.locator('[data-testid="messenger-settings"]').first();
+  const settingsButton = page.locator('.messenger-sidebar-settings').first();
+  await expect(async () => {
+    if ((await overlay.count()) === 0) {
+      await settingsButton.click();
+    }
+    await expect(overlay).toBeVisible({ timeout: 4000 });
+    await page.waitForTimeout(600);
+    await expect(overlay).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 30_000, intervals: [400, 800, 1600] });
+
+  await expect(composerInput).toBeVisible();
+  const settingsComposerFooterBox = await composerFooter.boundingBox();
+  expect(settingsComposerFooterBox).not.toBeNull();
+  expect(settingsComposerFooterBox!.height).toBe(composerFooterBox!.height);
+
+  await page.locator('[data-testid="settings-close"]').first().click();
+  await expect(overlay).toHaveCount(0);
+  await expect(composerInput).toBeVisible();
 });

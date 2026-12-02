@@ -214,7 +214,7 @@
               @stop="stopLocalThreadMessage"
             />
           </div>
-          <div v-else-if="resolvedMessageConversationKind === 'agent'" class="messenger-agent-composer messenger-composer-scope chat-shell">
+          <div v-else-if="chatComposerConversationKind === 'agent'" class="messenger-agent-composer messenger-composer-scope chat-shell">
             <ComposerStatusDock
               :session-id="String(chatStore.activeSessionId || '')"
               :loading="agentSessionLoading"
@@ -716,6 +716,7 @@ const applyComposerModelSelection = controller.applyComposerModelSelection;
 const archiveTimelineSession = controller.archiveTimelineSession;
 const archiveTimelineSessions = controller.archiveTimelineSessions;
 const chatFooterRef = controller.chatFooterRef;
+const chatComposerConversationKind = controller.chatComposerConversationKind;
 const closeResourcePreview = controller.closeResourcePreview;
 const composerApprovalMode = controller.composerApprovalMode;
 const composerApprovalModeSyncing = controller.composerApprovalModeSyncing;

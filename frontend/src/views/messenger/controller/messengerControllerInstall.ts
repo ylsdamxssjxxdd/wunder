@@ -8884,6 +8884,7 @@ function installMessengerControllerRuntimeToolLists(ctx: MessengerControllerCont
       },
       { immediate: true }
   );
+  ctx.chatComposerConversationKind = composerConversationKind;
   ctx.showChatComposerFooter = computed(() => composerConversationKind.value !== '');
 
   ctx.filteredOwnedAgents = computed(() => {
