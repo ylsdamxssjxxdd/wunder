@@ -129,9 +129,10 @@ export component ContextWindowPanel inherits Rectangle {
     private property <string> tip-title: root.tip-kind == "free" ? I18n.cx_free
         : root.tip-kind == "part" ? ContextText.part(root.tip-slot)
         : ContextText.item(root.tip-tag, root.tip-name, root.tip-count);
+    private property <length> detail-card-width: max(0px, min(560px, root.width - 48px));
     // The detail dialog's text column: its card minus the modal padding and a
     // gutter for the overlay scrollbar.
-    private property <length> detail-text-width: min(560px, root.width - 24px) - Theme.space-5 * 2 - 12px;
+    private property <length> detail-text-width: max(0px, root.detail-card-width - Theme.space-5 * 2 - 12px);
 
     ModalDialog {
         card-width: root.card-w;
@@ -482,7 +483,7 @@ export component ContextWindowPanel inherits Rectangle {
     // 从方块、格子或内容行打开的内容。单个条目只显示该条目的正文；一个
     // 部位则列出该部位的条目，点一行就在行下展开它的正文。
     if root.detail-open : ModalDialog {
-        card-width: min(560px, root.width - 24px);
+        card-width: root.detail-card-width;
         // A part tall enough for its rows (then scrolls); one item tight when
         // its text has left memory, tall when the text is there.
         card-height: min(root.height - 40px,
@@ -573,9 +574,12 @@ export component ContextWindowPanel inherits Rectangle {
             // 才读哪一行的参数，再点收起。
             if root.detail-kind == "item" : ScrollView {
                 vertical-stretch: 1;
+                horizontal-stretch: 1;
+                min-width: root.detail-text-width;
                 horizontal-scrollbar-policy: always-off;
                 content-width: root.detail-text-width;
                 VerticalLayout {
+                    width: root.detail-text-width;
                     spacing: 8px;
                     alignment: start;
                     if root.detail-calls.length > 0 || root.detail-calls-hidden > 0 : ContextCallList {
@@ -587,14 +591,14 @@ export component ContextWindowPanel inherits Rectangle {
                     }
                     // 调用之后的剩余正文与开头正文同一样式，时间线才连贯。
                     if root.detail-calls.length > 0 && root.detail-calls-hidden == 0 && root.detail-text != "" : Text {
-                        width: root.detail-text-width;
+                        width: 100%;
                         text: root.detail-text;
                         color: Theme.text;
                         font-size: Theme.font-xs;
                         wrap: word-wrap;
                     }
                     if root.detail-calls.length == 0 && root.detail-text != "" : Rectangle {
-                        width: root.detail-text-width;
+                        width: 100%;
                         border-radius: 6px;
                         background: Theme.hover;
                         VerticalLayout {
@@ -613,7 +617,7 @@ export component ContextWindowPanel inherits Rectangle {
                         }
                     }
                     if root.detail-calls.length == 0 && root.detail-text == "" : Text {
-                        width: root.detail-text-width;
+                        width: 100%;
                         text: I18n.cx_text_released;
                         color: Theme.muted; font-size: Theme.font-xs;
                         wrap: word-wrap;

@@ -28,6 +28,8 @@ enum Layer {
     Map,
     /// A row's own detail: its text, then its calls.
     Item,
+    /// A continuation row without tool calls.
+    Resumed,
     /// A part's list with one row expanded: that row's calls sit under it.
     PartRow,
 }
@@ -155,16 +157,17 @@ fn apply(app: &MainWindow, shot: &Shot) {
     app.set_context_detail_calls(ModelRc::new(VecModel::from(calls[..shown].to_vec())));
     app.set_context_detail_calls_hidden(hidden.min(i32::MAX as usize) as i32);
     app.set_context_detail_open(true);
-    if shot.layer == Layer::Item {
+    if shot.layer == Layer::Item || shot.layer == Layer::Resumed {
+        let resumed = shot.layer == Layer::Resumed;
         app.set_context_detail_rows(ModelRc::new(VecModel::from(Vec::<ContextItemRow>::new())));
         app.set_context_detail_kind("item".into());
-        app.set_context_detail_slot(5);
-        app.set_context_detail_tag("turn".into());
+        app.set_context_detail_slot(if resumed { 6 } else { 5 });
+        app.set_context_detail_tag(if resumed { "resumed" } else { "turn" }.into());
         app.set_context_detail_name("".into());
-        app.set_context_detail_count(6);
-        app.set_context_detail_value("10.8K".into());
-        app.set_context_detail_pct("31%".into());
-        app.set_context_detail_text("已整理完成。".into());
+        app.set_context_detail_count(if resumed { 1 } else { 6 });
+        app.set_context_detail_value(if resumed { "300" } else { "10.8K" }.into());
+        app.set_context_detail_pct(if resumed { "1%" } else { "31%" }.into());
+        app.set_context_detail_text(if shot.calls == 0 { DETAIL_TEXT } else { "已整理完成。" }.into());
         app.set_context_detail_row_open(-1);
         app.set_context_detail_row_text("".into());
         return;
@@ -285,6 +288,22 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
             compacted: true,
             layer: Layer::Item,
             calls: 3,
+        },
+        Shot {
+            name: "context-wide-plain-text",
+            width,
+            height,
+            compacted: true,
+            layer: Layer::Item,
+            calls: 0,
+        },
+        Shot {
+            name: "context-wide-resumed",
+            width,
+            height,
+            compacted: true,
+            layer: Layer::Resumed,
+            calls: 0,
         },
         Shot {
             name: "context-wide-calls-more",
