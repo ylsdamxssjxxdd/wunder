@@ -329,13 +329,11 @@ impl WindowFlags {
             style &= !WS_OVERLAPPEDWINDOW;
         }
 
-        // WM_NCCALCSIZE makes the non-client area client area, so the caption
-        // itself must stay hidden behind the application's custom chrome. The
-        // command styles are independent: WS_MINIMIZEBOX lets the taskbar
-        // toggle minimize/restore, while WS_SIZEBOX, WS_MAXIMIZEBOX and
-        // WS_SYSMENU keep the native move/snap layouts available.
+        // Keep the overlapped caption styles on the real HWND: Windows uses
+        // them for native move, taskbar commands and Aero Snap. WM_NCCALCSIZE
+        // still maps the whole frame to client pixels, so only the custom Slint
+        // chrome is visible. The extended edge is unnecessary for that path.
         if !self.contains(WindowFlags::MARKER_DECORATIONS) {
-            style &= !(WS_CAPTION | WS_BORDER);
             style_ex &= !WS_EX_WINDOWEDGE;
         }
 
@@ -580,7 +578,7 @@ mod tests {
             | WindowFlags::ON_TASKBAR;
         let (style, style_ex) = flags.to_window_styles();
 
-        assert_eq!(style & WS_CAPTION, 0);
+        assert_ne!(style & WS_CAPTION, 0);
         assert_eq!(style_ex & WS_EX_WINDOWEDGE, 0);
         assert_ne!(style & WS_MINIMIZEBOX, 0);
         assert_ne!(style & WS_MAXIMIZEBOX, 0);

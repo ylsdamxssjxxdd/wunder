@@ -34,8 +34,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnableMenuItem, FlashWindowEx, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetSystemMenu, GetSystemMetrics, GetWindowPlacement, GetWindowTextLengthW,
     GetWindowTextW, IsWindowVisible, LoadCursorW, PeekMessageW, PostMessageW, RegisterClassExW,
-    SendMessageW, SetCursor, SetCursorPos, SetForegroundWindow, SetMenuDefaultItem,
-    SetWindowDisplayAffinity, SetWindowPlacement, SetWindowPos, SetWindowTextW, TrackPopupMenu,
+    SetCursor, SetCursorPos, SetForegroundWindow, SetMenuDefaultItem, SetWindowDisplayAffinity,
+    SetWindowPlacement, SetWindowPos, SetWindowTextW, TrackPopupMenu,
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, FLASHWINFO, FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG,
     FLASHW_TRAY, GWLP_HINSTANCE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT,
     HTTOP, HTTOPLEFT, HTTOPRIGHT, MENU_ITEM_STATE, MFS_DISABLED, MFS_ENABLED, MF_BYCOMMAND,
@@ -501,11 +501,13 @@ impl Window {
         self.thread_executor.execute_in_thread(move || {
             {
                 let mut guard = window_state.lock().unwrap();
-                if !guard.dragging {
-                    guard.dragging = true;
-                } else {
+                if guard.window_flags.contains(WindowFlags::MARKER_IN_SIZE_MOVE) {
                     return;
                 }
+                // A posted request that never entered a native move loop must
+                // not reject every later gesture. The marker, not this request
+                // flag, tells us whether Windows still owns an active drag.
+                guard.dragging = true;
             }
 
             let points = {
@@ -519,16 +521,15 @@ impl Window {
             unsafe { ReleaseCapture() };
 
             unsafe {
-                // A posted request has no completion path when Win7 accepts the
-                // message without entering a native size/move loop. The next
-                // gesture then sees `dragging` forever and returns immediately.
-                // Dispatch synchronously instead: WM_EXITSIZEMOVE normally clears
-                // the flag, and the marker check also releases a request that
-                // never entered the loop. An active nested loop keeps its flag.
-                SendMessageW(window, WM_NCLBUTTONDOWN, wparam, &points as *const _ as LPARAM);
-                let mut guard = window_state.lock().unwrap();
-                if !guard.window_flags.contains(WindowFlags::MARKER_IN_SIZE_MOVE) {
-                    guard.dragging = false;
+                // Keep the native move loop out of the caller's stack. A
+                // synchronous send remains inside that loop through edge snap,
+                // blocking Slint's event delivery until another system key
+                // interrupts it. Posting lets Windows own dragging and Aero
+                // Snap while the application event loop stays responsive.
+                if PostMessageW(window, WM_NCLBUTTONDOWN, wparam, &points as *const _ as LPARAM)
+                    == 0
+                {
+                    window_state.lock().unwrap().dragging = false;
                 }
             }
         });
