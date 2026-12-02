@@ -337,7 +337,7 @@ mod tests {
 
     fn config(base_url: String) -> LlmModelConfig {
         LlmModelConfig {
-            provider: Some("deepseek_messages".to_string()),
+            provider: Some("deepseek".to_string()),
             base_url: Some(base_url),
             api_key: Some("test-key".to_string()),
             model: Some("deepseek-flash".to_string()),
@@ -450,7 +450,7 @@ mod live_tests {
 
     fn live_config(api_key: String) -> LlmModelConfig {
         LlmModelConfig {
-            provider: Some("deepseek_messages".to_string()),
+            provider: Some("deepseek".to_string()),
             api_key: Some(api_key),
             model: Some("deepseek-flash".to_string()),
             reasoning_effort: Some("none".to_string()),

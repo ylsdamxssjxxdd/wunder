@@ -6,14 +6,14 @@ use url::Url;
 
 use super::{
     build_headers, OpenAiApiMode, DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_CEREBRAS_BASE_URL,
-    DEFAULT_DEEPINFRA_BASE_URL, DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MESSAGES_BASE_URL,
-    DEFAULT_FIREWORKS_BASE_URL, DEFAULT_GOOGLE_BASE_URL, DEFAULT_GOOGLE_VERTEX_BASE_URL,
-    DEFAULT_GROQ_BASE_URL, DEFAULT_LMSTUDIO_BASE_URL, DEFAULT_MINIMAX_BASE_URL,
-    DEFAULT_MISTRAL_BASE_URL, DEFAULT_MOONSHOT_BASE_URL, DEFAULT_NVIDIA_BASE_URL,
-    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
-    DEFAULT_PERPLEXITY_BASE_URL, DEFAULT_QWEN_BASE_URL, DEFAULT_SILICONFLOW_BASE_URL,
-    DEFAULT_TOGETHER_BASE_URL, DEFAULT_VLLM_OMNI_BASE_URL, DEFAULT_WHISPER_CPP_BASE_URL,
-    DEFAULT_XAI_BASE_URL, DEFAULT_ZAI_BASE_URL, MESSAGES_RESOURCE, OPENAI_COMPAT_RESOURCE_SUFFIXES,
+    DEFAULT_DEEPINFRA_BASE_URL, DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_FIREWORKS_BASE_URL,
+    DEFAULT_GOOGLE_BASE_URL, DEFAULT_GOOGLE_VERTEX_BASE_URL, DEFAULT_GROQ_BASE_URL,
+    DEFAULT_LMSTUDIO_BASE_URL, DEFAULT_MINIMAX_BASE_URL, DEFAULT_MISTRAL_BASE_URL,
+    DEFAULT_MOONSHOT_BASE_URL, DEFAULT_NVIDIA_BASE_URL, DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENROUTER_BASE_URL, DEFAULT_PERPLEXITY_BASE_URL,
+    DEFAULT_QWEN_BASE_URL, DEFAULT_SILICONFLOW_BASE_URL, DEFAULT_TOGETHER_BASE_URL,
+    DEFAULT_VLLM_OMNI_BASE_URL, DEFAULT_WHISPER_CPP_BASE_URL, DEFAULT_XAI_BASE_URL,
+    DEFAULT_ZAI_BASE_URL, MESSAGES_RESOURCE, OPENAI_COMPAT_RESOURCE_SUFFIXES,
 };
 
 pub fn normalize_provider(provider: Option<&str>) -> String {
@@ -32,7 +32,7 @@ pub fn normalize_provider(provider: Option<&str>) -> String {
         "google" | "gemini" => "google".to_string(),
         "claude" => "anthropic".to_string(),
         "anthropic_api" => "anthropic".to_string(),
-        "deepseek_messages" | "deepseek_anthropic" => "deepseek_messages".to_string(),
+        "deepseek_messages" | "deepseek_anthropic" => "deepseek".to_string(),
         "openrouter" => "openrouter".to_string(),
         "silicon_flow" => "siliconflow".to_string(),
         "siliconflow" => "siliconflow".to_string(),
@@ -81,12 +81,12 @@ pub(super) fn should_strip_openai_tool_schema(provider: Option<&str>) -> bool {
 pub fn uses_anthropic_messages(config: &LlmModelConfig) -> bool {
     matches!(
         normalize_provider(config.provider.as_deref()).as_str(),
-        "anthropic" | "deepseek_messages"
+        "anthropic" | "deepseek"
     )
 }
 
 pub fn uses_deepseek_messages(config: &LlmModelConfig) -> bool {
-    normalize_provider(config.provider.as_deref()) == "deepseek_messages"
+    normalize_provider(config.provider.as_deref()) == "deepseek"
 }
 
 /// Provider presets for configuration UIs: normalized provider key plus its
@@ -95,7 +95,6 @@ pub fn uses_deepseek_messages(config: &LlmModelConfig) -> bool {
 pub const PROVIDER_PRESETS: &[(&str, &str)] = &[
     ("openai", DEFAULT_OPENAI_BASE_URL),
     ("anthropic", DEFAULT_ANTHROPIC_BASE_URL),
-    ("deepseek_messages", DEFAULT_DEEPSEEK_MESSAGES_BASE_URL),
     ("google", DEFAULT_GOOGLE_BASE_URL),
     ("google_vertex", DEFAULT_GOOGLE_VERTEX_BASE_URL),
     ("openai_compatible", ""),
@@ -281,7 +280,7 @@ pub fn model_candidates_for_provider(provider: &str) -> Vec<ModelCandidate> {
         "openai" => OPENAI_MODELS,
         "anthropic" => ANTHROPIC_MODELS,
         "openrouter" => OPENROUTER_MODELS,
-        "deepseek" | "deepseek_messages" => DEEPSEEK_MODELS,
+        "deepseek" => DEEPSEEK_MODELS,
         "qwen" => QWEN_MODELS,
         "moonshot" => MOONSHOT_MODELS,
         "groq" => GROQ_MODELS,
@@ -312,7 +311,7 @@ pub fn model_candidate_for(provider: &str, model: &str, source: &str) -> ModelCa
         provider.as_str(),
         "openai" | "openai_compatible" | crate::services::cloud::CLOUD_PROVIDER
     );
-    let api_mode = if provider == "deepseek_messages" {
+    let api_mode = if provider == "deepseek" {
         "messages"
     } else if responses_provider && is_openai_responses_model(Some(model)) {
         "responses"
@@ -360,7 +359,6 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
     match provider {
         "openai" => Some(DEFAULT_OPENAI_BASE_URL),
         "anthropic" => Some(DEFAULT_ANTHROPIC_BASE_URL),
-        "deepseek_messages" => Some(DEFAULT_DEEPSEEK_MESSAGES_BASE_URL),
         "openrouter" => Some(DEFAULT_OPENROUTER_BASE_URL),
         "siliconflow" => Some(DEFAULT_SILICONFLOW_BASE_URL),
         "deepseek" => Some(DEFAULT_DEEPSEEK_BASE_URL),
@@ -518,11 +516,24 @@ pub(super) fn resolve_base_url(config: &LlmModelConfig) -> Option<String> {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let provider = normalize_provider(config.provider.as_deref());
     if let Some(value) = inline {
+        if provider == "deepseek" && is_official_deepseek_url(value) {
+            return Some(DEFAULT_DEEPSEEK_BASE_URL.to_string());
+        }
         return Some(value.to_string());
     }
-    let provider = normalize_provider(config.provider.as_deref());
     provider_default_base_url(&provider).map(ToString::to_string)
+}
+
+pub(super) fn is_official_deepseek_url(value: &str) -> bool {
+    Url::parse(value)
+        .ok()
+        .and_then(|url| {
+            url.host_str()
+                .map(|host| host.eq_ignore_ascii_case("api.deepseek.com"))
+        })
+        .unwrap_or(false)
 }
 
 pub fn resolve_model_base_url(config: &LlmModelConfig) -> Option<String> {
@@ -881,9 +892,9 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_messages_uses_native_messages_protocol() {
+    fn deepseek_uses_native_messages_protocol_and_migrates_legacy_url() {
         let config = crate::config::LlmModelConfig {
-            provider: Some("deepseek_messages".to_string()),
+            provider: Some("deepseek".to_string()),
             ..Default::default()
         };
         assert!(super::uses_anthropic_messages(&config));
@@ -892,9 +903,28 @@ mod tests {
             super::resolve_base_url(&config).as_deref(),
             Some("https://api.deepseek.com/anthropic")
         );
-        assert!(super::model_candidates_for_provider("deepseek_messages")
+        assert!(super::model_candidates_for_provider("deepseek")
             .iter()
             .all(|candidate| candidate.api_mode == "messages"));
+        let legacy = crate::config::LlmModelConfig {
+            provider: Some("deepseek".to_string()),
+            base_url: Some("https://api.deepseek.com".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::resolve_base_url(&legacy).as_deref(),
+            Some("https://api.deepseek.com/anthropic")
+        );
+        assert!(!super::PROVIDER_PRESETS
+            .iter()
+            .any(|(provider, _)| *provider == "deepseek_messages"));
+        assert_eq!(
+            super::PROVIDER_PRESETS
+                .iter()
+                .filter(|(provider, _)| *provider == "deepseek")
+                .count(),
+            1
+        );
     }
 
     #[test]

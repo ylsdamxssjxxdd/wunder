@@ -1,7 +1,7 @@
 use anyhow::Result;
 use futures::StreamExt;
-use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -13,8 +13,9 @@ const MAX_MODEL_DISCOVERY_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DISCOVERED_MODELS: usize = 200;
 
 use super::provider::{
-    collect_path_segments, is_version_segment, normalize_anthropic_base_url, normalize_base_url,
-    normalize_provider, parse_url_without_query_fragment,
+    collect_path_segments, is_official_deepseek_url, is_version_segment,
+    normalize_anthropic_base_url, normalize_base_url, normalize_provider,
+    parse_url_without_query_fragment,
 };
 
 const MODEL_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -136,6 +137,8 @@ pub async fn discover_provider_models(
     let provider = normalize_provider(Some(provider));
     let endpoint = if provider == "anthropic" {
         normalize_anthropic_base_url(base_url)
+    } else if provider == "deepseek" && is_official_deepseek_url(base_url) {
+        normalize_base_url("https://api.deepseek.com")
     } else {
         normalize_base_url(base_url)
     }
@@ -150,12 +153,7 @@ pub async fn discover_provider_models(
     let timeout = Duration::from_secs(timeout_s.max(5));
     let client = Client::builder().timeout(timeout).build()?;
     let headers = build_model_discovery_headers(&provider, api_key);
-    let Some(payload) = fetch_json_limited(
-        &client,
-        &headers,
-        &format!("{endpoint}/models"),
-    )
-    .await
+    let Some(payload) = fetch_json_limited(&client, &headers, &format!("{endpoint}/models")).await
     else {
         return Ok(cached_models(&cache_key, true).unwrap_or_default());
     };
@@ -235,7 +233,11 @@ pub(super) fn normalize_api_key_token(raw: &str) -> Option<&str> {
         token = rest.trim();
     }
     token = token.trim_matches(|ch| ch == '"' || ch == '\'').trim();
-    if token.is_empty() { None } else { Some(token) }
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
 }
 
 pub(super) fn build_headers(api_key: &str) -> HeaderMap {
@@ -260,16 +262,17 @@ fn build_model_discovery_headers(provider: &str, api_key: &str) -> HeaderMap {
     if let Ok(value) = HeaderValue::from_str(token) {
         headers.insert("x-api-key", value);
     }
-    headers.insert(
-        "anthropic-version",
-        HeaderValue::from_static("2023-06-01"),
-    );
+    headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
     headers
 }
 
 fn model_discovery_cache_key(provider: &str, endpoint: &str, api_key: &str) -> String {
     let mut digest = Sha256::new();
-    digest.update(normalize_api_key_token(api_key).unwrap_or_default().as_bytes());
+    digest.update(
+        normalize_api_key_token(api_key)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
     format!("{provider}|{endpoint}|{:x}", digest.finalize())
 }
 
@@ -447,8 +450,18 @@ mod tests {
     #[test]
     fn anthropic_discovery_uses_native_auth_headers() {
         let headers = build_model_discovery_headers("anthropic", "sk-test");
-        assert_eq!(headers.get("x-api-key").and_then(|value| value.to_str().ok()), Some("sk-test"));
-        assert_eq!(headers.get("anthropic-version").and_then(|value| value.to_str().ok()), Some("2023-06-01"));
+        assert_eq!(
+            headers
+                .get("x-api-key")
+                .and_then(|value| value.to_str().ok()),
+            Some("sk-test")
+        );
+        assert_eq!(
+            headers
+                .get("anthropic-version")
+                .and_then(|value| value.to_str().ok()),
+            Some("2023-06-01")
+        );
         assert!(headers.get("authorization").is_none());
     }
 }
