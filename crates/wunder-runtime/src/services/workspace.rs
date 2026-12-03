@@ -5325,6 +5325,7 @@ mod tests {
             part_index: 2,
             path: "frame.png".into(),
             content_sha256: "content-hash".into(),
+            snapshot_path: None,
         }];
         workspace.save_session_inline_image_projection(user_id, session_id, &images);
         assert_eq!(

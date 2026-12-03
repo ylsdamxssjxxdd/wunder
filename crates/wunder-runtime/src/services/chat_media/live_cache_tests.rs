@@ -62,14 +62,13 @@ async fn frozen_image_projection_reuses_live_provider_cache_when_gated() {
         .save(&second)
         .expect("write second");
     let omitted = crate::services::chat_payload_sanitizer::INLINE_IMAGE_OMITTED_TEXT;
-    let desktop =
-        crate::services::tools::build_desktop_followup_user_message(&json!({
-            "screenshot_path": first.to_string_lossy().to_string(),
-            "followup_prompt": "记录第一张图。",
-        }))
-        .await
-        .expect("desktop followup")
-        .expect("desktop message");
+    let desktop = crate::services::tools::build_desktop_followup_user_message(&json!({
+        "screenshot_path": first.to_string_lossy().to_string(),
+        "followup_prompt": "记录第一张图。",
+    }))
+    .await
+    .expect("desktop followup")
+    .expect("desktop message");
     let nonce = uuid::Uuid::new_v4();
     let previous = vec![
         json!({"role": "system", "content": format!(
@@ -86,9 +85,21 @@ async fn frozen_image_projection_reuses_live_provider_cache_when_gated() {
             ]
         }),
     ];
-    let projection = crate::services::image_context::sent_inline_image_projection(&previous);
+    let mut projection = crate::services::image_context::sent_inline_image_projection(&previous);
     assert_eq!(projection.len(), 1);
     assert_eq!(projection[0].message_index, 1);
+    let workspace = crate::workspace::WorkspaceManager::new(
+        dir.path().to_string_lossy().as_ref(),
+        std::sync::Arc::new(crate::storage::SqliteStorage::new(
+            dir.path().join("state.db").to_string_lossy().to_string(),
+        )),
+        0,
+        &std::collections::HashMap::new(),
+    );
+    super::persist_sent_inline_image_snapshots(&workspace, "user", &previous, &mut projection)
+        .await;
+    assert!(projection[0].snapshot_path.is_some());
+    std::fs::remove_file(&first).expect("delete original image");
 
     let mut replayed = previous
         .iter()

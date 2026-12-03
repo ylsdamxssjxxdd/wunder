@@ -36,6 +36,7 @@ use uuid::Uuid;
 /// 不再让 `chat_media/` 直接长在工作区根上。
 const CHAT_MEDIA_SOURCE_DIR: &str = crate::services::workspace_temp::CHAT_MEDIA_SOURCE;
 const CHAT_MEDIA_DERIVED_DIR: &str = crate::services::workspace_temp::CHAT_MEDIA_DERIVED;
+const SENT_IMAGE_SNAPSHOT_MAX_FILES: usize = 1024;
 const DEFAULT_VIDEO_FRAME_RATE: f64 = 1.0;
 const MIN_VIDEO_FRAME_RATE: f64 = 0.1;
 const MAX_VIDEO_FRAME_RATE: f64 = 12.0;
@@ -2481,6 +2482,98 @@ pub async fn load_image_data_url_for_path(path: &str) -> Option<String> {
     Some(data_url)
 }
 
+pub(crate) async fn persist_sent_inline_image_snapshots(
+    workspace: &WorkspaceManager,
+    workspace_id: &str,
+    messages: &[Value],
+    images: &mut [SentInlineImage],
+) {
+    for image in images {
+        let Some(part) = messages
+            .get(image.message_index)
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_array)
+            .and_then(|parts| parts.get(image.part_index))
+        else {
+            continue;
+        };
+        let url = match part.get("image_url") {
+            Some(Value::String(url)) => url.as_str(),
+            Some(Value::Object(map)) => map.get("url").and_then(Value::as_str).unwrap_or(""),
+            _ => continue,
+        };
+        let mime = url
+            .strip_prefix("data:")
+            .and_then(|tail| tail.split([';', ',']).next())
+            .unwrap_or("");
+        let extension = match mime.to_ascii_lowercase().as_str() {
+            "image/jpeg" => "jpg",
+            "image/png" => "png",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            "image/bmp" => "bmp",
+            "image/tiff" => "tiff",
+            _ => "bin",
+        };
+        let relative = format!(
+            "{CHAT_MEDIA_DERIVED_DIR}/sent/{}.{extension}",
+            image.content_sha256
+        );
+        let Ok(path) = workspace.resolve_path(workspace_id, &relative) else {
+            continue;
+        };
+        let snapshot_path = path.to_string_lossy().to_string();
+        if fs::metadata(&path).await.is_ok() {
+            image.snapshot_path = Some(snapshot_path);
+            continue;
+        }
+        let Some((_, bytes)) = parse_image_data_url(url, None) else {
+            continue;
+        };
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        if fs::create_dir_all(parent).await.is_err()
+            || crate::core::atomic_write::atomic_write_bytes(&path, &bytes).is_err()
+        {
+            continue;
+        }
+        image.snapshot_path = Some(snapshot_path);
+    }
+    prune_sent_inline_image_snapshots(workspace, workspace_id).await;
+}
+
+async fn prune_sent_inline_image_snapshots(workspace: &WorkspaceManager, workspace_id: &str) {
+    let relative = format!("{CHAT_MEDIA_DERIVED_DIR}/sent");
+    let Ok(directory) = workspace.resolve_path(workspace_id, &relative) else {
+        return;
+    };
+    let Ok(mut reader) = fs::read_dir(&directory).await else {
+        return;
+    };
+    let mut entries = Vec::new();
+    while let Ok(Some(entry)) = reader.next_entry().await {
+        let Ok(metadata) = entry.metadata().await else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let modified = metadata
+            .modified()
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        entries.push((entry.path(), modified));
+    }
+    let excess = entries.len().saturating_sub(SENT_IMAGE_SNAPSHOT_MAX_FILES);
+    if excess == 0 {
+        return;
+    }
+    entries.sort_by_key(|(_, modified)| *modified);
+    for (path, _) in entries.into_iter().take(excess) {
+        let _ = fs::remove_file(path).await;
+    }
+}
+
 /// 加载持久化历史时，把被省略的图像按路径提示从磁盘重新内联。像素写库时
 /// 被省略以控制体积，但磁盘原图与 `[image_path:]` 提示仍在；对齐 codex 在构建
 /// prompt 时解析图像引用的做法，让最近的图像跨轮常驻，模型不必反复重读同一帧。
@@ -2560,16 +2653,36 @@ pub async fn restore_omitted_inline_images(
             report.skipped_by_budget = report.skipped_by_budget.saturating_add(1);
             continue;
         }
-        let Some(data_url) = load_image_data_url_for_path(&path).await else {
-            report.skipped_missing = report.skipped_missing.saturating_add(1);
+        let snapshot_path = previous_image.and_then(|image| image.snapshot_path.as_deref());
+        let original_path = path.as_str();
+        let mut data_url = None;
+        let mut loaded_any = false;
+        let mut content_changed = false;
+        for load_path in [snapshot_path, Some(original_path)].into_iter().flatten() {
+            if load_path == original_path && snapshot_path == Some(original_path) {
+                continue;
+            }
+            let Some(candidate) = load_image_data_url_for_path(load_path).await else {
+                continue;
+            };
+            loaded_any = true;
+            if previous_image.is_some_and(|image| {
+                inline_image_content_sha256(&candidate) != image.content_sha256
+            }) {
+                content_changed = true;
+                continue;
+            }
+            data_url = Some(candidate);
+            break;
+        }
+        let Some(data_url) = data_url else {
+            if content_changed {
+                report.skipped_content_changed = report.skipped_content_changed.saturating_add(1);
+            } else if !loaded_any {
+                report.skipped_missing = report.skipped_missing.saturating_add(1);
+            }
             continue;
         };
-        if previous_image
-            .is_some_and(|image| inline_image_content_sha256(&data_url) != image.content_sha256)
-        {
-            report.skipped_content_changed = report.skipped_content_changed.saturating_add(1);
-            continue;
-        }
         let data_url_len = data_url.len();
         if report.restored_bytes.saturating_add(data_url_len) > policy.max_total_bytes {
             report.skipped_by_budget = report.skipped_by_budget.saturating_add(1);
@@ -4480,7 +4593,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restore_omitted_images_replays_previously_inline_slot() {
+    async fn restore_omitted_images_replays_snapshot_after_source_delete() {
         let dir = tempfile::tempdir().expect("tempdir");
         let first = dir.path().join("first.png");
         let second = dir.path().join("second.png");
@@ -4515,7 +4628,6 @@ mod tests {
             max_current_turn_images: 24,
         };
 
-        let persisted_messages = messages.clone();
         let mut previous_messages = messages.clone();
         previous_messages[0]["content"][1] = serde_json::json!({
             "type": "image_url",
@@ -4525,23 +4637,33 @@ mod tests {
                     .expect("first image")
             }
         });
-        let previous =
+        let mut previous =
             crate::services::image_context::sent_inline_image_projection(&previous_messages);
+        let workspace = crate::workspace::WorkspaceManager::new(
+            dir.path().to_string_lossy().as_ref(),
+            std::sync::Arc::new(crate::storage::SqliteStorage::new(
+                dir.path().join("state.db").to_string_lossy().to_string(),
+            )),
+            0,
+            &std::collections::HashMap::new(),
+        );
+        super::persist_sent_inline_image_snapshots(
+            &workspace,
+            "user",
+            &previous_messages,
+            &mut previous,
+        )
+        .await;
+        let snapshot = previous[0].snapshot_path.as_deref().expect("snapshot");
+        let snapshot_path = workspace
+            .resolve_path("user", snapshot)
+            .expect("snapshot path");
+        assert!(snapshot_path.exists(), "missing snapshot: {snapshot}");
+        std::fs::remove_file(&first).expect("delete source");
 
         super::restore_omitted_inline_images(&mut messages, &policy, Some(&previous)).await;
 
         assert_eq!(messages, previous_messages);
-
-        image::RgbaImage::from_pixel(3, 2, image::Rgba([0, 255, 0, 255]))
-            .save(&first)
-            .expect("change first");
-        let mut changed_messages = persisted_messages;
-        let report =
-            super::restore_omitted_inline_images(&mut changed_messages, &policy, Some(&previous))
-                .await;
-        assert_eq!(report.skipped_content_changed, 1);
-        assert_eq!(changed_messages[0]["content"][1]["type"], "text");
-        assert_eq!(changed_messages[1]["content"][1]["type"], "text");
     }
 
     #[test]

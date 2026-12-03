@@ -894,10 +894,19 @@ impl Orchestrator {
                     }
                     emitter.emit("context_image_budget", payload).await;
                 }
+                let mut inline_images =
+                    crate::services::image_context::sent_inline_image_projection(&messages);
+                crate::services::chat_media::persist_sent_inline_image_snapshots(
+                    self.workspace.as_ref(),
+                    &prepared.workspace_id,
+                    &messages,
+                    &mut inline_images,
+                )
+                .await;
                 self.workspace.save_session_inline_image_projection(
                     &user_id,
                     &session_id,
-                    &crate::services::image_context::sent_inline_image_projection(&messages),
+                    &inline_images,
                 );
                 let request_budget = super::request_budget::RequestBudget::measure(
                     &compaction_llm_config,

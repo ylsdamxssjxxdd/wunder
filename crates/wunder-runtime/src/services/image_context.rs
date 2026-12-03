@@ -73,6 +73,8 @@ pub(crate) struct SentInlineImage {
     pub part_index: usize,
     pub path: String,
     pub content_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_path: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -694,6 +696,7 @@ pub(crate) fn sent_inline_image_projection(messages: &[Value]) -> Vec<SentInline
                 part_index: part.part_index,
                 path: part.path?,
                 content_sha256: inline_image_content_sha256(url),
+                snapshot_path: None,
             })
         })
         .collect()
