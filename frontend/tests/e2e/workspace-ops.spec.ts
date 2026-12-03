@@ -725,8 +725,9 @@ test('回归门：无需手动刷新即可渲染文件树与首次展开的目�
 });
 
 
-test('大文件等待下载响应时立即显示任务、进度条与取消入口', async ({ page, request }) => {
+test('PDF 只保存不打开，等待下载响应时显示任务、进度条与取消入口', async ({ page, request }) => {
   const username = `e2e_download_${Date.now().toString(36)}`;
+  const documentName = `manual-${Date.now().toString(36)}.pdf`;
   const seed = await registerAndSeed(request, username);
 
   await page.addInitScript(() => localStorage.setItem('wunder_language', 'zh-CN'));
@@ -737,6 +738,17 @@ test('大文件等待下载响应时立即显示任务、进度条与取消入�
   await expect(rowByName(page, seed.rootFile)).toBeVisible({ timeout: 30_000 });
   const updateAcknowledgement = page.getByRole('button', { name: '知道了', exact: true });
   if (await updateAcknowledgement.isVisible()) await updateAcknowledgement.click();
+  await uploadFile(page, documentName, '%PDF-1.7\n% download-only\n');
+  await expect(rowByName(page, documentName)).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => {
+    const scope = window as Window & { __lastDownloadBlobType?: string };
+    const createObjectUrl = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob) => {
+      scope.__lastDownloadBlobType = blob.type;
+      return createObjectUrl(blob);
+    };
+  });
+  const pageCount = page.context().pages().length;
 
   let releaseResponse = () => {};
   const responseGate = new Promise<void>((resolve) => {
@@ -748,20 +760,24 @@ test('大文件等待下载响应时立即显示任务、进度条与取消入�
   });
 
   const downloadPromise = page.waitForEvent('download', { timeout: 30_000 });
-  await runRowCommand(page, seed.rootFile, '下载');
+  await runRowCommand(page, documentName, '下载');
   const tasks = filesRegion(page).locator('.workspace-files-downloads');
   await expect(tasks, '响应尚未返回时就应出现下载任务，而不是毫无反馈').toBeVisible();
-  await expect(tasks.locator('.workspace-files-upload-name')).toHaveText(seed.rootFile);
+  await expect(tasks.locator('.workspace-files-upload-name')).toHaveText(documentName);
   await expect(tasks.locator('[role="progressbar"]'), '等待响应时应显示下载进度条').toBeVisible();
   await expect(
-    tasks.getByRole('button', { name: `取消下载 ${seed.rootFile}` }),
+    tasks.getByRole('button', { name: `取消下载 ${documentName}` }),
     '慢速下载应可取消'
   ).toBeVisible();
-  await expect(tasks.locator('.workspace-files-upload-name')).toHaveText(seed.rootFile);
 
   releaseResponse();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toContain(seed.rootFile);
+  expect(download.suggestedFilename()).toBe(documentName);
+  expect(
+    await page.evaluate(() => (window as Window & { __lastDownloadBlobType?: string }).__lastDownloadBlobType),
+    '下载 Blob 应是通用二进制类型，不按 PDF 预览'
+  ).toBe('application/octet-stream');
+  expect(page.context().pages().length, '下载不得打开新页面').toBe(pageCount);
   await expect(tasks.locator('.workspace-files-download-progress')).toHaveText('100%');
   await expect(tasks.locator('.fa-check')).toBeVisible();
 });

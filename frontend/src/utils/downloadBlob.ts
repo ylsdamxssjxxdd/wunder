@@ -6,6 +6,7 @@ import { t } from '@/i18n';
  * 统一“下载”出口：文件一律交给浏览器下载器落盘，绝不内联打开或交给本机程序。
  *
  * - 锚点只带 `download`，不带 `target`，因此不会导航/预览；
+ * - 下载 Blob 统一标记为通用二进制，避免浏览器按 PDF/HTML 等类型直接预览；
  * - object URL 保留一段时间再释放，避免大文件刚起始就被撤销而下载失败；
  * - 默认弹出一次“已下载”提示，批量下载等自行汇总时置 `notify: false`。
  */
@@ -46,7 +47,10 @@ export const saveBlobAsDownload = (
   options: DownloadFeedbackOptions = {}
 ): void => {
   const name = resolveDownloadName(filename);
-  const objectUrl = URL.createObjectURL(blob);
+  const downloadBlob = blob.type === 'application/octet-stream'
+    ? blob
+    : new Blob([blob], { type: 'application/octet-stream' });
+  const objectUrl = URL.createObjectURL(downloadBlob);
   clickDownloadAnchor(objectUrl, name);
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), OBJECT_URL_LIFETIME_MS);
   if (options.notify !== false) notifyDownloaded(name);
