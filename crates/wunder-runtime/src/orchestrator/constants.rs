@@ -19,8 +19,9 @@ pub(crate) fn copy_compaction_kind(
     to: &mut serde_json::Map<String, serde_json::Value>,
 ) {
     if from.get("role").and_then(serde_json::Value::as_str) == Some("user") {
-        if let Some(kind @ (COMPACTION_SUMMARY_KIND | COMPACTION_CONTINUATION_KIND)) =
-            from.get(COMPACTION_KIND_FIELD).and_then(serde_json::Value::as_str)
+        if let Some(kind @ (COMPACTION_SUMMARY_KIND | COMPACTION_CONTINUATION_KIND)) = from
+            .get(COMPACTION_KIND_FIELD)
+            .and_then(serde_json::Value::as_str)
         {
             to.insert(COMPACTION_KIND_FIELD.into(), kind.into());
         }

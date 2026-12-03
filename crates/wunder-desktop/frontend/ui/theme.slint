@@ -232,7 +232,7 @@ export global DeviceScale {
 // frontend/src/components/chat/ContextUsageIcon.vue.
 export global ContextGauge {
     public pure function liquid(usage: float) -> float {
-        return usage <= 0.0 ? 0.0 : max(usage.clamp(0.0, 1.0), 0.3);
+        return usage <= 0.0 ? 0.0 : max(usage.clamp(0.0, 1.0), 0.2);
     }
 }
 

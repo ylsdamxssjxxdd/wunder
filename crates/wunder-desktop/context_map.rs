@@ -186,7 +186,9 @@ impl Record {
                 snapshot_summary = part
                     .items
                     .iter()
-                    .find(|item| item.tag == "summary" && item.tokens > 0 && !item.text.trim().is_empty())
+                    .find(|item| {
+                        item.tag == "summary" && item.tokens > 0 && !item.text.trim().is_empty()
+                    })
                     .map(|item| item.text.clone());
             }
             parts.push(PartRecord {

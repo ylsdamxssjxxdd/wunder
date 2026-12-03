@@ -302,6 +302,11 @@ pub fn event_item(session_id: &str, event_type: &str, data: &Value) -> Option<Va
             format!("context-shrink-{model}"),
             "completed",
         ),
+        "context_cache_prefix" => (
+            "context_guard",
+            format!("context-prefix-{model}"),
+            "completed",
+        ),
         // 成功终止只是生命周期回执（stop_reason=「model_response」之类对时间线
         // 没有信息量，轮次边界已由台账分组表达，对齐 dsh 无终止记录的做法）；
         // 只有失败终止携带错误详情，聊天视图也依赖它渲染失败原因。
@@ -433,7 +438,7 @@ fn derive_context_text(event_type: &str, data: &Value) -> Option<String> {
         }
         "subagent_message" => pick(&["message", "summary", "content"]),
         "compaction" => pick(&["summary", "reason", "status"]),
-        "context_shrink" => pick(&["summary"]),
+        "context_shrink" | "context_cache_prefix" => pick(&["summary"]),
         _ => None,
     }
 }
@@ -585,6 +590,30 @@ mod tests {
             item["content"],
             json!("请求上下文从 226130 降到 190525 tokens（-35605）")
         );
+    }
+
+    #[test]
+    fn context_prefix_divergence_becomes_a_durable_context_item() {
+        let item = event_item(
+            "thread-a",
+            "context_cache_prefix",
+            &json!({
+                "turn_id": "turn-a",
+                "model_round": 1,
+                "diverged_at": 55,
+                "previous_hash": "old-hash",
+                "current_hash": "new-hash",
+                "message_role": "user",
+                "content_kind": "parts",
+                "summary": "请求前缀发生改写"
+            }),
+        )
+        .expect("prefix divergence becomes a durable item");
+        assert_eq!(item["kind"], "context_guard");
+        assert_eq!(item["item_id"], "turn-a:context-prefix-1");
+        assert_eq!(item["diverged_at"], 55);
+        assert_eq!(item["content_kind"], "parts");
+        assert_eq!(item["content"], "请求前缀发生改写");
     }
 
     #[test]

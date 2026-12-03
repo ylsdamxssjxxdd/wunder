@@ -103,8 +103,7 @@ async fn main() -> Result<()> {
     let dist = std::env::var_os("FIXTURE_DIST")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../frontend/dist")
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontend/dist")
         });
     let app = api::build_router(state.clone())
         .merge(

@@ -1,4 +1,4 @@
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 #[cfg(test)]
 pub(super) fn apply_anthropic_prompt_cache(payload: &mut Value) {

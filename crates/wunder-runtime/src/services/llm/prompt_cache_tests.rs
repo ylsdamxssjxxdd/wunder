@@ -144,11 +144,9 @@ fn anthropic_cache_tail_skips_thinking_only_assistant_output() {
     );
     let payload = client.build_request_payload(&replay, false);
 
-    assert!(
-        payload["messages"][1]["content"][0]
-            .get("cache_control")
-            .is_none()
-    );
+    assert!(payload["messages"][1]["content"][0]
+        .get("cache_control")
+        .is_none());
     assert_eq!(
         payload["messages"][0]["content"][0]["cache_control"],
         json!({"type": "ephemeral"})
@@ -183,9 +181,9 @@ fn openai_prompt_cache_key_is_scoped_to_official_openai_payloads() {
 
 #[tokio::test]
 async fn responses_round_trip_sends_cache_key_and_normalizes_nested_usage() {
-    use axum::Router;
     use axum::extract::Json;
     use axum::routing::post;
+    use axum::Router;
     use std::sync::Mutex as StdMutex;
     use tokio::net::TcpListener;
 
@@ -245,12 +243,12 @@ async fn responses_round_trip_sends_cache_key_and_normalizes_nested_usage() {
 
 #[tokio::test]
 async fn anthropic_stream_round_trip_returns_cache_usage_and_signed_thinking() {
-    use axum::Router;
     use axum::body::Body;
     use axum::extract::Json;
     use axum::http::StatusCode;
     use axum::response::Response;
     use axum::routing::post;
+    use axum::Router;
     use std::sync::Mutex as StdMutex;
     use tokio::net::TcpListener;
 

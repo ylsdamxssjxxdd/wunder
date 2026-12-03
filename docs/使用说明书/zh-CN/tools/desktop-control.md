@@ -1,7 +1,7 @@
 ---
 title: 桌面控制
 summary: 桌面控制的启用条件、坐标与 17 个动作（含 wait 观察）、type_text 的焦点与换行语义、截图追加给模型的方式、失败判定与回滚边界。
-updated_at: 2026-11-15
+updated_at: 2026-12-03
 ---
 
 # 桌面控制
@@ -29,7 +29,7 @@ updated_at: 2026-11-15
 - 位置用归一化坐标：可以是 `[x1,y1,x2,y2]` 四元组，也可以是中心点的二元组。坐标基于默认 `1000×1000` 的归一网格，运行时取中心后线性映射到真实屏幕像素。
 - 动作有 17 个：`left_click`、`left_double_click`、`right_click`、`middle_click`，`left_hold` / `right_hold` / `middle_hold` 与其对应的 `left_release` / `right_release` / `middle_release`，`scroll_down` / `scroll_up`，`press_key`、`type_text`、`wait`、`move_mouse`、`drag_drop`。
 - 相关参数：按键用 `key`，输入文本用 `text`，等待用 `delay_ms`，拖动时长用 `duration_ms`（不给时按约 400 毫秒平滑拖动），滚动步数用 `scroll_steps`，拖动终点用 `to_bbox`。
-- `type_text` 可以省略 `bbox`：省略时直接输入到当前已获得焦点的控件，不会再自动点一次鼠标，适合“先点击输入框、再输入”的两步流程；只有给了 `bbox` 才会先把光标移到该点再输入。`text` 中的换行按 Enter、制表符按 Tab 发送，CRLF 只算一次回车。
+- `type_text` 可以省略 `bbox`：省略时直接输入到当前已获得焦点的控件，不会再自动点一次鼠标，适合“先点击输入框、再输入”的两步流程；只有给了 `bbox` 才会先把光标移到该点再输入。`text` 中的换行按 Enter、制表符按 Tab 发送，CRLF 只算一次回车。中文、emoji 等非 ASCII 字符不依赖输入法：X11 下会临时借用空闲键位映射为对应字符，发完原样还原；按键之间留约 12 毫秒间隔，避免客户端乱序或丢字。目标应用若正处在输入法中文态，按键会先被输入法收进预编辑，需先切到英文态。
 - 每个动作只接受自己的字段；多余或交叉字段会直接拒绝。坐标范围为 `0..10000`，文本和按键长度也有上限。
 
 ## 等待与观察

@@ -186,7 +186,10 @@ impl NativeDesktop {
         session: &str,
         previous: Option<i64>,
     ) -> Result<Option<(i64, Vec<NativeChatTurn>)>> {
-        let cursor = self.state().storage.latest_thread_change_seq_by_session(session)?;
+        let cursor = self
+            .state()
+            .storage
+            .latest_thread_change_seq_by_session(session)?;
         if previous == Some(cursor) {
             return Ok(None);
         }

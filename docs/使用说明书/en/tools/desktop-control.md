@@ -1,7 +1,7 @@
 ---
 title: Desktop Control
 summary: Enablement conditions for Desktop Control, coordinates and the 17 actions (including the wait observation), type_text focus/newline semantics, how screenshots are appended to the model, failure diagnosis, and rollback boundaries.
-updated_at: 2026-11-15
+updated_at: 2026-12-03
 ---
 
 `桌面控制` exists for targets whose only entry point is a graphical interface: if commands, files, or browser tools can solve it, do not go through desktop control, because it is slower, more error-prone, and it directly drives the user's real screen. It both **drives** and **observes**: it injects mouse/keyboard actions and then screenshots; to just see the desktop's current state, or to confirm whether the previous action took effect, use the `wait` action — it waits and then screenshots without injecting any input.
@@ -27,7 +27,7 @@ One call needs an **action**; pointer actions also need a **position**:
 - Position uses normalized coordinates: either an `[x1,y1,x2,y2]` tuple or a two-value center point. Coordinates are based on a default `1000×1000` normalized grid; at run time the center is taken and mapped linearly onto real screen pixels.
 - There are 17 actions: `left_click`, `left_double_click`, `right_click`, `middle_click`; `left_hold` / `right_hold` / `middle_hold` and their matching `left_release` / `right_release` / `middle_release`; `scroll_down` / `scroll_up`; `press_key`, `type_text`, `wait`, `move_mouse`, `drag_drop`.
 - Related arguments: a key uses `key`, typed text uses `text`, a wait uses `delay_ms`, drag duration uses `duration_ms` (about 400 ms when omitted), scroll steps use `scroll_steps`, and a drag destination uses `to_bbox`.
-- `type_text` may omit `bbox`: it then types into the control that already has focus and does not click again, which fits the usual "click the field, then type" flow. With `bbox`, the pointer is placed there first. Newlines become Enter and tabs become Tab; CRLF counts as one Enter.
+- `type_text` may omit `bbox`: it then types into the control that already has focus and does not click again, which fits the usual "click the field, then type" flow. With `bbox`, the pointer is placed there first. Newlines become Enter and tabs become Tab; CRLF counts as one Enter. Chinese, emoji and other non-ASCII characters do not depend on an input method: on X11 an idle keycode is borrowed and mapped to the character, then restored afterwards, with about 12 ms between keystrokes so clients do not reorder or drop them. If the target app has a CJK input method active, keystrokes enter its pre-edit first, so switch it to English.
 - Every action accepts only its own fields; extra or cross-action fields are rejected. Coordinates are bounded to `0..10000`, and text and key lengths are bounded too.
 
 ## Waiting and observing

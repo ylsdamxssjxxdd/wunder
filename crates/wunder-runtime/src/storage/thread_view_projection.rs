@@ -1018,7 +1018,11 @@ pub(crate) fn finite_stats(item: &Value) -> Option<Value> {
         if scalar_count > 64
             && !matches!(
                 key.as_str(),
-                "model_request_count" | "modelRequestCount" | "account_credits_consumed" | "tool_calls" | "toolCalls"
+                "model_request_count"
+                    | "modelRequestCount"
+                    | "account_credits_consumed"
+                    | "tool_calls"
+                    | "toolCalls"
             )
         {
             continue;
@@ -1525,13 +1529,19 @@ mod tests {
 
     #[test]
     fn trajectory_preserves_request_usage_alongside_round_stats() {
-        let row = project("assistant_message", &json!({
-            "usage": {"input_tokens": 1200, "output_tokens": 30},
-            "message_stats": {"round_usage": {"cache_read_tokens": 64000}, "model_request_count": 3}
-        }));
+        let row = project(
+            "assistant_message",
+            &json!({
+                "usage": {"input_tokens": 1200, "output_tokens": 30},
+                "message_stats": {"round_usage": {"cache_read_tokens": 64000}, "model_request_count": 3}
+            }),
+        );
         let stats = row.stats.unwrap();
         assert_eq!(stats["round_usage"]["cache_read_tokens"], 64000);
-        assert_eq!(stats["usage"], json!({"input_tokens": 1200, "output_tokens": 30}));
+        assert_eq!(
+            stats["usage"],
+            json!({"input_tokens": 1200, "output_tokens": 30})
+        );
     }
 
     #[test]

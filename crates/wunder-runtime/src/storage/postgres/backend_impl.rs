@@ -7,10 +7,10 @@ use crate::storage::{
     InterlinkChannelRecord, InterlinkCommandRecord, InterlinkShadowOverview, InterlinkShadowRecord,
     InterlinkStore, ListCloudDeviceLogsQuery, ListCloudRecordsQuery, ListInterlinkAuditQuery,
     ListInterlinkCommandsQuery, LogStatsStore, LogUsage, MediaStore, MemoryRecordStore, MetaStore,
-    MonitorStore, OrphanSweepResult, QuotaBalanceStore, RetentionStore, SessionGoalStore,
-    SessionLockStore, SessionRunStore, StorageLifecycle, ThreadLogStore, ThreadOpenLeaseStore,
-    UserAccountStore, UserRefreshTokenRecord, UserRefreshTokenStore, UserWorldStore,
-    VectorDocumentStore, RemovedWorkspaceRecord, WorkspaceRecord, WorkspaceStore,
+    MonitorStore, OrphanSweepResult, QuotaBalanceStore, RemovedWorkspaceRecord, RetentionStore,
+    SessionGoalStore, SessionLockStore, SessionRunStore, StorageLifecycle, ThreadLogStore,
+    ThreadOpenLeaseStore, UserAccountStore, UserRefreshTokenRecord, UserRefreshTokenStore,
+    UserWorldStore, VectorDocumentStore, WorkspaceRecord, WorkspaceStore,
 };
 use wunder_core::storage_backend::ThreadSnapshotWindow;
 
@@ -1271,13 +1271,7 @@ impl ChatSessionStore for PostgresStorage {
         offset: i64,
         limit: i64,
     ) -> Result<Vec<ChatSessionRecord>> {
-        self.list_child_chat_sessions_page_impl(
-            user_id,
-            parent_session_id,
-            status,
-            offset,
-            limit,
-        )
+        self.list_child_chat_sessions_page_impl(user_id, parent_session_id, status, offset, limit)
     }
     fn list_chat_session_agent_ids(&self, user_id: &str) -> Result<Vec<String>> {
         self.list_chat_session_agent_ids_impl(user_id)
@@ -2342,10 +2336,7 @@ impl WorkspaceStore for PostgresStorage {
     fn remember_workspace_binding(&self, record: &WorkspaceRecord) -> Result<()> {
         self.remember_workspace_binding_impl(record)
     }
-    fn removed_workspace_bindings(
-        &self,
-        user_id: &str,
-    ) -> Result<Vec<RemovedWorkspaceRecord>> {
+    fn removed_workspace_bindings(&self, user_id: &str) -> Result<Vec<RemovedWorkspaceRecord>> {
         self.removed_workspace_bindings_impl(user_id)
     }
     fn purge_unused_workspace_names(&self, user_id: &str) -> Result<()> {

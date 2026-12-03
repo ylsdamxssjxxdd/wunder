@@ -19,8 +19,8 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 use wunder_server::tools::{
-    builtin_aliases, is_browser_group_name, is_browser_tool_name, is_command_session_tool,
-    command_session_verb, command_session_writes_stdin,
+    builtin_aliases, command_session_verb, command_session_writes_stdin, is_browser_group_name,
+    is_browser_tool_name, is_command_session_tool,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,11 @@ pub(crate) struct ToolPresentation {
 
 impl ToolPresentation {
     pub(crate) fn verb(&self, is_zh: bool) -> &'static str {
-        if is_zh { self.zh } else { self.en }
+        if is_zh {
+            self.zh
+        } else {
+            self.en
+        }
     }
 
     pub(crate) fn verb_done(&self, is_zh: bool) -> &'static str {
@@ -373,9 +377,7 @@ fn classify(name: &str) -> Option<ToolPresentation> {
         "列出文件" => call(ToolAccess::Explore, "列出", "List"),
         "搜索内容" => call(ToolAccess::Explore, "搜索", "Search"),
         CANONICAL_GLOB => call(ToolAccess::Explore, "匹配", "Find files"),
-        CANONICAL_READ_IMAGE | "查看图片" => {
-            call(ToolAccess::Explore, "看图", "View image")
-        }
+        CANONICAL_READ_IMAGE | "查看图片" => call(ToolAccess::Explore, "看图", "View image"),
         // Web and knowledge reads: exploring without changing anything, but their own
         // result is the point of the call, so they keep their own card.
         "网页搜索" | "联网搜索" => call(ToolAccess::Explore, "联网", "Web search"),
@@ -404,7 +406,9 @@ fn classify(name: &str) -> Option<ToolPresentation> {
         // Work handed to another agent, skill or channel.
         "技能调用" => call(ToolAccess::Delegate, "技能", "Run skill"),
         CANONICAL_SUBAGENT => call(ToolAccess::Delegate, "子代理", "Subagent"),
-        "会话线程控制" | "线程控制" => call(ToolAccess::Delegate, "线程", "Thread control"),
+        "会话线程控制" | "线程控制" => {
+            call(ToolAccess::Delegate, "线程", "Thread control")
+        }
         // Panels, schedules and self-reporting: no target file, no output stream.
         "计划面板" => call(ToolAccess::Other, "计划", "Update plan"),
         "问询面板" => call(ToolAccess::Other, "问询", "Ask"),
@@ -462,7 +466,12 @@ mod tests {
         ("桌面控制", ToolAccess::Execute, "桌面", "Desktop"),
         ("技能调用", ToolAccess::Delegate, "技能", "Run skill"),
         ("子智能体控制", ToolAccess::Delegate, "子代理", "Subagent"),
-        ("会话线程控制", ToolAccess::Delegate, "线程", "Thread control"),
+        (
+            "会话线程控制",
+            ToolAccess::Delegate,
+            "线程",
+            "Thread control",
+        ),
         ("计划面板", ToolAccess::Other, "计划", "Update plan"),
         ("问询面板", ToolAccess::Other, "问询", "Ask"),
         ("定时任务", ToolAccess::Other, "定时", "Schedule task"),

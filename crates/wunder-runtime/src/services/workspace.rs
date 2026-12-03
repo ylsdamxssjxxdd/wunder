@@ -2665,30 +2665,42 @@ impl WorkspaceManager {
         }
     }
 
-    /// 上一轮请求实际内联的图片数。新一轮恢复占位时以此为预算，只还原上一轮
-    /// 真正发出去的图，避免每轮都把图片预算重新填满、把更早的占位复活。
-    pub fn save_session_inline_image_count(&self, user_id: &str, session_id: &str, count: usize) {
-        let key = format!(
-            "{}:inline_images",
-            self.session_sent_prefix_key(user_id, session_id)
-        );
-        let _ = self.storage.set_meta(&key, &count.to_string());
-    }
-
-    pub fn load_session_inline_image_count(
+    /// 上一轮实际发送的内联图片位置与内容摘要。空清单表示上一轮确实没有
+    /// 内联图片；None 仅用于兼容升级前尚未记录投影的会话。
+    pub(crate) fn save_session_inline_image_projection(
         &self,
         user_id: &str,
         session_id: &str,
-    ) -> Option<usize> {
+        images: &[crate::services::image_context::SentInlineImage],
+    ) {
         let key = format!(
-            "{}:inline_images",
+            "{}:inline_image_projection",
+            self.session_sent_prefix_key(user_id, session_id)
+        );
+        match serde_json::to_string(images) {
+            Ok(raw) => {
+                let _ = self.storage.set_meta(&key, &raw);
+            }
+            Err(_) => {
+                let _ = self.storage.delete_meta_prefix(&key);
+            }
+        }
+    }
+
+    pub(crate) fn load_session_inline_image_projection(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Option<Vec<crate::services::image_context::SentInlineImage>> {
+        let key = format!(
+            "{}:inline_image_projection",
             self.session_sent_prefix_key(user_id, session_id)
         );
         self.storage
             .get_meta(&key)
             .ok()
             .flatten()
-            .and_then(|raw| raw.trim().parse::<usize>().ok())
+            .and_then(|raw| serde_json::from_str(&raw).ok())
     }
 
     /// 该会话当前记录“模型拒绝图片输入”的模型名。值不匹配当前模型时自动
@@ -5289,6 +5301,35 @@ mod tests {
         assert_eq!(
             workspace.load_session_context_limit_hint(user_id, session_id),
             None
+        );
+    }
+
+    #[test]
+    fn session_inline_image_projection_roundtrip_preserves_empty_state() {
+        let (workspace, _dir) = build_workspace_manager();
+        let user_id = "u-image-projection";
+        let session_id = "s-image-projection";
+        assert_eq!(
+            workspace.load_session_inline_image_projection(user_id, session_id),
+            None
+        );
+
+        workspace.save_session_inline_image_projection(user_id, session_id, &[]);
+        assert_eq!(
+            workspace.load_session_inline_image_projection(user_id, session_id),
+            Some(Vec::new())
+        );
+
+        let images = vec![crate::services::image_context::SentInlineImage {
+            message_index: 55,
+            part_index: 2,
+            path: "frame.png".into(),
+            content_sha256: "content-hash".into(),
+        }];
+        workspace.save_session_inline_image_projection(user_id, session_id, &images);
+        assert_eq!(
+            workspace.load_session_inline_image_projection(user_id, session_id),
+            Some(images)
         );
     }
 

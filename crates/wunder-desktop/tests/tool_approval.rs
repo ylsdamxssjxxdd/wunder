@@ -73,7 +73,9 @@ fn start_model_server() -> anyhow::Result<(tokio::runtime::Runtime, String, Arc<
     Ok((runtime, format!("http://{address}/v1"), calls))
 }
 
-fn isolated(base_url: &str) -> anyhow::Result<(
+fn isolated(
+    base_url: &str,
+) -> anyhow::Result<(
     std::sync::MutexGuard<'static, ()>,
     tempfile::TempDir,
     NativeDesktop,

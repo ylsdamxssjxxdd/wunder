@@ -494,7 +494,10 @@ mod tests {
         assert_eq!(tile.items.len(), 3);
         for child in &tile.items {
             assert!(child.rect.x >= tile.rect.x, "{child:?}");
-            assert!(child.rect.y > tile.rect.y, "the header keeps its row: {child:?}");
+            assert!(
+                child.rect.y > tile.rect.y,
+                "the header keeps its row: {child:?}"
+            );
             assert!(
                 child.rect.x + child.rect.w <= tile.rect.x + tile.rect.w,
                 "{child:?}"

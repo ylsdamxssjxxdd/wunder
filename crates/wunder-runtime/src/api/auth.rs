@@ -1909,8 +1909,7 @@ fn normalize_theme_palette(value: &str) -> String {
     let normalized = value.trim().to_lowercase();
     if matches!(
         normalized.as_str(),
-        "mountain" | "eva-orange" | "claw-orange" | "forest" | "deep-sea" | "minimal"
-            | "tech-blue"
+        "mountain" | "eva-orange" | "claw-orange" | "forest" | "deep-sea" | "minimal" | "tech-blue"
     ) {
         normalized
     } else {

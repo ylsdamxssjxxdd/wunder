@@ -8,8 +8,9 @@
 //! the same path, and replaces evicted images with text placeholders that keep
 //! the original path for an on-demand re-read.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -66,6 +67,14 @@ impl ImageContextPolicy {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SentInlineImage {
+    pub message_index: usize,
+    pub part_index: usize,
+    pub path: String,
+    pub content_sha256: String,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ImageBudgetReport {
     pub images_before: usize,
@@ -110,6 +119,7 @@ pub struct ImageRestoreReport {
     pub skipped_by_path_limit: usize,
     pub skipped_by_budget: usize,
     pub skipped_missing: usize,
+    pub skipped_content_changed: usize,
 }
 
 impl ImageRestoreReport {
@@ -121,6 +131,7 @@ impl ImageRestoreReport {
             "skipped_by_path_limit": self.skipped_by_path_limit,
             "skipped_by_budget": self.skipped_by_budget,
             "skipped_missing": self.skipped_missing,
+            "skipped_content_changed": self.skipped_content_changed,
         })
     }
 }
@@ -666,6 +677,30 @@ fn inline_image_url(part: &Value) -> Option<&str> {
     } else {
         None
     }
+}
+
+pub(crate) fn sent_inline_image_projection(messages: &[Value]) -> Vec<SentInlineImage> {
+    collect_image_parts(messages)
+        .into_iter()
+        .filter_map(|part| {
+            let url = messages
+                .get(part.message_index)?
+                .get("content")?
+                .as_array()?
+                .get(part.part_index)
+                .and_then(inline_image_url)?;
+            Some(SentInlineImage {
+                message_index: part.message_index,
+                part_index: part.part_index,
+                path: part.path?,
+                content_sha256: inline_image_content_sha256(url),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn inline_image_content_sha256(url: &str) -> String {
+    format!("{:x}", Sha256::digest(url.as_bytes()))
 }
 
 fn image_path_before(content: &[Value], part_index: usize) -> Option<String> {

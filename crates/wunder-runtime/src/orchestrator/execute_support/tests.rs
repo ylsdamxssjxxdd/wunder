@@ -327,11 +327,11 @@ fn tool_failure_reroute_notice_is_structured_observation() {
     let parsed: Value =
         serde_json::from_str(payload).expect("reroute notice should serialize to json");
     assert_eq!(
-            parsed.get("instruction").and_then(Value::as_str),
-            Some(
-                "Do not repeat the same failing call pattern. Re-plan using current observations and switch execution strategy."
-            )
-        );
+        parsed.get("instruction").and_then(Value::as_str),
+        Some(
+            "Do not repeat the same failing call pattern. Re-plan using current observations and switch execution strategy."
+        )
+    );
 }
 
 #[test]
@@ -1350,6 +1350,13 @@ fn omitted_inline_image_placeholders_are_detected_in_request_messages() {
     assert!(messages_omitted_inline_images(&[json!({
         "role": "user",
         "content": format!("look at this {marker}"),
+    })]));
+    assert!(messages_omitted_inline_images(&[json!({
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "latest screenshot"},
+            {"type": "text", "text": marker},
+        ],
     })]));
     assert!(!messages_omitted_inline_images(&[json!({
         "role": "user",

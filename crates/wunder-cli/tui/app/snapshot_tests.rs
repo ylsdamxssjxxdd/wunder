@@ -12,8 +12,8 @@ use crate::tui::app::text_selection::SelectionUnit;
 use crate::tui::frame_scheduler::spawn_frame_scheduler;
 use crate::tui::ui::layout::CONTENT_GUTTER_COLS;
 use clap::Parser;
-use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::Terminal;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -193,7 +193,10 @@ async fn tool_round_preamble_survives_an_answer_that_arrives_in_one_piece() {
         }),
         2,
     );
-    assert_eq!(assistant_texts(&app), vec!["I'll locate the resume path first."]);
+    assert_eq!(
+        assistant_texts(&app),
+        vec!["I'll locate the resume path first."]
+    );
 }
 
 #[tokio::test]
@@ -215,7 +218,10 @@ async fn tool_round_preamble_streams_once_without_being_repeated_by_the_full_fra
         }),
         4,
     );
-    assert_eq!(assistant_texts(&app), vec!["I'll locate the resume path first."]);
+    assert_eq!(
+        assistant_texts(&app),
+        vec!["I'll locate the resume path first."]
+    );
 }
 
 fn assistant_texts(app: &TuiApp) -> Vec<&str> {
@@ -389,11 +395,9 @@ async fn live_acceptance_incomplete_reasoning_and_answer_deltas_are_visible_with
     app.merge_reasoning_delta("Checking");
     let reasoning = app.active_reasoning.expect("reasoning entry");
     let reasoning_lines = app.render_entry_lines(reasoning, false, 80);
-    assert!(
-        reasoning_lines
-            .iter()
-            .any(|line| line.to_string().contains("Checking"))
-    );
+    assert!(reasoning_lines
+        .iter()
+        .any(|line| line.to_string().contains("Checking")));
     assert_eq!(
         reasoning_lines.len(),
         app.entry_visual_line_count(reasoning, 80)
@@ -409,11 +413,10 @@ async fn live_acceptance_incomplete_reasoning_and_answer_deltas_are_visible_with
 
     app.merge_assistant_delta("Hello");
     let assistant = app.active_assistant.expect("assistant entry");
-    assert!(
-        app.render_entry_lines(assistant, false, 80)
-            .iter()
-            .any(|line| line.to_string().contains("Hello"))
-    );
+    assert!(app
+        .render_entry_lines(assistant, false, 80)
+        .iter()
+        .any(|line| line.to_string().contains("Hello")));
     app.merge_assistant_delta(" world\n");
     let live = app
         .render_entry_lines(assistant, false, 80)
@@ -460,8 +463,14 @@ async fn final_assistant_table_uses_the_completed_markdown_layout() {
         .map(|line| line.to_string())
         .collect::<Vec<_>>();
     let visible = lines.join("\n");
-    assert!(visible.contains("State") && visible.contains("Result"), "{visible}");
-    assert!(visible.contains("ready") && visible.contains("ok"), "{visible}");
+    assert!(
+        visible.contains("State") && visible.contains("Result"),
+        "{visible}"
+    );
+    assert!(
+        visible.contains("ready") && visible.contains("ok"),
+        "{visible}"
+    );
     assert!(visible.contains('━'), "{visible}");
     assert!(!visible.contains("| ---"), "{visible}");
 }
@@ -529,12 +538,10 @@ async fn malformed_patch_arguments_use_one_tool_card_without_a_duplicate_marker(
         10081,
     );
     assert_eq!(app.logs.len(), 1, "the result settles the same card");
-    assert!(
-        app.logs[0]
-            .special
-            .as_ref()
-            .is_some_and(|entry| !entry.is_pending())
-    );
+    assert!(app.logs[0]
+        .special
+        .as_ref()
+        .is_some_and(|entry| !entry.is_pending()));
 }
 
 #[tokio::test]
@@ -547,14 +554,13 @@ async fn live_acceptance_new_thread_owns_a_lease_before_accepting_commands() {
     assert_ne!(app.session_id, previous);
     app.validate_thread_lease()
         .expect("new thread owns its lease");
-    assert!(
-        app.runtime
-            .state
-            .storage
-            .get_thread_open_lease(&previous, &app.runtime.user_id)
-            .expect("read previous lease")
-            .is_none()
-    );
+    assert!(app
+        .runtime
+        .state
+        .storage
+        .get_thread_open_lease(&previous, &app.runtime.user_id)
+        .expect("read previous lease")
+        .is_none());
     app.submit_line("/status".to_string())
         .await
         .expect("command in new thread");
@@ -806,12 +812,11 @@ async fn tool_progress_never_becomes_an_assistant_message() {
         "{frame}"
     );
     assert!(!frame.contains("calling tools"), "stale progress: {frame}");
-    assert!(
-        app.logs
-            .iter()
-            .filter(|entry| entry.kind == LogKind::Assistant)
-            .all(|entry| entry.text == "fixture answer\n" || entry.text == "fixture answer")
-    );
+    assert!(app
+        .logs
+        .iter()
+        .filter(|entry| entry.kind == LogKind::Assistant)
+        .all(|entry| entry.text == "fixture answer\n" || entry.text == "fixture answer"));
 }
 
 #[tokio::test]
@@ -1020,7 +1025,10 @@ async fn folded_thinking_shows_its_head_in_dim_italic() {
             }
         }
     }
-    assert!(found_upright_marker, "the reasoning status dot stays upright");
+    assert!(
+        found_upright_marker,
+        "the reasoning status dot stays upright"
+    );
 }
 
 #[tokio::test]
@@ -1454,7 +1462,10 @@ async fn the_footer_shows_background_tasks_without_adding_a_row() {
 
     let rows = draw_rows(&mut app, 120, 24);
     let footer = rows.last().cloned().unwrap_or_default();
-    assert!(footer.contains("2 background terminals running"), "{footer:?}");
+    assert!(
+        footer.contains("2 background terminals running"),
+        "{footer:?}"
+    );
     assert_eq!(rows.len(), before.len());
 }
 
@@ -1595,21 +1606,68 @@ async fn the_context_card_paints_a_treemap_and_keeps_the_rows() {
 
 #[tokio::test]
 async fn context_card_call_rows_only_load_the_selected_arguments() {
-    use wunder_server::context_window::{ContextCallEntry, ContextItem, ContextPart, ContextWindowSnapshot};
+    use wunder_server::context_window::{
+        ContextCallEntry, ContextItem, ContextPart, ContextWindowSnapshot,
+    };
     let root = TempRoot::new("context_call_rows");
     let mut app = fixture_app(root.path()).await;
-    let snapshot = ContextWindowSnapshot { parts: vec![ContextPart {kind:"chat".into(),tokens:20,items:vec![ContextItem {tag:"turn".into(), count:1, tokens:20,text:"sample conversation".into(),calls:(1..=2).map(|count|ContextCallEntry {name:"sample".into(),count,key:format!("test-{count}"),kind:Default::default(),text_offset:19,matched:count==1}).collect(),call_args:vec!["argument-one".into(),"argument-two".into()], ..Default::default()}]}], ..Default::default()};
-    app.runtime.state.workspace.remember_context_texts(&app.runtime.user_id,&app.session_id,&snapshot);
-    app.context_panel = Some(crate::tui::app::context_panel::ContextPanelState {view:context_treemap_view(false),filter:5,selected:0,detail:None});
-    app.handle_context_panel_key(key(KeyCode::Enter)).await.unwrap();
-    let render=|app:&mut TuiApp|draw_rows(app,90,26).join("\n");
-    let folded=render(&mut app);
-    assert!(folded.contains("sample #1") && folded.contains("sample #2") && folded.contains("sample conversation"));
+    let snapshot = ContextWindowSnapshot {
+        parts: vec![ContextPart {
+            kind: "chat".into(),
+            tokens: 20,
+            items: vec![ContextItem {
+                tag: "turn".into(),
+                count: 1,
+                tokens: 20,
+                text: "sample conversation".into(),
+                calls: (1..=2)
+                    .map(|count| ContextCallEntry {
+                        name: "sample".into(),
+                        count,
+                        key: format!("test-{count}"),
+                        kind: Default::default(),
+                        text_offset: 19,
+                        matched: count == 1,
+                    })
+                    .collect(),
+                call_args: vec!["argument-one".into(), "argument-two".into()],
+                ..Default::default()
+            }],
+        }],
+        ..Default::default()
+    };
+    app.runtime.state.workspace.remember_context_texts(
+        &app.runtime.user_id,
+        &app.session_id,
+        &snapshot,
+    );
+    app.context_panel = Some(crate::tui::app::context_panel::ContextPanelState {
+        view: context_treemap_view(false),
+        filter: 5,
+        selected: 0,
+        detail: None,
+    });
+    app.handle_context_panel_key(key(KeyCode::Enter))
+        .await
+        .unwrap();
+    let render = |app: &mut TuiApp| draw_rows(app, 90, 26).join("\n");
+    let folded = render(&mut app);
+    assert!(
+        folded.contains("sample #1")
+            && folded.contains("sample #2")
+            && folded.contains("sample conversation")
+    );
     assert!(!folded.contains("argument-"));
-    app.handle_context_panel_key(key(KeyCode::Tab)).await.unwrap();
-    app.handle_context_panel_key(key(KeyCode::Enter)).await.unwrap();
+    app.handle_context_panel_key(key(KeyCode::Tab))
+        .await
+        .unwrap();
+    app.handle_context_panel_key(key(KeyCode::Enter))
+        .await
+        .unwrap();
     assert!(render(&mut app).contains("argument-two"));
-    app.handle_context_panel_key(key(KeyCode::Enter)).await.unwrap();
+    app.handle_context_panel_key(key(KeyCode::Enter))
+        .await
+        .unwrap();
     assert!(!render(&mut app).contains("argument-"));
 }
 
@@ -5894,8 +5952,8 @@ async fn the_gap_carries_its_state_without_color() {
 // The helpers below drive exactly that: every keystroke is followed by a real frame, because
 // the frame is the only thing that moves the scan forward.
 
-use super::transcript_search::SEARCH_MATCH_CAP;
 use super::transcript_search::SearchProgress;
+use super::transcript_search::SEARCH_MATCH_CAP;
 
 /// Open the search the way the reader does: take the transcript focus, then press `/`.
 async fn open_search(app: &mut TuiApp) {
@@ -7596,7 +7654,10 @@ async fn the_first_turn_names_the_window_but_a_rename_survives_it() {
 
     app.session_title = "手工命名".to_string();
     app.adopt_auto_session_title("完全不同的第二句话");
-    assert_eq!(app.session_title, "手工命名", "a renamed thread keeps its name");
+    assert_eq!(
+        app.session_title, "手工命名",
+        "a renamed thread keeps its name"
+    );
 }
 
 #[tokio::test]
@@ -7626,14 +7687,9 @@ async fn a_thread_the_desktop_holds_opens_a_fresh_one_with_a_notice() {
         )
         .expect("desktop lease");
     let (requester, _notifications) = spawn_frame_scheduler();
-    let app = TuiApp::new(
-        runtime,
-        global,
-        Some("desktop-held".to_string()),
-        requester,
-    )
-    .await
-    .expect("the terminal opens instead of exiting");
+    let app = TuiApp::new(runtime, global, Some("desktop-held".to_string()), requester)
+        .await
+        .expect("the terminal opens instead of exiting");
 
     assert_ne!(app.session_id, "desktop-held", "it opened a thread it owns");
     let notice = app

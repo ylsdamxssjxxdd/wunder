@@ -5,8 +5,8 @@ use std::io::{self, Write};
 use wunder_server::schemas::StreamEvent;
 
 use crate::command_session_display::{
-    CommandSessionDisplayState, CommandSessionDisplayStatus, CommandSessionUpdate,
-    CommandSessionView, compact_text_preview,
+    compact_text_preview, CommandSessionDisplayState, CommandSessionDisplayStatus,
+    CommandSessionUpdate, CommandSessionView,
 };
 use crate::patch_diff::{build_patch_diff_preview, format_patch_diff_preview_lines};
 use crate::tool_display::summarize_tool_result;
@@ -1262,7 +1262,11 @@ fn format_command_interaction_result_lines(payload: &Value, is_zh: bool) -> Vec<
     let command = data["command"].as_str().unwrap_or("command");
     let input = data["interaction_input"].as_str().unwrap_or_default();
     let action = if input.is_empty() {
-        if is_zh { "等待" } else { "Waited for" }
+        if is_zh {
+            "等待"
+        } else {
+            "Waited for"
+        }
     } else {
         if is_zh {
             "发送输入"
@@ -1749,16 +1753,12 @@ mod tests {
             }
         });
         let lines = format_apply_patch_result_lines("apply_patch", &payload, false);
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("PATCH_CONTEXT_NOT_FOUND"))
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("Read file and retry"))
-        );
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("PATCH_CONTEXT_NOT_FOUND")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("Read file and retry")));
     }
 
     #[test]
@@ -1810,11 +1810,9 @@ mod tests {
             true,
         );
         assert!(lines.iter().any(|line| line.contains("args repaired")));
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("recovered malformed JSON arguments"))
-        );
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("recovered malformed JSON arguments")));
     }
 
     #[test]

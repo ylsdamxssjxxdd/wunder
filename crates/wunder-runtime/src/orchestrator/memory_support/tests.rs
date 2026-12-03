@@ -1,5 +1,5 @@
 use super::*;
-use crate::orchestrator::request_budget::{RequestBudget, tools_tokens};
+use crate::orchestrator::request_budget::{tools_tokens, RequestBudget};
 use serde_json::json;
 
 fn llm_config(value: Value) -> LlmModelConfig {
@@ -284,14 +284,12 @@ fn test_build_compaction_summary_input_keeps_instruction_last() {
             .and_then(Value::as_str),
         Some("CONTEXT CHECKPOINT COMPACTION: summarize only")
     );
-    assert!(
-        summary_input[..summary_input.len() - 1]
-            .iter()
-            .any(|message| extract_guard_content_text(
-                message.get("content").unwrap_or(&Value::Null)
-            )
-            .contains("script failed"))
-    );
+    assert!(summary_input[..summary_input.len() - 1]
+        .iter()
+        .any(
+            |message| extract_guard_content_text(message.get("content").unwrap_or(&Value::Null))
+                .contains("script failed")
+        ));
 }
 
 #[test]
@@ -590,13 +588,11 @@ fn test_current_turn_replay_uses_user_continuation_after_tool_failure() {
         Some("user")
     );
     assert!(is_compaction_inflight_current_user_message(&replay_message));
-    assert!(
-        replay_message
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .contains("latest tool output reports failure")
-    );
+    assert!(replay_message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .contains("latest tool output reports failure"));
 }
 
 #[test]
@@ -1153,11 +1149,9 @@ fn test_split_messages_into_interaction_turns_merges_same_side_content_and_obser
             "assistant".to_string(),
         ]
     );
-    assert!(
-        contents
-            .iter()
-            .all(|content| !content.contains("Assistant issued tool call(s):"))
-    );
+    assert!(contents
+        .iter()
+        .all(|content| !content.contains("Assistant issued tool call(s):")));
     assert_eq!(
         contents,
         vec![
@@ -1269,11 +1263,9 @@ fn test_build_committed_replacement_history_from_rebuilt_strips_system_and_infli
     assert_eq!(committed.len(), 2);
     assert_eq!(committed[0]["role"], json!("assistant"));
     assert_eq!(committed[1]["role"], json!("user"));
-    assert!(
-        committed
-            .iter()
-            .all(|item| !is_compaction_inflight_current_user_message(item))
-    );
+    assert!(committed
+        .iter()
+        .all(|item| !is_compaction_inflight_current_user_message(item)));
 }
 
 #[test]
@@ -1462,12 +1454,10 @@ fn prune_replayed_tool_results_preserves_the_longest_prefix() {
     let budget = estimate_messages_tokens(&messages) - 1;
     assert_eq!(prune_replayed_tool_results(&mut messages, budget), 1);
     assert!(messages[0]["content"].as_str().unwrap().len() == 40_000);
-    assert!(
-        messages[1]["content"]
-            .as_str()
-            .unwrap()
-            .contains("tool result omitted")
-    );
+    assert!(messages[1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("tool result omitted"));
 }
 
 #[test]

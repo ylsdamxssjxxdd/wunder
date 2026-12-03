@@ -1661,7 +1661,10 @@ impl ThreadLogStore for CanonicalThreadLog<'_> {
         s: &str,
     ) -> Result<Option<LatestCompactionCheckpoint>> {
         self.check(u, s)?;
-        match wait(self.threads.latest_compaction_checkpoint(&ThreadId::new(s)?))? {
+        match wait(
+            self.threads
+                .latest_compaction_checkpoint(&ThreadId::new(s)?),
+        )? {
             Ok(checkpoint) => Ok(checkpoint),
             // A thread without a rollout has no committed checkpoint.
             Err(ThreadStoreError::NotFound { .. }) => Ok(None),

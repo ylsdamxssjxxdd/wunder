@@ -30,21 +30,21 @@ use std::collections::{HashMap, HashSet};
 use wunder_core::thread_view::message_content_text;
 
 mod calls;
-mod folds;
 mod classify;
 mod compaction;
+mod folds;
 #[cfg(test)]
 mod tests;
 
+use calls::{CallAnswers, CallPlan};
 pub use calls::{ContextCallEntry, ContextFoldKind, ContextItemDetail};
 pub use classify::{classify_request_messages, ContextUserKind};
+use classify::{COMPACTION_PART_KIND, CONTINUATION_TAG, RESUMED_TAG, SUMMARY_TAG};
 pub use compaction::{compaction_preview, CompactionDisplay};
 pub(crate) use compaction::{
     compaction_source_counts, compaction_source_preview, display_from_checkpoint,
     effective_summary_text, CompactionRecord,
 };
-use calls::{CallAnswers, CallPlan};
-use classify::{COMPACTION_PART_KIND, CONTINUATION_TAG, RESUMED_TAG, SUMMARY_TAG};
 
 /// How much item text the process keeps for all threads together. One
 /// snapshot per thread, oldest evicted first; the newest request is always
@@ -349,8 +349,8 @@ impl ContextWindowSnapshot {
                         }
                     }
                     "user" => {
-                        let kind = kind
-                            .unwrap_or_else(|| ContextUserKind::of_chat_message(message));
+                        let kind =
+                            kind.unwrap_or_else(|| ContextUserKind::of_chat_message(message));
                         match kind {
                             ContextUserKind::Turn => {
                                 turn += 1;
@@ -376,7 +376,15 @@ impl ContextWindowSnapshot {
                                     .trim_start();
                                 let name = observation_tool_name(payload);
                                 if name.is_empty() {
-                                    folds::fold_into_row(&mut chat.items,anchor,tokens,order,ContextFoldKind::ToolResponse,body,plan.request_id());
+                                    folds::fold_into_row(
+                                        &mut chat.items,
+                                        anchor,
+                                        tokens,
+                                        order,
+                                        ContextFoldKind::ToolResponse,
+                                        body,
+                                        plan.request_id(),
+                                    );
                                 } else {
                                     // A user-role observation usually carries
                                     // no call id, so it is never forced onto a
@@ -404,19 +412,23 @@ impl ContextWindowSnapshot {
                                     }
                                 }
                             }
-                            ContextUserKind::Internal if body.trim_start().starts_with(OBSERVATION_PREFIX) => {
-                                folds::fold_into_row(&mut chat.items,anchor,tokens,order,ContextFoldKind::ToolResponse,body,plan.request_id());
+                            ContextUserKind::Internal
+                                if body.trim_start().starts_with(OBSERVATION_PREFIX) =>
+                            {
+                                folds::fold_into_row(
+                                    &mut chat.items,
+                                    anchor,
+                                    tokens,
+                                    order,
+                                    ContextFoldKind::ToolResponse,
+                                    body,
+                                    plan.request_id(),
+                                );
                             }
                             ContextUserKind::Internal => {
                                 // Image re-reads and model notices live inside
                                 // the row that caused them; they never open one.
-                                merge_into_open_row(
-                                    &mut chat.items,
-                                    anchor,
-                                    tokens,
-                                    &body,
-                                    order,
-                                );
+                                merge_into_open_row(&mut chat.items, anchor, tokens, &body, order);
                             }
                             // Captured by the outer match; kept for exhaustiveness.
                             ContextUserKind::CompactionSummary
@@ -430,13 +442,24 @@ impl ContextWindowSnapshot {
                         }
                         if let Some(at) = anchor {
                             if let Some(thought) = reasoning_text(message) {
-                                folds::fold_into_row(&mut chat.items,anchor,0,order,ContextFoldKind::Thinking,thought,plan.request_id());
+                                folds::fold_into_row(
+                                    &mut chat.items,
+                                    anchor,
+                                    0,
+                                    order,
+                                    ContextFoldKind::Thinking,
+                                    thought,
+                                    plan.request_id(),
+                                );
                             }
                             merge_into_open_row(&mut chat.items, anchor, tokens, &body, order);
-                            let (tag,n) = match at {ChatAnchor::Turn(n)=>("turn",n),ChatAnchor::Resumed(n)=>(RESUMED_TAG,n)};
-                            plan.attach(&mut chat.items,tag,"",n,index);
+                            let (tag, n) = match at {
+                                ChatAnchor::Turn(n) => ("turn", n),
+                                ChatAnchor::Resumed(n) => (RESUMED_TAG, n),
+                            };
+                            plan.attach(&mut chat.items, tag, "", n, index);
                         }
-                    },
+                    }
                     _ => merge_into_open_row(&mut chat.items, anchor, tokens, &body, order),
                 },
             }
@@ -688,8 +711,7 @@ impl ContextTextCache {
         // readable even when it alone is larger than the budget, because the
         // card's text is for reading the request, not for sampling it.
         while state.entries.len() > 1
-            && (state.bytes > MAX_TEXT_CACHE_BYTES
-                || state.entries.len() > MAX_TEXT_CACHE_ENTRIES)
+            && (state.bytes > MAX_TEXT_CACHE_BYTES || state.entries.len() > MAX_TEXT_CACHE_ENTRIES)
         {
             let Some(oldest) = state
                 .entries
@@ -730,7 +752,13 @@ impl ContextTextCache {
         entry
             .snapshot
             .item_text(slot, tag, name, count)
-            .or_else(|| entry.previous.as_ref()?.snapshot.item_text(slot, tag, name, count))
+            .or_else(|| {
+                entry
+                    .previous
+                    .as_ref()?
+                    .snapshot
+                    .item_text(slot, tag, name, count)
+            })
     }
 
     /// One row's text and calls. Arguments stay out of it: a detail panel asks
@@ -753,7 +781,13 @@ impl ContextTextCache {
         entry
             .snapshot
             .item_detail(slot, tag, name, count)
-            .or_else(|| entry.previous.as_ref()?.snapshot.item_detail(slot, tag, name, count))
+            .or_else(|| {
+                entry
+                    .previous
+                    .as_ref()?
+                    .snapshot
+                    .item_detail(slot, tag, name, count)
+            })
     }
 
     /// The full arguments of one call. `None` when this thread's cached request

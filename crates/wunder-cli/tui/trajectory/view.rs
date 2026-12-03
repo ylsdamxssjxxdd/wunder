@@ -1,17 +1,21 @@
 use super::*;
 use crate::tool_display::tool_result_ledger_summary;
 use crate::tui::theme;
-use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction as LayoutDirection, Layout};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use wunder_server::stable_core::trajectory_axis as axis;
 use wunder_server::stable_core::trajectory_usage::{self, StepUsage};
 
 fn tr(zh: bool, chinese: &'static str, english: &'static str) -> &'static str {
-    if zh { chinese } else { english }
+    if zh {
+        chinese
+    } else {
+        english
+    }
 }
 fn kind_label(kind: &str, zh: bool) -> &str {
     if !zh {
@@ -737,7 +741,11 @@ fn draw_ledger(frame: &mut Frame, area: Rect, v: &mut TrajectoryView, zh: bool) 
                 .completed_at
                 .map(|end| format!("{:.2}s", (end - row.started_at).max(0.)))
                 .unwrap_or_else(|| "—".into());
-            prefix.push_str(&format!("{} {} ", pad(&elapsed, 7), pad(&token_text(row), 7)));
+            prefix.push_str(&format!(
+                "{} {} ",
+                pad(&elapsed, 7),
+                pad(&token_text(row), 7)
+            ));
         }
         let summary = if folded && v.hits.is_none() {
             let (steps, tools) = turn_sizes

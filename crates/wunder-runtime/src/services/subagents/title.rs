@@ -110,9 +110,7 @@ fn split_label(line: &str) -> (&str, &str) {
 }
 
 fn label_key(head: &str) -> String {
-    head.trim_end_matches([':', '：'])
-        .trim()
-        .to_lowercase()
+    head.trim_end_matches([':', '：']).trim().to_lowercase()
 }
 
 /// 带内容的标签：标签后的文字可以当标题。

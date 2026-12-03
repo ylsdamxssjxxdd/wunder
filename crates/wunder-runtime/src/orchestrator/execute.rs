@@ -723,22 +723,18 @@ impl Orchestrator {
                 .filter_map(normalize_model_context_message).collect::<Vec<_>>();
             messages.extend(model_context_entries);
             messages = context_manager.normalize_messages(messages);
-            // 恢复预算取上一轮实际内联的图片数：占位只还原“上一轮真的发出去
-            // 的那几张”，不重新填满预算。否则每轮都会把更早的占位复活，跨轮
-            // 前缀必然断开。
-            let mut restore_policy = image_policy.clone();
-            if let Some(previous) = self
-                .workspace
-                .load_session_inline_image_count(&user_id, &session_id)
-            {
-                restore_policy.max_images = previous.min(image_policy.max_images);
-            }
-            if provider_rejects_images {
-                restore_policy.max_images = 0;
-            }
+            // 跨轮只恢复上一轮实际内联的消息位置。按数量或“最新优先”猜测会
+            // 复活旧占位、淘汰上次已发送的图片，从首个分歧位置起打断前缀缓存。
+            let previous_images = if provider_rejects_images {
+                Some(Vec::new())
+            } else {
+                self.workspace
+                    .load_session_inline_image_projection(&user_id, &session_id)
+            };
             let restore_report = crate::services::chat_media::restore_omitted_inline_images(
                 &mut messages,
-                &restore_policy,
+                &image_policy,
+                previous_images.as_deref(),
             )
             .await;
             if restore_report.placeholders > 0 {
@@ -898,10 +894,10 @@ impl Orchestrator {
                     }
                     emitter.emit("context_image_budget", payload).await;
                 }
-                self.workspace.save_session_inline_image_count(
+                self.workspace.save_session_inline_image_projection(
                     &user_id,
                     &session_id,
-                    image_report.images_after,
+                    &crate::services::image_context::sent_inline_image_projection(&messages),
                 );
                 let request_budget = super::request_budget::RequestBudget::measure(
                     &compaction_llm_config,
@@ -935,6 +931,11 @@ impl Orchestrator {
                 if compaction_result.model_context_replaced {
                     persisted_context_tokens = 0;
                     confirmed_context_occupancy_tokens = None;
+                    self.workspace.save_session_inline_image_projection(
+                        &user_id,
+                        &session_id,
+                        &[],
+                    );
                     // 压缩把旧工具结果换成了摘要，读文件回执指向的正文已不在
                     // 这次请求里，必须整条线程作废，否则会提示“内容未变”而模型
                     // 找不到那段文字。
@@ -1079,14 +1080,27 @@ impl Orchestrator {
                         current_len = messages.len(),
                         "request prefix diverged from the previous turn; provider prompt cache cannot be reused past this point"
                     );
-                    emitter.emit("context_cache_prefix", json!({
+                    let mut prefix_payload = json!({
                         "append_only": false,
                         "previous_len": last_sent_message_hashes.len(),
                         "current_len": messages.len(),
                         "diverged_at": index,
                         "previous_turn": previous_turn,
                         "current_turn": round_info.user_round,
-                    })).await;
+                        "previous_hash": last_sent_message_hashes.get(index),
+                        "current_hash": current_prefix_hashes.get(index),
+                        "message_role": messages.get(index).and_then(|message| message.get("role")),
+                        "content_kind": messages.get(index).and_then(|message| message.get("content")).map(|content| match content {
+                            Value::String(_) => "text",
+                            Value::Array(_) => "parts",
+                            Value::Object(_) => "object",
+                            Value::Null => "null",
+                            _ => "other",
+                        }),
+                        "summary": format!("请求前缀在第 {index} 条消息处改写，后续提供方缓存需要重建。"),
+                    });
+                    round_info.insert_into(prefix_payload.as_object_mut().expect("prefix object"));
+                    emitter.emit("context_cache_prefix", prefix_payload).await;
                 }
                 last_sent_message_hashes = current_prefix_hashes;
                 self.workspace.save_session_sent_prefix(
@@ -1208,6 +1222,11 @@ impl Orchestrator {
                             if compaction_result.model_context_replaced {
                                 crate::services::tools::read_receipts::invalidate_session(&session_id);
                                 self.workspace.save_session_context_tokens_async(&user_id, &session_id, 0).await;
+                                self.workspace.save_session_inline_image_projection(
+                                    &user_id,
+                                    &session_id,
+                                    &[],
+                                );
                                 persisted_context_tokens = 0;
                                 confirmed_context_occupancy_tokens = None;
                             }
@@ -1227,10 +1246,10 @@ impl Orchestrator {
                                 &session_id,
                                 Some(model_name.as_str()),
                              );
-                            self.workspace.save_session_inline_image_count(
+                            self.workspace.save_session_inline_image_projection(
                                 &user_id,
                                 &session_id,
-                                0,
+                                &[],
                             );
                             let omission =
                                 crate::services::image_context::omit_all_inline_images(&mut messages);

@@ -110,21 +110,16 @@ pub(crate) fn resolve_dispatch_plan(
     requested: Option<&str>,
 ) -> Result<SubagentDispatchPlan> {
     let current = current_model.and_then(|name| configured_llm_key(config, name));
-    let current_is_default = current
-        .as_deref()
-        .is_some_and(|key| {
-            config
-                .llm
-                .models
-                .get(key)
-                .and_then(|model| model.subagent.as_ref())
-                .is_some_and(|capability| capability.enabled)
-        });
+    let current_is_default = current.as_deref().is_some_and(|key| {
+        config
+            .llm
+            .models
+            .get(key)
+            .and_then(|model| model.subagent.as_ref())
+            .is_some_and(|capability| capability.enabled)
+    });
 
-    if let Some(requested) = requested
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(requested) = requested.map(str::trim).filter(|value| !value.is_empty()) {
         let key = configured_llm_key(config, requested).ok_or_else(|| {
             anyhow!(
                 "subagent model `{requested}` is not a configured llm model; \
@@ -158,7 +153,8 @@ pub(crate) fn resolve_dispatch_plan(
 
     // 未指定默认子智能体时，稳定使用全局默认对话模型，而不是跟随当前
     // 智能体的临时模型；这样关闭该能力时也有明确语义。
-    let fallback_model = configured_llm_key(config, config.llm.default.as_str()).or(current.clone());
+    let fallback_model =
+        configured_llm_key(config, config.llm.default.as_str()).or(current.clone());
     let max_concurrent = config
         .llm
         .subagent_capability(fallback_model.as_deref())
@@ -267,7 +263,11 @@ mod tests {
         config
     }
 
-    fn marked(enabled: bool, max_concurrent: usize, child: Option<&str>) -> SubagentCapabilityConfig {
+    fn marked(
+        enabled: bool,
+        max_concurrent: usize,
+        child: Option<&str>,
+    ) -> SubagentCapabilityConfig {
         SubagentCapabilityConfig {
             enabled,
             max_concurrent,
@@ -345,7 +345,10 @@ mod tests {
     #[test]
     fn a_child_model_overrides_the_marked_model() {
         let config = config_with(
-            &[("alpha", Some(marked(true, 4, Some("beta")))), ("beta", None)],
+            &[
+                ("alpha", Some(marked(true, 4, Some("beta")))),
+                ("beta", None),
+            ],
             "alpha",
         );
         let plan = resolve_dispatch_plan(&config, Some("alpha"), None).expect("plan");
@@ -364,7 +367,10 @@ mod tests {
     #[test]
     fn a_requested_model_is_validated_and_owns_the_ceiling() {
         let config = config_with(
-            &[("alpha", Some(marked(true, 4, None))), ("beta", Some(marked(false, 7, None)))],
+            &[
+                ("alpha", Some(marked(true, 4, None))),
+                ("beta", Some(marked(false, 7, None))),
+            ],
             "alpha",
         );
         let plan = resolve_dispatch_plan(&config, Some("alpha"), Some("beta")).expect("plan");
@@ -379,7 +385,10 @@ mod tests {
 
     #[test]
     fn non_conversational_models_are_never_picked_as_subagents() {
-        let mut config = config_with(&[("alpha", None), ("embed", Some(marked(true, 4, None)))], "alpha");
+        let mut config = config_with(
+            &[("alpha", None), ("embed", Some(marked(true, 4, None)))],
+            "alpha",
+        );
         config
             .llm
             .models

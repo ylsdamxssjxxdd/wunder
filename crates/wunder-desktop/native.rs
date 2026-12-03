@@ -52,14 +52,14 @@ pub use chat_process::{NativeProcessItem, NativeProcessPage};
 pub fn project_native_process_page(page: &Value, final_id: &str) -> NativeProcessPage {
     chat_process::project_page(page, final_id)
 }
+#[path = "native_approvals.rs"]
+mod approvals;
 #[path = "native_observer.rs"]
 mod observer;
 #[path = "native_queue.rs"]
 mod queue;
 #[path = "native_stream.rs"]
 mod stream;
-#[path = "native_approvals.rs"]
-mod approvals;
 pub use crate::runtime::RuntimeToolStatus;
 pub use chat_turns::{NativeChatRound, NativeChatTurn, NativePlanStep, NativePlanView};
 pub use observer::{NativeThreadUpdate, NativeThreadWatch, NativeThreadWatchCancel};
@@ -317,14 +317,18 @@ pub struct NativeWorkflowEntry {
 /// the legacy label. The runtime resolves placeholder titles to the task, so
 /// an empty result here means the card simply has nothing recognisable yet.
 fn card_title(payload: &Value) -> String {
-    [payload.get("title"), payload.get("label"), payload.get("spawn_label")]
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .find(|value| !value.is_empty())
-        .unwrap_or("子智能体")
-        .to_string()
+    [
+        payload.get("title"),
+        payload.get("label"),
+        payload.get("spawn_label"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|value| !value.is_empty())
+    .unwrap_or("子智能体")
+    .to_string()
 }
 
 /// The model that actually served the child's requests.
@@ -738,10 +742,7 @@ impl Drop for ThreadLeaseHeartbeat {
 ///
 /// 只动“没人正在用”的线程：命令行等其它本地客户端仍在执行时一定持有自己
 /// 的打开租约，按租约让位；租约读不到时也宁可留给 TTL 兜底。
-fn settle_restarted_executions(
-    state: &wunder_server::state::AppState,
-    user_id: &str,
-) -> usize {
+fn settle_restarted_executions(state: &wunder_server::state::AppState, user_id: &str) -> usize {
     let user = user_id.trim();
     if user.is_empty() {
         return 0;
@@ -1679,12 +1680,8 @@ impl NativeDesktop {
                 let goal = goals
                     .iter()
                     .find(|goal| goal.session_id == record.session_id);
-                let mut session = self.session_with_stats(
-                    record,
-                    &workspaces,
-                    &live,
-                    turn_tails.as_ref(),
-                );
+                let mut session =
+                    self.session_with_stats(record, &workspaces, &live, turn_tails.as_ref());
                 // Durable and authoritative: the thread log records admitted
                 // user turns. A row with no tail has never run a turn and is the
                 // reusable draft. Timestamps are deliberately NOT consulted —
@@ -1999,14 +1996,11 @@ impl NativeDesktop {
                 return Err(anyhow!("模型不存在或不可用"));
             }
         }
-        self.desktop
-            .state
-            .workspace
-            .save_session_model_override(
-                self.user_id(),
-                session_id,
-                (!model_key.is_empty()).then_some(model_key),
-            )?;
+        self.desktop.state.workspace.save_session_model_override(
+            self.user_id(),
+            session_id,
+            (!model_key.is_empty()).then_some(model_key),
+        )?;
         self.invalidate_chat_snapshot(session_id);
         Ok(())
     }
@@ -2077,7 +2071,10 @@ impl NativeDesktop {
         let turns = self.load_chat_turns(cleaned)?;
         let workspaces = self.workspace_lookup();
         let live = self.live_work();
-        Ok((self.session_with_stats(record, &workspaces, &live, None), turns))
+        Ok((
+            self.session_with_stats(record, &workspaces, &live, None),
+            turns,
+        ))
     }
 
     /// Bounded, detail-free history for thread selection. Full rounds and
@@ -2371,10 +2368,7 @@ impl NativeDesktop {
             .user_store
             .get_chat_session(&self.desktop.user_id, session_id)?
             .ok_or_else(|| anyhow!("线程不存在"))?;
-        anyhow::ensure!(
-            record.status.eq_ignore_ascii_case("archived"),
-            "线程未归档"
-        );
+        anyhow::ensure!(record.status.eq_ignore_ascii_case("archived"), "线程未归档");
         let original = record
             .workspace_id
             .as_deref()
@@ -2813,24 +2807,25 @@ mod thread_switch_tests {
         let user = desktop.user_id().to_string();
         let storage = desktop.state().storage.clone();
         let parent = "fixture-subagent-parent";
-        let make_session = |session_id: &str, title: &str, parent_id: Option<&str>, created: f64| {
-            wunder_server::storage::ChatSessionRecord {
-                session_id: session_id.to_string(),
-                user_id: user.clone(),
-                title: title.to_string(),
-                status: "active".to_string(),
-                created_at: created,
-                updated_at: created,
-                last_message_at: created,
-                agent_id: None,
-                workspace_id: None,
-                tool_overrides: Vec::new(),
-                parent_session_id: parent_id.map(str::to_string),
-                parent_message_id: None,
-                spawn_label: parent_id.map(|_| title.to_string()),
-                spawned_by: parent_id.map(|_| "model".to_string()),
-            }
-        };
+        let make_session =
+            |session_id: &str, title: &str, parent_id: Option<&str>, created: f64| {
+                wunder_server::storage::ChatSessionRecord {
+                    session_id: session_id.to_string(),
+                    user_id: user.clone(),
+                    title: title.to_string(),
+                    status: "active".to_string(),
+                    created_at: created,
+                    updated_at: created,
+                    last_message_at: created,
+                    agent_id: None,
+                    workspace_id: None,
+                    tool_overrides: Vec::new(),
+                    parent_session_id: parent_id.map(str::to_string),
+                    parent_message_id: None,
+                    spawn_label: parent_id.map(|_| title.to_string()),
+                    spawned_by: parent_id.map(|_| "model".to_string()),
+                }
+            };
         storage
             .upsert_chat_session(&make_session(parent, "parent", None, 0.5))
             .expect("parent session");

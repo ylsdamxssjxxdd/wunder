@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -1144,7 +1144,9 @@ pub(super) fn classify_current_turn_progress(
     // A continuation already denotes progress, even on an immediate overflow
     // retry before any more tools ran. Never replay the old task as fresh.
     progress.has_post_user_messages = !trailing.is_empty()
-        || messages.get(current_user_index).is_some_and(is_compaction_continuation_message);
+        || messages
+            .get(current_user_index)
+            .is_some_and(is_compaction_continuation_message);
     for message in trailing {
         let Some(obj) = message.as_object() else {
             continue;
@@ -1566,7 +1568,11 @@ pub(super) fn extract_compaction_observation_text_candidate(value: &Value) -> Op
         }
         other => {
             let text = strip_tool_calls(&other.to_string()).trim().to_string();
-            if text.is_empty() { None } else { Some(text) }
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
         }
     }
 }

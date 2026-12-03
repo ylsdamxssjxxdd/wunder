@@ -19,10 +19,8 @@ pub(super) trait SqliteWorkspaceStorage {
     fn next_workspace_sort_index_impl(&self, user_id: &str) -> Result<i64>;
     fn delete_workspace_impl(&self, user_id: &str, workspace_id: &str) -> Result<i64>;
     fn remember_workspace_binding_impl(&self, record: &WorkspaceRecord) -> Result<()>;
-    fn removed_workspace_bindings_impl(
-        &self,
-        user_id: &str,
-    ) -> Result<Vec<RemovedWorkspaceRecord>>;
+    fn removed_workspace_bindings_impl(&self, user_id: &str)
+        -> Result<Vec<RemovedWorkspaceRecord>>;
     fn purge_unused_workspace_names_impl(&self, user_id: &str) -> Result<()>;
 }
 

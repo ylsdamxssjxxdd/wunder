@@ -497,8 +497,7 @@ impl PostgresChatSessionStorage for PostgresStorage {
             // conversations, model/subagent children and cron traces stay out.
             // The workspace badge counts with the very same predicate, so the
             // number next to a workspace always matches its tree.
-            conditions
-                .push(crate::storage::chat_visibility::WORK_THREAD_VISIBLE_SQL.to_string());
+            conditions.push(crate::storage::chat_visibility::WORK_THREAD_VISIBLE_SQL.to_string());
         } else {
             // Scheduled run threads are execution traces, never user threads.
             conditions.push("COALESCE(spawned_by, '') <> 'cron'".to_string());

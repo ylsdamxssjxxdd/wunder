@@ -367,21 +367,20 @@ impl SqliteChatSessionStorage for SqliteStorage {
             .map(str::trim)
             .map(str::to_lowercase)
             .unwrap_or_default();
-        let (status_clause, status_params) = if normalized_status.is_empty()
-            || normalized_status == "all"
-        {
-            ("".to_string(), Vec::new())
-        } else if normalized_status == "archived" {
-            (
-                " AND status = ?".to_string(),
-                vec![SqlValue::from("archived".to_string())],
-            )
-        } else {
-            (
-                " AND (status IS NULL OR status = '' OR status = ?)".to_string(),
-                vec![SqlValue::from("active".to_string())],
-            )
-        };
+        let (status_clause, status_params) =
+            if normalized_status.is_empty() || normalized_status == "all" {
+                ("".to_string(), Vec::new())
+            } else if normalized_status == "archived" {
+                (
+                    " AND status = ?".to_string(),
+                    vec![SqlValue::from("archived".to_string())],
+                )
+            } else {
+                (
+                    " AND (status IS NULL OR status = '' OR status = ?)".to_string(),
+                    vec![SqlValue::from("active".to_string())],
+                )
+            };
         // The subagent dock never shows threads created through thread control.
         // Filtering here, before LIMIT, keeps a page from coming back empty (and
         // `more` from turning false) while matching rows still exist. The
@@ -1030,7 +1029,9 @@ mod child_directory_tests {
         let mut cron = session(user, "cron-trace", None, 3_200.0);
         cron.workspace_id = workspace.clone();
         cron.spawned_by = Some("cron".to_string());
-        storage.upsert_chat_session(&cron).expect("upsert cron trace");
+        storage
+            .upsert_chat_session(&cron)
+            .expect("upsert cron trace");
 
         let mut channel = session(user, "channel-thread", None, 3_300.0);
         channel.workspace_id = workspace.clone();

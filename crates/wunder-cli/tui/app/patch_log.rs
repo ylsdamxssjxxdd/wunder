@@ -9,13 +9,13 @@ use super::plan_panel::PlanLogEntry;
 use crate::command_session_display::{CommandSessionDisplayStatus, CommandSessionView};
 use crate::empty_state_animation::Banner;
 use crate::patch_diff::{
-    PatchDiffBlock, PatchDiffBlockKind, PatchDiffLine, PatchDiffLineKind, PatchDiffPreview,
-    build_patch_diff_preview, patch_diff_preview_from_blocks,
+    build_patch_diff_preview, patch_diff_preview_from_blocks, PatchDiffBlock, PatchDiffBlockKind,
+    PatchDiffLine, PatchDiffLineKind, PatchDiffPreview,
 };
 use crate::tool_display::summarize_tool_result;
 use crate::tool_presentation::{
-    ToolAccess, ToolPresentation, is_mcp_tool_name, mcp_invocation_label, present_for_call,
-    target_argument,
+    is_mcp_tool_name, mcp_invocation_label, present_for_call, target_argument, ToolAccess,
+    ToolPresentation,
 };
 use crate::tui::activity_indicator;
 use crate::tui::theme;
@@ -341,7 +341,9 @@ impl GenericToolLogEntry {
 
     fn header_parts(&self) -> (&'static str, Style, Style) {
         match self.status {
-            GenericToolLogStatus::Pending => ("•", theme::tool_pending_marker(), theme::tool_title()),
+            GenericToolLogStatus::Pending => {
+                ("•", theme::tool_pending_marker(), theme::tool_title())
+            }
             GenericToolLogStatus::Success => (
                 "•",
                 Style::default()
@@ -400,7 +402,11 @@ impl CommandLogEntry {
         }
         if let Some(input) = self.interaction_input.as_deref() {
             lead.extend(render_wrapped_tail_text(
-                format!("stdin › {}", crate::render::summarize_interaction_input(input)).as_str(),
+                format!(
+                    "stdin › {}",
+                    crate::render::summarize_interaction_input(input)
+                )
+                .as_str(),
                 summary_style(),
                 first,
                 width,
@@ -1330,7 +1336,11 @@ pub(super) fn continuation_prefix() -> &'static str {
 }
 
 fn tree_item_prefix(is_last: bool) -> &'static str {
-    if is_last { "  └ " } else { "  ├ " }
+    if is_last {
+        "  └ "
+    } else {
+        "  ├ "
+    }
 }
 
 fn tree_item_continuation_prefix(is_last: bool) -> &'static str {
@@ -2132,14 +2142,12 @@ fn empty_output_section(is_zh: bool) -> CommandSection {
         label: if is_zh { "输出" } else { "output" }.to_string(),
         // The reference states a silent run as a sentence, not as a sentinel from a
         // serialiser: `<empty>` read like the stream had a literal value rather than none.
-        lines: vec![
-            if is_zh {
-                "（无输出）"
-            } else {
-                "(no output)"
-            }
-            .to_string(),
-        ],
+        lines: vec![if is_zh {
+            "（无输出）"
+        } else {
+            "(no output)"
+        }
+        .to_string()],
         window_truncated: false,
         style: theme::secondary_text(),
     }
@@ -2541,11 +2549,9 @@ mod tests {
         assert_eq!(entry.header, "Edited 2 files");
         assert_eq!(entry.files.len(), 2);
         assert_eq!(entry.files[0].marker, 'R');
-        assert!(
-            entry.files[0]
-                .text
-                .contains("src/main.rs → src/bin/main.rs")
-        );
+        assert!(entry.files[0]
+            .text
+            .contains("src/main.rs → src/bin/main.rs"));
         assert_eq!(entry.files[1].marker, 'A');
     }
 
@@ -2560,12 +2566,10 @@ mod tests {
         };
         assert!(entry.header.text().contains("Edited src/main.rs"));
         assert_eq!(entry.files.len(), 0);
-        assert!(
-            entry
-                .summary
-                .as_deref()
-                .is_some_and(|value| value.contains("+1"))
-        );
+        assert!(entry
+            .summary
+            .as_deref()
+            .is_some_and(|value| value.contains("+1")));
     }
 
     #[test]
@@ -2585,18 +2589,14 @@ mod tests {
         };
         assert_eq!(entry.status, PatchLogStatus::Failure);
         assert_eq!(entry.header, "Failed to apply patch");
-        assert!(
-            entry
-                .notes
-                .iter()
-                .any(|note| note.text.contains("PATCH_CONTEXT_NOT_FOUND"))
-        );
-        assert!(
-            entry
-                .notes
-                .iter()
-                .any(|note| note.text.contains("regenerate patch"))
-        );
+        assert!(entry
+            .notes
+            .iter()
+            .any(|note| note.text.contains("PATCH_CONTEXT_NOT_FOUND")));
+        assert!(entry
+            .notes
+            .iter()
+            .any(|note| note.text.contains("regenerate patch")));
     }
 
     #[test]
@@ -2686,16 +2686,12 @@ mod tests {
                     .collect::<String>()
             })
             .collect::<Vec<_>>();
-        assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("  ├ A src/new.rs (1 hunk)"))
-        );
-        assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("  └ R src/old.rs → src/main.rs (2 hunks)"))
-        );
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("  ├ A src/new.rs (1 hunk)")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("  └ R src/old.rs → src/main.rs (2 hunks)")));
     }
 
     #[test]
@@ -2755,19 +2751,15 @@ mod tests {
         assert_eq!(entry.metrics, None);
         assert_eq!(entry.duration_ms, Some(28));
         assert_eq!(entry.exit_code, Some(1));
-        assert!(
-            entry
-                .sections
-                .iter()
-                .any(|section| section.label == "stderr")
-        );
-        assert!(
-            entry
-                .sections
-                .iter()
-                .flat_map(|section| section.lines.iter())
-                .any(|line| line.contains("fatal: not a git repository"))
-        );
+        assert!(entry
+            .sections
+            .iter()
+            .any(|section| section.label == "stderr"));
+        assert!(entry
+            .sections
+            .iter()
+            .flat_map(|section| section.lines.iter())
+            .any(|line| line.contains("fatal: not a git repository")));
     }
 
     #[test]
@@ -2809,8 +2801,9 @@ mod tests {
         let folded = flat_command_lines(&entry, 80, false);
         let hidden = 8 - COMMAND_PREVIEW_LINES;
         assert!(
-            folded.iter().any(|line| line
-                .contains(format!("+{hidden} lines (enter to expand)").as_str())),
+            folded
+                .iter()
+                .any(|line| line.contains(format!("+{hidden} lines (enter to expand)").as_str())),
             "the preview row counts the hidden output and opens it in place: {folded:?}"
         );
         assert!(
@@ -2863,13 +2856,11 @@ mod tests {
         assert_eq!(entry.status, CommandLogStatus::Pending);
         assert_eq!(entry.sections[0].label, "output");
         assert_eq!(entry.sections.len(), 1);
-        assert!(
-            entry
-                .sections
-                .iter()
-                .flat_map(|section| section.lines.iter())
-                .any(|line| line.contains("line 1"))
-        );
+        assert!(entry
+            .sections
+            .iter()
+            .flat_map(|section| section.lines.iter())
+            .any(|line| line.contains("line 1")));
     }
 
     #[test]
@@ -3030,11 +3021,9 @@ mod tests {
                     .collect::<String>()
             })
             .collect::<Vec<_>>();
-        assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("Edited src/main.rs"))
-        );
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("Edited src/main.rs")));
         // One file, one path: the header names it, so the body does not repeat it the way a
         // multi-file card has to.
         assert!(
@@ -3462,11 +3451,9 @@ mod tests {
                     .collect::<String>()
             })
             .collect::<Vec<_>>();
-        assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("Edited src/main.rs"))
-        );
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("Edited src/main.rs")));
         // The inherited diff belongs to the one file the header already names, so the body
         // does not spend a row repeating the path.
         assert!(
@@ -3755,12 +3742,10 @@ mod tests {
         assert_eq!(entry.status, GenericToolLogStatus::Failure);
         // The status lives in the card's own mark, not in a second word on the header.
         assert_eq!(entry.header_text(), "Read");
-        assert!(
-            entry
-                .details
-                .iter()
-                .any(|detail| detail.text.contains("file not found"))
-        );
+        assert!(entry
+            .details
+            .iter()
+            .any(|detail| detail.text.contains("file not found")));
     }
 
     /// §11.1's acceptance shape: no card may push a row past the transcript width, whether
@@ -3857,7 +3842,8 @@ mod tests {
         assert_eq!(waiting.view.stdout, "question\n", "重放的增量不再追加一遍");
         assert_eq!(waiting.view.interaction_input.as_deref(), Some("yes\n"));
 
-        let SpecialLogEntry::Command(entry) = build_command_session_log(&waiting.view, false) else {
+        let SpecialLogEntry::Command(entry) = build_command_session_log(&waiting.view, false)
+        else {
             panic!("expected command log");
         };
         assert_eq!(entry.status, CommandLogStatus::Pending);

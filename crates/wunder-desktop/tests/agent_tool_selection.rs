@@ -113,7 +113,10 @@ fn desktop_control_is_listed_and_enabled_by_default() {
     assert!(
         tools.iter().any(|tool| tool.name == "桌面控制"),
         "desktop control missing from the builtin catalog: {:?}",
-        tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>()
+        tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>()
     );
     let agent = runtime.default_agent().expect("default agent");
     assert!(
@@ -251,10 +254,7 @@ fn builtin_agent_name_ignores_the_client_draft() {
         "the built-in agent's name is preset-owned and must survive a client save"
     );
     assert_eq!(
-        runtime
-            .default_agent()
-            .expect("reload default agent")
-            .name,
+        runtime.default_agent().expect("reload default agent").name,
         before.name,
         "the stored record must keep the preset name too"
     );

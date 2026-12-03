@@ -1,8 +1,7 @@
 use super::line_diff::{
     changed_lines, diff_added_file, diff_replaced, diff_source_too_large, insert_diff_fields,
-    render_write_diff,
-    LineDiff, DIFF_UNAVAILABLE_BINARY, DIFF_UNAVAILABLE_OVERSIZE, DIFF_UNAVAILABLE_UNREADABLE,
-    MAX_DIFF_SOURCE_BYTES,
+    render_write_diff, LineDiff, DIFF_UNAVAILABLE_BINARY, DIFF_UNAVAILABLE_OVERSIZE,
+    DIFF_UNAVAILABLE_UNREADABLE, MAX_DIFF_SOURCE_BYTES,
 };
 use super::{
     build_model_tool_success, build_model_tool_success_with_hint, collect_allow_roots,
@@ -1922,7 +1921,10 @@ fn reuse_unchanged_read_body(
                 "model_round": hit.model_round,
             }),
         );
-        map.insert("reused_body_bytes".to_string(), Value::from(hit.body_bytes as u64));
+        map.insert(
+            "reused_body_bytes".to_string(),
+            Value::from(hit.body_bytes as u64),
+        );
     }
     (
         render_read_output(raw_path, &notice, include_header),
@@ -2037,10 +2039,7 @@ pub(crate) fn read_files_inner(
         };
         let path_key = target.to_string_lossy().to_string();
         if let Value::Object(ref mut map) = summary {
-            map.insert(
-                "resolved_path".to_string(),
-                Value::String(path_key.clone()),
-            );
+            map.insert("resolved_path".to_string(), Value::String(path_key.clone()));
         }
         if !target.exists() {
             let message = i18n::prompt_t("tool.read.not_found");
@@ -3017,7 +3016,10 @@ pub(crate) async fn write_file(context: &ToolContext<'_>, args: &Value) -> Resul
     // 模型必须能直接引用产物：`path` 是它自己传入的形状（可能是相对路径），
     // 只靠它拼绝对路径就得靠 {DIR} 猜层级，一旦多写一段目录引用就失效。
     if let Some(map) = data.as_object_mut() {
-        map.insert("abs_path".to_string(), abs_path_value(&write_outcome.target));
+        map.insert(
+            "abs_path".to_string(),
+            abs_path_value(&write_outcome.target),
+        );
     }
     // 新文件写入没有旧内容可 diff；只有 diff 本身被行预算截断时，才把实际
     // 落盘文本整份回显，模型才能核对参数里是否有字符被丢掉（例如 format 串
@@ -3068,9 +3070,7 @@ pub(crate) async fn write_file(context: &ToolContext<'_>, args: &Value) -> Resul
 /// quoting it later would depend on the model rebuilding `{DIR}` correctly.
 /// Shared with the edit tool so both write paths report the same shape.
 pub(crate) fn abs_path_value(target: &std::path::Path) -> Value {
-    json!(normalize_target_path(target)
-        .to_string_lossy()
-        .to_string())
+    json!(normalize_target_path(target).to_string_lossy().to_string())
 }
 
 /// 组装写入结果 `data`：既有字段保持不变，回执、历史快照与 unified diff 一并给出。
@@ -3105,7 +3105,10 @@ fn build_write_data(
     write_receipt::insert_fields(&mut data, receipt);
     // 回显正文受行/字节预算约束；变更行号不受约束，始终给出。
     if diff.unavailable.is_none() {
-        data.insert("changed_lines".to_string(), json!(changed_lines(&diff.diff)));
+        data.insert(
+            "changed_lines".to_string(),
+            json!(changed_lines(&diff.diff)),
+        );
     }
     data.insert("unified_diff".to_string(), json!(unified));
     data.insert(
@@ -3354,21 +3357,11 @@ mod truncation_contract_tests {
             "truncated_by_size": false
         });
         assert_eq!(
-            classify_read_truncation(
-                false,
-                false,
-                true,
-                std::slice::from_ref(&default_window)
-            ),
+            classify_read_truncation(false, false, true, std::slice::from_ref(&default_window)),
             Some("output_budget")
         );
         assert_eq!(
-            classify_read_truncation(
-                false,
-                false,
-                false,
-                std::slice::from_ref(&default_window)
-            ),
+            classify_read_truncation(false, false, false, std::slice::from_ref(&default_window)),
             Some("line_window")
         );
         assert_eq!(classify_read_truncation(false, false, false, &[]), None);
@@ -3734,7 +3727,10 @@ mod write_result_tests {
         assert!(text.ends_with("nested/deep/out.gif"), "{text}");
         assert_eq!(
             std::path::Path::new(text).canonicalize().unwrap(),
-            dir.path().canonicalize().unwrap().join("nested/deep/out.gif")
+            dir.path()
+                .canonicalize()
+                .unwrap()
+                .join("nested/deep/out.gif")
         );
     }
 
@@ -3976,13 +3972,7 @@ mod read_receipt_scope_tests {
         config.server.mode = "cli".into();
         let skills = SkillRegistry::default();
         let http = reqwest::Client::new();
-        let context = context_fixture(
-            storage,
-            workspace.clone(),
-            &config,
-            &skills,
-            &http,
-        );
+        let context = context_fixture(storage, workspace.clone(), &config, &skills, &http);
         let args = json!({"path": "notes.txt", "start_line": 2, "end_line": 3});
 
         let first = read_files(&context, &args).await.unwrap();

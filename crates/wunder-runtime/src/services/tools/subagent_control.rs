@@ -1007,8 +1007,7 @@ async fn batch_spawn(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
                 .or(payload.session_name.as_deref())
                 .or(payload.label.as_deref()),
         );
-        let child_title =
-            crate::services::subagents::title::resolve(label.as_deref(), &task.task);
+        let child_title = crate::services::subagents::title::resolve(label.as_deref(), &task.task);
         let agent_id = normalize_optional_string(task.agent_id.clone())
             .or_else(|| normalize_optional_string(payload.agent_id.clone()));
         let model_name = normalize_optional_string(task.model.clone())

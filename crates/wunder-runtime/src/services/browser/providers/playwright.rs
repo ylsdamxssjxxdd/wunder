@@ -526,9 +526,18 @@ async fn dispatch_operation(
             let data = service
                 .execute(&scope, "resize", &Value::Object(call_args))
                 .await?;
-            let width = data.get("width").and_then(Value::as_i64).unwrap_or_default();
-            let height = data.get("height").and_then(Value::as_i64).unwrap_or_default();
-            Ok(text_outcome(format!("Resized viewport to {width}x{height}."), data))
+            let width = data
+                .get("width")
+                .and_then(Value::as_i64)
+                .unwrap_or_default();
+            let height = data
+                .get("height")
+                .and_then(Value::as_i64)
+                .unwrap_or_default();
+            Ok(text_outcome(
+                format!("Resized viewport to {width}x{height}."),
+                data,
+            ))
         }
         OP_FILE_UPLOAD => {
             let mut call_args = Map::new();
@@ -548,7 +557,10 @@ async fn dispatch_operation(
             let data = service
                 .execute(&scope, "file_upload", &Value::Object(call_args))
                 .await?;
-            Ok(text_outcome(format!("Uploaded {} file(s).", files.len()), data))
+            Ok(text_outcome(
+                format!("Uploaded {} file(s).", files.len()),
+                data,
+            ))
         }
         OP_DIALOG => {
             let mut call_args = Map::new();

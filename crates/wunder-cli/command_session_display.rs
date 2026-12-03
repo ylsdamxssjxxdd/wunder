@@ -417,7 +417,8 @@ impl CommandSessionDisplayState {
         // 否则卡片只剩最后一次轮询的窗口，早先的输出凭空消失；不带 seq 的完整捕获
         // （一次执行的结果）仍以它为准整段替换。
         let item_seq = item.get("seq").and_then(Value::as_u64);
-        let fresh_output = item_seq.map_or(true, |seq| record.last_seq.is_none_or(|last| seq > last));
+        let fresh_output =
+            item_seq.map_or(true, |seq| record.last_seq.is_none_or(|last| seq > last));
         if fresh_output {
             let merge = |target: &mut BoundedTextBuffer, value: Option<&Value>| match item_seq {
                 Some(_) => append_tool_result_stream(target, value),

@@ -197,7 +197,10 @@ fn speed(stats: &Value) -> Option<f64> {
         .and_then(Value::as_bool);
     if measured != Some(false) {
         if let Some(value) = positive(&["visible_decode_speed_tps", "visibleDecodeSpeedTps"]) {
-            let duration = number(stats, &["visible_decode_duration_s", "visibleDecodeDurationS"]);
+            let duration = number(
+                stats,
+                &["visible_decode_duration_s", "visibleDecodeDurationS"],
+            );
             if duration.is_some_and(|duration| duration >= MIN_DECODE_DURATION_S) {
                 return Some(value);
             }

@@ -152,14 +152,12 @@ impl NativeDesktop {
             .into_iter()
             .map(|row| {
                 let workspace_id = row.workspace_id.clone().unwrap_or_default();
-                let missing = !workspace_id.trim().is_empty()
-                    && workspaces.is_removed(workspace_id.as_str());
+                let missing =
+                    !workspace_id.trim().is_empty() && workspaces.is_removed(workspace_id.as_str());
                 let orphaned = missing
-                    && *needs_folder
-                        .entry(workspace_id.clone())
-                        .or_insert_with(|| {
-                            self.archived_workspace_needs_folder(workspace_id.as_str())
-                        });
+                    && *needs_folder.entry(workspace_id.clone()).or_insert_with(|| {
+                        self.archived_workspace_needs_folder(workspace_id.as_str())
+                    });
                 let mut session = self.session_with_stats(row, &workspaces, &live, None);
                 session.workspace_orphaned = orphaned;
                 session

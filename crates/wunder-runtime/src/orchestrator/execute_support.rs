@@ -156,8 +156,7 @@ const WORKSPACE_PATH_HINT_KEYS: [&str; 26] = [
 ];
 const WORKSPACE_EVENT_NESTED_OBJECT_KEYS: [&str; 5] =
     ["data", "meta", "result", "output", "payload"];
-const CANCELLED_GENERATION_CONTEXT_MARKER: &str =
-    "Previous run cancelled by user before an assistant response was produced. \
+const CANCELLED_GENERATION_CONTEXT_MARKER: &str = "Previous run cancelled by user before an assistant response was produced. \
      Resume from the last recorded tool result or file state; do not restart work that already completed. \
      If that run produced no conclusion, say so explicitly before continuing.";
 
@@ -410,14 +409,22 @@ pub(super) fn classify_context_shrink_cause(
 }
 
 /// 本次请求的消息里是否带内联图省略占位：占位意味着这些图不再上传，图片
-/// token 自然不计入提示。占位是纯文本，只扫字符串内容即可，避免序列化大消息。
+/// token 自然不计入提示。直接遍历字符串与 content 数组，不序列化大消息。
 pub(super) fn messages_omitted_inline_images(messages: &[Value]) -> bool {
+    fn contains_marker(value: &Value, marker: &str) -> bool {
+        match value {
+            Value::String(text) => text.contains(marker),
+            Value::Array(items) => items.iter().any(|item| contains_marker(item, marker)),
+            Value::Object(map) => map.values().any(|item| contains_marker(item, marker)),
+            _ => false,
+        }
+    }
+
     let marker = crate::services::chat_payload_sanitizer::INLINE_IMAGE_OMITTED_TEXT;
     messages.iter().any(|message| {
         message
             .get("content")
-            .and_then(Value::as_str)
-            .is_some_and(|text| text.contains(marker))
+            .is_some_and(|content| contains_marker(content, marker))
     })
 }
 

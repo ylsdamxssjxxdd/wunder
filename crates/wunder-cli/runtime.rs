@@ -262,20 +262,18 @@ impl CliRuntime {
         // 线程租约的 owner 身份 + 存活文件：CLI 崩溃/被强杀时，桌面版打开
         // 同一线程能立刻判定“持有者已死”并回收租约，而不是等 15 秒 TTL。
         let instance_id = uuid::Uuid::new_v4().simple().to_string();
-        let instance_guard = match InstanceGuard::claim(
-            &wunder_home.join("data").join("instances"),
-            &instance_id,
-        ) {
-            Ok(guard) => {
-                // 后台命令记录用它标注归属；没有存活文件就无法判活，不标记。
-                wunder_server::instance_liveness::set_current_instance(&instance_id);
-                Some(Arc::new(guard))
-            }
-            Err(error) => {
-                eprintln!("[warn] claim instance liveness file failed: {}", error);
-                None
-            }
-        };
+        let instance_guard =
+            match InstanceGuard::claim(&wunder_home.join("data").join("instances"), &instance_id) {
+                Ok(guard) => {
+                    // 后台命令记录用它标注归属；没有存活文件就无法判活，不标记。
+                    wunder_server::instance_liveness::set_current_instance(&instance_id);
+                    Some(Arc::new(guard))
+                }
+                Err(error) => {
+                    eprintln!("[warn] claim instance liveness file failed: {}", error);
+                    None
+                }
+            };
         let runtime = Self {
             state,
             launch_dir,
@@ -299,11 +297,8 @@ impl CliRuntime {
             let state = runtime.state.clone();
             let instance_dir = runtime.instance_dir();
             tokio::spawn(async move {
-                match wunder_server::startup::recover_background_commands(
-                    state,
-                    Some(instance_dir),
-                )
-                .await
+                match wunder_server::startup::recover_background_commands(state, Some(instance_dir))
+                    .await
                 {
                     Ok(0) => {}
                     Ok(recovered) => {

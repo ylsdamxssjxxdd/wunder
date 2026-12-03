@@ -391,10 +391,7 @@ pub(crate) async fn sessions_spawn(context: &ToolContext<'_>, args: &Value) -> R
     // of the same field. Both resolve to one persisted title: an unnamed child
     // falls back to its own brief so the row stays recognisable.
     let requested_name = crate::services::subagents::title::normalize_name(
-        payload
-            .session_name
-            .as_deref()
-            .or(payload.label.as_deref()),
+        payload.session_name.as_deref().or(payload.label.as_deref()),
     );
     let child_title =
         crate::services::subagents::title::resolve(requested_name.as_deref(), &payload.task);

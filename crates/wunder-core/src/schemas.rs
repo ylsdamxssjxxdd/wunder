@@ -205,7 +205,6 @@ impl TokenUsage {
     }
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 pub struct I18nConfigResponse {
     pub default_language: String,

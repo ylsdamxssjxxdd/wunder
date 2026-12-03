@@ -15,11 +15,11 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::tui::theme;
 
-use super::patch_log::Disclosure;
 use super::patch_log::continuation_prefix;
 use super::patch_log::disclosure_line;
 use super::patch_log::fold_marker_line;
 use super::patch_log::tail_prefix;
+use super::patch_log::Disclosure;
 
 /// Steps shown before the rest fold. Matches the preview depth the other cards
 /// use, so one screen holds the plan and the answer under it.
@@ -189,11 +189,7 @@ impl PlanLogEntry {
     }
 
     fn header_text(&self, with_progress: bool) -> String {
-        let title = if self.is_zh {
-            "计划"
-        } else {
-            "Updated Plan"
-        };
+        let title = if self.is_zh { "计划" } else { "Updated Plan" };
         if with_progress {
             return if self.is_zh {
                 format!(

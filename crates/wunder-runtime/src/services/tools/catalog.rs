@@ -3596,15 +3596,13 @@ mod tests {
         assert!(schema["$defs"].is_object());
         let properties = schema["properties"].as_object().expect("properties");
         // 派生时模型必须能直接命名子线程，且名字长度有界。
-        assert_eq!(
-            properties["session_name"]["type"].as_str(),
-            Some("string")
-        );
+        assert_eq!(properties["session_name"]["type"].as_str(), Some("string"));
         assert_eq!(properties["session_name"]["maxLength"], json!(64));
         assert!(properties["session_name"]["description"]
             .as_str()
             .is_some_and(|text| text.contains("spawn") && text.contains("name")));
-        assert_eq!(properties["run_in_background"]["type"].as_str(),
+        assert_eq!(
+            properties["run_in_background"]["type"].as_str(),
             Some("boolean")
         );
         assert!(properties["run_timeout_seconds"]["description"]

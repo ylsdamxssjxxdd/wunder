@@ -20,9 +20,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Folded timeline entry. Only real calls have a tool name and result ordinal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all="snake_case")]
-pub enum ContextFoldKind { #[default] Call, Thinking, ToolResponse }
-impl ContextFoldKind { pub fn as_str(self) -> &'static str { match self { Self::Call => "call", Self::Thinking => "thinking", Self::ToolResponse => "tool_response" } } }
+#[serde(rename_all = "snake_case")]
+pub enum ContextFoldKind {
+    #[default]
+    Call,
+    Thinking,
+    ToolResponse,
+}
+impl ContextFoldKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Call => "call",
+            Self::Thinking => "thinking",
+            Self::ToolResponse => "tool_response",
+        }
+    }
+}
 
 /// One tool call an assistant message asked for.
 ///
@@ -67,13 +80,18 @@ impl ContextItemDetail {
     /// Split once, at engine-recorded message boundaries; never parse headings
     /// or tool-looking user text. The remainder belongs *after* the last call.
     pub fn into_chronology(self) -> (Vec<(String, ContextCallEntry)>, String) {
-        if self.calls.is_empty() { return (Vec::new(), self.text); }
+        if self.calls.is_empty() {
+            return (Vec::new(), self.text);
+        }
         let mut start = 0;
         let mut rows = Vec::with_capacity(self.calls.len());
         for call in self.calls {
             let end = call.text_offset;
             let before = match self.text.get(start..end) {
-                Some(fragment) => { start = end; fragment.trim_start_matches('\n').to_owned() }
+                Some(fragment) => {
+                    start = end;
+                    fragment.trim_start_matches('\n').to_owned()
+                }
                 None => String::new(),
             };
             rows.push((before, call));
@@ -226,7 +244,10 @@ impl CallPlan {
         if call_name != name {
             return None;
         }
-        answers.ids.insert(id.to_string()).then_some((call_name, count))
+        answers
+            .ids
+            .insert(id.to_string())
+            .then_some((call_name, count))
     }
 
     /// The call's name, even when the answer itself cannot be paired: a second
@@ -321,7 +342,9 @@ fn message_calls(message: &ChatMessage) -> Vec<(Option<String>, String, String)>
             .or_else(|| call.get("toolCallId"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let args = call.get("custom_input").filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        let args = call
+            .get("custom_input")
+            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
             .or_else(|| call.pointer("/function/arguments"))
             .or_else(|| call.get("arguments"))
             .or_else(|| call.get("input"));
@@ -402,16 +425,22 @@ mod tests {
         ]))]);
         let mut answers = CallAnswers::default();
         // Another tool borrowing the id is not that call's answer.
-        assert!(plan.pair_named(Some("c1"), "write_file", &mut answers).is_none());
+        assert!(plan
+            .pair_named(Some("c1"), "write_file", &mut answers)
+            .is_none());
         // The id is untouched, so the real answer can still pair.
         assert_eq!(
             plan.pair_named(Some("c1"), "read_file", &mut answers),
             Some(("read_file".to_string(), 1))
         );
         // One answer per call still holds.
-        assert!(plan.pair_named(Some("c1"), "read_file", &mut answers).is_none());
+        assert!(plan
+            .pair_named(Some("c1"), "read_file", &mut answers)
+            .is_none());
         // A name the request never asked for pairs nothing at all.
-        assert!(plan.pair_named(Some("c9"), "read_file", &mut answers).is_none());
+        assert!(plan
+            .pair_named(Some("c9"), "read_file", &mut answers)
+            .is_none());
     }
 
     #[test]
@@ -430,12 +459,17 @@ mod tests {
         assert_ne!(first_calls[0].entry.key, first_calls[1].entry.key);
         // A later request is a different snapshot, so an older row cannot
         // resolve to its arguments.
-        assert_ne!(first_calls[0].entry.key, second.calls_for(0).expect("calls")[0].entry.key);
+        assert_ne!(
+            first_calls[0].entry.key,
+            second.calls_for(0).expect("calls")[0].entry.key
+        );
     }
 
     #[test]
     fn responses_aliases_keep_the_call_identity_and_verbatim_custom_input() {
-        let request = message(serde_json::json!([{"type":"custom_tool_call","call_id":"sample-id","name":"sample","custom_input":"  sample input\n", "arguments":"{}"}]));
+        let request = message(
+            serde_json::json!([{"type":"custom_tool_call","call_id":"sample-id","name":"sample","custom_input":"  sample input\n", "arguments":"{}"}]),
+        );
         let calls = message_calls(&request);
         assert_eq!(calls[0].0.as_deref(), Some("sample-id"));
         assert_eq!(calls[0].2, "  sample input\n");

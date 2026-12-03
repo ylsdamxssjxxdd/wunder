@@ -27,8 +27,18 @@ impl SqliteSchemaStorage for SqliteStorage {
         tx.execute_batch(schema)?;
         if matches!(self.database_role, DatabaseRole::Queue) {
             // 存量 queue 库的列补建：CREATE TABLE IF NOT EXISTS 不会为旧表加列。
-            ensure_column(&tx, "session_locks", "lock_token", "TEXT NOT NULL DEFAULT ''")?;
-            ensure_column(&tx, "session_locks", "suspended", "INTEGER NOT NULL DEFAULT 0")?;
+            ensure_column(
+                &tx,
+                "session_locks",
+                "lock_token",
+                "TEXT NOT NULL DEFAULT ''",
+            )?;
+            ensure_column(
+                &tx,
+                "session_locks",
+                "suspended",
+                "INTEGER NOT NULL DEFAULT 0",
+            )?;
         }
         if matches!(self.database_role, DatabaseRole::State) {
             // 存量 state 库的归档工作区快照没有文件夹列：老库补建后，删掉工作区

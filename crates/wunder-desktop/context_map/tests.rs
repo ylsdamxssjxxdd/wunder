@@ -678,7 +678,10 @@ fn a_confirmed_summary_is_openable_and_keeps_its_counts() {
     let view = CompactionView::of(&record);
     assert!(view.visible && view.openable);
     assert_eq!(view.mode, "summary");
-    assert_eq!((view.before_text.as_str(), view.after_text.as_str()), ("96.4K", "7.3K"));
+    assert_eq!(
+        (view.before_text.as_str(), view.after_text.as_str()),
+        ("96.4K", "7.3K")
+    );
     // Without a recorded part six the swatch has no proportion to draw.
     assert_eq!(view.share, 0.0);
 }

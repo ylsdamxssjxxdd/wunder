@@ -1187,7 +1187,10 @@ mod tests {
         let data = edit_data_for(&before, &after, &replace_all_offsets(30), "x", "y");
         let blocks = data["files"][0]["diff_blocks"].as_array().expect("blocks");
         // 一个命中一个块，块数上限由 line_diff 收口。
-        assert_eq!(blocks.len(), crate::services::tools::line_diff::MAX_DIFF_BLOCKS);
+        assert_eq!(
+            blocks.len(),
+            crate::services::tools::line_diff::MAX_DIFF_BLOCKS
+        );
         assert_eq!(
             blocks[crate::services::tools::line_diff::MAX_DIFF_BLOCKS - 1]["start_line_before"],
             json!(crate::services::tools::line_diff::MAX_DIFF_BLOCKS)

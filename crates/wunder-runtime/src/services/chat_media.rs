@@ -5,7 +5,9 @@ use crate::schemas::AttachmentPayload;
 use crate::services::chat_attachments::{
     is_supported_model_image_mime, parse_image_data_url, validate_image_attachment_bytes,
 };
-use crate::services::image_context::{ImageContextPolicy, ImageRestoreReport};
+use crate::services::image_context::{
+    inline_image_content_sha256, ImageContextPolicy, ImageRestoreReport, SentInlineImage,
+};
 use crate::services::multimodal_models::{self, AudioTranscriptionRequest};
 use crate::storage::USER_PRIVATE_CONTAINER_ID;
 use crate::workspace::WorkspaceManager;
@@ -2484,12 +2486,13 @@ pub async fn load_image_data_url_for_path(path: &str) -> Option<String> {
 /// prompt 时解析图像引用的做法，让最近的图像跨轮常驻，模型不必反复重读同一帧。
 /// 占位与路径提示都是纯文本 part，按出现顺序把每个占位配给它前面最近的路径。
 ///
-/// 只按“最新优先”恢复预算内的图片：同一路径最多保留最近若干个版本，整体
-/// 不超过策略的图片数与字节数；更早的占位保留路径提示，需要时由模型重读。
-/// 这样既保留视觉上下文，又不会把几十帧原图再次塞满请求。
+/// 有上一轮投影时，只恢复其中实际内联的位置，并校验内容摘要；其它占位保持
+/// 不变，保证跨轮前缀逐字稳定。None 是旧会话的兼容路径，才按“最新优先”恢复。
+/// 两种路径都不超过当前策略的图片数与字节数。
 pub async fn restore_omitted_inline_images(
     messages: &mut [Value],
     policy: &ImageContextPolicy,
+    previous: Option<&[SentInlineImage]>,
 ) -> ImageRestoreReport {
     use crate::services::chat_payload_sanitizer::{
         image_path_marker_in_text, is_omitted_image_placeholder_text, omitted_image_path_in_text,
@@ -2524,11 +2527,30 @@ pub async fn restore_omitted_inline_images(
         }
     }
 
-    // Newest first: the latest frame of each path wins, older versions stay as
-    // path-bearing placeholders and can be re-read on demand.
+    let previous_by_slot = previous.map(|images| {
+        images
+            .iter()
+            .map(|image| {
+                (
+                    (image.message_index, image.part_index, image.path.as_str()),
+                    image,
+                )
+            })
+            .collect::<HashMap<_, _>>()
+    });
+    // Newest first only chooses within the previously inline set. When a prior
+    // projection exists, placeholders absent from it must stay placeholders.
     let mut per_path: HashMap<String, usize> = HashMap::new();
     let keep_versions = policy.max_versions_per_path.max(1);
     for (message_index, part_index, path) in candidates.into_iter().rev() {
+        let previous_image = previous_by_slot.as_ref().and_then(|images| {
+            images
+                .get(&(message_index, part_index, path.as_str()))
+                .copied()
+        });
+        if previous_by_slot.is_some() && previous_image.is_none() {
+            continue;
+        }
         let seen = per_path.entry(path.clone()).or_insert(0);
         if *seen >= keep_versions {
             report.skipped_by_path_limit = report.skipped_by_path_limit.saturating_add(1);
@@ -2542,6 +2564,12 @@ pub async fn restore_omitted_inline_images(
             report.skipped_missing = report.skipped_missing.saturating_add(1);
             continue;
         };
+        if previous_image
+            .is_some_and(|image| inline_image_content_sha256(&data_url) != image.content_sha256)
+        {
+            report.skipped_content_changed = report.skipped_content_changed.saturating_add(1);
+            continue;
+        }
         let data_url_len = data_url.len();
         if report.restored_bytes.saturating_add(data_url_len) > policy.max_total_bytes {
             report.skipped_by_budget = report.skipped_by_budget.saturating_add(1);
@@ -3531,6 +3559,8 @@ fn compute_image_view_stats(image: &DynamicImage) -> ImageViewStats {
 }
 
 #[cfg(test)]
+mod live_cache_tests;
+#[cfg(test)]
 mod tests {
     use super::{
         compose_contact_sheet, contact_sheet_frame_rate, describe_frame_sizes,
@@ -4337,7 +4367,7 @@ mod tests {
             max_request_bytes: 32 * 1024 * 1024,
             max_current_turn_images: 24,
         };
-        super::restore_omitted_inline_images(&mut messages, &policy).await;
+        super::restore_omitted_inline_images(&mut messages, &policy, None).await;
 
         let parts = messages[0]["content"].as_array().expect("parts");
         assert_eq!(parts[2]["type"], "image_url");
@@ -4395,7 +4425,7 @@ mod tests {
             max_current_turn_images: 24,
         };
 
-        let report = super::restore_omitted_inline_images(&mut messages, &policy).await;
+        let report = super::restore_omitted_inline_images(&mut messages, &policy, None).await;
 
         assert_eq!(report.placeholders, 2);
         assert_eq!(report.restored, 1);
@@ -4440,13 +4470,78 @@ mod tests {
             max_current_turn_images: 24,
         };
 
-        let report = super::restore_omitted_inline_images(&mut messages, &policy).await;
+        let report = super::restore_omitted_inline_images(&mut messages, &policy, None).await;
 
         assert_eq!(report.restored, 1);
         assert_eq!(report.skipped_by_budget, 1);
         // Newest first: the second message wins the only slot.
         assert_eq!(messages[0]["content"][1]["type"], "text");
         assert_eq!(messages[1]["content"][1]["type"], "image_url");
+    }
+
+    #[tokio::test]
+    async fn restore_omitted_images_replays_previously_inline_slot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = dir.path().join("first.png");
+        let second = dir.path().join("second.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
+            .save(&first)
+            .expect("write first");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]))
+            .save(&second)
+            .expect("write second");
+        let placeholder = "[inline image omitted from persisted context]";
+        let mut messages = vec![
+            serde_json::json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": format!("[image_path:{}]", first.display())},
+                    {"type": "text", "text": placeholder},
+                ]
+            }),
+            serde_json::json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": format!("[image_path:{}]", second.display())},
+                    {"type": "text", "text": placeholder},
+                ]
+            }),
+        ];
+        let policy = crate::services::image_context::ImageContextPolicy {
+            max_images: 1,
+            max_total_bytes: 24 * 1024 * 1024,
+            max_versions_per_path: 2,
+            max_request_bytes: 32 * 1024 * 1024,
+            max_current_turn_images: 24,
+        };
+
+        let persisted_messages = messages.clone();
+        let mut previous_messages = messages.clone();
+        previous_messages[0]["content"][1] = serde_json::json!({
+            "type": "image_url",
+            "image_url": {
+                "url": load_image_data_url_for_path(first.to_str().expect("path"))
+                    .await
+                    .expect("first image")
+            }
+        });
+        let previous =
+            crate::services::image_context::sent_inline_image_projection(&previous_messages);
+
+        super::restore_omitted_inline_images(&mut messages, &policy, Some(&previous)).await;
+
+        assert_eq!(messages, previous_messages);
+
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([0, 255, 0, 255]))
+            .save(&first)
+            .expect("change first");
+        let mut changed_messages = persisted_messages;
+        let report =
+            super::restore_omitted_inline_images(&mut changed_messages, &policy, Some(&previous))
+                .await;
+        assert_eq!(report.skipped_content_changed, 1);
+        assert_eq!(changed_messages[0]["content"][1]["type"], "text");
+        assert_eq!(changed_messages[1]["content"][1]["type"], "text");
     }
 
     #[test]

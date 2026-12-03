@@ -68,10 +68,7 @@ pub fn router() -> Router<Arc<AppState>> {
             "/wunder/admin/llm/context_window",
             post(admin_llm_context_window),
         )
-        .route(
-            "/wunder/admin/llm/models",
-            post(admin_llm_models),
-        )
+        .route("/wunder/admin/llm/models", post(admin_llm_models))
         .route(
             "/wunder/admin/llm/virtual_logs",
             get(admin_virtual_llm_logs_get)

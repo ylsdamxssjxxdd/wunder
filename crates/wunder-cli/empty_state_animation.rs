@@ -140,7 +140,6 @@ pub(crate) fn avatar_geometry(columns: u16, home: &Path) -> Option<(f32, u16, u1
     fit(columns, aspect).map(|(width, rows)| (aspect, width, rows))
 }
 
-
 /// `WUNDER_CLI_CELL_ASPECT` lets a terminal that reports nothing still get the
 /// geometry right; an implausible value is ignored rather than obeyed.
 
@@ -184,7 +183,6 @@ fn remember_cell_aspect(home: &Path, aspect: f32) {
     let value = serde_json::json!({ "cell_aspect": aspect });
     let _ = std::fs::write(path, format!("{value}\n"));
 }
-
 
 /// The welcome banner a fresh thread opens with, kept as a description rather
 /// than as painted rows: the transcript paints it at whatever width it has, so
@@ -480,8 +478,6 @@ mod tests {
         }
     }
 
-
-
     /// A terminal or multiplexer that cannot answer still gets the shape the
     /// last real measurement saw, instead of the font guess.
     #[test]
@@ -492,7 +488,11 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(remembered_cell_aspect(&home), None, "nothing remembered yet");
+        assert_eq!(
+            remembered_cell_aspect(&home),
+            None,
+            "nothing remembered yet"
+        );
 
         remember_cell_aspect(&home, 2.6);
         assert_eq!(remembered_cell_aspect(&home), Some(2.6));
@@ -504,7 +504,6 @@ mod tests {
         assert_eq!(remembered_cell_aspect(&home), None);
         let _ = std::fs::remove_dir_all(&home);
     }
-
 
     #[cfg(unix)]
     #[test]

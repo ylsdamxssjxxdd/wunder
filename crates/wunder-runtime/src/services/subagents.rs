@@ -2265,9 +2265,8 @@ mod tests {
                 None,
             );
         }
-        let (first, more) =
-            super::list_parent_subagents_page(&storage, None, user, parent, 0, 2)
-                .expect("first page");
+        let (first, more) = super::list_parent_subagents_page(&storage, None, user, parent, 0, 2)
+            .expect("first page");
         assert_eq!(first.len(), 2);
         assert_eq!(first[0]["session_id"], "fixture-child-2");
         assert_eq!(first[1]["session_id"], "fixture-child-1");
@@ -2275,9 +2274,8 @@ mod tests {
         // 卡片不需要子线程的完整结果，刷新时不搬运大负载。
         assert!(first[0].get("result").is_none());
 
-        let (second, more) =
-            super::list_parent_subagents_page(&storage, None, user, parent, 2, 2)
-                .expect("second page");
+        let (second, more) = super::list_parent_subagents_page(&storage, None, user, parent, 2, 2)
+            .expect("second page");
         assert_eq!(second.len(), 1);
         assert_eq!(second[0]["session_id"], "fixture-child-0");
         assert!(!more);
@@ -2288,9 +2286,15 @@ mod tests {
                 .expect("child belongs to the parent");
         assert_eq!(scoped["session_id"], "fixture-child-1");
         assert!(
-            super::parent_subagent_payload(&storage, None, user, "fixture-other", "fixture-child-1")
-                .expect("scoped lookup")
-                .is_none(),
+            super::parent_subagent_payload(
+                &storage,
+                None,
+                user,
+                "fixture-other",
+                "fixture-child-1"
+            )
+            .expect("scoped lookup")
+            .is_none(),
             "a child resolves only through its own parent"
         );
     }

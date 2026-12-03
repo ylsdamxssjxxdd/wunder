@@ -363,7 +363,13 @@ async fn maybe_print_context_window(
     .map(i64::from)
     .unwrap_or(0);
     let mut view = crate::tui::context_window::project(snapshot, capacity, false, is_zh);
-    crate::tui::context_compaction::populate(&mut view, &runtime.state.workspace, &runtime.user_id, &session).await;
+    crate::tui::context_compaction::populate(
+        &mut view,
+        &runtime.state.workspace,
+        &runtime.user_id,
+        &session,
+    )
+    .await;
     println!("{}", crate::tui::context_window::plain_text(&view, is_zh));
     Ok(true)
 }
@@ -3744,25 +3750,26 @@ async fn handle_doctor(
     // reads as squeezed is almost always this number being wrong, so report it
     // instead of leaving it to guesswork.
     let columns = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
-    let avatar = match crate::empty_state_animation::avatar_geometry(
-        columns,
-        runtime.wunder_home.as_path(),
-    ) {
-        Some((aspect, width, rows)) => {
-            if is_zh {
-                format!("格子高宽比 {aspect:.2}，{columns} 列终端画 {width}×{rows} 格")
-            } else {
-                format!("cell aspect {aspect:.2}, head {width}x{rows} cells at {columns} columns")
+    let avatar =
+        match crate::empty_state_animation::avatar_geometry(columns, runtime.wunder_home.as_path())
+        {
+            Some((aspect, width, rows)) => {
+                if is_zh {
+                    format!("格子高宽比 {aspect:.2}，{columns} 列终端画 {width}×{rows} 格")
+                } else {
+                    format!(
+                        "cell aspect {aspect:.2}, head {width}x{rows} cells at {columns} columns"
+                    )
+                }
             }
-        }
-        None => {
-            if is_zh {
-                format!("{columns} 列终端太窄，只画标题文字")
-            } else {
-                format!("{columns} columns is too narrow for the head")
+            None => {
+                if is_zh {
+                    format!("{columns} 列终端太窄，只画标题文字")
+                } else {
+                    format!("{columns} columns is too narrow for the head")
+                }
             }
-        }
-    };
+        };
     println!(
         "{}",
         if is_zh {

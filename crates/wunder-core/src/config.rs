@@ -537,8 +537,7 @@ impl SubagentCapabilityConfig {
 
     /// 真正生效的并发上限：0 与超限值都被收敛，绝不返回 0。
     pub fn effective_max_concurrent(&self) -> usize {
-        self.max_concurrent
-            .clamp(1, MAX_SUBAGENT_MAX_CONCURRENT)
+        self.max_concurrent.clamp(1, MAX_SUBAGENT_MAX_CONCURRENT)
     }
 
     /// 子模型键（已去空白）。
@@ -3894,7 +3893,10 @@ storage:
             );
         }
         LlmConfig {
-            default: keys.first().map(|key| (*key).to_string()).unwrap_or_default(),
+            default: keys
+                .first()
+                .map(|key| (*key).to_string())
+                .unwrap_or_default(),
             models,
             ..Default::default()
         }

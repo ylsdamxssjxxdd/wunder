@@ -341,12 +341,9 @@ impl Orchestrator {
             // 里把它降级成带 `input` 字段的普通函数，缺了这一步 chat 端点上的
             // freeform 会把一个没有参数的工具发出去，模型根本调不动。
             if tool_call_mode == ToolCallMode::FreeformCall {
-                if let Some(tool) = build_freeform_tool(
-                    &spec.name,
-                    &description,
-                    &function_name,
-                    responses_api,
-                ) {
+                if let Some(tool) =
+                    build_freeform_tool(&spec.name, &description, &function_name, responses_api)
+                {
                     tools.push(tool);
                     continue;
                 }
@@ -1452,8 +1449,9 @@ mod tests {
                 .and_then(|name| ordinary.name_map.get(name))
                 .is_some_and(|name| resolve_tool_name(name) == resolve_tool_name("memory_manager"))
         });
-        assert!(memory.unwrap()["function"]["parameters"]["properties"]["action"]["enum"]
-            .is_array());
+        assert!(
+            memory.unwrap()["function"]["parameters"]["properties"]["action"]["enum"].is_array()
+        );
     }
 
     #[test]

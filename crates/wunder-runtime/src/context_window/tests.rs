@@ -45,14 +45,8 @@ fn parts_cover_the_whole_prompt_and_name_tool_results() {
         json!({"type":"function","function":{"name":"read_file","description":"d"}}),
         json!({"type":"function","function":{"name":"goal","description":"g"}}),
     ];
-    let snapshot = ContextWindowSnapshot::build(
-        "openai",
-        "gpt-5.5",
-        128_000,
-        &request(),
-        Some(&tools),
-        None,
-    );
+    let snapshot =
+        ContextWindowSnapshot::build("openai", "gpt-5.5", 128_000, &request(), Some(&tools), None);
     assert_eq!(snapshot.model, "gpt-5.5");
     assert_eq!(snapshot.window, 128_000);
     assert!(!snapshot.measured);
@@ -142,8 +136,7 @@ fn item_text_stays_out_of_the_persisted_snapshot() {
     let stored = serde_json::to_string(&snapshot).expect("snapshot serializes");
     assert!(!stored.contains("agent instructions"));
     assert!(!stored.contains("file body"));
-    let reloaded: ContextWindowSnapshot =
-        serde_json::from_str(&stored).expect("snapshot parses");
+    let reloaded: ContextWindowSnapshot = serde_json::from_str(&stored).expect("snapshot parses");
     assert_eq!(reloaded.item_text(1, "prompt", "", 1), None);
 }
 
@@ -189,7 +182,11 @@ fn turn_text_carries_thinking_and_keeps_calls_out() {
     let calls = turn_calls(&snapshot);
     assert_eq!(calls.len(), 2);
     let thinking = snapshot.call_text(&calls[0].key).unwrap();
-    assert!(thinking.contains("weighed the options") && thinking.contains("checked the files") && thinking.contains("已加密"));
+    assert!(
+        thinking.contains("weighed the options")
+            && thinking.contains("checked the files")
+            && thinking.contains("已加密")
+    );
     let calls = &calls[1..];
     assert_eq!(calls[0].name, "read_file");
     assert_eq!(
@@ -207,8 +204,7 @@ fn anthropic_thinking_counts_toward_the_turn_size() {
         {"type": "thinking", "thinking": "x".repeat(4_000), "signature": "s"}
     ]));
     let messages = vec![text("user", "question"), assistant];
-    let snapshot =
-        ContextWindowSnapshot::build("anthropic", "m", 128_000, &messages, None, None);
+    let snapshot = ContextWindowSnapshot::build("anthropic", "m", 128_000, &messages, None, None);
     let chat = snapshot.part("chat").expect("chat part");
     assert!(chat.items[0].tokens > 1_000, "{}", chat.items[0].tokens);
 }
@@ -376,8 +372,7 @@ fn replayed_engine_followups_do_not_open_turns() {
     assert_eq!(
         raw.iter()
             .zip(&kinds)
-            .filter(|(message, kind)| message["role"] == "user"
-                && **kind == ContextUserKind::Turn)
+            .filter(|(message, kind)| message["role"] == "user" && **kind == ContextUserKind::Turn)
             .count(),
         2
     );
@@ -520,9 +515,7 @@ fn resumed_work_is_not_attributed_to_the_preserved_turn() {
             .collect::<Vec<_>>(),
         [("read_file", true)]
     );
-    let preserved = snapshot
-        .item_detail(5, "turn", "", 1)
-        .expect("turn detail");
+    let preserved = snapshot.item_detail(5, "turn", "", 1).expect("turn detail");
     assert!(preserved.calls.is_empty());
     // The resumed row starts where the model's work starts.
     let resumed_item = chat.items.iter().find(|i| i.tag == "resumed").unwrap();
@@ -555,8 +548,7 @@ fn compaction_rows_survive_persistence_without_their_text() {
     let stored = serde_json::to_string(&snapshot).expect("snapshot serializes");
     assert!(!stored.contains("earlier dialogue"));
     assert!(!stored.contains("resumed answer"));
-    let reloaded: ContextWindowSnapshot =
-        serde_json::from_str(&stored).expect("snapshot parses");
+    let reloaded: ContextWindowSnapshot = serde_json::from_str(&stored).expect("snapshot parses");
     assert_eq!(reloaded.part("compaction").unwrap().items.len(), 2);
     assert_eq!(reloaded.item_text(6, "summary", "", 1), None);
     let cache = ContextTextCache::default();
@@ -705,7 +697,8 @@ fn every_continuation_gets_its_own_addressable_rows() {
 #[test]
 fn classifications_come_from_provenance_never_from_message_text() {
     let prefix = crate::i18n::t("history.compaction_prefix");
-    let human_with_prefix = json!({"role":"user","content":format!("{prefix}\nthis is my own note")});
+    let human_with_prefix =
+        json!({"role":"user","content":format!("{prefix}\nthis is my own note")});
     let human_with_note_text =
         json!({"role":"user","content":"[Compaction continuation]\nplease continue"});
     let raw = vec![
@@ -944,15 +937,7 @@ fn compaction_record_without_a_summary_reports_no_preview() {
     assert!(!record.matches_checkpoint("turn-1", "摘要", true));
 
     // Bytes are bounded on the way in, too.
-    let record = CompactionRecord::new(
-        "cid-3",
-        "",
-        0,
-        0,
-        (0, 0, 0),
-        "甲".repeat(1_000),
-        None,
-    );
+    let record = CompactionRecord::new("cid-3", "", 0, 0, (0, 0, 0), "甲".repeat(1_000), None);
     assert!(record.source_preview.len() <= super::compaction::SOURCE_PREVIEW_MAX_BYTES);
 }
 
@@ -1258,7 +1243,11 @@ fn a_detail_open_during_a_run_keeps_its_arguments_for_one_more_request() {
     let key = turn_calls(&first)[0].key.clone();
     let cache = ContextTextCache::default();
     cache.put("u", "s", first);
-    cache.put("u", "s", ContextWindowSnapshot::build("p", "m", 128_000, &messages(), None, None));
+    cache.put(
+        "u",
+        "s",
+        ContextWindowSnapshot::build("p", "m", 128_000, &messages(), None, None),
+    );
     assert_eq!(
         cache.call_text("u", "s", &key).as_deref(),
         Some("{\"args\":1}"),
@@ -1268,7 +1257,11 @@ fn a_detail_open_during_a_run_keeps_its_arguments_for_one_more_request() {
         cache.detail("u", "s", 5, "turn", "", 1).is_some(),
         "the open row itself stays readable"
     );
-    cache.put("u", "s", ContextWindowSnapshot::build("p", "m", 128_000, &messages(), None, None));
+    cache.put(
+        "u",
+        "s",
+        ContextWindowSnapshot::build("p", "m", 128_000, &messages(), None, None),
+    );
     assert!(
         cache.call_text("u", "s", &key).is_none(),
         "only one replaced request is kept"
@@ -1307,8 +1300,9 @@ fn the_written_snapshot_never_carries_the_call_list() {
 #[test]
 fn an_observation_naming_the_call_tool_takes_the_call_number() {
     let mut observation = text("user", "");
-    observation.content =
-        Value::String("tool_response: {\"tool\":\"read_file\",\"ok\":true,\"result\":\"body\"}".into());
+    observation.content = Value::String(
+        "tool_response: {\"tool\":\"read_file\",\"ok\":true,\"result\":\"body\"}".into(),
+    );
     observation.tool_call_id = Some("c1".into());
     let messages = vec![
         text("user", "go"),
@@ -1353,21 +1347,38 @@ fn an_observation_naming_another_tool_never_borrows_the_call_number() {
 
 #[test]
 fn timeline_keeps_prose_calls_receipts_and_thinking_in_request_order() {
-    let receipt = format!("{OBSERVATION_PREFIX}{}", json!({"kind":"completion","message":"sample receipt"}));
-    let mut work = with_calls(json!([call("a","sample","{}") ]));
+    let receipt = format!(
+        "{OBSERVATION_PREFIX}{}",
+        json!({"kind":"completion","message":"sample receipt"})
+    );
+    let mut work = with_calls(json!([call("a", "sample", "{}")]));
     work.content = json!("查一下");
     let mut answer = text("assistant", "结论");
     answer.reasoning_content = Some("核对数据".into());
-    let messages = vec![text("user","问题"), work, text("user", &receipt),answer];
-    for internal in [ContextUserKind::ToolResult,ContextUserKind::Internal] {
-        let kinds = [ContextUserKind::Turn,ContextUserKind::Turn,internal,ContextUserKind::Turn];
-        let snap=ContextWindowSnapshot::build("p","m",8192,&messages,None,Some(&kinds));
-        let detail=snap.item_detail(5,"turn","",1).unwrap();
-        assert_eq!(detail.text,"问题\n\n查一下\n\n结论");
-        let (rows,tail)=detail.into_chronology();
-        assert_eq!(rows.iter().map(|(_,r)|r.kind).collect::<Vec<_>>(),[ContextFoldKind::Call,ContextFoldKind::ToolResponse,ContextFoldKind::Thinking]);
-        assert_eq!(rows[0].0,"问题\n\n查一下"); assert!(rows[1].0.is_empty() && rows[2].0.is_empty()); assert_eq!(tail,"结论");
-        assert_eq!(snap.call_text(&rows[1].1.key),Some(receipt.clone()));
-        assert_eq!(snap.call_text(&rows[2].1.key).as_deref(),Some("核对数据"));
+    let messages = vec![text("user", "问题"), work, text("user", &receipt), answer];
+    for internal in [ContextUserKind::ToolResult, ContextUserKind::Internal] {
+        let kinds = [
+            ContextUserKind::Turn,
+            ContextUserKind::Turn,
+            internal,
+            ContextUserKind::Turn,
+        ];
+        let snap = ContextWindowSnapshot::build("p", "m", 8192, &messages, None, Some(&kinds));
+        let detail = snap.item_detail(5, "turn", "", 1).unwrap();
+        assert_eq!(detail.text, "问题\n\n查一下\n\n结论");
+        let (rows, tail) = detail.into_chronology();
+        assert_eq!(
+            rows.iter().map(|(_, r)| r.kind).collect::<Vec<_>>(),
+            [
+                ContextFoldKind::Call,
+                ContextFoldKind::ToolResponse,
+                ContextFoldKind::Thinking
+            ]
+        );
+        assert_eq!(rows[0].0, "问题\n\n查一下");
+        assert!(rows[1].0.is_empty() && rows[2].0.is_empty());
+        assert_eq!(tail, "结论");
+        assert_eq!(snap.call_text(&rows[1].1.key), Some(receipt.clone()));
+        assert_eq!(snap.call_text(&rows[2].1.key).as_deref(), Some("核对数据"));
     }
 }

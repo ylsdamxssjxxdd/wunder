@@ -6,7 +6,7 @@ use super::{
 use crate::api::user_context::resolve_user;
 use crate::i18n;
 use crate::services::llm::{
-    ChatMessage, ToolCallMode, build_llm_client, is_llm_model, resolve_tool_call_mode,
+    build_llm_client, is_llm_model, resolve_tool_call_mode, ChatMessage, ToolCallMode,
 };
 use crate::state::AppState;
 use crate::user_access::{build_user_tool_context, compute_allowed_tool_names};
@@ -14,9 +14,9 @@ use crate::user_store::UserStore;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use axum::{Json, Router, routing::post};
+use axum::{routing::post, Json, Router};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 

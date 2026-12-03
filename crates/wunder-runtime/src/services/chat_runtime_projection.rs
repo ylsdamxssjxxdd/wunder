@@ -149,9 +149,12 @@ fn monitor_fallback_is_active(
     // Treating it as running makes the session detail omit the queued message
     // (and its position) precisely when there is no in-process snapshot.
     if monitor_status == Some("queued") {
-        return turns.first().is_some_and(|turn| matches!(
-            turn["status"].as_str(), Some("running" | "waiting_input" | "waiting_approval")
-        ));
+        return turns.first().is_some_and(|turn| {
+            matches!(
+                turn["status"].as_str(),
+                Some("running" | "waiting_input" | "waiting_approval")
+            )
+        });
     }
     let Some(turn) = turns.first() else {
         return true;
@@ -219,9 +222,17 @@ mod tests {
     #[test]
     fn capacity_wait_is_not_a_running_turn_without_a_snapshot() {
         assert!(!monitor_fallback_is_active(Some("queued"), 1, &[]));
-        assert!(!monitor_fallback_is_active(Some("queued"), 1, &[json!({"status":"queued"})]));
+        assert!(!monitor_fallback_is_active(
+            Some("queued"),
+            1,
+            &[json!({"status":"queued"})]
+        ));
         // A second input behind an already executing turn is different.
-        assert!(monitor_fallback_is_active(Some("running"), 1, &[json!({"status":"queued"})]));
+        assert!(monitor_fallback_is_active(
+            Some("running"),
+            1,
+            &[json!({"status":"queued"})]
+        ));
     }
 
     #[test]

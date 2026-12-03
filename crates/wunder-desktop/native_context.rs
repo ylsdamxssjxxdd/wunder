@@ -104,14 +104,9 @@ impl super::NativeDesktop {
         name: &str,
         count: i64,
     ) -> Option<wunder_server::context_window::ContextItemDetail> {
-        self.state().workspace.context_item_detail(
-            self.user_id(),
-            session,
-            slot,
-            tag,
-            name,
-            count,
-        )
+        self.state()
+            .workspace
+            .context_item_detail(self.user_id(), session, slot, tag, name, count)
     }
 
     /// The arguments of one tool call, read by key when the user opens it. The
@@ -148,12 +143,11 @@ impl super::NativeDesktop {
             })
             .await?;
             let compaction = compaction.map(NativeCompaction::from_display);
-            let capacity = wunder_server::api::chat::native_chat_context_capacity(
-                &state, &user, &target,
-            )
-            .await?
-            .map(i64::from)
-            .unwrap_or(0);
+            let capacity =
+                wunder_server::api::chat::native_chat_context_capacity(&state, &user, &target)
+                    .await?
+                    .map(i64::from)
+                    .unwrap_or(0);
             Ok(match recorded {
                 Some(recorded) => NativeContextWindow {
                     model: recorded.model,
@@ -188,9 +182,7 @@ impl super::NativeDesktop {
         self.runtime
             .block_on(async move {
                 blocking::run_db("native.compaction.summary", move || {
-                    Ok(db
-                        .workspace
-                        .load_compaction_summary_text(&owner, &target))
+                    Ok(db.workspace.load_compaction_summary_text(&owner, &target))
                 })
                 .await
             })

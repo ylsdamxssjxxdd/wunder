@@ -115,10 +115,7 @@ mod tests {
             .expect("chat freeform tool");
         assert_eq!(tool["type"], "function");
         assert_eq!(tool["function"]["name"], "apply_patch");
-        assert_eq!(
-            tool["function"]["parameters"]["required"],
-            json!(["input"])
-        );
+        assert_eq!(tool["function"]["parameters"]["required"], json!(["input"]));
         assert_eq!(
             tool["function"]["parameters"]["properties"]["input"]["type"],
             "string"

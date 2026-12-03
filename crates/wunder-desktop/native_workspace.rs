@@ -584,7 +584,11 @@ impl NativeDesktop {
         if id.is_empty() {
             return true;
         }
-        let Ok(bindings) = self.state().storage.removed_workspace_bindings(self.user_id()) else {
+        let Ok(bindings) = self
+            .state()
+            .storage
+            .removed_workspace_bindings(self.user_id())
+        else {
             return true;
         };
         let Some(row) = bindings.into_iter().find(|row| row.workspace_id == id) else {
@@ -2019,7 +2023,10 @@ mod tests {
         let canonical = file.canonicalize().unwrap();
         let windows = plain.replace('/', "\\");
         // Either separator spelling of the remainder must reach the same file.
-        for (prefixed, rest) in [(format!("F:{plain}"), plain), (format!("C:{windows}"), &windows)] {
+        for (prefixed, rest) in [
+            (format!("F:{plain}"), plain),
+            (format!("C:{windows}"), &windows),
+        ] {
             assert_eq!(super::drop_foreign_drive(&prefixed), rest);
             assert_eq!(
                 super::local_absolute_path(super::drop_foreign_drive(&prefixed)).unwrap(),
@@ -2029,7 +2036,10 @@ mod tests {
         }
         assert_eq!(super::drop_foreign_drive(plain), plain);
         // A workspace-relative entry has no drive to confuse.
-        assert_eq!(super::drop_foreign_drive("notes/shot.png"), "notes/shot.png");
+        assert_eq!(
+            super::drop_foreign_drive("notes/shot.png"),
+            "notes/shot.png"
+        );
     }
 
     #[test]

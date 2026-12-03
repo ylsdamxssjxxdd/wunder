@@ -1,12 +1,12 @@
 use super::responses::{is_replayable_reasoning, matches_output, replay_items};
-use super::{ChatMessage, extract_stream_text};
+use super::{extract_stream_text, ChatMessage};
 use crate::core::json_schema::{
     normalize_tool_input_schema, normalize_tool_input_schema_for_openai,
 };
 use crate::core::tool_args::normalize_tool_arguments_json as normalize_tool_arguments_json_lossy;
 use crate::services::chat_attachments::parse_image_data_url;
 use crate::tools::{extract_freeform_tool_input, is_freeform_tool_name};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 const CUSTOM_INPUT_KIND: &str = "input_kind";
@@ -615,7 +615,7 @@ mod tests {
         normalize_tool_arguments_json, sanitize_chat_messages, tool_call_to_responses_item,
     };
     use crate::services::llm::ChatMessage;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::collections::HashMap;
 
     #[test]
@@ -870,8 +870,8 @@ mod tests {
         assert_eq!(call["id"], "call_edit");
         assert_eq!(call["function"]["name"], "edit");
         assert_eq!(
-            serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap())
-                .unwrap()["file_path"],
+            serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap()).unwrap()
+                ["file_path"],
             "a.txt"
         );
     }

@@ -273,7 +273,11 @@ pub(super) fn format_mcp_server_lines_for_tui(
 
 pub(super) fn format_mcp_state_label(enabled: bool, is_zh: bool) -> &'static str {
     if is_zh {
-        if enabled { "启用" } else { "禁用" }
+        if enabled {
+            "启用"
+        } else {
+            "禁用"
+        }
     } else if enabled {
         "enabled"
     } else {
@@ -929,7 +933,11 @@ mod win32_clipboard {
         let _guard = OpenGuard;
         let text = if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0 {
             let handle = unsafe { GetClipboardData(CF_UNICODETEXT) };
-            if handle == 0 { None } else { text_from(handle) }
+            if handle == 0 {
+                None
+            } else {
+                text_from(handle)
+            }
         } else {
             None
         };
@@ -1107,16 +1115,12 @@ mod clipboard_command_tests {
     fn termux_uses_the_api_clipboard_first() {
         assert_eq!(clipboard_read_commands(true)[0].0, "termux-clipboard-get");
         assert_eq!(clipboard_write_commands(true)[0].0, "termux-clipboard-set");
-        assert!(
-            clipboard_read_commands(false)
-                .iter()
-                .all(|(name, _)| *name != "termux-clipboard-get")
-        );
-        assert!(
-            clipboard_write_commands(false)
-                .iter()
-                .all(|(name, _)| *name != "termux-clipboard-set")
-        );
+        assert!(clipboard_read_commands(false)
+            .iter()
+            .all(|(name, _)| *name != "termux-clipboard-get"));
+        assert!(clipboard_write_commands(false)
+            .iter()
+            .all(|(name, _)| *name != "termux-clipboard-set"));
     }
 }
 
@@ -1228,10 +1232,8 @@ pub(super) fn wrapped_input_visual_rows(text: &str, cursor: usize, width: usize)
     let width = width.max(1);
     let lines = build_wrapped_input_lines(text, width);
     let cursor = cursor.min(text.len());
-    let (row, _column) = normalize_wrapped_cursor_position(
-        cursor_visual_position(text, &lines, cursor),
-        width,
-    );
+    let (row, _column) =
+        normalize_wrapped_cursor_position(cursor_visual_position(text, &lines, cursor), width);
     lines.len().max(row.saturating_add(1))
 }
 

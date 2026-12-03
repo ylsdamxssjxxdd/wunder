@@ -257,12 +257,13 @@ fn restoring_a_thread_whose_folder_is_gone_rebinds_to_a_live_workspace() -> anyh
     drop(folder);
     // The recorded folder is gone, so the archive page asks for a new one.
     let page = api.expert_archives("__default__", 0)?;
-    assert!(page
-        .items
-        .iter()
-        .find(|item| item.id == session.id)
-        .expect("archived thread listed")
-        .workspace_orphaned);
+    assert!(
+        page.items
+            .iter()
+            .find(|item| item.id == session.id)
+            .expect("archived thread listed")
+            .workspace_orphaned
+    );
 
     let restored = api.restore_session(&session.id, None)?;
     assert!(restored.rebound, "{restored:?}");

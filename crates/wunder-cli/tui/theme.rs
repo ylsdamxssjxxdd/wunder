@@ -68,7 +68,11 @@ pub(crate) fn accent_color() -> Color {
 }
 
 pub(crate) fn accent_text() -> Style {
-    degrade(Style::default().fg(accent_color()).add_modifier(Modifier::BOLD))
+    degrade(
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD),
+    )
 }
 
 /// The six context-window part tints, matched to the desktop card: system,

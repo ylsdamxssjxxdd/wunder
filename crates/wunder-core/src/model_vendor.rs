@@ -248,7 +248,10 @@ mod tests {
 
     #[test]
     fn virtual_and_cloud_keep_their_own_marks() {
-        assert_eq!(resolve_vendor(Some("virtual_replay"), None, None), "virtual");
+        assert_eq!(
+            resolve_vendor(Some("virtual_replay"), None, None),
+            "virtual"
+        );
         assert_eq!(resolve_vendor(Some("replay"), None, None), "virtual");
         assert_eq!(resolve_vendor(Some("cloud"), None, None), "cloud");
         assert_eq!(
@@ -260,11 +263,19 @@ mod tests {
     #[test]
     fn local_endpoints_are_recognised() {
         assert_eq!(
-            resolve_vendor(Some("openai_compatible"), Some("http://127.0.0.1:11434/v1"), None),
+            resolve_vendor(
+                Some("openai_compatible"),
+                Some("http://127.0.0.1:11434/v1"),
+                None
+            ),
             "ollama"
         );
         assert_eq!(
-            resolve_vendor(Some("openai_compatible"), Some("http://127.0.0.1:1234/v1"), None),
+            resolve_vendor(
+                Some("openai_compatible"),
+                Some("http://127.0.0.1:1234/v1"),
+                None
+            ),
             "lmstudio"
         );
     }

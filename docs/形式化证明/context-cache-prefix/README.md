@@ -112,6 +112,23 @@ IF Fixed THEN reset' = TRUE ELSE reset' = FALSE
 
 代码回归覆盖：`committed_compaction_prefix_survives_store_reopen_and_later_turn` 比较持久化重开后完整消息序列；`repeated_compaction_anchors_the_turn_at_the_engine_row` 和 `overflow_recovery_keeps_the_person_row_that_is_already_logged` 分别检查连续压缩和首次超限。它们验证本地请求前缀，不对提供方缓存的驻留时间或命中率作保证。
 
+### 跨轮图片投影冻结（2026-12-03）
+
+跨用户轮次不再仅凭上一轮图片数量重新选择恢复对象。引擎为上一轮实际内联的每个图片 part 保存消息位置、源路径与内容 SHA-256；重建后只恢复这些位置，上轮已是占位的图片继续保持占位。源内容变化、文件缺失或策略收紧时明确降级，不把不同字节当作旧前缀。空清单表示上一轮无内联图片；只有升级前没有清单的会话走一次旧版“最新优先”兼容恢复。
+
+这是在 `Prune` 显式缓存纪元之外的运行时预防：能逐字重放时不再制造分歧，真正需要预算淘汰时仍按既有模型记录分歧。`restore_omitted_images_replays_previously_inline_slot` 用完整消息比较覆盖“旧图内联、新图占位”的反例与源文件变化；`session_inline_image_projection_roundtrip_preserves_empty_state` 覆盖清单持久化。`context_cache_prefix` 也落成可导出的上下文记录，包含分歧位置、消息角色、内容形态和前后哈希，不包含正文。
+
+### 提供方实测：图片投影跨轮重放（2026-12-03）
+
+用合成文本与临时图片执行 `frozen_image_projection_reuses_live_provider_cache_when_gated`，经过真实持久化清洗、存储投影、历史重建和图片恢复，再请求 `https://api.deepseek.com` 的 `deepseek-flash`。测试通过环境变量读取密钥，仓库不保存密钥。
+
+| 请求 | 缓存命中 | 未命中 | 命中率 |
+| --- | ---: | ---: | ---: |
+| 预热 | 0 | 12,298 | 0.00% |
+| 逐字重放并追加新输入 | 12,160 | 145 | 98.82% |
+
+这是一组单次实测，不是提供方缓存驻留时间或长期命中率保证；本地断言同时要求重放消息与上轮逐字一致。
+
 ### 提供方实测：压缩后的跨轮首请求（2026-11-30）
 
 用合成消息触发引擎 AutoLoop 压缩；摘要生成使用固定样本，检查点、SQLite 重开、模型历史重建和发送前消息转换走运行时代码。确认重建的 8 条消息与当轮前缀完全相同后，给两组加相同的隔离标识，以 `deepseek-flash` 实际请求对比。对照组仅删除中间的引擎续接指令，保留其后相同的长文本及下一轮问题。禁用思考，单次输出上限 8 token；不执行工具、不发送工作区和用户会话内容。

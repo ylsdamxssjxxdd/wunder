@@ -735,7 +735,8 @@ mod tests {
         item.calls.push(crate::context_window::ContextCallEntry {
             name: "sample".into(),
             key: "sample-lookup".into(),
-            kind: Default::default(), text_offset: 0,
+            kind: Default::default(),
+            text_offset: 0,
             count: 2,
             matched: true,
         });

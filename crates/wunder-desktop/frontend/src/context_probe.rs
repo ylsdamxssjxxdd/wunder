@@ -30,6 +30,8 @@ enum Layer {
     Item,
     /// A continuation row without tool calls.
     Resumed,
+    /// A turn whose content is entirely carried by its folded calls.
+    CallsOnly,
     /// A part's list with one row expanded: that row's calls sit under it.
     PartRow,
 }
@@ -157,7 +159,7 @@ fn apply(app: &MainWindow, shot: &Shot) {
     app.set_context_detail_calls(ModelRc::new(VecModel::from(calls[..shown].to_vec())));
     app.set_context_detail_calls_hidden(hidden.min(i32::MAX as usize) as i32);
     app.set_context_detail_open(true);
-    if shot.layer == Layer::Item || shot.layer == Layer::Resumed {
+    if shot.layer == Layer::Item || shot.layer == Layer::Resumed || shot.layer == Layer::CallsOnly {
         let resumed = shot.layer == Layer::Resumed;
         app.set_context_detail_rows(ModelRc::new(VecModel::from(Vec::<ContextItemRow>::new())));
         app.set_context_detail_kind("item".into());
@@ -167,7 +169,16 @@ fn apply(app: &MainWindow, shot: &Shot) {
         app.set_context_detail_count(if resumed { 1 } else { 6 });
         app.set_context_detail_value(if resumed { "300" } else { "10.8K" }.into());
         app.set_context_detail_pct(if resumed { "1%" } else { "31%" }.into());
-        app.set_context_detail_text(if shot.calls == 0 { DETAIL_TEXT } else { "已整理完成。" }.into());
+        app.set_context_detail_text(
+            if shot.layer == Layer::CallsOnly {
+                ""
+            } else if shot.calls == 0 {
+                DETAIL_TEXT
+            } else {
+                "已整理完成。"
+            }
+            .into(),
+        );
         app.set_context_detail_row_open(-1);
         app.set_context_detail_row_text("".into());
         return;
@@ -304,6 +315,14 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
             compacted: true,
             layer: Layer::Resumed,
             calls: 0,
+        },
+        Shot {
+            name: "context-wide-calls-only",
+            width,
+            height,
+            compacted: true,
+            layer: Layer::CallsOnly,
+            calls: 3,
         },
         Shot {
             name: "context-wide-calls-more",

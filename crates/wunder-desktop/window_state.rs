@@ -73,9 +73,8 @@ fn load_from(path: &Path) -> Option<WindowGeometry> {
 fn save_to(path: &Path, geometry: &WindowGeometry) -> Result<()> {
     let text = serde_json::to_string_pretty(geometry).context("serialize window placement")?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| {
-            format!("create window placement dir: {}", parent.display())
-        })?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create window placement dir: {}", parent.display()))?;
     }
     let temp_path = path.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&temp_path, text)

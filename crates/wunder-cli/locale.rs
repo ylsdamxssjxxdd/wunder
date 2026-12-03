@@ -148,8 +148,16 @@ mod ui_text_table_tests {
 
     #[test]
     fn placeholders_are_substituted_in_both_languages() {
-        let zh = ui_text(true, "patch_edited", &[("files", "sample.txt"), ("metrics", "")]);
-        let en = ui_text(false, "patch_edited", &[("files", "sample.txt"), ("metrics", "")]);
+        let zh = ui_text(
+            true,
+            "patch_edited",
+            &[("files", "sample.txt"), ("metrics", "")],
+        );
+        let en = ui_text(
+            false,
+            "patch_edited",
+            &[("files", "sample.txt"), ("metrics", "")],
+        );
         assert!(zh.contains("sample.txt"), "{zh}");
         assert!(en.contains("sample.txt"), "{en}");
         assert_ne!(zh, en, "the two languages must not collapse to one string");

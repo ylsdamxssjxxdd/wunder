@@ -80,7 +80,11 @@ async fn a_prompt_typed_mid_turn_is_queued_instead_of_dropped() {
     );
     // Holding input must not touch the cards the running turn already drew.
     assert_eq!(tool_log_count(&app), tools_before);
-    assert_eq!(app.logs.len(), logs_before + 1, "exactly one notice is added");
+    assert_eq!(
+        app.logs.len(),
+        logs_before + 1,
+        "exactly one notice is added"
+    );
 }
 
 #[tokio::test]
@@ -160,7 +164,10 @@ async fn the_busy_row_reports_how_many_are_waiting() {
     app.submit_line("two".to_string()).await.expect("submit");
 
     let row = app.activity_line();
-    assert!(row.contains("2 queued"), "busy row carries the count: {row}");
+    assert!(
+        row.contains("2 queued"),
+        "busy row carries the count: {row}"
+    );
 }
 
 #[test]

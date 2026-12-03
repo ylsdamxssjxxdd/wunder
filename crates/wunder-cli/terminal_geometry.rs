@@ -407,8 +407,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_terminal_itself_tells_the_cell_aspect_when_the_window_size_has_no_pixels()
-    {
+    fn the_terminal_itself_tells_the_cell_aspect_when_the_window_size_has_no_pixels() {
         // 26 / 10: a cell taller than any monospace font metric, which is why
         // the 2.1 fallback painted the head with a fifth too many rows.
         assert_eq!(cell_aspect_from_replies(VTE_WINDOW_REPORT), Some(2.6));
@@ -416,7 +415,10 @@ mod tests {
         // an unrelated report.
         assert_eq!(cell_aspect_from_replies(b"\x1b[4;624;800t"), None);
         assert_eq!(cell_aspect_from_replies(b"\x1b[8;24;80t"), None);
-        assert_eq!(cell_aspect_from_replies(b"\x1b[4;624;0t\x1b[8;24;80t"), None);
+        assert_eq!(
+            cell_aspect_from_replies(b"\x1b[4;624;0t\x1b[8;24;80t"),
+            None
+        );
         assert_eq!(
             cell_aspect_from_replies(b"\x1b[6;10;20t\x1b[4;624;800t\x1b[8;24;80t"),
             Some(2.6)

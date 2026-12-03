@@ -160,19 +160,17 @@ mod tests {
             "status":"incomplete", "incomplete_details":{"reason":"max_output_tokens"},
             "usage":{"input_tokens":10,"output_tokens":20}, "output":[]
         }});
-        assert!(
-            super::super::process_stream_payload(
-                &payload.to_string(),
-                &mut content,
-                &mut reasoning,
-                &mut usage,
-                &mut calls,
-                &mut state,
-                &mut callback
-            )
-            .await
-            .unwrap()
-        );
+        assert!(super::super::process_stream_payload(
+            &payload.to_string(),
+            &mut content,
+            &mut reasoning,
+            &mut usage,
+            &mut calls,
+            &mut state,
+            &mut callback
+        )
+        .await
+        .unwrap());
         assert_eq!(
             (state.finish_reason.as_deref(), usage.unwrap().output),
             (Some("max_output_tokens"), 20)

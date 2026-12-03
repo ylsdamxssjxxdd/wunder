@@ -1,6 +1,6 @@
 use super::execute_support::{
-    TurnTerminalEvent, build_persisted_message_stats, emit_turn_terminal_event,
-    turn_terminal_status_for_error,
+    build_persisted_message_stats, emit_turn_terminal_event, turn_terminal_status_for_error,
+    TurnTerminalEvent,
 };
 use super::thread_runtime::ThreadRuntimeStatus;
 use super::*;
@@ -8,7 +8,7 @@ use super::*;
 use super::memory_support::*;
 use crate::core::{blocking, long_task};
 
-pub(super) use super::memory_support::{CompactionRunMode, insert_compaction_id};
+pub(super) use super::memory_support::{insert_compaction_id, CompactionRunMode};
 
 fn ensure_frozen_system_message(
     messages: &mut Vec<Value>,
@@ -766,12 +766,12 @@ impl Orchestrator {
         mark_retained_interaction_messages(&mut retained_replay_messages);
         let retained_interaction_message_count = retained_replay_messages.len();
         let retained_interaction_tokens = estimate_messages_tokens(&retained_replay_messages);
-        let is_person = |m: &&Value| m["role"] == "user"
-            && crate::context_window::ContextUserKind::of_request_message(m) == crate::context_window::ContextUserKind::Turn;
-        let retained_user_message_count = retained_replay_messages
-            .iter()
-            .filter(is_person)
-            .count();
+        let is_person = |m: &&Value| {
+            m["role"] == "user"
+                && crate::context_window::ContextUserKind::of_request_message(m)
+                    == crate::context_window::ContextUserKind::Turn
+        };
+        let retained_user_message_count = retained_replay_messages.iter().filter(is_person).count();
         let retained_user_tokens = retained_replay_messages
             .iter()
             .filter(is_person)
@@ -2360,11 +2360,9 @@ mod tests {
             messages[0]["content"],
             json!("frozen prompt\n\nartifact index")
         );
-        assert!(
-            messages
-                .iter()
-                .skip(1)
-                .all(|message| message["role"] != json!("system"))
-        );
+        assert!(messages
+            .iter()
+            .skip(1)
+            .all(|message| message["role"] != json!("system")));
     }
 }

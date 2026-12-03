@@ -1456,7 +1456,10 @@ fn project(
                 support_vision: value.support_vision.unwrap_or(false),
                 support_hearing: value.support_hearing.unwrap_or(false),
                 stream_include_usage: value.stream_include_usage.unwrap_or(false),
-                api_mode: value.api_mode.clone().unwrap_or_else(|| "chat_completions".into()),
+                api_mode: value
+                    .api_mode
+                    .clone()
+                    .unwrap_or_else(|| "chat_completions".into()),
                 tool_call_mode: value.tool_call_mode.clone().unwrap_or_default(),
                 tts_voice: optional_string(value.tts_voice.as_deref()),
                 tts_response_format: optional_string(value.tts_response_format.as_deref()),
@@ -1706,13 +1709,13 @@ impl NativeDesktop {
         let secret = Self::probe_secret(api_key)
             .or_else(|| self.stored_probe_secret(model_key))
             .unwrap_or_default();
-        let remote = self.runtime.block_on(wunder_server::llm::discover_provider_models(
-            &provider, &base_url, &secret, 15,
-        ))?;
+        let remote = self
+            .runtime
+            .block_on(wunder_server::llm::discover_provider_models(
+                &provider, &base_url, &secret, 15,
+            ))?;
         Ok(wunder_server::llm::merge_model_candidates(
-            &provider,
-            presets,
-            remote,
+            &provider, presets, remote,
         ))
     }
 

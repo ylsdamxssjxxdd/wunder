@@ -209,7 +209,12 @@ impl super::TuiApp {
             &row.name,
             row.count,
         );
-        let (calls, text) = detail.map(|d| { let (rows,tail) = d.into_chronology(); (rows,Some(tail)) }).unwrap_or_default();
+        let (calls, text) = detail
+            .map(|d| {
+                let (rows, tail) = d.into_chronology();
+                (rows, Some(tail))
+            })
+            .unwrap_or_default();
         panel.detail = Some(DetailState {
             slot: row.slot,
             label: row.label.clone(),
@@ -903,17 +908,26 @@ fn detail_lines(
         }
         let name = match call.kind.as_str() {
             "thinking" => if is_zh { "思考" } else { "Thinking" }.to_owned(),
-            "tool_response" => if is_zh { "工具回执" } else { "Tool response" }.to_owned(),
+            "tool_response" => if is_zh {
+                "工具回执"
+            } else {
+                "Tool response"
+            }
+            .to_owned(),
             _ => format!("{} #{}", call.name, call.count),
         };
         // 只有真正没有结果的调用才标一句。
-        let unpaired = call.kind == wunder_server::context_window::ContextFoldKind::Call
-            && !call.matched;
+        let unpaired =
+            call.kind == wunder_server::context_window::ContextFoldKind::Call && !call.matched;
         let label = match (expanded, unpaired) {
             (true, _) => format!("▾ {name}"),
             (false, true) => format!(
                 "▸ {name} · {}",
-                if is_zh { "无对应结果" } else { "no result" }
+                if is_zh {
+                    "无对应结果"
+                } else {
+                    "no result"
+                }
             ),
             (false, false) => format!("▸ {name}"),
         };

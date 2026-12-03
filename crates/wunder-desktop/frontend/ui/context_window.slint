@@ -484,13 +484,13 @@ export component ContextWindowPanel inherits Rectangle {
     // 部位则列出该部位的条目，点一行就在行下展开它的正文。
     if root.detail-open : ModalDialog {
         card-width: root.detail-card-width;
-        // A part tall enough for its rows (then scrolls); one item tight when
-        // its text has left memory, tall when the text is there.
+        // A part tall enough for its rows (then scrolls); one item stays tight
+        // only when neither its text nor any folded calls remain to show.
         card-height: min(root.height - 40px,
             root.detail-kind == "part"
                 ? min(520px, max(280px, 170px + root.detail-rows.length * 34px
                     + (root.detail-row-open >= 0 ? 240px : 0px)))
-                : root.detail-text != ""
+                : root.detail-text != "" || root.detail-calls.length > 0 || root.detail-calls-hidden > 0
                     ? 520px
                     : 220px);
         dismissed => { root.detail-dismissed(); }

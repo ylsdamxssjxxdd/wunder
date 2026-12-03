@@ -1,9 +1,9 @@
 //! Benchmark transport reuses provider payload/auth mapping without retries or session logging.
-use super::{ChatMessage, LlmClient, OpenAiApiMode, usage::merge_anthropic_usage};
+use super::{usage::merge_anthropic_usage, ChatMessage, LlmClient, OpenAiApiMode};
 use crate::config::LlmModelConfig;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::time::Instant;
 
 const MAX_EVENT_BYTES: usize = 256 * 1024;

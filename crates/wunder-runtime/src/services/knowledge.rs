@@ -2,11 +2,11 @@
 use crate::config::{Config, KnowledgeBaseConfig, LlmModelConfig};
 use crate::core::blocking;
 use crate::i18n;
-use crate::llm::{ChatMessage, build_llm_client, is_llm_configured, is_llm_model};
+use crate::llm::{build_llm_client, is_llm_configured, is_llm_model, ChatMessage};
 use anyhow::Result;
 use regex::Regex;
 use reqwest::Client;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};

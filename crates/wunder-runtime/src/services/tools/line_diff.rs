@@ -753,8 +753,7 @@ pub(super) fn unified_diff(path: &str, before: &str, after: &str, diff: &LineDif
             + lines_bytes(post);
         let needed_lines = 1 + pre.len() + removed.len() + added.len() + post.len();
         // 末尾的省略说明要占一行，所以整块放行的条件是「行数 + 1」仍在预算内。
-        if used + needed <= content_budget
-            && out.len() + needed_lines + 1 <= MAX_UNIFIED_DIFF_LINES
+        if used + needed <= content_budget && out.len() + needed_lines + 1 <= MAX_UNIFIED_DIFF_LINES
         {
             used += needed;
             out.push(header);
@@ -993,9 +992,7 @@ mod tests {
         );
         assert_eq!(rendered.omitted_lines, 2);
         assert!(
-            rendered
-                .text
-                .contains("2 line(s) omitted (diff budget)"),
+            rendered.text.contains("2 line(s) omitted (diff budget)"),
             "{}",
             rendered.text
         );

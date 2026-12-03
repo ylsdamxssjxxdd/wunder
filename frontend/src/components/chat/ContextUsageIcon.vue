@@ -29,7 +29,7 @@ const clampRatio = (value: number): number => Math.min(1, Math.max(0, value));
 // an empty grey brain. Above the floor the level stays proportional; the exact
 // percentage is still in the title/context card. Keep the floor in sync with
 // ContextGauge.liquid in crates/wunder-desktop/frontend/ui/theme.slint.
-const MIN_VISIBLE_RATIO = 0.3;
+const MIN_VISIBLE_RATIO = 0.2;
 
 const fillPercent = computed(() => {
   const ratio = Number(props.ratio);

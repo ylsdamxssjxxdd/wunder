@@ -2109,29 +2109,229 @@ unsafe fn x11_char_mapping(
     Some((u32::from(keycode), keysym))
 }
 
+/// Spacing between synthesized key events on X11.
+///
+/// XTest only queues events on our connection; slow clients and input methods
+/// (fcitx/ibus/XIM) consume them asynchronously. Sending a whole string with
+/// no pacing made them coalesce and reorder — `abcdefghij` arrived as
+/// `abcdefjihg`. A 12 ms gap (xdotool's default) is enough for every client
+/// we tested to keep both order and bytes.
 #[cfg(target_os = "linux")]
-unsafe fn x11_send_unicode_codepoint(
+const X11_TYPING_INTERVAL: std::time::Duration = std::time::Duration::from_millis(12);
+
+/// Keycodes borrowed from the live X11 keymap so non-ASCII characters can be
+/// typed as ordinary key presses.
+///
+/// The previous `Ctrl+Shift+U` + hex + Return sequence only works when the
+/// focused client implements that input method (GTK and Qt do; xterm and
+/// Chromium do not). Elsewhere it leaked the literal hex digits into the field
+/// and the terminating Return activated whatever button had focus.
+///
+/// X clients resolve a key press against the mapping that is current *when they
+/// process it*, so re-pointing a single keycode for every character makes a
+/// lagging client render all pending characters with the last mapping (`ab中文`
+/// arrived as `ab文文`). Every distinct character therefore keeps its own
+/// keycode for the whole batch, and remapping only happens between batches.
+#[cfg(target_os = "linux")]
+struct X11BorrowedKeycodes {
+    keysyms_per_keycode: i32,
+    /// Borrowed keycode plus the symbols it had before we took it.
+    owned: Vec<(u8, Vec<std::ffi::c_ulong>)>,
+}
+
+/// How long clients get to consume already queued key presses before borrowed
+/// keycodes are pointed at a new set of characters or restored.
+#[cfg(target_os = "linux")]
+const X11_KEYMAP_SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// Upper bound on borrowed keycodes, so a layout with many free slots does not
+/// produce a huge keymap rewrite.
+#[cfg(target_os = "linux")]
+const X11_MAX_BORROWED_KEYCODES: usize = 64;
+
+#[cfg(target_os = "linux")]
+unsafe fn x11_borrow_keycodes(
+    xlib: &x11_dl::xlib::Xlib,
+    display: *mut x11_dl::xlib::Display,
+) -> Option<X11BorrowedKeycodes> {
+    let mut min_keycode = 0;
+    let mut max_keycode = 0;
+    (xlib.XDisplayKeycodes)(display, &mut min_keycode, &mut max_keycode);
+    if max_keycode <= min_keycode {
+        return None;
+    }
+    let count = max_keycode - min_keycode + 1;
+    let mut per_keycode = 0;
+    let map = (xlib.XGetKeyboardMapping)(display, min_keycode as u8, count, &mut per_keycode);
+    if map.is_null() || per_keycode <= 0 {
+        return None;
+    }
+    let mut owned: Vec<(u8, Vec<std::ffi::c_ulong>)> = Vec::new();
+    for index in 0..count as usize {
+        if owned.len() >= X11_MAX_BORROWED_KEYCODES {
+            break;
+        }
+        let keycode = min_keycode + index as i32;
+        // 键码 8 以下是核心键盘区，250 以上常被 XKB/输入法预留，避开。
+        if keycode <= 8 || keycode >= 250 {
+            continue;
+        }
+        let start = index * per_keycode as usize;
+        let symbols: Vec<std::ffi::c_ulong> = (0..per_keycode as usize)
+            .map(|offset| *map.add(start + offset))
+            .collect();
+        // 只借完全空闲的键位，占着真实按键的键位一律不碰。
+        if symbols.iter().all(|symbol| *symbol == 0) {
+            owned.push((keycode as u8, symbols));
+        }
+    }
+    (xlib.XFree)(map as *mut std::ffi::c_void);
+    if owned.is_empty() {
+        return None;
+    }
+    Some(X11BorrowedKeycodes {
+        keysyms_per_keycode: per_keycode,
+        owned,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn x11_unicode_keysym(ch: char) -> std::ffi::c_ulong {
+    let code = ch as u32;
+    // Latin-1 字符的 keysym 与码位相同，其余字符使用 X11 的 Unicode keysym 区段。
+    let keysym = if code <= 0xff {
+        code
+    } else {
+        0x0100_0000 + code
+    };
+    keysym as std::ffi::c_ulong
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn x11_point_keycode_at(
+    xlib: &x11_dl::xlib::Xlib,
+    display: *mut x11_dl::xlib::Display,
+    keycode: u8,
+    keysyms_per_keycode: i32,
+    ch: char,
+) {
+    let mut symbols = vec![x11_unicode_keysym(ch); keysyms_per_keycode as usize];
+    (xlib.XChangeKeyboardMapping)(
+        display,
+        i32::from(keycode),
+        keysyms_per_keycode,
+        symbols.as_mut_ptr(),
+        1,
+    );
+    (xlib.XSync)(display, 0);
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn x11_restore_keycodes(
+    xlib: &x11_dl::xlib::Xlib,
+    display: *mut x11_dl::xlib::Display,
+    borrowed: &X11BorrowedKeycodes,
+) {
+    for (keycode, original) in &borrowed.owned {
+        let mut symbols = original.clone();
+        (xlib.XChangeKeyboardMapping)(
+            display,
+            i32::from(*keycode),
+            borrowed.keysyms_per_keycode,
+            symbols.as_mut_ptr(),
+            1,
+        );
+    }
+    (xlib.XSync)(display, 0);
+}
+
+/// Types `segments` in order, pacing every event.
+///
+/// Layout characters keep using their real keycodes. Every distinct character
+/// that no keycode types gets its own borrowed keycode, so a client that
+/// processes events late still resolves each press correctly.
+#[cfg(target_os = "linux")]
+unsafe fn x11_type_segments(
     xlib: &x11_dl::xlib::Xlib,
     xtest: &x11_dl::xtest::Xf86vmode,
     display: *mut x11_dl::xlib::Display,
-    ch: char,
+    borrowed: Option<&X11BorrowedKeycodes>,
+    segments: &[TextSegment],
 ) -> Result<()> {
-    // GTK, Qt and common X11 input methods accept Ctrl+Shift+U followed by a
-    // hexadecimal Unicode codepoint and Enter. XTest can synthesize that
-    // sequence without a clipboard or an input-method dependency.
-    x11_fake_key(xlib, xtest, display, "Control_L", true)?;
-    x11_fake_key(xlib, xtest, display, "Shift_L", true)?;
-    x11_fake_key(xlib, xtest, display, "u", true)?;
-    x11_fake_key(xlib, xtest, display, "u", false)?;
-    x11_fake_key(xlib, xtest, display, "Shift_L", false)?;
-    x11_fake_key(xlib, xtest, display, "Control_L", false)?;
-    for digit in unicode_input_codepoint(ch).chars() {
-        let name = digit.to_string();
-        x11_fake_key(xlib, xtest, display, &name, true)?;
-        x11_fake_key(xlib, xtest, display, &name, false)?;
+    let mut assigned: std::collections::HashMap<char, u8> = std::collections::HashMap::new();
+    let mut next_keycode = 0usize;
+    for segment in segments {
+        match segment {
+            TextSegment::Enter => {
+                x11_fake_key(xlib, xtest, display, "Return", true)?;
+                x11_fake_key(xlib, xtest, display, "Return", false)?;
+            }
+            TextSegment::Tab => {
+                x11_fake_key(xlib, xtest, display, "Tab", true)?;
+                x11_fake_key(xlib, xtest, display, "Tab", false)?;
+            }
+            TextSegment::Char(ch) => {
+                if let Some((keycode, keysym)) = x11_char_mapping(xlib, display, *ch) {
+                    // The unshifted and shifted level tell us whether a plain
+                    // keycode would type the wrong character (e.g. uppercase
+                    // letters and punctuation need Shift).
+                    let unshifted = (xlib.XkbKeycodeToKeysym)(display, keycode as u8, 0, 0);
+                    let shifted = (xlib.XkbKeycodeToKeysym)(display, keycode as u8, 0, 1);
+                    let needs_shift = shifted == keysym && unshifted != keysym;
+                    let shift = if needs_shift {
+                        Some(x11_keysym_keycode(xlib, display, "Shift_L")?)
+                    } else {
+                        None
+                    };
+                    if let Some(shift_code) = shift {
+                        x11_fake_keycode(xtest, display, shift_code, true)?;
+                    }
+                    x11_fake_keycode(xtest, display, keycode, true)?;
+                    x11_fake_keycode(xtest, display, keycode, false)?;
+                    if let Some(shift_code) = shift {
+                        x11_fake_keycode(xtest, display, shift_code, false)?;
+                    }
+                } else {
+                    let borrowed = borrowed.ok_or_else(|| {
+                        anyhow!("当前 X11 键位表没有空闲键位，无法输入非 ASCII 字符")
+                    })?;
+                    let keycode = match assigned.get(ch) {
+                        Some(keycode) => *keycode,
+                        None => {
+                            if next_keycode >= borrowed.owned.len() {
+                                // 这一批键位都用过了：先让客户端把已发出的按键解析完，
+                                // 再把键位指向新一批字符，避免它按新映射回读旧按键。
+                                (xlib.XSync)(display, 0);
+                                std::thread::sleep(X11_KEYMAP_SETTLE);
+                                assigned.clear();
+                                next_keycode = 0;
+                            }
+                            let keycode = borrowed.owned[next_keycode].0;
+                            next_keycode += 1;
+                            x11_point_keycode_at(
+                                xlib,
+                                display,
+                                keycode,
+                                borrowed.keysyms_per_keycode,
+                                *ch,
+                            );
+                            assigned.insert(*ch, keycode);
+                            keycode
+                        }
+                    };
+                    x11_fake_keycode(xtest, display, u32::from(keycode), true)?;
+                    x11_fake_keycode(xtest, display, u32::from(keycode), false)?;
+                }
+            }
+        }
+        (xlib.XSync)(display, 0);
+        std::thread::sleep(X11_TYPING_INTERVAL);
     }
-    x11_fake_key(xlib, xtest, display, "Return", true)?;
-    x11_fake_key(xlib, xtest, display, "Return", false)?;
+    (xlib.XSync)(display, 0);
+    if !assigned.is_empty() {
+        // 还原键位前同样要留出解析时间，否则最后几个字符可能按原始映射解释。
+        std::thread::sleep(X11_KEYMAP_SETTLE);
+    }
     Ok(())
 }
 
@@ -2139,53 +2339,13 @@ unsafe fn x11_send_unicode_codepoint(
 fn send_unicode_text(text: &str) -> Result<()> {
     let segments = text_input_segments(text);
     with_xtest(|xlib, xtest, display, _| unsafe {
-        let mut pending = 0usize;
-        for segment in segments {
-            match segment {
-                TextSegment::Enter => {
-                    x11_fake_key(xlib, xtest, display, "Return", true)?;
-                    x11_fake_key(xlib, xtest, display, "Return", false)?;
-                }
-                TextSegment::Tab => {
-                    x11_fake_key(xlib, xtest, display, "Tab", true)?;
-                    x11_fake_key(xlib, xtest, display, "Tab", false)?;
-                }
-                TextSegment::Char(ch) => match x11_char_mapping(xlib, display, ch) {
-                    Some((keycode, keysym)) => {
-                        // The unshifted and shifted level tell us whether a
-                        // plain keycode would type the wrong character (e.g.
-                        // uppercase letters and punctuation needed Shift).
-                        let unshifted = (xlib.XkbKeycodeToKeysym)(display, keycode as u8, 0, 0);
-                        let shifted = (xlib.XkbKeycodeToKeysym)(display, keycode as u8, 0, 1);
-                        let needs_shift = shifted == keysym && unshifted != keysym;
-                        let shift = if needs_shift {
-                            Some(x11_keysym_keycode(xlib, display, "Shift_L")?)
-                        } else {
-                            None
-                        };
-                        if let Some(shift_code) = shift {
-                            x11_fake_keycode(xtest, display, shift_code, true)?;
-                        }
-                        x11_fake_keycode(xtest, display, keycode, true)?;
-                        x11_fake_keycode(xtest, display, keycode, false)?;
-                        if let Some(shift_code) = shift {
-                            x11_fake_keycode(xtest, display, shift_code, false)?;
-                        }
-                    }
-                    None => {
-                        x11_send_unicode_codepoint(xlib, xtest, display, ch)?;
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
-                },
-            }
-            pending += 1;
-            if pending >= 32 {
-                (xlib.XFlush)(display);
-                pending = 0;
-            }
+        let borrowed = x11_borrow_keycodes(xlib, display);
+        let result = x11_type_segments(xlib, xtest, display, borrowed.as_ref(), &segments);
+        // 借用键位必须在收尾时还原，失败路径同样要还原，否则会污染全局键盘映射。
+        if let Some(borrowed) = borrowed.as_ref() {
+            x11_restore_keycodes(xlib, display, borrowed);
         }
-        (xlib.XFlush)(display);
-        Ok(())
+        result
     })
 }
 
@@ -2265,19 +2425,138 @@ fn key_up(key: VkCode) -> Result<()> {
     send_key_event(key, true)
 }
 
-#[cfg(target_os = "linux")]
-fn unicode_input_codepoint(ch: char) -> String {
-    format!("{:x}", ch as u32)
-}
-
 #[cfg(all(test, target_os = "linux"))]
-mod unicode_input_tests {
-    use super::unicode_input_codepoint;
+mod x11_text_input_tests {
+    use super::{text_input_segments, x11_unicode_keysym, TextSegment};
 
     #[test]
-    fn unicode_codepoint_uses_lowercase_hex_without_prefix() {
-        assert_eq!(unicode_input_codepoint('中'), "4e2d");
-        assert_eq!(unicode_input_codepoint('😀'), "1f600");
+    fn unicode_keysyms_follow_the_x11_convention() {
+        // Latin-1 keysyms equal the code point; everything else lives in the
+        // 0x01000000 Unicode range so any X client can resolve it.
+        assert_eq!(x11_unicode_keysym('A'), 0x41);
+        assert_eq!(x11_unicode_keysym('é'), 0xe9);
+        assert_eq!(x11_unicode_keysym('中'), 0x0100_4e2d);
+        assert_eq!(x11_unicode_keysym('😀'), 0x0101_f600);
+    }
+
+    #[test]
+    fn text_segments_split_control_characters() {
+        assert_eq!(
+            text_input_segments("a\r\nb\tc"),
+            vec![
+                TextSegment::Char('a'),
+                TextSegment::Enter,
+                TextSegment::Char('b'),
+                TextSegment::Tab,
+                TextSegment::Char('c'),
+            ]
+        );
+    }
+
+    /// 真实 X 会话里的端到端校验：由 xterm 承接输入，逐字节比对结果。
+    ///
+    /// 需要桌面会话、xterm 与 xdotool，默认跳过；设置
+    /// `WUNDER_X11_TYPING_E2E=1` 时执行。它覆盖的是合成按键的真实链路：
+    /// 顺序、中文字符，以及结尾回车不被重复或丢失。
+    #[test]
+    fn types_into_a_real_x_client_in_order() {
+        if std::env::var_os("WUNDER_X11_TYPING_E2E").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wunder-typing-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("创建临时目录失败");
+        let out = dir.join("received.txt");
+        let title = format!("wunder-type-e2e-{}", std::process::id());
+        let script = format!(
+            "IFS= read -r line; printf '%s' \"$line\" > '{}'",
+            out.display()
+        );
+        let mut child = std::process::Command::new("xterm")
+            .args([
+                "-geometry",
+                "40x6+240+240",
+                "-title",
+                title.as_str(),
+                "-e",
+                "sh",
+                "-c",
+                script.as_str(),
+            ])
+            // 测试只验证合成按键本身，不让输入法拦截，才能测出稳定结果。
+            .env_remove("XMODIFIERS")
+            .spawn()
+            .expect("xterm 启动失败");
+
+        let mut focused = false;
+        for _ in 0..60 {
+            let found = std::process::Command::new("xdotool")
+                .args(["search", "--name", &title])
+                .output();
+            if let Ok(found) = found {
+                let stdout = String::from_utf8_lossy(&found.stdout);
+                if let Some(id) = stdout
+                    .lines()
+                    .next()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    // `xdotool search` 返回的 id 不一定是承接键盘事件的客户端窗口，
+                    // 对它调 windowfocus 时按键会落空；像用户那样点一下窗口中心才可靠。
+                    let geometry = std::process::Command::new("xdotool")
+                        .args(["getwindowgeometry", "--shell", id])
+                        .output();
+                    if let Ok(geometry) = geometry {
+                        let text = String::from_utf8_lossy(&geometry.stdout).to_string();
+                        let field = |name: &str| {
+                            text.lines()
+                                .find_map(|line| line.strip_prefix(&format!("{name}=")))
+                                .and_then(|value| value.trim().parse::<i32>().ok())
+                        };
+                        if let (Some(x), Some(y), Some(w), Some(h)) =
+                            (field("X"), field("Y"), field("WIDTH"), field("HEIGHT"))
+                        {
+                            let center_x = (x + w / 2).to_string();
+                            let center_y = (y + h / 2).to_string();
+                            let _ = std::process::Command::new("xdotool")
+                                .args([
+                                    "mousemove",
+                                    center_x.as_str(),
+                                    center_y.as_str(),
+                                    "click",
+                                    "1",
+                                ])
+                                .status();
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            let active = std::process::Command::new("xdotool")
+                                .args(["getwindowfocus", "getwindowname"])
+                                .output()
+                                .ok()
+                                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+                            if active.as_deref() == Some(title.as_str()) {
+                                focused = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(focused, "没有找到 xterm 窗口，无法完成端到端校验");
+
+        super::send_unicode_text("ab中文cd中文ef 心舰\n").expect("合成输入失败");
+
+        let mut received = String::new();
+        for _ in 0..50 {
+            if let Ok(text) = std::fs::read_to_string(&out) {
+                received = text;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(received, "ab中文cd中文ef 心舰");
     }
 }
 

@@ -24,27 +24,25 @@ pub use native::{
     ModelEdit, ModelProbeOutcome, ModelRecord, NativeChannelAccountEdit, NativeChannelBindingEdit,
     NativeChatAttachment, NativeChatEvent, NativeChatInput, NativeChatRound, NativeChatTurn,
     NativeContextUsage, NativeContextWindow, NativeCronJobEdit, NativeDesktop, NativeMessage,
-    NativeMessageAttachment,
-    NativeNavigationOrder, NativePatchFile, NativePatchLine, NativePlanStep, NativePlanView,
-    NativeProcessItem, NativeProcessPage, NativeProfile, NativeQueueTurn, NativeSession,
-    NativeStream, NativeSubagentCard, NativeThreadUpdate, NativeThreadWatch,
-    NativeThreadWatchCancel, NativeWorkflowEntry, NativeWorkflowLine, NativeWorkflowSection,
-    NativeWorkspace, RestoredSession, RuntimeToolStatus, ToolRecord, UpdateStateView,
-    WorkspaceDeleteSummary,
-    WorkspaceEdit, WorkspacePathReport, CURRENT_VERSION, DEFAULT_AGENT_ID, TARGET_CLI,
-    TARGET_DESKTOP, TARGET_SUPPLEMENT, UPDATE_GITHUB_REPO, UPDATE_RELAUNCH_ENV, WORKSPACE_COLORS,
-    WORKSPACE_ICONS,
+    NativeMessageAttachment, NativeNavigationOrder, NativePatchFile, NativePatchLine,
+    NativePlanStep, NativePlanView, NativeProcessItem, NativeProcessPage, NativeProfile,
+    NativeQueueTurn, NativeSession, NativeStream, NativeSubagentCard, NativeThreadUpdate,
+    NativeThreadWatch, NativeThreadWatchCancel, NativeWorkflowEntry, NativeWorkflowLine,
+    NativeWorkflowSection, NativeWorkspace, RestoredSession, RuntimeToolStatus, ToolRecord,
+    UpdateStateView, WorkspaceDeleteSummary, WorkspaceEdit, WorkspacePathReport, CURRENT_VERSION,
+    DEFAULT_AGENT_ID, TARGET_CLI, TARGET_DESKTOP, TARGET_SUPPLEMENT, UPDATE_GITHUB_REPO,
+    UPDATE_RELAUNCH_ENV, WORKSPACE_COLORS, WORKSPACE_ICONS,
 };
 pub use runtime::{DesktopRuntime, RuntimeToolPaths};
 pub use wunder_server::cloud::update::{is_newer_version, AndroidRelease};
 pub use wunder_server::llm::model_candidate_for;
-/// 工具动作词表（如命令会话的「等待 / 发送输入」）的唯一来源在引擎里。桌面版与安卓版
-/// 的投影代码都读这一份；安卓版的主机预览构建没有直接链接运行时，所以由这里转出。
-pub use wunder_server::tools::tool_verbs;
+pub use wunder_server::stable_core::{trajectory_axis, trajectory_usage};
 /// 工具结果的折叠文案（动作、目标、输出摘要）同源。安卓版实时工具条目在没有
 /// 流附带的 `display_result` 时用它兜底，避免展开后只剩一个空面板。
 pub use wunder_server::tool_result_display;
-pub use wunder_server::stable_core::{trajectory_axis, trajectory_usage};
+/// 工具动作词表（如命令会话的「等待 / 发送输入」）的唯一来源在引擎里。桌面版与安卓版
+/// 的投影代码都读这一份；安卓版的主机预览构建没有直接链接运行时，所以由这里转出。
+pub use wunder_server::tools::tool_verbs;
 
 /// Adopt a portable installation root as WUNDER_HOME before any path is
 /// resolved. Call this at the very start of a local-form process; an explicit
