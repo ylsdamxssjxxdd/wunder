@@ -54,9 +54,6 @@ export type WorkspaceActionOutcome = {
   files: string[];
 };
 
-// 打包与服务端递归清理不是 30s 能兜住的活，全局超时只适合普通查询。
-const WORKSPACE_ARCHIVE_TIMEOUT_MS = 5 * 60 * 1000;
-const WORKSPACE_DOWNLOAD_TIMEOUT_MS = 2 * 60 * 1000;
 const WORKSPACE_CLEAR_TIMEOUT_MS = 2 * 60 * 1000;
 
 export const resolveWorkspaceErrorMessage = (error: unknown, fallback = ''): string =>
@@ -234,6 +231,20 @@ export const clearWorkspaceRoot = async (): Promise<void> => {
 const resolveDownloadFilename = (headers: unknown, fallback: string): string =>
   getFilenameFromHeaders((headers || {}) as Record<string, unknown>, fallback) || fallback;
 
+export type WorkspaceDownloadOptions = DownloadFeedbackOptions & {
+  signal?: AbortSignal;
+  onProgress?: (loaded: number, total: number) => void;
+};
+
+// 慢速大文件由用户主动取消，不用固定超时中断请求。
+const downloadRequestConfig = (options: WorkspaceDownloadOptions) => ({
+  timeout: 0,
+  signal: options.signal,
+  onDownloadProgress: (event: AxiosProgressEvent) => {
+    options.onProgress?.(Math.max(0, Number(event.loaded) || 0), Math.max(0, Number(event.total) || 0));
+  }
+});
+
 /** 单个文件/打包目录的落盘出口：只下载，不打开、不交给本机程序。 */
 const triggerBlobDownload = (
   blob: Blob,
@@ -246,12 +257,12 @@ const triggerBlobDownload = (
 export const downloadWorkspacePath = async (
   path: string,
   fallbackName?: string,
-  options: DownloadFeedbackOptions = {}
+  options: WorkspaceDownloadOptions = {}
 ): Promise<void> => {
   const normalized = normalizeWorkspaceRelativePath(path);
   const response = await downloadWorkspaceFile(
     { path: normalized },
-    { timeout: WORKSPACE_DOWNLOAD_TIMEOUT_MS }
+    downloadRequestConfig(options)
   );
   const filename = resolveDownloadFilename(
     response.headers,
@@ -263,12 +274,12 @@ export const downloadWorkspacePath = async (
 export const downloadWorkspaceDirectoryArchive = async (
   path: string,
   fallbackName?: string,
-  options: DownloadFeedbackOptions = {}
+  options: WorkspaceDownloadOptions = {}
 ): Promise<void> => {
   const normalized = normalizeWorkspaceRelativePath(path);
   const response = await downloadWorkspaceArchive(
     { path: normalized },
-    { timeout: WORKSPACE_ARCHIVE_TIMEOUT_MS }
+    downloadRequestConfig(options)
   );
   const filename = resolveDownloadFilename(
     response.headers,

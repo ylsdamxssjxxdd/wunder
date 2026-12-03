@@ -85,11 +85,6 @@
       </div>
     </div>
 
-    <div v-if="archiving" class="workspace-files-busy-note" role="status">
-      <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-      <span>{{ t('messenger.filesArea.archivingNote', { name: archiveTargetName }) }}</span>
-    </div>
-
     <div v-if="remoteOperationState" class="workspace-files-remote-note" role="status">
       {{ remoteOperationState }}
       <button type="button" @click="cancelRemoteOperation">{{ t('common.cancel') }}</button>
@@ -157,6 +152,62 @@
           <template v-else>
             <i class="fa-solid fa-ban" aria-hidden="true"></i>
           </template>
+        </span>
+      </div>
+    </div>
+
+    <div
+      v-if="downloadTasks.length"
+      class="workspace-files-uploads workspace-files-downloads"
+      aria-live="polite"
+    >
+      <div class="workspace-files-uploads-head">
+        <span>{{ t('messenger.filesArea.downloadTasks') }}</span>
+        <button type="button" @click="downloadQueue.clearSettled()">
+          {{ t('messenger.filesArea.uploadClear') }}
+        </button>
+        <button v-if="activeDownloadCount" type="button" @click="downloadQueue.cancelAll()">
+          {{ t('common.cancel') }}
+        </button>
+      </div>
+      <div v-for="task in downloadTasks" :key="task.id" class="workspace-files-upload-row">
+        <span class="workspace-files-upload-name" :title="task.error || task.name">{{ task.name }}</span>
+        <span class="workspace-files-download-progress">{{ downloadProgressLabel(task) }}</span>
+        <span
+          class="workspace-files-upload-track"
+          :class="{ 'is-indeterminate': task.status === 'downloading' && !task.size }"
+          role="progressbar"
+          :aria-label="task.name"
+          :aria-valuemin="0"
+          :aria-valuemax="100"
+          :aria-valuenow="downloadPercent(task)"
+        >
+          <span
+            class="workspace-files-upload-bar"
+            :class="{ 'is-error': task.status === 'failed' }"
+            :style="{ width: `${downloadPercent(task)}%` }"
+          ></span>
+        </span>
+        <span class="workspace-files-upload-state">
+          <button
+            v-if="task.status === 'failed'"
+            type="button"
+            :title="t('messenger.filesArea.uploadRetry')"
+            @click="downloadQueue.retry(task.id)"
+          >
+            <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+          </button>
+          <button
+            v-else-if="task.status === 'downloading' || task.status === 'queued'"
+            type="button"
+            :title="t('common.cancel')"
+            :aria-label="t('messenger.filesArea.cancelDownload', { name: task.name })"
+            @click="downloadQueue.cancel(task.id)"
+          >
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+          <i v-else-if="task.status === 'done'" class="fa-solid fa-check" aria-hidden="true"></i>
+          <i v-else class="fa-solid fa-ban" aria-hidden="true"></i>
         </span>
       </div>
     </div>
@@ -250,8 +301,6 @@ import {
   createWorkspaceFile,
   deleteWorkspacePath,
   deleteWorkspacePaths,
-  downloadWorkspaceDirectoryArchive,
-  downloadWorkspacePath,
   fetchWorkspaceDirectory,
   fetchWorkspaceContentDirectory,
   fetchWorkspacePathBlob,
@@ -280,6 +329,11 @@ import {
 import { useWorkspaceFileTree } from './workspaceFileTree';
 import { createWorkspaceDirectoryRefresh } from './workspaceDirectoryRefresh';
 import { createWorkspaceUploadQueue, WORKSPACE_UPLOAD_WINDOW, type WorkspaceUploadTask } from './workspaceUploadQueue';
+import {
+  createWorkspaceDownloadQueue,
+  type WorkspaceDownloadRequest,
+  type WorkspaceDownloadTask
+} from './workspaceDownloadQueue';
 import { onWorkspaceRefresh } from '@/utils/workspaceEvents';
 import {
   collectWorkspaceDropTree,
@@ -496,12 +550,6 @@ const uploadTarget = ref('');
 const uploadInputRef = ref<HTMLInputElement | null>(null);
 const busy = ref(false);
 const refreshing = ref(false);
-/** 服务端打包期间为 true：工具栏按钮转圈、标题下挂状态说明，并阻止重复发起。 */
-const archiving = ref(false);
-/** 正在打包的目录路径（目录行内联转圈用），空串表示无。 */
-const archivingPath = ref('');
-/** 打包中目标的显示名（根目录用分组名兜底），随打包开始写入、结束清空。 */
-const archiveTargetName = ref('');
 const dragActive = ref(false);
 const newFileDialog = reactive({ visible: false, directory: '' });
 let workspaceRefreshStop: (() => void) | null = null;
@@ -1163,18 +1211,7 @@ const archiveDirectory = async (path: string, title: string): Promise<void> => {
     cancelText: t('common.cancel')
   });
   if (!confirmed) return;
-  archiving.value = true;
-  archivingPath.value = normalizeWorkspaceRelativePath(path);
-  archiveTargetName.value = name;
-  try {
-    await downloadWorkspaceDirectoryArchive(path);
-  } catch (error) {
-    ElMessage.error(resolveWorkspaceErrorMessage(error, t('messenger.filesArea.archiveFailed')));
-  } finally {
-    archiving.value = false;
-    archivingPath.value = '';
-    archiveTargetName.value = '';
-  }
+  enqueueDownloads([{ path, name: `${name}.zip`, archive: true }]);
 };
 
 const handleDownloadCurrentDirectory = async () => {
@@ -1335,7 +1372,7 @@ const runRowCommand = async (command: string, row: WorkspaceVisibleRow | null) =
     case 'download': {
       const paths = commandSelectionPaths(row);
       if (paths.length > 1) await downloadSelectionPaths(paths);
-      else await runAction(() => downloadWorkspacePath(row.path), t('messenger.filesArea.downloadFailed'));
+      else enqueueDownloads([{ path: row.path, name: row.name, size: row.size }]);
       return;
     }
     case 'archive': {
@@ -1358,18 +1395,6 @@ const runRowCommand = async (command: string, row: WorkspaceVisibleRow | null) =
     }
     default:
       return;
-  }
-};
-
-const runAction = async (action: () => Promise<void>, fallback: string) => {
-  busy.value = true;
-  try {
-    await action();
-  } catch (error) {
-    if (error === 'cancel' || error === 'close') return;
-    ElMessage.error(resolveWorkspaceErrorMessage(error, fallback));
-  } finally {
-    busy.value = false;
   }
 };
 
@@ -1526,50 +1551,75 @@ const deleteSelection = async (paths: string[]) => {
   }
 };
 
-/** Bounded download fan-out (plan §6.6: download concurrency <= 3). */
-const DOWNLOAD_CONCURRENCY = 3;
-
-const downloadSelection = async (paths: string[]) => {
-  const kindByPath = new Map(rows.value.map((row) => [row.path, row.kind]));
-  let cursor = 0;
-  let done = 0;
-  const workers = Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, paths.length) }, async () => {
-    for (;;) {
-      const index = cursor;
-      cursor += 1;
-      const path = paths[index];
-      if (!path) return;
-      try {
-        // Directories are packaged as a zip; files are streamed as-is.
-        if (kindByPath.get(path) === 'dir') {
-          await downloadWorkspaceDirectoryArchive(path, undefined, { notify: false });
-        } else {
-          await downloadWorkspacePath(path, undefined, { notify: false });
-        }
-        done += 1;
-      } catch (error) {
-        // Keep going; a single failure should not abort the whole batch.
-      }
+const DOWNLOAD_VISIBLE_TASKS = 12;
+const downloadQueue = createWorkspaceDownloadQueue({
+  concurrency: 3,
+  onDrained: (summary) => {
+    if (summary.done === 1 && summary.failed === 0) {
+      ElMessage.success(t('common.downloaded', { name: summary.name }));
+    } else if (summary.done > 0) {
+      ElMessage.success(t('messenger.filesArea.batchDownloadDone', { count: summary.done }));
     }
-  });
-  await Promise.all(workers);
-  return done;
+    if (summary.failed > 0) {
+      ElMessage.error(t('messenger.filesArea.downloadFailedCount', { count: summary.failed }));
+    }
+  }
+});
+
+const archiving = computed(() =>
+  downloadQueue.tasks.some((task) =>
+    task.archive && (task.status === 'queued' || task.status === 'downloading')
+  )
+);
+const archivingPath = computed(() =>
+  downloadQueue.tasks.find((task) =>
+    task.archive && (task.status === 'queued' || task.status === 'downloading')
+  )?.path || ''
+);
+const activeDownloadCount = computed(() =>
+  downloadQueue.tasks.filter((task) => task.status === 'queued' || task.status === 'downloading').length
+);
+const downloadTasks = computed(() => {
+  const tasks = downloadQueue.tasks;
+  const pending = tasks.filter((task) => task.status !== 'done');
+  if (pending.length >= DOWNLOAD_VISIBLE_TASKS) return pending.slice(0, DOWNLOAD_VISIBLE_TASKS);
+  return [...pending, ...tasks.filter((task) => task.status === 'done').slice(-2)];
+});
+
+const downloadPercent = (task: WorkspaceDownloadTask): number => {
+  if (task.status === 'done') return 100;
+  if (!task.size) return task.status === 'downloading' ? 100 : 0;
+  return Math.max(0, Math.min(100, Math.round((task.loaded / task.size) * 100)));
+};
+
+const downloadProgressLabel = (task: WorkspaceDownloadTask): string => {
+  if (task.status === 'queued') return t('messenger.filesArea.downloadQueued');
+  if (task.status === 'failed') return t('messenger.filesArea.downloadFailedShort');
+  if (task.status === 'cancelled') return t('messenger.filesArea.downloadCancelled');
+  if (task.status === 'done') return '100%';
+  return task.size ? `${downloadPercent(task)}%` : formatWorkspaceBytes(task.loaded);
+};
+
+const enqueueDownloads = (requests: WorkspaceDownloadRequest[]): void => {
+  if (!requests.length) return;
+  const result = downloadQueue.enqueue(requests);
+  if (result.rejected > 0) {
+    ElMessage.warning(t('messenger.filesArea.downloadQueueFull', { count: result.rejected }));
+  }
 };
 
 /** 批量下载：右键菜单对多选集合按整批执行。 */
 const downloadSelectionPaths = async (paths: string[]) => {
-  if (!paths.length) return;
-  busy.value = true;
-  try {
-    const done = await downloadSelection(paths);
-    if (done > 0) {
-      ElMessage.success(t('messenger.filesArea.batchDownloadDone', { count: done }));
-    } else {
-      ElMessage.error(t('messenger.filesArea.downloadFailed'));
-    }
-  } finally {
-    busy.value = false;
-  }
+  const rowByPath = new Map(rows.value.map((row) => [row.path, row]));
+  enqueueDownloads(paths.map((path) => {
+    const row = rowByPath.get(path);
+    return {
+      path,
+      name: row?.name || path.split('/').pop() || 'download',
+      size: row?.size,
+      archive: row?.kind === 'dir'
+    };
+  }));
 };
 
 const quoteEntryToChat = (row: WorkspaceVisibleRow) => {
@@ -1854,7 +1904,7 @@ const handlePreviewDownload = async () => {
     ElMessage.warning(t('interlink.workspace.downloadUnavailable'));
     return;
   }
-  await runAction(() => downloadWorkspacePath(preview.path), t('messenger.filesArea.downloadFailed'));
+  enqueueDownloads([{ path: preview.path, name: preview.title || 'download' }]);
 };
 
 const handlePreviewSave = async (content: string) => {
@@ -2003,6 +2053,7 @@ onBeforeUnmount(() => {
   workspaceRefreshStop = null;
   directoryRefresh.dispose();
   uploadQueue.dispose();
+  downloadQueue.dispose();
   clearSearchTimer();
   searchSerial += 1;
   searchAbort?.abort();

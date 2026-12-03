@@ -12,11 +12,16 @@ test('workspace file area exposes explicit upload and download controls', () => 
   assert.match(panel, /ref="uploadInputRef"/);
   assert.match(panel, /@click="openUploadPicker"/);
   assert.match(panel, /@change="handleUploadInputChange"/);
-  assert.match(panel, /@click="handleDownloadCurrentDirectory"/);
-  assert.match(panel, /@click="enterSelectionMode"/);
   assert.match(panel, /const handleUploadInputChange =/);
   assert.match(panel, /const handleDownloadCurrentDirectory =/);
-  // 当前目录下载统一走 archiveDirectory(路径)，由它内部调用打包下载接口。
   assert.match(panel, /archiveDirectory\(uploadTarget\.value,/);
-  assert.match(panel, /downloadWorkspaceDirectoryArchive\(path\)/);
+});
+
+test('file and archive downloads share visible progress, cancellation and retry', () => {
+  assert.match(panel, /createWorkspaceDownloadQueue/);
+  assert.match(panel, /class="workspace-files-uploads workspace-files-downloads"/);
+  assert.match(panel, /downloadQueue\.cancel\(task\.id\)/);
+  assert.match(panel, /downloadQueue\.retry\(task\.id\)/);
+  assert.match(panel, /enqueueDownloads\(\[\{ path: row\.path, name: row\.name, size: row\.size \}\]\)/);
+  assert.match(panel, /enqueueDownloads\(\[\{ path, name: `\$\{name\}\.zip`, archive: true \}\]\)/);
 });

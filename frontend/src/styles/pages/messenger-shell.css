@@ -1409,37 +1409,30 @@ button.messenger-sidebar-workspace-row {
   color: var(--mz-primary);
 }
 
-/* 打包下载进行中的状态条：与远程提示条同形，取中性色；出现时轻淡入。 */
-.workspace-files-busy-note {
-  display: flex;
+.workspace-files-download-progress {
   flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  margin: 0 var(--mz-sidebar-padding) 4px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--mz-hover, #f1efec);
-  color: var(--mz-text-secondary);
-  font-size: var(--mz-font-xs);
-  animation: workspace-files-note-in 0.18s ease-out;
+  min-width: 38px;
+  color: var(--mz-text-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
-@keyframes workspace-files-note-in {
-  from {
-    opacity: 0;
-    transform: translateY(-3px);
+.workspace-files-upload-track.is-indeterminate .workspace-files-upload-bar {
+  animation: workspace-files-download-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes workspace-files-download-indeterminate {
+  0% {
+    opacity: 0.35;
+    transform: translateX(-100%);
   }
-  to {
+  50% {
     opacity: 1;
-    transform: none;
   }
-}
-
-.workspace-files-busy-note span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  100% {
+    opacity: 0.35;
+    transform: translateX(100%);
+  }
 }
 
 /* 远程工作区投影不完整时的提示条（互通 §6.3）。 */
