@@ -3558,7 +3558,7 @@ fn compute_image_view_stats(image: &DynamicImage) -> ImageViewStats {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop-control", any(windows, target_os = "linux")))]
 mod live_cache_tests;
 #[cfg(test)]
 mod tests {

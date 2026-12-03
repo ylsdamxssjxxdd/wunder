@@ -728,6 +728,16 @@ pub async fn build_followup_user_message(result_data: &Value) -> Result<Option<V
     let current_data_url = read_screenshot_data_url(&payload.current_path).await?;
     let mut content = vec![json!({ "type": "text", "text": payload.prompt })];
     content.push(json!({
+        "type": "text",
+        "text": crate::i18n::prompt_t_with_params(
+            "tool.read_image.followup_path_hint",
+            &std::collections::HashMap::from([(
+                "path".to_string(),
+                payload.current_path.to_string_lossy().to_string(),
+            )]),
+        )
+    }));
+    content.push(json!({
         "type": "image_url",
         "image_url": { "url": current_data_url }
     }));
@@ -2249,7 +2259,11 @@ unsafe fn x11_restore_keycodes(
 ///
 /// Layout characters keep using their real keycodes. Every distinct character
 /// that no keycode types gets its own borrowed keycode, so a client that
-/// processes events late still resolves each press correctly.
+/// processes events late still resolves each press correctly. Borrowed keycodes
+/// are re-pointed once per batch, up front: changing a keycode between presses
+/// makes an already queued press resolve with the newer mapping (`ab中文`
+/// arriving as `ab文文`), and pressing right after a change resolves with the
+/// older one (`你` arriving as garbage).
 #[cfg(target_os = "linux")]
 unsafe fn x11_type_segments(
     xlib: &x11_dl::xlib::Xlib,
@@ -2258,80 +2272,100 @@ unsafe fn x11_type_segments(
     borrowed: Option<&X11BorrowedKeycodes>,
     segments: &[TextSegment],
 ) -> Result<()> {
-    let mut assigned: std::collections::HashMap<char, u8> = std::collections::HashMap::new();
-    let mut next_keycode = 0usize;
-    for segment in segments {
-        match segment {
-            TextSegment::Enter => {
-                x11_fake_key(xlib, xtest, display, "Return", true)?;
-                x11_fake_key(xlib, xtest, display, "Return", false)?;
-            }
-            TextSegment::Tab => {
-                x11_fake_key(xlib, xtest, display, "Tab", true)?;
-                x11_fake_key(xlib, xtest, display, "Tab", false)?;
-            }
-            TextSegment::Char(ch) => {
-                if let Some((keycode, keysym)) = x11_char_mapping(xlib, display, *ch) {
-                    // The unshifted and shifted level tell us whether a plain
-                    // keycode would type the wrong character (e.g. uppercase
-                    // letters and punctuation need Shift).
-                    let unshifted = (xlib.XkbKeycodeToKeysym)(display, keycode as u8, 0, 0);
-                    let shifted = (xlib.XkbKeycodeToKeysym)(display, keycode as u8, 0, 1);
-                    let needs_shift = shifted == keysym && unshifted != keysym;
-                    let shift = if needs_shift {
-                        Some(x11_keysym_keycode(xlib, display, "Shift_L")?)
-                    } else {
-                        None
-                    };
-                    if let Some(shift_code) = shift {
-                        x11_fake_keycode(xtest, display, shift_code, true)?;
-                    }
-                    x11_fake_keycode(xtest, display, keycode, true)?;
-                    x11_fake_keycode(xtest, display, keycode, false)?;
-                    if let Some(shift_code) = shift {
-                        x11_fake_keycode(xtest, display, shift_code, false)?;
-                    }
-                } else {
-                    let borrowed = borrowed.ok_or_else(|| {
-                        anyhow!("当前 X11 键位表没有空闲键位，无法输入非 ASCII 字符")
-                    })?;
-                    let keycode = match assigned.get(ch) {
-                        Some(keycode) => *keycode,
-                        None => {
-                            if next_keycode >= borrowed.owned.len() {
-                                // 这一批键位都用过了：先让客户端把已发出的按键解析完，
-                                // 再把键位指向新一批字符，避免它按新映射回读旧按键。
-                                (xlib.XSync)(display, 0);
-                                std::thread::sleep(X11_KEYMAP_SETTLE);
-                                assigned.clear();
-                                next_keycode = 0;
-                            }
-                            let keycode = borrowed.owned[next_keycode].0;
-                            next_keycode += 1;
-                            x11_point_keycode_at(
-                                xlib,
-                                display,
-                                keycode,
-                                borrowed.keysyms_per_keycode,
-                                *ch,
-                            );
-                            assigned.insert(*ch, keycode);
-                            keycode
+    let mut index = 0usize;
+    while index < segments.len() {
+        // 先扫出这一批要用的不同字符，一次改完键位再发按键。
+        let mut batch_chars: Vec<char> = Vec::new();
+        let mut batch_end = segments.len();
+        if let Some(borrowed) = borrowed {
+            let mut cursor = index;
+            while cursor < segments.len() {
+                if let TextSegment::Char(ch) = segments[cursor] {
+                    if x11_char_mapping(xlib, display, ch).is_none()
+                        && !batch_chars.iter().any(|known| *known == ch)
+                    {
+                        if batch_chars.len() >= borrowed.owned.len() {
+                            break;
                         }
-                    };
-                    x11_fake_keycode(xtest, display, u32::from(keycode), true)?;
-                    x11_fake_keycode(xtest, display, u32::from(keycode), false)?;
+                        batch_chars.push(ch);
+                    }
                 }
+                cursor += 1;
+            }
+            batch_end = cursor.max(index + 1);
+            if !batch_chars.is_empty() {
+                // 上一批按键先让客户端消化完，再改键位。
+                (xlib.XSync)(display, 0);
+                std::thread::sleep(X11_KEYMAP_SETTLE);
+                for (slot, ch) in batch_chars.iter().enumerate() {
+                    x11_point_keycode_at(
+                        xlib,
+                        display,
+                        borrowed.owned[slot].0,
+                        borrowed.keysyms_per_keycode,
+                        *ch,
+                    );
+                }
+                (xlib.XSync)(display, 0);
+                // 客户端处理 MappingNotify 需要时间，等它跟上再按键。
+                std::thread::sleep(X11_KEYMAP_SETTLE);
             }
         }
-        (xlib.XSync)(display, 0);
-        std::thread::sleep(X11_TYPING_INTERVAL);
+        for segment in &segments[index..batch_end] {
+            match segment {
+                TextSegment::Enter => {
+                    x11_fake_key(xlib, xtest, display, "Return", true)?;
+                    x11_fake_key(xlib, xtest, display, "Return", false)?;
+                }
+                TextSegment::Tab => {
+                    x11_fake_key(xlib, xtest, display, "Tab", true)?;
+                    x11_fake_key(xlib, xtest, display, "Tab", false)?;
+                }
+                TextSegment::Char(ch) => {
+                    if let Some((keycode, keysym)) = x11_char_mapping(xlib, display, *ch) {
+                        // The unshifted and shifted level tell us whether a plain
+                        // keycode would type the wrong character (e.g. uppercase
+                        // letters and punctuation need Shift).
+                        let unshifted = (xlib.XkbKeycodeToKeysym)(display, keycode as u8, 0, 0);
+                        let shifted = (xlib.XkbKeycodeToKeysym)(display, keycode as u8, 0, 1);
+                        let needs_shift = shifted == keysym && unshifted != keysym;
+                        let shift = if needs_shift {
+                            Some(x11_keysym_keycode(xlib, display, "Shift_L")?)
+                        } else {
+                            None
+                        };
+                        if let Some(shift_code) = shift {
+                            x11_fake_keycode(xtest, display, shift_code, true)?;
+                        }
+                        x11_fake_keycode(xtest, display, keycode, true)?;
+                        x11_fake_keycode(xtest, display, keycode, false)?;
+                        if let Some(shift_code) = shift {
+                            x11_fake_keycode(xtest, display, shift_code, false)?;
+                        }
+                    } else {
+                        let borrowed = borrowed.ok_or_else(|| {
+                            anyhow!("当前 X11 键位表没有空闲键位，无法输入非 ASCII 字符")
+                        })?;
+                        let slot = batch_chars
+                            .iter()
+                            .position(|known| known == ch)
+                            .ok_or_else(|| {
+                                anyhow!("当前 X11 键位表没有空闲键位，无法输入非 ASCII 字符")
+                            })?;
+                        let keycode = borrowed.owned[slot].0;
+                        x11_fake_keycode(xtest, display, u32::from(keycode), true)?;
+                        x11_fake_keycode(xtest, display, u32::from(keycode), false)?;
+                    }
+                }
+            }
+            (xlib.XSync)(display, 0);
+            std::thread::sleep(X11_TYPING_INTERVAL);
+        }
+        index = batch_end;
     }
     (xlib.XSync)(display, 0);
-    if !assigned.is_empty() {
-        // 还原键位前同样要留出解析时间，否则最后几个字符可能按原始映射解释。
-        std::thread::sleep(X11_KEYMAP_SETTLE);
-    }
+    // 还原键位前留出解析时间，否则最后几个字符可能按原始映射解释。
+    std::thread::sleep(X11_KEYMAP_SETTLE);
     Ok(())
 }
 
@@ -3009,7 +3043,7 @@ mod tests {
             .get("content")
             .and_then(Value::as_array)
             .expect("content array");
-        assert_eq!(content.len(), 2);
+        assert_eq!(content.len(), 3);
         assert_eq!(
             content[0]
                 .get("text")
@@ -3018,12 +3052,22 @@ mod tests {
             "check desktop"
         );
         assert!(content[1]
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .contains(&format!("[image_path:{}]", current_path.display())));
+        assert!(content[2]
             .get("image_url")
             .and_then(Value::as_object)
             .and_then(|obj| obj.get("url"))
             .and_then(Value::as_str)
             .unwrap_or_default()
             .starts_with("data:image/png;base64,"));
+        let projection = crate::services::image_context::sent_inline_image_projection(
+            std::slice::from_ref(&message),
+        );
+        assert_eq!(projection.len(), 1);
+        assert_eq!(projection[0].path, current_path.to_string_lossy().as_ref());
 
         let _ = std::fs::remove_file(current_path);
         let _ = std::fs::remove_dir_all(temp_dir);

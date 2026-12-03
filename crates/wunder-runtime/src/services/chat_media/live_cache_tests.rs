@@ -42,6 +42,7 @@ async fn request_usage(
     body.get("usage").cloned().expect("live usage")
 }
 
+#[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
 #[tokio::test]
 async fn frozen_image_projection_reuses_live_provider_cache_when_gated() {
     let Ok(key) = std::env::var("WUNDER_LIVE_API_KEY") else {
@@ -60,23 +61,21 @@ async fn frozen_image_projection_reuses_live_provider_cache_when_gated() {
     image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]))
         .save(&second)
         .expect("write second");
-    let first_url = super::load_image_data_url_for_path(first.to_str().expect("path"))
-        .await
-        .expect("first data URL");
     let omitted = crate::services::chat_payload_sanitizer::INLINE_IMAGE_OMITTED_TEXT;
+    let desktop =
+        crate::services::tools::build_desktop_followup_user_message(&json!({
+            "screenshot_path": first.to_string_lossy().to_string(),
+            "followup_prompt": "记录第一张图。",
+        }))
+        .await
+        .expect("desktop followup")
+        .expect("desktop message");
     let nonce = uuid::Uuid::new_v4();
     let previous = vec![
         json!({"role": "system", "content": format!(
             "缓存测试隔离标识 {nonce}。{}", "稳定前缀。".repeat(4000)
         )}),
-        json!({
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "记录第一张图。"},
-                {"type": "text", "text": format!("[image_path:{}]", first.display())},
-                {"type": "image_url", "image_url": {"url": first_url}},
-            ]
-        }),
+        desktop,
         json!({"role": "assistant", "content": "已记录。"}),
         json!({
             "role": "user",
