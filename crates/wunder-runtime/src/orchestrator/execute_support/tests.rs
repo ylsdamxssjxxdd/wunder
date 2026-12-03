@@ -647,15 +647,24 @@ fn responses_action_routes_to_existing_permission_and_replays_original_call() {
     assert_eq!(plan.planned[0].name, runtime);
     assert_eq!(plan.planned[0].function_name, "memory_list");
     assert!(plan.planned[0].argument_error.is_none());
-    assert_eq!(plan.planned[0].call.arguments, json!({"action":"list", "limit":1}));
-    assert!(build_planned_tool_calls(parse(), &HashSet::new(), Some(&tooling))
-        .planned
-        .is_empty());
+    assert_eq!(
+        plan.planned[0].call.arguments,
+        json!({"action":"list", "limit":1})
+    );
+    assert!(
+        build_planned_tool_calls(parse(), &HashSet::new(), Some(&tooling))
+            .planned
+            .is_empty()
+    );
 
     let mut calls = parse();
     calls[0].arguments["content"] = json!("");
     let invalid = build_planned_tool_calls(calls, &allowed, Some(&tooling));
-    assert!(invalid.planned[0].argument_error.as_deref().unwrap().contains("content"));
+    assert!(invalid.planned[0]
+        .argument_error
+        .as_deref()
+        .unwrap()
+        .contains("content"));
     let notice = build_invalid_tool_call_model_notice(&[], &allowed, Some(&tooling));
     assert_eq!(notice["allowed_tool_names_sample"], json!(["memory_list"]));
     let history =
@@ -1314,20 +1323,24 @@ fn persisted_tool_call_id_accepts_string_and_numeric_ids() {
 #[test]
 fn context_shrink_cause_prefers_the_thinking_budget_resend() {
     assert_eq!(
-        classify_context_shrink_cause(true, false),
+        classify_context_shrink_cause(true, false, false),
         "thinking_budget_resend"
     );
     assert_eq!(
-        classify_context_shrink_cause(true, true),
+        classify_context_shrink_cause(true, true, false),
         "thinking_budget_resend"
     );
     assert_eq!(
-        classify_context_shrink_cause(false, true),
+        classify_context_shrink_cause(false, true, false),
         "inline_images_omitted"
     );
     assert_eq!(
-        classify_context_shrink_cause(false, false),
+        classify_context_shrink_cause(false, false, false),
         "provider_accounting"
+    );
+    assert_eq!(
+        classify_context_shrink_cause(false, false, true),
+        "history_rewrite"
     );
 }
 

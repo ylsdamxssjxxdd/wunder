@@ -11,13 +11,14 @@ use super::{PgConn, PostgresStorage};
 use crate::storage::rollout::{ROLLOUT_MAX_APPEND_BYTES, ROLLOUT_MAX_RECORD_BYTES};
 use crate::storage::thread_store::{
     compact_model_context_payload, compact_replayed_model_message, replay_checkpoint,
-    strip_responses_reasoning_from_chat_event,
+    replay_model_message_with_terminal_pairs, strip_responses_reasoning_from_chat_event,
 };
 use crate::storage::StorageLifecycle;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::Arc;
 use wunder_core::storage_policy::prepare_for_persistence;
 use wunder_core::thread_store::*;
@@ -223,10 +224,12 @@ impl PostgresThreadStore {
             return Err(ThreadStoreError::CorruptHistory{message:"model context exceeds its read budget; an explicit context checkpoint is required".into()});
         }
         let mut messages = Vec::new();
+        let mut terminal_tool_call_ids = HashSet::new();
         for record in context.records {
             match record.record {
                 CanonicalRecord::Compacted(checkpoint) => {
                     replay_checkpoint(checkpoint, &mut messages);
+                    terminal_tool_call_ids.clear();
                 }
                 CanonicalRecord::ResponseItem(item) if excluding_turn != Some(&item.turn_id) => {
                     // Re-apply the projection at read time as well.  Stress
@@ -235,9 +238,11 @@ impl PostgresThreadStore {
                     // are compacted before persistence.  Keeping this boundary
                     // deterministic prevents audit metadata from entering a
                     // resumed model request and preserves prompt-cache hits.
-                    if let Some(message) = compact_replayed_model_message(item.payload) {
-                        messages.push(message);
-                    }
+                    replay_model_message_with_terminal_pairs(
+                        &mut messages,
+                        item.payload,
+                        &mut terminal_tool_call_ids,
+                    );
                 }
                 _ => {}
             }

@@ -11,7 +11,7 @@ use crate::prompting::read_prompt_template;
 use crate::tools::resolve_tool_name;
 use crate::workspace::WorkspaceManager;
 use chrono::DateTime;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -1011,6 +1011,44 @@ fn is_terminal_replay_tool_call(payload: &Value) -> bool {
     let canonical = resolve_tool_name(name.trim());
     canonical == resolve_tool_name(FINAL_RESPONSE_TOOL_NAME)
         || canonical == resolve_tool_name(A2UI_TOOL_NAME)
+}
+
+pub(crate) fn terminal_replay_tool_call_ids(item: &Value) -> HashSet<String> {
+    fn collect(payload: &Value, ids: &mut HashSet<String>) {
+        match payload {
+            Value::Array(items) => {
+                for item in items {
+                    collect(item, ids);
+                }
+            }
+            Value::Object(_) => {
+                if is_terminal_replay_tool_call(payload) {
+                    if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                        let id = id.trim();
+                        if !id.is_empty() {
+                            ids.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+            Value::String(text) => {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    collect(&parsed, ids);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut ids = HashSet::new();
+    if let Some(payload) = extract_tool_calls_payload(item) {
+        collect(&payload, &mut ids);
+    }
+    ids
+}
+
+pub(crate) fn replay_tool_result_call_id(item: &Value) -> Option<String> {
+    extract_tool_call_id(item)
 }
 
 fn extract_replay_tool_call_name(payload: &Value) -> Option<&str> {
@@ -2243,11 +2281,9 @@ mod tests {
                 "current question".to_string(),
             ]
         );
-        assert!(
-            kept_contents
-                .iter()
-                .all(|content| !content.contains("dropped") && !content.contains("old tail"))
-        );
+        assert!(kept_contents
+            .iter()
+            .all(|content| !content.contains("dropped") && !content.contains("old tail")));
     }
 
     #[test]
@@ -2423,7 +2459,11 @@ mod tests {
             COMPACTION_CONTINUATION_KIND, COMPACTION_KIND_FIELD, COMPACTION_SUMMARY_KIND,
         };
         let dir = tempdir().unwrap();
-        let path = dir.path().join("history.sqlite").to_string_lossy().into_owned();
+        let path = dir
+            .path()
+            .join("history.sqlite")
+            .to_string_lossy()
+            .into_owned();
         let db = SqliteStorage::new(path.clone());
         let rows = vec![
             json!({"role":"user", "content":"sample summary", COMPACTION_KIND_FIELD: COMPACTION_SUMMARY_KIND}),
@@ -2433,16 +2473,25 @@ mod tests {
         ];
         let after = json!({"role":"assistant", "content":"continued response"});
         let next_user = json!({"role":"user", "content":"new question"});
-        seed_context_rows(dir.path(), &db, "user", "thread", vec![
-            json!({"role":"user", "content":"superseded input"}),
-            json!({"role":"system", "content":"sample summary", "meta":{
+        seed_context_rows(
+            dir.path(),
+            &db,
+            "user",
+            "thread",
+            vec![
+                json!({"role":"user", "content":"superseded input"}),
+                json!({"role":"system", "content":"sample summary", "meta":{
                 "type":COMPACTION_META_TYPE, COMPACTION_REPLACEMENT_HISTORY_META_KEY: rows}}),
-            after.clone(), next_user.clone(),
-        ]);
+                after.clone(),
+                next_user.clone(),
+            ],
+        );
         drop(db);
         let workspace = WorkspaceManager::new(
             &dir.path().join("workspace").to_string_lossy(),
-            Arc::new(SqliteStorage::new(path)), 0, &HashMap::new(),
+            Arc::new(SqliteStorage::new(path)),
+            0,
+            &HashMap::new(),
         );
         let rebuilt = HistoryManager.load_history_messages(&workspace, "user", "thread", 0);
         assert_eq!(rebuilt, [rows, vec![after, next_user]].concat());

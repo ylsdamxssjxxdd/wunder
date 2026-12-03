@@ -307,6 +307,10 @@
     "en-US": "Cause: rebuilt history replaced inline images with placeholders, so image tokens are no longer counted.",
     "zh-CN": "成因：历史重建把内联图片替换为占位符，图片 token 不再计入提示。"
   },
+  "context_shrink.cause.history_rewrite": {
+    "en-US": "Cause: rebuilt local history changed an already-sent message prefix; the divergence index is recorded separately.",
+    "zh-CN": "成因：本地历史重建改写了已发送的消息前缀，分歧位置已单独记录。"
+  },
   "context_shrink.cause.provider_accounting": {
     "en-US": "Cause: the provider truncated the prompt or changed usage accounting; the local message history did not shrink.",
     "zh-CN": "成因：模型服务端截断提示词或用量口径变化，本地消息历史并未缩短。"

@@ -173,6 +173,13 @@ pub(super) fn normalize_model_context_message(message: Value) -> Option<Value> {
                 Value::String(reasoning.to_string()),
             );
         }
+        if let Some(thinking) = obj
+            .get("anthropic_thinking_blocks")
+            .cloned()
+            .filter(|value| value.as_array().is_some_and(|blocks| !blocks.is_empty()))
+        {
+            normalized.insert("anthropic_thinking_blocks".to_string(), thinking);
+        }
         if let Some(tool_calls) = extract_tool_calls_payload(&Value::Object(obj.clone())) {
             normalized.insert("tool_calls".to_string(), tool_calls);
         }
@@ -220,7 +227,11 @@ fn assistant_model_context_message_is_empty(message: &Value) -> bool {
         .and_then(Value::as_str)
         .map(str::trim)
         .is_some_and(|value| !value.is_empty());
-    if has_tool_calls || has_reasoning {
+    let has_thinking = message
+        .get("anthropic_thinking_blocks")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| !blocks.is_empty());
+    if has_tool_calls || has_reasoning || has_thinking {
         return false;
     }
     match message.get("content").unwrap_or(&Value::Null) {
@@ -734,6 +745,30 @@ mod tests {
         let person = json!({ "role": "user", "content": "继续" });
         let normalized = normalize_model_context_message(person).expect("context message");
         assert!(normalized.get(INTERNAL_USER_FLAG).is_none());
+    }
+
+    #[test]
+    fn model_context_normalization_preserves_signed_thinking_blocks() {
+        let message = json!({
+            "role": "assistant",
+            "content": "",
+            "anthropic_thinking_blocks": [{
+                "type": "thinking",
+                "thinking": "signed reasoning",
+                "signature": "signed-abc"
+            }]
+        });
+
+        let normalized = normalize_model_context_message(message).expect("thinking assistant");
+
+        assert_eq!(
+            normalized["anthropic_thinking_blocks"][0]["signature"],
+            json!("signed-abc")
+        );
+        assert_eq!(
+            normalized["anthropic_thinking_blocks"][0]["thinking"],
+            json!("signed reasoning")
+        );
     }
 
     #[test]

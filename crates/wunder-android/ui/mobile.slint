@@ -7,7 +7,7 @@
 
 import { I18n } from "../../../crates/wunder-desktop/frontend/ui/i18n.slint";
 export { I18n }
-import { DeviceScale, Theme, TimelineRow, ChatAttachment, ModelCard, MdBlock, MdCell, Conversation, TurnStatMetric, InquiryQuestion, CommandTask, SubagentItem, TurnMark, PlanStep, QueueTurn } from "../../../crates/wunder-desktop/frontend/ui/theme.slint";
+import { DeviceScale, Theme, ContextGauge, TimelineRow, ChatAttachment, ModelCard, MdBlock, MdCell, Conversation, TurnStatMetric, InquiryQuestion, CommandTask, SubagentItem, TurnMark, PlanStep, QueueTurn } from "../../../crates/wunder-desktop/frontend/ui/theme.slint";
 export { DeviceScale, Theme, TimelineRow, ChatAttachment, ModelCard, MdBlock, MdCell, Conversation, TurnStatMetric, InquiryQuestion }
 import { TimelineView } from "../../../crates/wunder-desktop/frontend/ui/timeline.slint";
 
@@ -495,7 +495,7 @@ export component MobileWindow inherits Window {
     in property <CtxTip> context-tip;
     in-out property <length> context-tip-x: 0px;
     in-out property <length> context-tip-y: 0px;
-    private property <float> context-fill: min(1.0, max(0.0, root.context-usage));
+    private property <float> context-fill: ContextGauge.liquid(root.context-usage);
     private property <color> context-color: root.context-compacted ? #DC2626
         : root.context-usage >= 0.92 ? #DC2626
         : root.context-usage >= 0.82 ? #EA580C : #F97316;

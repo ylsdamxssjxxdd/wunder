@@ -20,7 +20,11 @@ use super::execute_support::*;
 /// 解释模型为什么突然“忘了”此前的上下文。
 const CONTEXT_SHRINK_ALERT_TOKENS: i64 = 1024;
 
-fn attach_provider_reasoning(target: &mut Value, blocks: &Option<Value>, responses: &Option<Value>) {
+fn attach_provider_reasoning(
+    target: &mut Value,
+    blocks: &Option<Value>,
+    responses: &Option<Value>,
+) {
     if let Some(blocks) = blocks {
         target["anthropic_thinking_blocks"] = blocks.clone();
     }
@@ -1327,12 +1331,13 @@ impl Orchestrator {
                         let delta = context_tokens_before_request.saturating_sub(tokens);
                         // 只知道“少了”帮不上人：把本轮能判定的成因一起写进去。
                         // 思考预算重发会让提示词丢掉此前的思考文本；内联图占位
-                        // 会让图片 token 不再计入；两者都不成立时才是服务端口径。
+                        // 会让图片 token 不再计入；已发送前缀被改写则属于本地历史变化。
                         let inline_images_omitted =
                             super::execute_support::messages_omitted_inline_images(&messages);
                         let likely_cause = super::execute_support::classify_context_shrink_cause(
                             transport_recovery_used,
                             inline_images_omitted,
+                            divergence.is_some(),
                         );
                         let local_estimate_tokens =
                             crate::token_utils::estimate_messages_tokens(&messages);
@@ -1358,6 +1363,7 @@ impl Orchestrator {
                             "local_estimate_tokens": local_estimate_tokens,
                             "transport_recovery_used": transport_recovery_used,
                             "inline_images_omitted": inline_images_omitted,
+                            "history_diverged_at": divergence,
                             "context_usage_source": "provider_observed",
                         });
                         round_info.insert_into(shrink_payload.as_object_mut().expect("shrink object"));

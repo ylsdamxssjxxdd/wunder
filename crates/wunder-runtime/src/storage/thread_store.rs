@@ -4,16 +4,16 @@
 //! and only an explicit append, recovery, or rebuild advances the projection.
 
 use super::rollout::{
-    AppendReceipt, ROLLOUT_MAX_APPEND_BYTES, ROLLOUT_MAX_RECORD_BYTES, RolloutDescriptor,
-    RolloutRecorder,
+    AppendReceipt, RolloutDescriptor, RolloutRecorder, ROLLOUT_MAX_APPEND_BYTES,
+    ROLLOUT_MAX_RECORD_BYTES,
 };
 use super::rollout_compression::{self, CompressionOptions, MaintenancePass, RolloutReader};
 use super::thread_history::{ThreadHistoryCursor, ThreadHistoryPageRequest, ThreadHistoryStore};
 use crate::core::blocking;
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::{TimeZone, Utc};
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -152,32 +152,69 @@ pub(crate) fn compact_replayed_model_message(
     Some(compact_model_context_payload(normalized))
 }
 
+pub(crate) fn replay_model_message_with_terminal_pairs(
+    messages: &mut Vec<serde_json::Value>,
+    payload: serde_json::Value,
+    terminal_tool_call_ids: &mut HashSet<String>,
+) {
+    let role = payload
+        .get("role")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if role == "assistant" {
+        terminal_tool_call_ids.extend(crate::services::history::terminal_replay_tool_call_ids(
+            &payload,
+        ));
+    } else if role == "tool"
+        && crate::services::history::replay_tool_result_call_id(&payload)
+            .is_some_and(|id| terminal_tool_call_ids.contains(&id))
+    {
+        return;
+    }
+    if let Some(message) = compact_replayed_model_message(payload) {
+        messages.push(message);
+    }
+}
+
 /// Old checkpoints stored the actual summary without a provenance field. Only
 /// identify it *inside* a checkpoint, against that checkpoint's own summary;
 /// a user typing the same heading in an ordinary message has no such meaning.
 /// Never invent the missing continuation of an already-written checkpoint.
-pub(crate) fn replay_checkpoint(checkpoint: CompactionCheckpoint, messages: &mut Vec<serde_json::Value>) {
+pub(crate) fn replay_checkpoint(
+    checkpoint: CompactionCheckpoint,
+    messages: &mut Vec<serde_json::Value>,
+) {
     use crate::orchestrator_constants::{COMPACTION_KIND_FIELD, COMPACTION_SUMMARY_KIND};
     use serde_json::Value;
     messages.clear();
-    let Value::Array(mut rows) = checkpoint.retained_context else { return };
-    if !rows.iter().any(|row| row.get(COMPACTION_KIND_FIELD).is_some()) {
+    let Value::Array(mut rows) = checkpoint.retained_context else {
+        return;
+    };
+    if !rows
+        .iter()
+        .any(|row| row.get(COMPACTION_KIND_FIELD).is_some())
+    {
         if let Some(summary) = checkpoint.summary.as_str().filter(|s| !s.trim().is_empty()) {
             // Some old writers formatted the row but left checkpoint.summary unprefixed.
             let prefixes = crate::i18n::get_known_prefixes("history.compaction_prefix");
             let mut matches = rows.iter_mut().filter(|row| {
-                row["role"] == "user" && row["content"].as_str().is_some_and(|text| {
-                    text.split_once('\n').is_some_and(|(heading, body)| {
-                        (text == summary || body == summary) && prefixes.iter().any(|p| p == heading)
+                row["role"] == "user"
+                    && row["content"].as_str().is_some_and(|text| {
+                        text.split_once('\n').is_some_and(|(heading, body)| {
+                            (text == summary || body == summary)
+                                && prefixes.iter().any(|p| p == heading)
+                        })
                     })
-                })
             });
             if let (Some(row), None) = (matches.next(), matches.next()) {
                 row[COMPACTION_KIND_FIELD] = COMPACTION_SUMMARY_KIND.into();
             }
         }
     }
-    messages.extend(rows.into_iter().filter_map(compact_replayed_model_message));
+    let mut terminal_tool_call_ids = HashSet::new();
+    for row in rows {
+        replay_model_message_with_terminal_pairs(messages, row, &mut terminal_tool_call_ids);
+    }
 }
 
 pub(crate) fn strip_responses_reasoning_from_chat_event(payload: &mut serde_json::Value) {
@@ -186,9 +223,15 @@ pub(crate) fn strip_responses_reasoning_from_chat_event(payload: &mut serde_json
         return;
     };
     payload.remove(field);
-    if let Some(meta) = payload.get_mut("meta").and_then(serde_json::Value::as_object_mut) {
+    if let Some(meta) = payload
+        .get_mut("meta")
+        .and_then(serde_json::Value::as_object_mut)
+    {
         meta.remove(field);
-        if let Some(history) = meta.get_mut("replacement_history").and_then(serde_json::Value::as_array_mut) {
+        if let Some(history) = meta
+            .get_mut("replacement_history")
+            .and_then(serde_json::Value::as_array_mut)
+        {
             for item in history {
                 strip_responses_reasoning_from_chat_event(item);
             }
@@ -1048,10 +1091,12 @@ impl LocalThreadStore {
             return Err(ThreadStoreError::CorruptHistory{message:"model context exceeds its read budget; an explicit context checkpoint is required".into()});
         }
         let mut messages = Vec::new();
+        let mut terminal_tool_call_ids = HashSet::new();
         for record in context.records {
             match record.record {
                 CanonicalRecord::Compacted(checkpoint) => {
                     replay_checkpoint(checkpoint, &mut messages);
+                    terminal_tool_call_ids.clear();
                 }
                 CanonicalRecord::ResponseItem(item) if excluding_turn != Some(&item.turn_id) => {
                     // Re-apply the projection at read time as well.  Stress
@@ -1060,9 +1105,11 @@ impl LocalThreadStore {
                     // are compacted before persistence.  Keeping this boundary
                     // deterministic prevents audit metadata from entering a
                     // resumed model request and preserves prompt-cache hits.
-                    if let Some(message) = compact_replayed_model_message(item.payload) {
-                        messages.push(message);
-                    }
+                    replay_model_message_with_terminal_pairs(
+                        &mut messages,
+                        item.payload,
+                        &mut terminal_tool_call_ids,
+                    );
                 }
                 _ => {}
             }
@@ -1098,11 +1145,11 @@ impl LocalThreadStore {
         mut progress: impl FnMut(i64, i64) + Send,
     ) -> Result<super::stress_model::StressThreadStats> {
         use super::stress_model::{
-            Rng, SYNTHETIC_PROFILE_ID, StressTurnStatistics, StressUsageAccumulator, base_seed,
-            build_answer_text, build_reasoning_text, build_tool_args,
+            base_seed, build_answer_text, build_reasoning_text, build_tool_args,
             build_tool_result_for_scenario, fill_template, iter_turn_plans_for_scenario,
             synthetic_initial_context_tokens, synthetic_initial_memory,
-            synthetic_initial_system_prompt, user_prompts, validate_spec,
+            synthetic_initial_system_prompt, user_prompts, validate_spec, Rng,
+            StressTurnStatistics, StressUsageAccumulator, SYNTHETIC_PROFILE_ID,
         };
         validate_spec(spec)?;
         let thread = ThreadId::new(spec.session_id.clone())?;
@@ -2988,10 +3035,7 @@ fn read_latest_compaction_checkpoint(
             let record: RolloutRecord =
                 serde_json::from_slice(&line).context("parse complete rollout context record")?;
             if let CanonicalRecord::Compacted(checkpoint) = record.record {
-                return Ok(Some(compaction_checkpoint_view(
-                    record.ordinal,
-                    checkpoint,
-                )));
+                return Ok(Some(compaction_checkpoint_view(record.ordinal, checkpoint)));
             }
         }
     }
@@ -3647,6 +3691,63 @@ mod stress_batch_tests {
     }
 
     #[test]
+    fn terminal_tool_results_are_filtered_with_their_calls() {
+        let mut messages = Vec::new();
+        let mut terminal_ids = HashSet::new();
+        let assistant = json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_final",
+                    "type": "function",
+                    "function": { "name": "final_response", "arguments": "{\"content\":\"done\"}" }
+                },
+                {
+                    "id": "call_read",
+                    "type": "function",
+                    "function": { "name": "read_file", "arguments": "{\"path\":\"a.txt\"}" }
+                }
+            ]
+        });
+        replay_model_message_with_terminal_pairs(&mut messages, assistant, &mut terminal_ids);
+        replay_model_message_with_terminal_pairs(
+            &mut messages,
+            json!({ "role": "tool", "tool_call_id": "call_final", "content": "done" }),
+            &mut terminal_ids,
+        );
+        replay_model_message_with_terminal_pairs(
+            &mut messages,
+            json!({ "role": "tool", "tool_call_id": "call_read", "content": "contents" }),
+            &mut terminal_ids,
+        );
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["tool_calls"][0]["id"], json!("call_read"));
+        assert_eq!(messages[1]["tool_call_id"], json!("call_read"));
+
+        replay_model_message_with_terminal_pairs(
+            &mut messages,
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_only_final",
+                    "type": "function",
+                    "function": { "name": "final_response", "arguments": "{\"content\":\"end\"}" }
+                }]
+            }),
+            &mut terminal_ids,
+        );
+        replay_model_message_with_terminal_pairs(
+            &mut messages,
+            json!({ "role": "tool", "tool_call_id": "call_only_final", "content": "end" }),
+            &mut terminal_ids,
+        );
+        assert_eq!(messages.len(), 2, "纯终止调用与结果必须一起省略");
+    }
+
+    #[test]
     fn compact_model_context_payload_uses_model_content_override() {
         let payload = json!({
             "role": "user",
@@ -3772,16 +3873,14 @@ mod stress_batch_tests {
             store.read_item(&thread, &item).await,
             Err(ThreadStoreError::Unavailable { .. })
         ));
-        assert!(
-            store
-                .append_chat_payload(
-                    "sample-owner",
-                    &serde_json::json!({"session_id":thread, "turn_id":turn,
+        assert!(store
+            .append_chat_payload(
+                "sample-owner",
+                &serde_json::json!({"session_id":thread, "turn_id":turn,
                     "item_id":item, "role":"user", "content":"sample input"}),
-                )
-                .await
-                .is_err()
-        );
+            )
+            .await
+            .is_err());
         assert_eq!(std::fs::metadata(&rollout).unwrap().len(), length);
     }
 
@@ -3815,14 +3914,12 @@ mod stress_batch_tests {
         reopened.delete_thread(&thread).await.unwrap();
         assert!(!rollout.exists());
         assert!(!reopened.deletion_pending(&thread).await.unwrap());
-        assert!(
-            reopened
-                .admission_store()
-                .unwrap()
-                .thread_ids_for_user("sample-owner", None, 10)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(reopened
+            .admission_store()
+            .unwrap()
+            .thread_ids_for_user("sample-owner", None, 10)
+            .unwrap()
+            .is_empty());
         reopened.delete_thread(&thread).await.unwrap();
     }
 
@@ -3852,15 +3949,13 @@ mod stress_batch_tests {
         assert!(store.delete_thread(&thread).await.is_err());
         assert!(store.deletion_pending(&thread).await.unwrap());
         let admissions = store.admission_store().unwrap();
-        assert!(
-            admissions
-                .accept(
-                    "sample-owner",
-                    thread.as_str(),
-                    &serde_json::json!({"content":"sample"})
-                )
-                .is_err()
-        );
+        assert!(admissions
+            .accept(
+                "sample-owner",
+                thread.as_str(),
+                &serde_json::json!({"content":"sample"})
+            )
+            .is_err());
         assert_eq!(
             admissions
                 .thread_ids_for_user("sample-owner", None, 10)
@@ -3885,12 +3980,10 @@ mod stress_batch_tests {
                 .next_rollout_ordinal,
             0
         );
-        assert!(
-            admissions
-                .thread_ids_for_user("sample-owner", None, 10)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(admissions
+            .thread_ids_for_user("sample-owner", None, 10)
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -3918,14 +4011,12 @@ mod stress_batch_tests {
         assert!(!store.deletion_pending(&thread).await.unwrap());
         assert!(rollout.exists());
         assert!(store.get_thread(&thread).await.is_ok());
-        assert!(
-            !store
-                .admission_store()
-                .unwrap()
-                .thread_ids_for_user("sample-owner", None, 10)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(!store
+            .admission_store()
+            .unwrap()
+            .thread_ids_for_user("sample-owner", None, 10)
+            .unwrap()
+            .is_empty());
         conn.execute_batch("ROLLBACK").unwrap();
         store.delete_thread(&thread).await.unwrap();
         assert!(!rollout.exists());
@@ -3972,24 +4063,20 @@ mod stress_batch_tests {
                 .unwrap();
         }
         assert_eq!(store.delete_user_threads("sample-owner").await.unwrap(), 1);
-        assert!(
-            admissions
-                .thread_ids_for_user("sample-owner", None, 100)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(admissions
+            .thread_ids_for_user("sample-owner", None, 100)
+            .unwrap()
+            .is_empty());
         assert!(matches!(
             store
                 .get_thread(&ThreadId::new("sample-delete").unwrap())
                 .await,
             Err(ThreadStoreError::NotFound { .. })
         ));
-        assert!(
-            store
-                .get_thread(&ThreadId::new("sample-retained").unwrap())
-                .await
-                .is_ok()
-        );
+        assert!(store
+            .get_thread(&ThreadId::new("sample-retained").unwrap())
+            .await
+            .is_ok());
         assert_eq!(store.delete_user_threads("sample-owner").await.unwrap(), 0);
     }
 
@@ -4164,10 +4251,9 @@ mod stress_batch_tests {
         let reopened = LocalThreadStore::open(root.path()).unwrap();
         let thread = ThreadId::new(spec.session_id).unwrap();
         let meta = reopened.session_meta(&thread).await.unwrap();
-        assert!(
-            meta.initial_system_prompt
-                .contains("synthetic storage stress profile")
-        );
+        assert!(meta
+            .initial_system_prompt
+            .contains("synthetic storage stress profile"));
         assert_eq!(
             meta.initial_memory
                 .as_ref()
@@ -4177,20 +4263,16 @@ mod stress_batch_tests {
         );
         let messages = reopened.model_messages(&thread, None).await.unwrap();
         assert_eq!(messages.first().unwrap()["role"], "user");
-        assert!(
-            messages
-                .iter()
-                .any(|message| message["role"] == "assistant")
-        );
+        assert!(messages
+            .iter()
+            .any(|message| message["role"] == "assistant"));
         // Request token breakdown is audit metadata and must not be replayed
         // into model context. The stress generator still persists it in the
         // canonical/UI records, while model_messages contains only protocol
         // fields needed to resume the conversation.
-        assert!(
-            messages
-                .iter()
-                .all(|message| message.get("request_token_breakdown").is_none())
-        );
+        assert!(messages
+            .iter()
+            .all(|message| message.get("request_token_breakdown").is_none()));
         let turns = reopened
             .list_turns(TurnListQuery {
                 thread_id: thread,
@@ -4278,24 +4360,20 @@ mod stress_batch_tests {
             reopened.session_meta(&thread).await.unwrap().history_base,
             Some(expected_base)
         );
-        assert!(
-            !reopened
-                .admission_store()
-                .unwrap()
-                .revert_pending(thread.as_str())
-                .unwrap()
-        );
+        assert!(!reopened
+            .admission_store()
+            .unwrap()
+            .revert_pending(thread.as_str())
+            .unwrap());
         let path = reopened.state_pool.clone();
         let id = thread.to_string();
-        assert!(
-            !db(move || Ok(super::super::thread_mutation::pending(
-                &*connect(&path)?,
-                &ThreadId::new(id)?
-            )?
-            .is_some()))
-            .await
-            .unwrap()
-        );
+        assert!(!db(move || Ok(super::super::thread_mutation::pending(
+            &*connect(&path)?,
+            &ThreadId::new(id)?
+        )?
+        .is_some()))
+        .await
+        .unwrap());
     }
 
     #[tokio::test]
@@ -4407,12 +4485,10 @@ mod stress_batch_tests {
             .await
             .unwrap();
         assert_ne!(reverted.current_rollout_id, source_rollout);
-        assert!(
-            store
-                .revert_through_turn(&source, &turn, &source_rollout)
-                .await
-                .is_err()
-        );
+        assert!(store
+            .revert_through_turn(&source, &turn, &source_rollout)
+            .await
+            .is_err());
         assert_eq!(
             store
                 .list_turns(TurnListQuery {
@@ -4763,11 +4839,9 @@ mod stress_batch_tests {
         admissions
             .register_owner("user-a", "thread-sample")
             .unwrap();
-        assert!(
-            admissions
-                .register_owner("user-b", "thread-sample")
-                .is_err()
-        );
+        assert!(admissions
+            .register_owner("user-b", "thread-sample")
+            .is_err());
     }
 
     #[tokio::test]

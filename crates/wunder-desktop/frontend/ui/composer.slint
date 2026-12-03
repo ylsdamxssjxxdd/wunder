@@ -1,5 +1,5 @@
 import { I18n } from "i18n.slint";
-import { Theme, ChatAttachment, CommandTask, SubagentItem, ModelCard, PlanStep, InquiryQuestion, QueueTurn, DraftRecall } from "theme.slint";
+import { Theme, ContextGauge, ChatAttachment, CommandTask, SubagentItem, ModelCard, PlanStep, InquiryQuestion, QueueTurn, DraftRecall } from "theme.slint";
 import { Action } from "components.slint";
 import { ProviderBadge } from "provider_badge.slint";
 import { ContextText } from "context_tile.slint";
@@ -75,7 +75,7 @@ component ModelPicker inherits Rectangle {
         font-size: Theme.font-md; font-weight: 600; visible: false;
     }
 
-    private property <float> fill: min(1.0, max(0.0, root.context-usage));
+    private property <float> fill: ContextGauge.liquid(root.context-usage);
     // Occupancy tone: amber in the safe range, warning orange near the limit,
     // danger red at the hard limit. A compacted thread paints red at any
     // occupancy — the colour then means "this history is a summary", not

@@ -24,10 +24,17 @@ const props = defineProps<{
 
 const clampRatio = (value: number): number => Math.min(1, Math.max(0, value));
 
+// Any non-zero occupancy keeps a visible baseline slice: a low-usage thread
+// otherwise clips the glyph inside its transparent bottom margin and reads as
+// an empty grey brain. Above the floor the level stays proportional; the exact
+// percentage is still in the title/context card. Keep the floor in sync with
+// ContextGauge.liquid in crates/wunder-desktop/frontend/ui/theme.slint.
+const MIN_VISIBLE_RATIO = 0.3;
+
 const fillPercent = computed(() => {
   const ratio = Number(props.ratio);
   if (!Number.isFinite(ratio) || ratio <= 0) return 0;
-  return Math.round(clampRatio(ratio) * 100);
+  return Math.round(Math.max(clampRatio(ratio), MIN_VISIBLE_RATIO) * 100);
 });
 
 // crates/wunder-desktop/frontend/ui/composer.slint is the source of truth for

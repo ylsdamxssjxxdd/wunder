@@ -391,16 +391,19 @@ pub(super) fn rejected_tool_calls_event_payload(rejected: &[RejectedToolCall]) -
 }
 
 /// 请求上下文在两次调用之间缩水时，给轨迹一个可判定的成因，而不是让用户
-/// 自己猜。优先级：本轮确实发生过“思考预算触顶重发”就先报它；其次是历史
-/// 重建把内联图换成占位；都不成立时只能是服务端截断/用量口径变化。
+/// 自己猜。优先级：思考预算重发、内联图占位、已证实的历史前缀改写；
+/// 只有这些都不成立时才归为服务端截断/用量口径变化。
 pub(super) fn classify_context_shrink_cause(
     transport_recovery_used: bool,
     inline_images_omitted: bool,
+    history_rewritten: bool,
 ) -> &'static str {
     if transport_recovery_used {
         "thinking_budget_resend"
     } else if inline_images_omitted {
         "inline_images_omitted"
+    } else if history_rewritten {
+        "history_rewrite"
     } else {
         "provider_accounting"
     }
@@ -487,7 +490,9 @@ fn extract_replayable_tool_call_payloads(
         Value::Object(_) => vec![payload.clone()],
         Value::String(text) => serde_json::from_str::<Value>(text)
             .ok()
-            .map(|parsed| extract_replayable_tool_call_payloads(&parsed, allowed_tool_names, name_map))
+            .map(|parsed| {
+                extract_replayable_tool_call_payloads(&parsed, allowed_tool_names, name_map)
+            })
             .unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -784,11 +789,13 @@ pub(super) fn resolve_cached_memory_recall_result(
     recall_cache: &HashMap<String, CachedRecallResult>,
     revision: u64,
 ) -> Option<CachedToolResult> {
-    if planned.argument_error.is_some() || !is_memory_recall_tool_call(
-        &planned.name,
-        &planned.call.arguments,
-        memory_manager_tool_name,
-    ) {
+    if planned.argument_error.is_some()
+        || !is_memory_recall_tool_call(
+            &planned.name,
+            &planned.call.arguments,
+            memory_manager_tool_name,
+        )
+    {
         return None;
     }
     let query_key = normalize_memory_recall_query(

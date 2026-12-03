@@ -3,7 +3,7 @@
 // action, plus the bottom model sheet the header chip opens.  The desktop
 // composer loses its action row at this width (see composer.slint `compact`),
 // so the model trigger has to live up here.
-import { Theme, ModelCard, CommandTask, SubagentItem } from "theme.slint";
+import { Theme, ContextGauge, ModelCard, CommandTask, SubagentItem } from "theme.slint";
 import { I18n } from "i18n.slint";
 import { Action } from "components.slint";
 import { ContextText } from "context_tile.slint";
@@ -35,7 +35,7 @@ export component NarrowHeader inherits Rectangle {
     height: Theme.mobile-header-height;
     background: Theme.surface;
 
-    private property <float> fill: min(1.0, max(0.0, root.context-usage));
+    private property <float> fill: ContextGauge.liquid(root.context-usage);
     private property <string> label-text:
         root.model-count > 0 && root.model-name != "" ? root.model-name : I18n.cp_model_choose;
     private property <color> fill-color: NarrowTone.usage-tint(root.context-usage, root.context-compacted);

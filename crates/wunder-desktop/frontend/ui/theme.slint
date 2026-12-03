@@ -223,6 +223,19 @@ export global DeviceScale {
     }
 }
 
+// The brain gauge's liquid height for a thread's real occupancy ratio. A
+// non-zero usage keeps at least a visible baseline slice: at 16px the raw
+// level of a low-usage thread is a sub-pixel sliver hidden in the glyph's
+// transparent margin, so the brain reads as empty grey. Above the floor the
+// height stays proportional. The exact percentage lives in the tooltip and
+// the context card. Keep the floor in sync with
+// frontend/src/components/chat/ContextUsageIcon.vue.
+export global ContextGauge {
+    public pure function liquid(usage: float) -> float {
+        return usage <= 0.0 ? 0.0 : max(usage.clamp(0.0, 1.0), 0.3);
+    }
+}
+
 // A process owns a bounded child model. Keeping this separate from TimelineRow
 // avoids recursive models and lets a live tool update only its own child row.
 export struct ProcessEntry {
