@@ -14,7 +14,7 @@ use crate::{
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, State};
 use axum::http::{HeaderMap as AxumHeaderMap, StatusCode};
 use axum::response::Response;
-use axum::{routing::get, routing::post, Json, Router};
+use axum::{routing::any, routing::get, routing::post, Json, Router};
 use chrono::{Local, TimeZone, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -91,6 +91,18 @@ pub fn router() -> Router<Arc<AppState>> {
             get(admin_server_get).post(admin_server_update),
         )
         .route("/wunder/admin/security", get(admin_security_get))
+        // 未匹配的管理路径必须返回结构化 404；静态资源兜底会把它吞成空响应。
+        .route("/wunder/admin/{*rest}", any(admin_path_not_found))
+}
+
+async fn admin_path_not_found() -> Response {
+    crate::api::errors::error_response_with_detail(
+        StatusCode::NOT_FOUND,
+        Some("ADMIN_PATH_NOT_FOUND"),
+        "管理接口不存在",
+        Some("检查路径拼写；可先调用 admin_api_list 检索可用接口"),
+        None,
+    )
 }
 
 async fn admin_llm_get(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {

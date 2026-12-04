@@ -1028,9 +1028,11 @@ wunder 是一个**泛用型人工智能操作系统**（wunder = 模型 + 拘束
 - 工具行为（为节省智能体上下文，写操作默认按增量语义）：
   - `org_units_list` 默认只返回扁平 `items`；`include_tree=true` 追加 `tree`，`include_meta=true` 保留 `path` / `path_name` / `level` 与时间戳
   - `builtin_tools_get` / `builtin_tools_update` 默认省略 `input_schema` 并截断描述；传 `full=true` 返回完整工具目录
+  - `admin_api_call` 直接访问 `/wunder/admin/org_units`（GET）或 `/wunder/admin/tools` 时复用同样的精简规则，开关可放在参数或 `query` 中，避免绕过专用工具后把上下文灌满
   - `preset_agents_update` / `mcp_servers_update` 默认 `mode=merge`：按 `preset_id`（无则 `name`）或服务器 `name` 合并，未传字段沿用原值、未提及项保留；`mode=replace` 才是全量覆盖并移除未包含项
   - `builtin_tools_update` 传 `enabled` 为完整替换；只传 `enable` / `disable` 时在当前启用集合上增量增减；省略 `visibility_rules` 时保留原规则
-- 限制：仅允许 `/wunder/admin/**`；响应体上限 1MB，超出时返回 `truncated: true`；不支持 multipart 上传接口；未知 `/wunder/admin/**` 路径返回 404，不再被同步令牌校验拦截为 401
+- 限制：仅允许 `/wunder/admin/**`；响应体上限 1MB，超出时返回 `truncated: true`；不支持 multipart 上传接口；未知 `/wunder/admin/**` 路径返回结构化 404（`code=ADMIN_PATH_NOT_FOUND`），不再被同步令牌校验拦截为 401
+- 工具 schema 在线程首次确定后冻结（保护提示词缓存）；同步接口升级后，已有线程需新建线程才能看到新增参数
 - 管理配置：`GET/POST /wunder/admin/sync`，字段 `enabled` / `public_base_url` / `rotate_token`，返回端点、令牌、客户端配置与工具清单
 - 最近活动：`GET /wunder/admin/sync/logs?limit=50`，返回进程内最近 200 条工具调用与鉴权拒绝记录（`at` / `level` / `source` / `detail` / `ok` / `duration_ms`），管理端「最近日志」区域使用
 - 超时配置：MCP 调用全局超时由 `config.mcp.timeout_s` 控制（秒）

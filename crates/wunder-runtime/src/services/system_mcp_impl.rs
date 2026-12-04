@@ -326,14 +326,16 @@ impl SystemMcpServer {
             ));
         }
         let path = required_str(args, "path")?;
-        admin_request(
+        let mut value = admin_request(
             &self.state,
-            method,
+            method.clone(),
             &path,
             args.get("query"),
             args.get("body").cloned(),
         )
-        .await
+        .await?;
+        trim_admin_call_response(&method, &path, args, &mut value);
+        Ok(value)
     }
 
     async fn org_units_create(&self, args: &JsonObject) -> Result<Value, McpError> {
@@ -697,6 +699,54 @@ fn arg_flag(args: &JsonObject, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// 通用桥也接受把开关放在 query 里，避免模型按 REST 习惯传参时绕过精简。
+fn arg_or_query_flag(args: &JsonObject, key: &str) -> bool {
+    if arg_flag(args, key) {
+        return true;
+    }
+    args.get("query")
+        .and_then(Value::as_object)
+        .and_then(|query| query.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// 通用桥按接口做同样的精简：模型绕过专用工具直接调重接口时，上下文不会被灌满。
+fn trim_admin_call_response(method: &Method, path: &str, args: &JsonObject, value: &mut Value) {
+    let path = path.trim_end_matches('/');
+    if *method == Method::GET && path == "/wunder/admin/org_units" {
+        let include_tree = arg_or_query_flag(args, "include_tree");
+        let include_meta = arg_or_query_flag(args, "include_meta");
+        if include_tree && include_meta || payload_object(value).is_none() {
+            return;
+        }
+        trim_org_units(value, include_tree, include_meta);
+        mark_trimmed(
+            value,
+            "组织架构已精简：include_tree=true 返回树形结构，include_meta=true 返回路径与时间戳",
+        );
+        return;
+    }
+    if path == "/wunder/admin/tools" && !arg_flag(args, "full") {
+        if payload_object(value).is_none() {
+            return;
+        }
+        slim_tools_payload(value, false);
+        mark_trimmed(
+            value,
+            "工具目录已精简：full=true 返回含 input_schema 的完整目录",
+        );
+    }
+}
+
+fn mark_trimmed(value: &mut Value, hint: &str) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    object.insert("slimmed".to_string(), Value::Bool(true));
+    object.insert("hint".to_string(), Value::String(hint.to_string()));
+}
+
 /// 管理接口的响应体可能再包一层 `data`（如组织架构），统一取出真正承载字段的对象。
 fn payload_object(value: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
     let mut object = value.as_object_mut()?;
@@ -759,7 +809,10 @@ fn slim_tools_payload(value: &mut Value, full: bool) {
     data.insert("tool_count".to_string(), json!(tool_count));
     data.insert(
         "hint".to_string(),
-        Value::String("已省略 input_schema；需要完整目录时传 full=true 或调用 admin_api_call GET /wunder/admin/tools".to_string()),
+        Value::String(
+            "已省略 input_schema；需要完整目录时传 full=true（专用工具与 admin_api_call 均支持）"
+                .to_string(),
+        ),
     );
 }
 
@@ -891,5 +944,69 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(description.chars().count(), 201);
+    }
+
+    #[test]
+    fn admin_call_bridge_slims_org_units_and_honors_query_flags() {
+        let mut args = JsonObject::new();
+        let mut value = json!({
+            "status": 200,
+            "ok": true,
+            "data": {
+                "data": {
+                    "items": [{"unit_id": "u1", "name": "n", "path": "/", "level": 1}],
+                    "tree": [{"unit_id": "u1"}]
+                }
+            }
+        });
+        trim_admin_call_response(&Method::GET, "/wunder/admin/org_units/", &args, &mut value);
+        assert!(value["data"]["data"].get("tree").is_none());
+        assert!(value["data"]["data"]["items"][0].get("path").is_none());
+        assert_eq!(value["slimmed"], true);
+
+        args.insert("query".to_string(), json!({"include_tree": true}));
+        let mut value = json!({
+            "status": 200,
+            "ok": true,
+            "data": {
+                "data": {
+                    "items": [{"unit_id": "u1", "path": "/"}],
+                    "tree": [{"unit_id": "u1"}]
+                }
+            }
+        });
+        trim_admin_call_response(&Method::GET, "/wunder/admin/org_units", &args, &mut value);
+        assert!(value["data"]["data"].get("tree").is_some());
+        assert!(value["data"]["data"]["items"][0].get("path").is_none());
+    }
+
+    #[test]
+    fn admin_call_bridge_slims_tools_unless_full() {
+        let payload = || {
+            json!({
+                "status": 200,
+                "ok": true,
+                "data": {
+                    "enabled": ["读取文件"],
+                    "tools": [{
+                        "name": "读取文件",
+                        "description": "x".repeat(300),
+                        "input_schema": {"type": "object"}
+                    }]
+                }
+            })
+        };
+        let args = JsonObject::new();
+        let mut value = payload();
+        trim_admin_call_response(&Method::POST, "/wunder/admin/tools", &args, &mut value);
+        assert!(value["data"]["tools"][0].get("input_schema").is_none());
+        assert_eq!(value["slimmed"], true);
+
+        let mut args = JsonObject::new();
+        args.insert("full".to_string(), json!(true));
+        let mut value = payload();
+        trim_admin_call_response(&Method::POST, "/wunder/admin/tools", &args, &mut value);
+        assert!(value["data"]["tools"][0].get("input_schema").is_some());
+        assert!(value.get("slimmed").is_none());
     }
 }
