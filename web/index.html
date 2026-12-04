@@ -24,6 +24,7 @@
     <link rel="stylesheet" href="./app.css?v=20261130-01" />
     <link rel="stylesheet" href="./styles/throughput.css?v=20261012-01" />
     <link rel="stylesheet" href="styles/interlink-fleet.css?v=20261016-01" />
+    <link rel="stylesheet" href="./styles/sync.css?v=20261204-02" />
     <link rel="stylesheet" href="./styles/wunder-model-viewer.css?v=20261018-08" />
     <link rel="stylesheet" href="./styles/wunder-model.css?v=20261018-07" />
 </head>
@@ -71,6 +72,10 @@
               <button id="navUpdates" class="nav-btn">
                 <i class="fa-solid fa-cloud-arrow-down"></i>
                 <span data-i18n="panel.updates">在线更新</span>
+              </button>
+              <button id="navSync" class="nav-btn">
+                <i class="fa-solid fa-right-left"></i>
+                <span data-i18n="panel.sync">同步接口</span>
               </button>
             </div>
           </div>
@@ -2238,6 +2243,100 @@
                     <span data-i18n="updates.action.appendRelease">加入清单</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+        </section><section id="syncPanel" class="panel">
+          <div class="list-header">
+            <h1 data-i18n="sync.title">同步接口</h1>
+            <div class="header-actions">
+              <button id="syncRefreshBtn" class="secondary btn-with-icon" type="button">
+                <i class="fa-solid fa-arrows-rotate"></i>
+                <span data-i18n="common.refresh">刷新</span>
+              </button>
+              <button id="syncToggleBtn" class="btn-with-icon" type="button">
+                <i class="fa-solid fa-power-off"></i>
+                <span id="syncToggleLabel" data-i18n="sync.action.enable">启用同步接口</span>
+              </button>
+            </div>
+          </div>
+          <div class="tips" data-i18n="sync.tip">
+            开启后，外部智能体可通过系统 MCP 维护组织、人员、预设智能体、工具与系统设置；关闭时端点不可访问。
+          </div>
+          <div class="settings-layout sync-layout">
+            <div class="settings-card">
+              <div class="settings-card-title">
+                <i class="fa-solid fa-plug"></i>
+                <span data-i18n="sync.card.client">接入配置</span>
+              </div>
+              <div class="settings-card-body">
+                <div class="form-row">
+                  <label for="syncEndpoint" data-i18n="sync.label.endpoint">端点地址</label>
+                  <div class="sync-copy-row">
+                    <input id="syncEndpoint" type="text" readonly />
+                    <button id="syncCopyEndpointBtn" class="secondary btn-with-icon" type="button">
+                      <i class="fa-solid fa-copy"></i>
+                      <span data-i18n="common.copy">复制</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label for="syncPublicBaseUrl" data-i18n="sync.label.publicBaseUrl">公网根地址</label>
+                  <input
+                    id="syncPublicBaseUrl"
+                    type="text"
+                    placeholder="https://wunder.example.com"
+                    data-i18n-placeholder="sync.placeholder.publicBaseUrl"
+                  />
+                </div>
+                <div class="settings-hint" data-i18n="sync.hint.publicBaseUrl">
+                  留空时按当前访问地址生成；修改后离开输入框即保存。
+                </div>
+                <div class="form-row">
+                  <label for="syncToken" data-i18n="sync.label.token">同步令牌</label>
+                  <div class="sync-copy-row">
+                    <input id="syncToken" type="password" readonly autocomplete="off" />
+                    <button id="syncRevealTokenBtn" class="icon-btn" type="button" data-i18n-title="sync.action.reveal">
+                      <i class="fa-solid fa-eye"></i>
+                    </button>
+                    <button id="syncCopyTokenBtn" class="icon-btn" type="button" data-i18n-title="common.copy">
+                      <i class="fa-solid fa-copy"></i>
+                    </button>
+                    <button id="syncRotateTokenBtn" class="secondary btn-with-icon" type="button">
+                      <i class="fa-solid fa-rotate"></i>
+                      <span data-i18n="sync.action.rotate">轮换</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="settings-hint" data-i18n="sync.hint.token">
+                  令牌与系统 API Key 相互独立，泄露后只需轮换此令牌。
+                </div>
+                <div class="sync-card-actions">
+                  <button id="syncCopyClientBtn" class="secondary btn-with-icon" type="button">
+                    <i class="fa-solid fa-copy"></i>
+                    <span data-i18n="sync.action.copyConfig">复制配置</span>
+                  </button>
+                </div>
+                <pre id="syncClientConfig" class="sync-code"></pre>
+                <div class="settings-hint" data-i18n="sync.hint.client">
+                  粘贴到支持 Streamable HTTP 的 MCP 客户端即可接入。
+                </div>
+                <div class="sync-tools-title" data-i18n="sync.label.tools">可用工具</div>
+                <div id="syncTools" class="sync-tools"></div>
+              </div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">
+                <i class="fa-solid fa-clock-rotate-left"></i>
+                <span data-i18n="sync.card.logs">最近日志</span>
+                <div class="settings-card-badges">
+                  <button id="syncLogRefreshBtn" class="icon-btn" type="button" data-i18n-title="sync.action.refreshLogs">
+                    <i class="fa-solid fa-arrows-rotate"></i>
+                  </button>
+                </div>
+              </div>
+              <div class="settings-card-body">
+                <div id="syncLogs" class="sync-logs"></div>
               </div>
             </div>
           </div>

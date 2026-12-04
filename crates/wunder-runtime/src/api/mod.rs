@@ -91,7 +91,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(user_memory::router())
         .merge(user_channels::router())
         .merge(user_channel_logs::router())
-        .merge(crate::mcp::router(state.clone()))
+        .merge(crate::system_mcp::router(state.clone()))
         .layer(CompressionLayer::new())
         .with_state(state)
 }
@@ -128,7 +128,6 @@ pub fn build_desktop_router(state: Arc<AppState>) -> Router {
         .merge(user_memory::router())
         .merge(user_channels::router())
         .merge(user_channel_logs::router())
-        .merge(crate::mcp::router(state.clone()))
         .layer(CompressionLayer::new())
         .with_state(state)
 }

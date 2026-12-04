@@ -70,7 +70,7 @@ The mechanisms that go with it: a write also produces a projection table and a t
 | Gateway | Not an HTTP gateway, but an access registry plus targeted RPC plus online-presence broadcast; its only transport is `/wunder/gateway/ws` |
 | Channels | Adapter registration; a bounded inbound queue, and a persistent outbound outbox with backoff retry |
 | Interop | Local nodes are outbound-only; one tunnel carries three planes; capabilities are tiered L0–L3, and the default device capability set excludes L3 |
-| MCP | The Server has a built-in service endpoint at `/wunder/mcp` (streamable-http), and external MCP clients are registered in configuration |
+| MCP | The system MCP endpoint `/wunder/sync/mcp` (streamable-http, dedicated token) after the Admin enables Sync interface; external MCP clients are registered in configuration |
 
 ## Runtime Defaults
 

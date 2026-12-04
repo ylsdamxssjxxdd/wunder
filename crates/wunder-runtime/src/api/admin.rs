@@ -30,6 +30,7 @@ mod memory_admin;
 mod monitor_admin;
 mod queue_admin;
 mod resource_admin;
+mod sync_admin;
 mod throughput_admin;
 mod update_admin;
 
@@ -58,6 +59,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(knowledge_admin::router())
         .merge(identity_admin::router())
         .merge(resource_admin::router())
+        .merge(sync_admin::router())
         .merge(update_admin::router())
         .merge(crate::api::announcement::admin_router())
         .route(

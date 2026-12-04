@@ -79,7 +79,7 @@ wunder 的能力面是四层，不是一套概念的四个别名。混用任何�
 
 ## 6. MCP 边界
 
-- 内置 MCP 服务端：streamable-http，端点 `/wunder/mcp`（`services/mcp.rs`）；feature `mcp` 关闭时返回 501。暴露工具名沿用源码拼写（`wunder@excute`、`doc2md`）。
+- 系统 MCP（同步接口）：streamable-http，端点 `/wunder/sync/mcp`（`services/system_mcp_impl.rs`），默认关闭，由管理员在管理端「系统 → 同步接口」开启；feature `mcp` 关闭时返回 501，未开启时返回 404。用专用同步令牌鉴权，暴露 `system_overview`、`admin_api_list`、`admin_api_call` 及组织 / 人员 / 预设 / 工具 / 系统设置等高频工具。
 - 客户端侧只证实了 streamable-http 传输；stdio 未证实，不得书写。
 - `extra_mcp/` 是独立 Python FastMCP 服务，作为外部 MCP 服务器接入，不受 wunder 进程治理，其工具经 `server@tool` 进入统一 dispatch 后受同等治理。
 

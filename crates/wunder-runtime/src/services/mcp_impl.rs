@@ -1,50 +1,24 @@
-// MCP 服务与客户端：对齐 codex-main 的 rmcp SDK，用于流式 HTTP 与工具调用。
-use crate::attachment::{convert_to_markdown, get_supported_extensions, sanitize_filename_stem};
+// MCP 客户端：对齐 codex-main 的 rmcp SDK，用于流式 HTTP 与工具调用。
 use crate::config::{Config, McpServerConfig};
-use crate::i18n;
-use crate::schemas::{ToolSpec, WunderRequest};
-use crate::state::AppState;
-use crate::tools::{
-    browser_tools_available, builtin_aliases, is_browser_tool_name, resolve_tool_name,
-    validate_external_tool_spec,
-};
+use crate::schemas::ToolSpec;
+use crate::tools::validate_external_tool_spec;
 use anyhow::{anyhow, Result};
-use axum::Router;
-use futures::StreamExt;
 use parking_lot::Mutex;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use rmcp::handler::client::ClientHandler;
-use rmcp::handler::server::ServerHandler;
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData as McpError, Implementation,
-    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
-};
-use rmcp::service::{serve_client, RequestContext, RoleServer};
+use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, Tool};
+use rmcp::service::serve_client;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
-use rmcp::transport::{
-    StreamableHttpClientTransport, StreamableHttpServerConfig, StreamableHttpService,
-};
+use rmcp::transport::StreamableHttpClientTransport;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt;
-use uuid::Uuid;
 
-const MCP_SERVER_NAME: &str = "wunder";
-const MCP_EXECUTE_TOOL_NAME: &str = "excute";
-const MCP_DOC2MD_TOOL_NAME: &str = "doc2md";
-const MCP_USER_ID: &str = "wunder";
-
-/// 编译期是否真正带上了外部 MCP 端点能力（rmcp）。
+/// 编译期是否真正带上了 MCP 客户端能力（rmcp）。
 /// 关闭时 `mcp` 模块退化为静态 tool_specs stub，调用方据此给出可读提示。
 pub const ENABLED: bool = true;
-const MCP_INSTRUCTIONS: &str = "调用 wunder 智能体执行任务或解析文档并返回结果。";
-const MCP_EXECUTE_DESCRIPTION: &str = "执行 wunder 智能体任务并返回最终回复。";
-const MCP_DOC2MD_DESCRIPTION: &str = "解析文档并返回 Markdown 文本。";
 
 const MCP_TOOL_CACHE_TTL_S: f64 = 30.0;
 const MCP_TOOL_CACHE_MAX_ENTRIES: usize = 128;
@@ -78,350 +52,6 @@ fn build_mcp_client_key(headers: &HeaderMap, timeout_s: Option<u64>) -> String {
         .collect::<Vec<_>>();
     pairs.sort();
     format!("timeout={};{}", timeout_s.unwrap_or(0), pairs.join(";"))
-}
-
-/// 构建 MCP 服务路由：挂载 /wunder/mcp 的 Streamable HTTP 服务。
-pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
-    let service = StreamableHttpService::new(
-        {
-            let state = state.clone();
-            move || Ok(WunderMcpServer::new(state.clone()))
-        },
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default(),
-    );
-    Router::new().nest_service("/wunder/mcp", service)
-}
-
-/// MCP 服务器实现：暴露 wunder@excute/doc2md 工具。
-#[derive(Clone)]
-struct WunderMcpServer {
-    state: Arc<AppState>,
-}
-
-impl WunderMcpServer {
-    fn new(state: Arc<AppState>) -> Self {
-        Self { state }
-    }
-
-    fn execute_tool() -> Tool {
-        let schema: JsonObject = serde_json::from_value(json!({
-            "type": "object",
-            "properties": {
-                "task": { "type": "string" }
-            },
-            "required": ["task"]
-        }))
-        .unwrap_or_default();
-        Tool::new(
-            Cow::Borrowed(MCP_EXECUTE_TOOL_NAME),
-            Cow::Borrowed(MCP_EXECUTE_DESCRIPTION),
-            Arc::new(schema),
-        )
-    }
-
-    fn doc2md_tool() -> Tool {
-        let schema: JsonObject = serde_json::from_value(json!({
-            "type": "object",
-            "properties": {
-                "source_url": { "type": "string", "description": "文件下载地址（URL，需包含扩展名）" }
-            },
-            "required": ["source_url"]
-        }))
-        .unwrap_or_default();
-        Tool::new(
-            Cow::Borrowed(MCP_DOC2MD_TOOL_NAME),
-            Cow::Borrowed(MCP_DOC2MD_DESCRIPTION),
-            Arc::new(schema),
-        )
-    }
-
-    fn build_allowed_tool_names(config: &Config) -> Vec<String> {
-        let mut names: HashSet<String> = HashSet::new();
-        for name in &config.tools.builtin.enabled {
-            let canonical = resolve_tool_name(name);
-            if is_browser_tool_name(&canonical) && !browser_tools_available(config) {
-                continue;
-            }
-            names.insert(canonical);
-        }
-        let alias_map = builtin_aliases();
-        for (alias, canonical) in alias_map {
-            if names.contains(&canonical) {
-                names.insert(alias);
-            }
-        }
-        for server in &config.mcp.servers {
-            if !server.enabled {
-                continue;
-            }
-            if server.packaged {
-                names.insert(crate::tools::mcp_pack_runtime_name(&server.name));
-                continue;
-            }
-            for tool in &server.tool_specs {
-                if tool.name.is_empty() {
-                    continue;
-                }
-                names.insert(format!("{}@{}", server.name, tool.name));
-            }
-        }
-        names.remove(&format!("{}@{}", MCP_SERVER_NAME, MCP_EXECUTE_TOOL_NAME));
-        names.remove("a2ui");
-        let mut sorted: Vec<String> = names.into_iter().collect();
-        sorted.sort();
-        sorted
-    }
-}
-
-impl ServerHandler for WunderMcpServer {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_tool_list_changed()
-                .build(),
-        )
-        .with_server_info(Implementation::new(
-            MCP_SERVER_NAME,
-            env!("CARGO_PKG_VERSION"),
-        ))
-        .with_instructions(MCP_INSTRUCTIONS.to_string())
-    }
-
-    fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> impl std::future::Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
-        let tools = vec![Self::execute_tool(), Self::doc2md_tool()];
-        async move { Ok(ListToolsResult::with_all_items(tools)) }
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
-        let tool_name = request.name.as_ref();
-        if tool_name == MCP_DOC2MD_TOOL_NAME {
-            return self
-                .handle_doc2md(request.arguments.as_ref())
-                .await
-                .map(Into::into);
-        }
-        if tool_name != MCP_EXECUTE_TOOL_NAME {
-            return Err(McpError::invalid_params("未知 MCP 工具", None));
-        }
-        let task = request
-            .arguments
-            .as_ref()
-            .and_then(|args| args.get("task"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_default();
-        if task.trim().is_empty() {
-            return Err(McpError::invalid_params("任务内容不能为空", None));
-        }
-        let config = self.state.config_store.get().await;
-        let tool_names = Self::build_allowed_tool_names(&config);
-        let response = self
-            .state
-            .kernel
-            .orchestrator
-            .run(WunderRequest {
-                user_id: MCP_USER_ID.to_string(),
-                question: task,
-                client_message_id: None,
-                tool_names,
-                skip_tool_calls: false,
-                stream: false,
-                session_id: None,
-                agent_id: None,
-                workspace_container_id: None,
-                workspace_id: None,
-                model_name: None,
-                language: Some(i18n::get_default_language()),
-                config_overrides: None,
-                agent_prompt: None,
-                preview_skill: false,
-                attachments: None,
-                allow_queue: true,
-                is_admin: false,
-                enforce_runtime_queue: false,
-                approval_tx: None,
-            })
-            .await
-            .map_err(|err| {
-                McpError::internal_error(
-                    "执行 wunder 任务失败",
-                    Some(json!({ "detail": err.to_string() })),
-                )
-            })?;
-        let payload = json!({
-            "answer": response.answer,
-            "session_id": response.session_id,
-            "usage": response.usage,
-            "uid": response.uid,
-            "a2ui": response.a2ui,
-        });
-        Ok(CallToolResult::structured(payload).into())
-    }
-}
-
-impl WunderMcpServer {
-    async fn handle_doc2md(
-        &self,
-        arguments: Option<&JsonObject>,
-    ) -> Result<CallToolResult, McpError> {
-        let empty_args = JsonObject::new();
-        let args = arguments.unwrap_or(&empty_args);
-        let source_url = args
-            .get("source_url")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if source_url.is_empty() {
-            return Err(McpError::invalid_params("source_url 不能为空", None));
-        }
-        let parsed_url = url::Url::parse(&source_url)
-            .map_err(|err| McpError::invalid_params(format!("source_url 无效: {err}"), None))?;
-        let name = parsed_url
-            .path_segments()
-            .and_then(|mut segments| segments.next_back())
-            .unwrap_or("")
-            .trim();
-        let name = if name.is_empty() { "document" } else { name }.to_string();
-        let extension = Path::new(&name)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        if extension.is_empty() {
-            return Err(McpError::invalid_params("source_url 缺少文件扩展名", None));
-        }
-        let extension = format!(".{extension}");
-        let supported = get_supported_extensions();
-        if !supported
-            .iter()
-            .any(|item| item.eq_ignore_ascii_case(&extension))
-        {
-            let message = i18n::t_with_params(
-                "error.unsupported_file_type",
-                &HashMap::from([("extension".to_string(), extension.clone())]),
-            );
-            return Err(McpError::invalid_params(message, None));
-        }
-        let stem = Path::new(&name)
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .unwrap_or("document");
-        let stem = sanitize_filename_stem(stem);
-        let stem = if stem.trim().is_empty() {
-            "document".to_string()
-        } else {
-            stem
-        };
-        let temp_dir = create_doc2md_temp_dir().await.map_err(|err| {
-            McpError::internal_error(
-                "创建临时目录失败",
-                Some(json!({ "detail": err.to_string() })),
-            )
-        })?;
-        let input_path = temp_dir.join(format!("{stem}{extension}"));
-        let output_path = temp_dir.join(format!("{stem}.md"));
-        let result = async {
-            let response = crate::http_client::new()
-                .get(&source_url)
-                .send()
-                .await
-                .map_err(|err| {
-                    McpError::internal_error(
-                        "下载文件失败",
-                        Some(json!({ "detail": err.to_string() })),
-                    )
-                })?;
-            let status = response.status();
-            if !status.is_success() {
-                let detail = response.text().await.unwrap_or_default();
-                return Err(McpError::internal_error(
-                    "下载文件失败",
-                    Some(json!({
-                        "status": status.as_u16(),
-                        "detail": detail
-                    })),
-                ));
-            }
-            {
-                let mut file = tokio::fs::File::create(&input_path).await.map_err(|err| {
-                    McpError::internal_error(
-                        "写入临时文件失败",
-                        Some(json!({ "detail": err.to_string() })),
-                    )
-                })?;
-                let mut stream = response.bytes_stream();
-                while let Some(chunk) = stream.next().await {
-                    let chunk = chunk.map_err(|err| {
-                        McpError::internal_error(
-                            "下载文件失败",
-                            Some(json!({ "detail": err.to_string() })),
-                        )
-                    })?;
-                    file.write_all(&chunk).await.map_err(|err| {
-                        McpError::internal_error(
-                            "写入临时文件失败",
-                            Some(json!({ "detail": err.to_string() })),
-                        )
-                    })?;
-                }
-                file.flush().await.map_err(|err| {
-                    McpError::internal_error(
-                        "写入临时文件失败",
-                        Some(json!({ "detail": err.to_string() })),
-                    )
-                })?;
-            }
-            let conversion = convert_to_markdown(&input_path, &output_path, &extension)
-                .await
-                .map_err(|err| {
-                    McpError::internal_error(
-                        "文档解析失败",
-                        Some(json!({ "detail": err.to_string() })),
-                    )
-                })?;
-            let content = tokio::fs::read_to_string(&output_path)
-                .await
-                .map_err(|err| {
-                    McpError::internal_error(
-                        "读取解析结果失败",
-                        Some(json!({ "detail": err.to_string() })),
-                    )
-                })?;
-            if content.trim().is_empty() {
-                return Err(McpError::internal_error("文档解析结果为空", None));
-            }
-            Ok((conversion, content))
-        }
-        .await;
-        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-        let (conversion, content) = result?;
-        Ok(CallToolResult::structured(json!({
-                "ok": true,
-                "name": name,
-                "content": content,
-                "converter": conversion.converter,
-                "warnings": conversion.warnings,
-        })))
-    }
-}
-
-async fn create_doc2md_temp_dir() -> Result<PathBuf, std::io::Error> {
-    let mut root = std::env::temp_dir();
-    root.push("wunder_builtin_mcp_doc2md");
-    root.push(Uuid::new_v4().simple().to_string());
-    tokio::fs::create_dir_all(&root).await?;
-    Ok(root)
 }
 
 #[derive(Clone, Default)]
@@ -734,7 +364,7 @@ fn build_transport(
     if transport != "streamable-http" {
         return Err(anyhow!("暂不支持的 MCP 传输类型: {transport}"));
     }
-    let headers = build_mcp_headers(config, server)?;
+    let headers = build_mcp_headers(server)?;
     let timeout_s = if config.mcp.timeout_s > 0 {
         Some(config.mcp.timeout_s)
     } else {
@@ -748,26 +378,12 @@ fn build_transport(
     ))
 }
 
-fn build_mcp_headers(config: &Config, server: &McpServerConfig) -> Result<HeaderMap> {
+fn build_mcp_headers(server: &McpServerConfig) -> Result<HeaderMap> {
     let mut header_map = HeaderMap::new();
     for (key, value) in &server.headers {
         let name = HeaderName::from_bytes(key.as_bytes())?;
         let value = HeaderValue::from_str(value)?;
         header_map.insert(name, value);
-    }
-    if should_attach_api_key(config, server) {
-        let has_auth = header_map
-            .keys()
-            .any(|key| key.as_str().eq_ignore_ascii_case("authorization"));
-        let has_api_key = header_map
-            .keys()
-            .any(|key| key.as_str().eq_ignore_ascii_case("x-api-key"));
-        if !has_auth && !has_api_key {
-            if let Some(api_key) = config.api_key() {
-                let value = HeaderValue::from_str(&api_key)?;
-                header_map.insert(HeaderName::from_static("x-api-key"), value);
-            }
-        }
     }
     if let Some(auth) = &server.auth {
         let auth_json = serde_json::to_value(auth).unwrap_or(Value::Null);
@@ -788,18 +404,4 @@ fn build_mcp_headers(config: &Config, server: &McpServerConfig) -> Result<Header
         }
     }
     Ok(header_map)
-}
-
-fn should_attach_api_key(config: &Config, server: &McpServerConfig) -> bool {
-    if config.api_key().is_none() {
-        return false;
-    }
-    if server.name.eq_ignore_ascii_case(MCP_SERVER_NAME) {
-        return true;
-    }
-    if let Ok(parsed) = url::Url::parse(&server.endpoint) {
-        let path = parsed.path().trim_end_matches('/');
-        return path.ends_with("/wunder/mcp");
-    }
-    false
 }

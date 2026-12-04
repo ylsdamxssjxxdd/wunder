@@ -21,6 +21,11 @@ pub fn is_admin_path(path: &str) -> bool {
     if path_is_prefix_or_child(path, "/wunder/auth") {
         return false;
     }
+    // 同步接口使用独立的同步令牌鉴权，不走系统 API Key / 管理员登录票据；
+    // 管理端配置仍位于 `/wunder/admin/sync`，保持管理员鉴权。
+    if path_is_prefix_or_child(path, "/wunder/sync") {
+        return false;
+    }
     if path_is_prefix_or_child(path, "/wunder/chat") {
         return false;
     }
@@ -153,7 +158,8 @@ mod tests {
         assert!(!is_admin_path("/wunder/interlink/remote_ws"));
         assert!(is_admin_path("/wunder/admin/interlink/audit"));
         assert!(is_admin_path("/wunder"));
-        assert!(is_admin_path("/wunder/mcp"));
+        assert!(!is_admin_path("/wunder/sync/mcp"));
+        assert!(is_admin_path("/wunder/admin/sync"));
         assert!(is_admin_path("/wunder/cloudx"));
         assert!(is_admin_path("/wunder/cloud_devices"));
     }

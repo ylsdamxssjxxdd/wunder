@@ -1,9 +1,9 @@
 ﻿# MCP Server (FastMCP)
 
 `extra_mcp` 是 wunder 的独立 MCP 服务（Python/FastMCP），用于提供数据库、知识库与 PPT 生成工具。  
-和主服务内置 MCP 的关系如下：
+和主服务的系统 MCP 的关系如下：
 
-- 内置 `wunder` MCP（Rust，`src/services/mcp.rs`）：端点 `/wunder/mcp`，工具固定为 `excute`、`doc2md`
+- 系统 MCP（Rust，`src/services/system_mcp*.rs`）：默认关闭，由管理员在管理端「系统 → 同步接口」开启，端点 `/wunder/sync/mcp`，用专用同步令牌鉴权，工具面覆盖管理接口维护
 - 独立 `extra_mcp`（本目录）：默认端点 `/mcp`，工具按 `config/mcp_config.json` 动态生成（`db_query*`、`db_export*`、`kb_query*`），并内置 `ppt_write`、`ppt_refine`、`ppt_read`、`ppt_template_read`、`ppt_delete`
 
 ## 1. 启动 `extra_mcp`
@@ -89,41 +89,12 @@ docker compose -f docker-compose-x86.yml up -d extra-mcp
 
 ## 3. 在 Wunder 中接入（重点）
 
-`config/wunder-example.yaml` 的 `mcp.servers` 建议同时保留两个服务：
+`config/wunder-example.yaml` 的 `mcp.servers` 只需要登记 `extra_mcp`；系统 MCP 由管理端「系统 → 同步接口」按需开启，不需要写进 `mcp.servers`：
 
 ```yaml
 mcp:
   timeout_s: 1200
   servers:
-    - name: wunder
-      endpoint: http://127.0.0.1:${WUNDER_PORT:-8000}/wunder/mcp
-      allow_tools:
-        - excute
-        - doc2md
-      enabled: false
-      transport: streamable-http
-      headers:
-        Authorization: Bearer ${WUNDER_API_KEY}
-      tool_specs:
-        - name: excute
-          description: 执行 wunder 智能体任务并返回最终回复。
-          input_schema:
-            type: object
-            properties:
-              task:
-                type: string
-            required:
-              - task
-        - name: doc2md
-          description: 解析文档并返回 Markdown 文本。
-          input_schema:
-            type: object
-            properties:
-              source_url:
-                type: string
-            required:
-              - source_url
-
     - name: extra_mcp
       endpoint: http://${WUNDER_MCP_HOST:-127.0.0.1}:${WUNDER_MCP_PORT:-9010}/mcp
       allow_tools: []
@@ -207,7 +178,7 @@ config/ppt_templates/my_template/
 ## 5. 常见检查项
 
 1. `type/transport` 与服务实际传输协议一致（`http` 会被归一化为 `streamable-http`）
-2. `extra_mcp` 端点路径是 `/mcp`；内置 `wunder` 端点路径是 `/wunder/mcp`
+2. `extra_mcp` 端点路径是 `/mcp`；系统 MCP 端点路径是 `/wunder/sync/mcp`，需在管理端「同步接口」开启
 3. Docker Compose 内 `wunder-server` 访问独立 MCP 请用 `extra-mcp:9010`，不要写 `127.0.0.1:9010`
 4. 401/403 时补齐 `headers` 或 `auth`
 5. 工具不可见时先检查 `enabled`、`allow_tools`、`tool_specs`

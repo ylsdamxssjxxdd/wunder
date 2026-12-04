@@ -57,6 +57,13 @@ pub mod stream_events;
 pub mod stress_thread;
 pub(crate) mod subagent_models;
 pub mod subagents;
+pub mod system_mcp;
+#[cfg(feature = "mcp")]
+mod system_mcp_bridge;
+#[cfg(feature = "mcp")]
+mod system_mcp_impl;
+#[cfg(feature = "mcp")]
+mod system_mcp_tools;
 pub mod thread_catalog;
 pub mod thread_change_feeder;
 pub mod thread_log;

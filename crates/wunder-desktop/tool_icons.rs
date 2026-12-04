@@ -534,12 +534,6 @@ fn shared_tool_icon(name: &str, description: &str, category: &str) -> &'static s
     if group == "mcp" {
         return "plug";
     }
-    if text == "wunder@excute" || text.ends_with("@wunder@excute") {
-        return "dragon";
-    }
-    if text == "wunder@doc2md" || text.ends_with("@wunder@doc2md") {
-        return "file-lines";
-    }
     if let Some(visual) = name_icon_override(name) {
         return visual.icon;
     }
@@ -742,7 +736,6 @@ mod tests {
         assert_eq!(workflow_icon("文件名匹配"), "folder-tree");
         assert_eq!(workflow_icon("glob"), "folder-tree");
         assert_eq!(workflow_icon("glob_files"), "folder-tree");
-        assert_eq!(workflow_icon("wunder@excute"), "dragon");
         assert_eq!(workflow_icon("手机控制"), "smartphone");
         assert_eq!(workflow_icon("phone_control"), "smartphone");
         assert_eq!(workflow_icon("mcp_server.query"), "plug");

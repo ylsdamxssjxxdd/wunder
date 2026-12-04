@@ -72,7 +72,7 @@ updated_at: 2026-11-08
 | 网关 | **不是 HTTP 网关**，而是接入注册表 + 定向 RPC + 在线状态广播；唯一传输层是 `/wunder/gateway/ws` |
 | 渠道 | 适配器注册制；入站有界队列，出站持久发件箱 + 退避重发 |
 | 互通 | 本地节点只出不入；一条隧道承载三个平面；能力分 L0–L3，默认设备能力集不含 L3 |
-| MCP | 服务端内置服务端点 `/wunder/mcp`（streamable-http）；外部 MCP 客户端在配置里登记 |
+| MCP | 管理端「同步接口」开启后提供系统 MCP 端点 `/wunder/sync/mcp`（streamable-http，专用令牌）；外部 MCP 客户端在配置里登记 |
 
 ## 运行默认值
 

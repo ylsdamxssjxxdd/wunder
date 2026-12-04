@@ -1,7 +1,7 @@
 ---
 title: MCP
-summary: The two MCP directions — `server@tool` registration and routing for external servers, packing mode and the streamable-http limit, plus the outgoing `/wunder/mcp` endpoint and common failures.
-updated_at: 2026-11-14
+summary: The two MCP directions — `server@tool` registration and routing for external servers, packing mode and the streamable-http limit, plus the system MCP endpoint behind the Admin's Sync interface and common failures.
+updated_at: 2026-12-04
 ---
 
 # MCP
@@ -23,14 +23,18 @@ The allow list is checked on every call, packed or not: a tool that is not allow
 
 ## Exposing wunder
 
-wunder is also an MCP server: the Server and Desktop mount an endpoint at `/wunder/mcp` over Streamable HTTP, and wunder negotiates the protocol version itself.
+wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`, authenticated by a dedicated sync token generated on the page. While disabled the endpoint returns 404.
+
+The tool surface covers the whole management system:
 
 | Tool | What it does |
 | --- | --- |
-| `excute` | Runs one agent task and returns the final reply (the name really is spelled this way) |
-| `doc2md` | Parses a document and returns Markdown |
+| `system_overview` | Version, runtime form, storage backend, and organization / people / preset counts |
+| `admin_api_list` | Search available management endpoints by group, method, path and summary |
+| `admin_api_call` | Call any `/wunder/admin/**` endpoint: organizations, people, presets, tools, models, skills, knowledge, threads and system settings |
+| High-frequency tools | Dedicated wrappers for org units, user accounts, preset agents, built-in tools, external MCP servers, system settings, skills and knowledge |
 
-When the endpoint runs a task it computes the tool set for that agent and removes itself from it, so an endpoint-driven agent cannot call the endpoint back. Address and verification details are on [MCP Endpoint](/docs/en/capabilities/mcp-endpoint/).
+The page copies a complete MCP client config (endpoint plus `Authorization: Bearer <token>`). The token can be rotated at any time and is independent of the system API key. Address and verification details are on [MCP Endpoint](/docs/en/capabilities/mcp-endpoint/).
 
 ## Common failures
 
@@ -38,6 +42,7 @@ When the endpoint runs a task it computes the tool set for that agent and remove
 | --- | --- |
 | Server configured, no tools | Whether it is enabled, whether the allow list blocks it, whether the transport value is stale |
 | "Old transport type no longer supported" | Switch to streamable-http |
+| Sync interface unreachable | Whether it is enabled, whether the token was rotated, whether the public base URL is reachable |
 | "Unknown built-in tool" | The name is not a canonical name or alias, has no `@`, is not a skill, and is not a knowledge base |
 | A user tool "took over" a built-in name | Alias routing wins over built-in dispatch; this is expected |
 

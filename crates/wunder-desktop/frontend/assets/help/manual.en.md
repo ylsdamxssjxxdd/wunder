@@ -1486,14 +1486,16 @@ The allow list is checked on every call, packed or not: a tool that is not allow
 
 ## Exposing wunder
 
-wunder is also an MCP server: the Server and Desktop mount an endpoint at `/wunder/mcp` over Streamable HTTP, and wunder negotiates the protocol version itself.
+wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`, authenticated by a dedicated sync token generated on the page. While disabled the endpoint returns 404.
 
 | Tool | What it does |
 | --- | --- |
-| `excute` | Runs one agent task and returns the final reply (the name really is spelled this way) |
-| `doc2md` | Parses a document and returns Markdown |
+| `system_overview` | Version, runtime form, storage backend, and organization / people / preset counts |
+| `admin_api_list` | Search available management endpoints by group, method, path and summary |
+| `admin_api_call` | Call any `/wunder/admin/**` endpoint: organizations, people, presets, tools, models, skills, knowledge, threads and system settings |
+| High-frequency tools | Dedicated wrappers for org units, user accounts, preset agents, built-in tools, external MCP servers, system settings, skills and knowledge |
 
-When the endpoint runs a task it computes the tool set for that agent and removes itself from it, so an endpoint-driven agent cannot call the endpoint back. Address and verification details are on [MCP Endpoint](topic:capabilities-mcp-endpoint).
+The page copies a complete MCP client config (endpoint plus `Authorization: Bearer <token>`). The token can be rotated at any time and is independent of the system API key. Address and verification details are on [MCP Endpoint](topic:capabilities-mcp-endpoint).
 
 ## Common failures
 
@@ -1613,7 +1615,7 @@ The mechanisms that go with it: a write also produces a projection table and a t
 | Gateway | Not an HTTP gateway, but an access registry plus targeted RPC plus online-presence broadcast; its only transport is `/wunder/gateway/ws` |
 | Channels | Adapter registration; a bounded inbound queue, and a persistent outbound outbox with backoff retry |
 | Interop | Local nodes are outbound-only; one tunnel carries three planes; capabilities are tiered L0–L3, and the default device capability set excludes L3 |
-| MCP | The Server has a built-in service endpoint at `/wunder/mcp` (streamable-http), and external MCP clients are registered in configuration |
+| MCP | The system MCP endpoint `/wunder/sync/mcp` (streamable-http, dedicated token) after the Admin enables Sync interface; external MCP clients are registered in configuration |
 
 ## Runtime Defaults
 
@@ -2255,7 +2257,7 @@ Full-compaction conventions: the summary model produces the replacement history;
 ## MCP Integration
 
 - An external MCP client must be configured with a name, endpoint, transport, request headers, authentication, allowed tools, whether to package, and tool specs.
-- The Server's built-in MCP service endpoint is `/wunder/mcp` (streamable-http), exposing two tools, `wunder@excute` and `doc2md`; it returns 501 when the matching capability is off.
+- After the Admin enables System → Sync interface, the Server serves a system MCP at `/wunder/sync/mcp` (streamable-http) authenticated by a dedicated sync token; it returns 404 while disabled.
 - The standalone Python FastMCP service carries its own configuration and toolset and is not part of this engine.
 
 ## Protocol and Provider
@@ -2906,13 +2908,13 @@ wunder can expose itself as an MCP service and act as an MCP client for external
 
 ## Exposing wunder
 
-The outward entry is one address over Streamable HTTP.
+wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`, authenticated by a dedicated sync token generated on the page. While disabled the endpoint returns 404.
 
-1. An external system connects with the MCP protocol.
-2. wunder negotiates the protocol version automatically, picking a range both sides support when talking to older servers.
-3. The system calls a specific tool.
+1. Enable the sync interface on the page; a dedicated token is generated and can be rotated.
+2. Copy the connection config shown there — endpoint plus `Authorization: Bearer <token>`.
+3. External agents maintain the whole system through `system_overview`, `admin_api_list`, `admin_api_call`, and higher-level tools for organizations, people, presets, tools and more.
 
-Two tools are built in: `excute` (run an agent task and return the final reply — the name really is spelled this way) and `doc2md` (parse a document and return Markdown). While running a task the endpoint computes the tool set fresh and removes itself, so an endpoint-driven agent cannot call back into it.
+The token is independent of the system API key; rotate it if it leaks.
 
 ## Connecting an external service
 

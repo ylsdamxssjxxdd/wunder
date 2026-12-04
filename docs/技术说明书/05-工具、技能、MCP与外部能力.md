@@ -176,17 +176,20 @@ services/tools/dispatch.rs:27  真正分发到实现
 
 工具调用与结果作为线程输出项落库，表为 `thread_items` / `thread_turns` / `tool_logs`（`crates/wunder-runtime/src/storage/sqlite/schema.rs:607/626/694`）。一个模型轮次内可以有多个工具调用，**工具调用不单独计模型轮次**。
 
-## 6. MCP：Rust 侧作为服务端
+## 6. MCP：Rust 侧作为服务端（同步接口）
 
-服务端内置 MCP 服务端点 `/wunder/mcp`（`services/mcp.rs:73-85`）。
+wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口」开启后，服务端挂载系统 MCP 端点 `/wunder/sync/mcp`（`services/system_mcp_impl.rs` 的 `router`），关闭时端点返回 404。
 
 | 项 | 事实 |
 | --- | --- |
-| feature 门 | `mcp`；未开启时该端点返回 **501**（`services/mcp.rs:22-32`） |
-| 实现 | rmcp，Streamable HTTP，`nest_service` 挂到主路由（`services/mcp_impl.rs:79-88`） |
-| 暴露工具 | `wunder@excute`（**源码即此拼写，非笔误可改**）、`doc2md` |
+| feature 门 | `mcp`；未开启时端点返回 **501**（`services/system_mcp.rs`） |
+| 实现 | rmcp，Streamable HTTP，`nest_service` 挂到主路由（`services/system_mcp_impl.rs`） |
+| 鉴权 | 专用同步令牌（`config.sync.token`），请求头 `Authorization: Bearer <token>` 或 `X-API-Key`；与系统 API Key 解耦 |
+| 管理面 | `GET/POST /wunder/admin/sync`：查询启停与令牌、开启/关闭、轮换令牌、设置公网根地址 |
+| 通用工具 | `system_overview`、`admin_api_list`、`admin_api_call`（仅允许 `/wunder/admin/**`） |
+| 高频工具 | 组织单元、用户账号、预设智能体、内置工具、外部 MCP、系统设置、技能与知识库 |
 
-外部 MCP 客户端由此可以「把一个 wunder 智能体当一个工具用」。`doc2md` 走 `services/doc2md.rs`，输入上限 10MB（`api/doc2md.rs:8`）。
+`admin_api_call` 在进程内复用 `api::build_router` 的处理器，不复制业务逻辑；响应体上限 1MB，超出时返回 `truncated` 标记。
 
 ## 7. MCP：作为客户端与外部服务
 
@@ -296,7 +299,9 @@ services/tools/dispatch.rs:27  真正分发到实现
 | 一批调用串行变慢 | `tool_parallel.rs:6-45`、`execute_tools.rs:784-804` | 独占工具混进并行批次抢写锁；并行度上限 4 |
 | 超时 | `constants.rs` 的 `DEFAULT_TOOL_TIMEOUT_S`（120s） | 沙盒侧另有命令 120s 更内层的限制 |
 | MCP 工具接不上 | `config.mcp.servers` 与 `catalog.rs:63-118` 命名 | 名字带 `server@` 前缀或冲突哈希后缀；`packaged: true` 时只有 `__mcp_pack__` 一个工具；stdio 未实现 |
-| `/wunder/mcp` 返回 501 | cargo feature `mcp` 未开启（`services/mcp.rs:22-32`） | 构建产物不含该 feature |
+| `/wunder/sync/mcp` 返回 501 | cargo feature `mcp` 未开启（`services/system_mcp.rs`） | 构建产物不含该 feature |
+| `/wunder/sync/mcp` 返回 404 | 同步接口未开启 | 管理端「系统 → 同步接口」开启 |
+| `/wunder/sync/mcp` 返回 401 | 同步令牌不匹配或已轮换 | 复制页面最新令牌，重新生成接入配置 |
 | 参数解析失败 | `wunder-core/src/tool_args.rs`、`services/llm/llm.rs:305-319` | provider 的调用模式与预期不符；freeform 语法只覆盖 `文本编辑` |
 | win7 上工具行为异常 | 先看能力声明与 GBK 解码，不是协议 | 不存在 win7 协议回退分支 |
 

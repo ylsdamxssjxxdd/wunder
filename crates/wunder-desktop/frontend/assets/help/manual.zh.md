@@ -1502,14 +1502,16 @@ MCP 是 wunder 与外部工具服务之间的通用协议。它有两个方向�
 
 ## 对外暴露
 
-wunder 自己也能当 MCP 服务：服务端与桌面版在 `/wunder/mcp` 上挂一个端点，走 Streamable HTTP，协议版本协商由 wunder 自动完成。
+wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口」开启后，服务端在 `/wunder/sync/mcp` 提供 Streamable HTTP 的系统 MCP，并用页面生成的专用同步令牌鉴权；关闭时端点返回 404。
 
 | 工具 | 作用 |
 | --- | --- |
-| `excute` | 执行一个智能体任务并返回最终回复（工具名就是这个拼写，对接时照抄） |
-| `doc2md` | 解析文档并返回 Markdown |
+| `system_overview` | 查看版本、运行形态、存储后端与组织 / 人员 / 预设规模 |
+| `admin_api_list` | 检索可用的管理接口（分组、方法、路径、说明） |
+| `admin_api_call` | 调用任意 `/wunder/admin/**` 接口，覆盖组织、人员、预设、工具、模型、技能、知识库、线程与系统设置 |
+| 高频工具 | 组织单元、用户账号、预设智能体、内置工具、外部 MCP、系统设置、技能与知识库的专用封装 |
 
-端点跑任务时会现算给智能体的工具集，并显式移除自己——避免端点驱动的智能体回调端点本身。对外接入的具体地址与验证方式见[MCP 入口](topic:capabilities-mcp-endpoint)。
+页面可复制完整的 MCP 客户端配置（端点 + `Authorization: Bearer <令牌>`），令牌可随时轮换，且与系统 API Key 相互独立。对外接入的具体地址与验证方式见[MCP 入口](topic:capabilities-mcp-endpoint)。
 
 ## 常见失败
 
@@ -1629,7 +1631,7 @@ wunder 自己也能当 MCP 服务：服务端与桌面版在 `/wunder/mcp` 上�
 | 网关 | **不是 HTTP 网关**，而是接入注册表 + 定向 RPC + 在线状态广播；唯一传输层是 `/wunder/gateway/ws` |
 | 渠道 | 适配器注册制；入站有界队列，出站持久发件箱 + 退避重发 |
 | 互通 | 本地节点只出不入；一条隧道承载三个平面；能力分 L0–L3，默认设备能力集不含 L3 |
-| MCP | 服务端内置服务端点 `/wunder/mcp`（streamable-http）；外部 MCP 客户端在配置里登记 |
+| MCP | 管理端「系统 → 同步接口」开启后提供系统 MCP 端点 `/wunder/sync/mcp`（streamable-http，专用令牌）；外部 MCP 客户端在配置里登记 |
 
 ## 运行默认值
 
@@ -2267,7 +2269,7 @@ wunder 自己也能当 MCP 服务：服务端与桌面版在 `/wunder/mcp` 上�
 ## MCP 接入
 
 - 外部 MCP 客户端要配：名称、端点、传输方式、请求头、鉴权、允许的工具、是否打包、工具规格等。
-- 服务端内置 MCP 服务端点 `/wunder/mcp`（streamable-http），暴露 `wunder@excute` 与 `doc2md` 两个工具；对应能力关闭时返回 501。
+- 管理端「系统 → 同步接口」开启后，服务端在 `/wunder/sync/mcp` 提供系统 MCP（streamable-http），用专用同步令牌鉴权；关闭时返回 404。
 - 独立的 Python FastMCP 服务自带配置与工具集，不属于本引擎。
 
 ## 协议与 provider
@@ -2920,13 +2922,13 @@ wunder 既能把自己暴露成 MCP 服务，也能作为 MCP 客户端接入外
 
 ## 对外暴露
 
-对外入口是一个地址，走 Streamable HTTP。
+wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口」开启后，服务端在 `/wunder/sync/mcp` 提供 Streamable HTTP 的系统 MCP，用页面生成的专用同步令牌鉴权；关闭时端点返回 404。
 
-1. 外部系统按 MCP 协议连上地址；
-2. wunder 自动完成协议版本协商，与旧服务互通时按双方都支持的范围协商；
-3. 调用具体工具。
+1. 页面开启同步接口，生成专用令牌（可轮换）；
+2. 复制页面上的接入配置，包含端点与 `Authorization: Bearer <令牌>`；
+3. 外部智能体通过 `system_overview`、`admin_api_list`、`admin_api_call` 及组织 / 人员 / 预设 / 工具等高频工具维护整个系统。
 
-内置两个工具：`excute`（执行一个智能体任务并返回最终回复，名字就是这个拼写）和 `doc2md`（解析文档返回 Markdown）。端点跑任务时会现算工具集并移除自己，避免端点驱动的智能体回调端点本身。
+令牌与系统 API Key 相互独立，泄露只需轮换令牌。
 
 ## 接入外部服务
 

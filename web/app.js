@@ -69,6 +69,7 @@ import {
   loadAnnouncementPanel,
 } from "./modules/announcement.js?v=20261113-01";
 import { initUpdatesPanel, loadUpdatesPanel } from "./modules/updates.js?v=20261101-01";
+import { initSyncPanel, loadSyncPanel } from "./modules/sync.js?v=20261204-02";
 
 import { initApiDocsPanel } from "./modules/api-docs.js?v=20260215-01";
 import { initThroughputPanel, toggleThroughputPolling } from "./modules/throughput.js?v=20261012-01";
@@ -165,6 +166,8 @@ const panelMap = {
   announcement: { panel: elements.announcementPanel, nav: elements.navAnnouncement },
 
   updates: { panel: elements.updatesPanel, nav: elements.navUpdates },
+
+  sync: { panel: elements.syncPanel, nav: elements.navSync },
 
   builtin: { panel: elements.builtinPanel, nav: elements.navBuiltin },
 
@@ -520,6 +523,11 @@ const bindNavigation = () => {
   elements.navUpdates.addEventListener("click", async () => {
     switchPanel("updates");
     await loadUpdatesPanel();
+  });
+
+  elements.navSync?.addEventListener("click", async () => {
+    switchPanel("sync");
+    await loadSyncPanel();
   });
 
   elements.navDebug.addEventListener("click", () => switchPanel("debug"));
@@ -1112,6 +1120,7 @@ const bootstrap = async () => {
   initSettingsPanel();
   initAnnouncementPanel();
   initUpdatesPanel();
+  initSyncPanel();
   initApiDocsPanel();
   bindNavigation();
   bindNavGroupToggles();

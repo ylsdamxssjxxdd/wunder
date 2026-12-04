@@ -1015,21 +1015,19 @@ wunder 是一个**泛用型人工智能操作系统**（wunder = 模型 + 拘束
   - `removed`：已删除文件名列表
   - `missing`：未找到的文件名列表
 
-### 4.1.2.28 `/wunder/mcp`
+### 4.1.2.28 `/wunder/sync/mcp`
 
-- 类型：MCP 服务（streamable-http）
-- 说明：系统自托管 MCP 入口，默认在管理员 MCP 服务管理中内置但未启用。
-- Rust 版已实现该入口，基于 rmcp 的 streamable-http 传输。
-- 鉴权：请求头需携带 `X-API-Key` 或 `Authorization: Bearer <key>`。
-- 工具：`excute`（在 wunder 内部映射为 `wunder@excute`）
-  - 入参：`task` 字符串，任务描述
-  - 行为：使用固定 `user_id = wunder` 执行任务，按管理员启用的工具清单运行，并剔除 `wunder@excute` 避免递归调用
-  - 返回：`answer`/`session_id`/`usage`
-- 工具：`doc2md`（在 wunder 内部映射为 `wunder@doc2md`）
-  - 入参：`source_url` 文件下载地址（URL，需包含扩展名）
-  - 行为：下载 `source_url` 对应文件后解析并返回 Markdown
-  - 返回：`name`/`content`/`converter`/`warnings`
-- 参考配置：`endpoint` 默认可设为 `${WUNDER_MCP_ENDPOINT:-http://127.0.0.1:18000/wunder/mcp}`
+- 类型：系统 MCP 服务（streamable-http）
+- 说明：默认关闭；管理员在管理端「系统 → 同步接口」开启后可用，关闭时返回 404。基于 rmcp 的 streamable-http 传输。
+- 鉴权：专用同步令牌（`config.sync.token`），请求头使用 `Authorization: Bearer <token>` 或 `X-API-Key: <token>`；与系统 API Key 相互独立。
+- 工具：
+  - `system_overview`：版本、运行形态、存储后端与组织 / 人员 / 预设规模
+  - `admin_api_list`：按关键词检索管理接口目录
+  - `admin_api_call`：调用任意 `/wunder/admin/**` 接口，参数为 `method` / `path` / `query` / `body`
+  - 高频工具：组织单元、用户账号、预设智能体、内置工具、外部 MCP、系统设置、技能、知识库
+- 限制：仅允许 `/wunder/admin/**`；响应体上限 1MB，超出时返回 `truncated: true`；不支持 multipart 上传接口
+- 管理配置：`GET/POST /wunder/admin/sync`，字段 `enabled` / `public_base_url` / `rotate_token`，返回端点、令牌、客户端配置与工具清单
+- 最近活动：`GET /wunder/admin/sync/logs?limit=50`，返回进程内最近 200 条工具调用与鉴权拒绝记录（`at` / `level` / `source` / `detail` / `ok` / `duration_ms`），管理端「最近日志」区域使用
 - 超时配置：MCP 调用全局超时由 `config.mcp.timeout_s` 控制（秒）
 
 ### 4.1.2.29 `/wunder/i18n`

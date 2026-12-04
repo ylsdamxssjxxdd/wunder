@@ -1,6 +1,6 @@
 {
   "generator": "wunder-static-docs-v1",
-  "generated_at": "2026-11-16T00:40:01.605346+00:00",
+  "generated_at": "2026-12-04T05:30:33.441440+00:00",
   "site": {
     "name": "使用说明书",
     "description": "wunder is a general-purpose AI operating system: Desktop is the local AI workbench, Android is the Desktop's phone form, Cloud (web) is the cloud AI workbench, CLI is the manual local entry point, and the Admin is the governance backend. / wunder 是泛用型人工智能操作系统：桌面版（desktop）是本地 AI 工作台，安卓版（android）是桌面版的手机形态，云端版（web）是云端 AI 工作台，命令行（cli）是手工本地操作入口，管理端是治理后台。",
@@ -272,7 +272,7 @@
                     "slug": "zh-CN/tools/browser",
                     "title": "浏览器工具",
                     "nav_title": "浏览器工具",
-                    "summary": "单一 `browser` action 工具的启用条件、严格动作 schema、批处理、跨刷新 ref 恢复、降噪后的观察输出、截图回传与限额。",
+                    "summary": "单一 `browser` action 工具的启用条件、严格动作 schema、视口、文件上传、对话框、网络与控制台观测、批处理、跨刷新 ref 恢复、降噪后的观察输出、截图回传与限额。",
                     "url": "/docs/zh-CN/tools/browser/"
                   }
                 ]
@@ -284,7 +284,7 @@
                     "slug": "zh-CN/tools/read-image",
                     "title": "读图工具",
                     "nav_title": "读图工具",
-                    "summary": "`read_image` 的路径与取帧参数，静态图、GIF、视频三类素材的进上下文方式与返回字段。",
+                    "summary": "`read_image` 的路径、取帧（帧号/间隔/联系表）与对比参数，以及静态图、GIF、视频三类素材的进上下文方式与返回字段。",
                     "url": "/docs/zh-CN/tools/read-image/"
                   },
                   {
@@ -365,7 +365,7 @@
                     "slug": "zh-CN/tools/mcp",
                     "title": "MCP",
                     "nav_title": "MCP",
-                    "summary": "MCP 两个方向：外部服务接进来后的 `服务器@工具` 注册与路由、打包折叠与 streamable-http 限制，以及对外的 `/wunder/mcp` 端点与常见失败。",
+                    "summary": "MCP 两个方向：外部服务接进来后的 `服务器@工具` 注册与路由、打包折叠与 streamable-http 限制，以及管理端「同步接口」开启后的系统 MCP 端点与常见失败。",
                     "url": "/docs/zh-CN/tools/mcp/"
                   },
                   {
@@ -561,7 +561,7 @@
                     "slug": "zh-CN/capabilities/mcp-endpoint",
                     "title": "MCP 入口",
                     "nav_title": "MCP 入口",
-                    "summary": "两个方向的入口：对外暴露的地址与两个内置工具，以及接入外部 MCP 服务的配置顺序。",
+                    "summary": "两个方向的入口：管理端「同步接口」开启后的系统 MCP、专用令牌与客户端配置，以及接入外部 MCP 服务的配置顺序。",
                     "url": "/docs/zh-CN/capabilities/mcp-endpoint/"
                   },
                   {
@@ -839,7 +839,7 @@
                     "slug": "en/tools/browser",
                     "title": "Browser Tool",
                     "nav_title": "Browser Tool",
-                    "summary": "Enablement, strict actions, batching, ref recovery across refreshes, denoised observations, screenshot delivery, and limits for the single `browser` tool.",
+                    "summary": "Enablement, strict actions, viewport, file upload, dialogs, network and console observation, batching, ref recovery across refreshes, denoised observations, screenshot delivery, and limits for the single `browser` tool.",
                     "url": "/docs/en/tools/browser/"
                   }
                 ]
@@ -851,7 +851,7 @@
                     "slug": "en/tools/read-image",
                     "title": "Read Image",
                     "nav_title": "Read Image",
-                    "summary": "The `read_image` path and frame-sampling arguments, how static images, GIFs, and video enter context, and the returned fields.",
+                    "summary": "The `read_image` path, frame (index/step/sheet) and comparison arguments, how static images, GIFs, and video enter context, and the returned fields.",
                     "url": "/docs/en/tools/read-image/"
                   },
                   {
@@ -932,7 +932,7 @@
                     "slug": "en/tools/mcp",
                     "title": "MCP",
                     "nav_title": "MCP",
-                    "summary": "The two MCP directions — `server@tool` registration and routing for external servers, packing mode and the streamable-http limit, plus the outgoing `/wunder/mcp` endpoint and common failures.",
+                    "summary": "The two MCP directions — `server@tool` registration and routing for external servers, packing mode and the streamable-http limit, plus the system MCP endpoint behind the Admin's Sync interface and common failures.",
                     "url": "/docs/en/tools/mcp/"
                   },
                   {
@@ -1128,7 +1128,7 @@
                     "slug": "en/capabilities/mcp-endpoint",
                     "title": "MCP Endpoint",
                     "nav_title": "MCP Endpoint",
-                    "summary": "The two directions — the address and two built-in tools when exposing wunder, and the configuration order when connecting an external MCP service.",
+                    "summary": "The two directions — the system MCP behind the Admin's Sync interface with its dedicated token and client config, plus the configuration order for external MCP services.",
                     "url": "/docs/en/capabilities/mcp-endpoint/"
                   },
                   {
@@ -1366,6 +1366,11 @@
           "id": "section-2",
           "level": 2,
           "text": "界面"
+        },
+        {
+          "id": "section-3",
+          "level": 2,
+          "text": "字体"
         }
       ],
       "prev_slug": "zh-CN/forms/index",
@@ -1470,7 +1475,7 @@
       "language": "zh-CN",
       "title": "桌面版使用",
       "summary": "桌面版使用：第一次启动、模型配置、发消息与执行过程，以及独有能力与边界。",
-      "updated_at": "2026-11-14",
+      "updated_at": "2026-11-18",
       "read_when": [],
       "source_docs": [],
       "tab": "形态",
@@ -1507,11 +1512,16 @@
         },
         {
           "id": "section-6",
+          "level": 3,
+          "text": "快捷键"
+        },
+        {
+          "id": "section-7",
           "level": 2,
           "text": "独有能力"
         },
         {
-          "id": "section-7",
+          "id": "section-8",
           "level": 2,
           "text": "边界"
         }
@@ -1834,7 +1844,7 @@
       "language": "zh-CN",
       "title": "安卓版界面",
       "summary": "安卓版界面：单列手机工作台、设置页与权限管理。",
-      "updated_at": "2026-11-14",
+      "updated_at": "2026-11-21",
       "read_when": [],
       "source_docs": [],
       "tab": "形态",
@@ -1896,7 +1906,7 @@
       "language": "zh-CN",
       "title": "安卓版运行环境",
       "summary": "安卓版手机里到底装了什么：APK 自带的 Ubuntu rootfs 与工具清单、两套浏览器内核、权限要求，以及 proot 的能力边界。",
-      "updated_at": "2026-11-14",
+      "updated_at": "2026-11-24",
       "read_when": [],
       "source_docs": [],
       "tab": "形态",
@@ -2280,7 +2290,7 @@
       "language": "zh-CN",
       "title": "执行命令",
       "summary": "`execute_command` 的参数、阻塞与后台两种执行模式、命令会话的轮询与写入、输出守卫与预算，以及失败后的诊断。",
-      "updated_at": "2026-11-12",
+      "updated_at": "2026-11-18",
       "read_when": [],
       "source_docs": [],
       "tab": "工具",
@@ -2427,8 +2437,8 @@
       "slug": "zh-CN/tools/browser",
       "language": "zh-CN",
       "title": "浏览器工具",
-      "summary": "单一 `browser` action 工具的启用条件、严格动作 schema、批处理、跨刷新 ref 恢复、降噪后的观察输出、截图回传与限额。",
-      "updated_at": "2026-11-10",
+      "summary": "单一 `browser` action 工具的启用条件、严格动作 schema、视口、文件上传、对话框、网络与控制台观测、批处理、跨刷新 ref 恢复、降噪后的观察输出、截图回传与限额。",
+      "updated_at": "2026-11-29",
       "read_when": [],
       "source_docs": [],
       "tab": "工具",
@@ -2473,8 +2483,8 @@
       "slug": "zh-CN/tools/read-image",
       "language": "zh-CN",
       "title": "读图工具",
-      "summary": "`read_image` 的路径与取帧参数，静态图、GIF、视频三类素材的进上下文方式与返回字段。",
-      "updated_at": "2026-10-16",
+      "summary": "`read_image` 的路径、取帧（帧号/间隔/联系表）与对比参数，以及静态图、GIF、视频三类素材的进上下文方式与返回字段。",
+      "updated_at": "2026-11-20",
       "read_when": [],
       "source_docs": [],
       "tab": "工具",
@@ -2502,10 +2512,15 @@
         {
           "id": "section-4",
           "level": 2,
-          "text": "返回值"
+          "text": "对比两张图"
         },
         {
           "id": "section-5",
+          "level": 2,
+          "text": "返回值"
+        },
+        {
+          "id": "section-6",
           "level": 2,
           "text": "错误与处理"
         }
@@ -2596,7 +2611,7 @@
       "language": "zh-CN",
       "title": "桌面控制",
       "summary": "桌面控制的启用条件、坐标与 17 个动作（含 wait 观察）、type_text 的焦点与换行语义、截图追加给模型的方式、失败判定与回滚边界。",
-      "updated_at": "2026-11-15",
+      "updated_at": "2026-12-03",
       "read_when": [],
       "source_docs": [],
       "tab": "工具",
@@ -2652,7 +2667,7 @@
       "language": "zh-CN",
       "title": "子智能体控制",
       "summary": "`subagent_control` 的 11 个动作与派生参数、上下文继承规则、单个与批量派发的差异、等待与回报语义，以及目标解析与各项目标上限。",
-      "updated_at": "2026-10-16",
+      "updated_at": "2026-11-29",
       "read_when": [],
       "source_docs": [],
       "tab": "工具",
@@ -2689,6 +2704,11 @@
         },
         {
           "id": "section-6",
+          "level": 2,
+          "text": "子智能体模型与并发上限"
+        },
+        {
+          "id": "section-7",
           "level": 2,
           "text": "目标解析与上限"
         }
@@ -2891,8 +2911,8 @@
       "slug": "zh-CN/tools/mcp",
       "language": "zh-CN",
       "title": "MCP",
-      "summary": "MCP 两个方向：外部服务接进来后的 `服务器@工具` 注册与路由、打包折叠与 streamable-http 限制，以及对外的 `/wunder/mcp` 端点与常见失败。",
-      "updated_at": "2026-11-14",
+      "summary": "MCP 两个方向：外部服务接进来后的 `服务器@工具` 注册与路由、打包折叠与 streamable-http 限制，以及管理端「同步接口」开启后的系统 MCP 端点与常见失败。",
+      "updated_at": "2026-12-04",
       "read_when": [],
       "source_docs": [],
       "tab": "工具",
@@ -4216,8 +4236,8 @@
       "slug": "zh-CN/capabilities/mcp-endpoint",
       "language": "zh-CN",
       "title": "MCP 入口",
-      "summary": "两个方向的入口：对外暴露的地址与两个内置工具，以及接入外部 MCP 服务的配置顺序。",
-      "updated_at": "2026-11-14",
+      "summary": "两个方向的入口：管理端「同步接口」开启后的系统 MCP、专用令牌与客户端配置，以及接入外部 MCP 服务的配置顺序。",
+      "updated_at": "2026-12-04",
       "read_when": [],
       "source_docs": [],
       "tab": "能力",
@@ -4235,7 +4255,7 @@
         {
           "id": "section-2",
           "level": 2,
-          "text": "对外暴露"
+          "text": "对外暴露（同步接口）"
         },
         {
           "id": "section-3",
@@ -4440,6 +4460,11 @@
           "id": "section-2",
           "level": 2,
           "text": "Interface"
+        },
+        {
+          "id": "section-3",
+          "level": 2,
+          "text": "Fonts"
         }
       ],
       "prev_slug": "en/forms/index",
@@ -4544,7 +4569,7 @@
       "language": "en",
       "title": "Desktop Usage",
       "summary": "Desktop usage: first launch, model setup, sending messages and reading a run, plus capabilities and boundaries.",
-      "updated_at": "2026-11-14",
+      "updated_at": "2026-11-18",
       "read_when": [],
       "source_docs": [],
       "tab": "Forms",
@@ -4576,11 +4601,16 @@
         },
         {
           "id": "section-5",
+          "level": 3,
+          "text": "Shortcuts"
+        },
+        {
+          "id": "section-6",
           "level": 2,
           "text": "Desktop-only capabilities"
         },
         {
-          "id": "section-6",
+          "id": "section-7",
           "level": 2,
           "text": "Boundaries"
         }
@@ -4903,7 +4933,7 @@
       "language": "en",
       "title": "Android Interface",
       "summary": "Android interface: the single-column phone workbench, settings and permission management.",
-      "updated_at": "2026-11-14",
+      "updated_at": "2026-11-21",
       "read_when": [],
       "source_docs": [],
       "tab": "Forms",
@@ -4965,7 +4995,7 @@
       "language": "en",
       "title": "Android Runtime",
       "summary": "What actually ships inside the APK: the bundled Ubuntu rootfs and its tool list, the two browser engines, the permission it needs, and what proot cannot do.",
-      "updated_at": "2026-11-14",
+      "updated_at": "2026-11-24",
       "read_when": [],
       "source_docs": [],
       "tab": "Forms",
@@ -5339,7 +5369,7 @@
       "language": "en",
       "title": "Execute Command",
       "summary": "Arguments for `execute_command`, the blocking and background execution modes, polling and writing in a command session, output guards and budgets, and failure diagnosis.",
-      "updated_at": "2026-11-12",
+      "updated_at": "2026-11-18",
       "read_when": [],
       "source_docs": [],
       "tab": "Tools",
@@ -5481,8 +5511,8 @@
       "slug": "en/tools/browser",
       "language": "en",
       "title": "Browser Tool",
-      "summary": "Enablement, strict actions, batching, ref recovery across refreshes, denoised observations, screenshot delivery, and limits for the single `browser` tool.",
-      "updated_at": "2026-11-10",
+      "summary": "Enablement, strict actions, viewport, file upload, dialogs, network and console observation, batching, ref recovery across refreshes, denoised observations, screenshot delivery, and limits for the single `browser` tool.",
+      "updated_at": "2026-11-29",
       "read_when": [],
       "source_docs": [],
       "tab": "Tools",
@@ -5527,8 +5557,8 @@
       "slug": "en/tools/read-image",
       "language": "en",
       "title": "Read Image",
-      "summary": "The `read_image` path and frame-sampling arguments, how static images, GIFs, and video enter context, and the returned fields.",
-      "updated_at": "2026-10-16",
+      "summary": "The `read_image` path, frame (index/step/sheet) and comparison arguments, how static images, GIFs, and video enter context, and the returned fields.",
+      "updated_at": "2026-11-20",
       "read_when": [],
       "source_docs": [],
       "tab": "Tools",
@@ -5556,10 +5586,15 @@
         {
           "id": "section-4",
           "level": 2,
-          "text": "Return value"
+          "text": "Comparing two images"
         },
         {
           "id": "section-5",
+          "level": 2,
+          "text": "Return value"
+        },
+        {
+          "id": "section-6",
           "level": 2,
           "text": "Errors"
         }
@@ -5655,7 +5690,7 @@
       "language": "en",
       "title": "Desktop Control",
       "summary": "Enablement conditions for Desktop Control, coordinates and the 17 actions (including the wait observation), type_text focus/newline semantics, how screenshots are appended to the model, failure diagnosis, and rollback boundaries.",
-      "updated_at": "2026-11-15",
+      "updated_at": "2026-12-03",
       "read_when": [],
       "source_docs": [],
       "tab": "Tools",
@@ -5706,7 +5741,7 @@
       "language": "en",
       "title": "Subagent Control",
       "summary": "The 11 actions and dispatch parameters of `subagent_control`, context inheritance rules, single versus batch dispatch, wait and report semantics, and target resolution with its per-call caps.",
-      "updated_at": "2026-10-16",
+      "updated_at": "2026-11-29",
       "read_when": [],
       "source_docs": [],
       "tab": "Tools",
@@ -5738,6 +5773,11 @@
         },
         {
           "id": "section-5",
+          "level": 2,
+          "text": "Subagent models and concurrency caps"
+        },
+        {
+          "id": "section-6",
           "level": 2,
           "text": "Target resolution and caps"
         }
@@ -5925,8 +5965,8 @@
       "slug": "en/tools/mcp",
       "language": "en",
       "title": "MCP",
-      "summary": "The two MCP directions — `server@tool` registration and routing for external servers, packing mode and the streamable-http limit, plus the outgoing `/wunder/mcp` endpoint and common failures.",
-      "updated_at": "2026-11-14",
+      "summary": "The two MCP directions — `server@tool` registration and routing for external servers, packing mode and the streamable-http limit, plus the system MCP endpoint behind the Admin's Sync interface and common failures.",
+      "updated_at": "2026-12-04",
       "read_when": [],
       "source_docs": [],
       "tab": "Tools",
@@ -7235,8 +7275,8 @@
       "slug": "en/capabilities/mcp-endpoint",
       "language": "en",
       "title": "MCP Endpoint",
-      "summary": "The two directions — the address and two built-in tools when exposing wunder, and the configuration order when connecting an external MCP service.",
-      "updated_at": "2026-11-14",
+      "summary": "The two directions — the system MCP behind the Admin's Sync interface with its dedicated token and client config, plus the configuration order for external MCP services.",
+      "updated_at": "2026-12-04",
       "read_when": [],
       "source_docs": [],
       "tab": "Capabilities",
@@ -7254,7 +7294,7 @@
         {
           "id": "section-2",
           "level": 2,
-          "text": "Exposing wunder"
+          "text": "Exposing wunder (sync interface)"
         },
         {
           "id": "section-3",

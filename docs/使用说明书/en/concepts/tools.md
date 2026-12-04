@@ -68,7 +68,7 @@ Full-compaction conventions: the summary model produces the replacement history;
 ## MCP Integration
 
 - An external MCP client must be configured with a name, endpoint, transport, request headers, authentication, allowed tools, whether to package, and tool specs.
-- The Server's built-in MCP service endpoint is `/wunder/mcp` (streamable-http), exposing two tools, `wunder@excute` and `doc2md`; it returns 501 when the matching capability is off.
+- After the Admin enables System → Sync interface, the Server serves a system MCP at `/wunder/sync/mcp` (streamable-http) authenticated by a dedicated sync token; it returns 404 while disabled.
 - The standalone Python FastMCP service carries its own configuration and toolset and is not part of this engine.
 
 ## Protocol and Provider

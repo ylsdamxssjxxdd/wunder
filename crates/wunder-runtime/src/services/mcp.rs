@@ -10,31 +10,12 @@ pub use enabled::*;
 mod disabled {
     use crate::config::{Config, McpServerConfig};
     use crate::schemas::ToolSpec;
-    use crate::state::AppState;
     use crate::tools::validate_external_tool_spec;
     use anyhow::{anyhow, Result};
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
-    use axum::routing::any;
-    use axum::Router;
-    use serde_json::{json, Value};
-    use std::sync::Arc;
+    use serde_json::Value;
 
-    pub fn router(_state: Arc<AppState>) -> Router<Arc<AppState>> {
-        Router::new().route("/wunder/mcp", any(mcp_disabled_handler))
-    }
-
-    /// 本构建没有编译 mcp feature，外部 MCP 端点不可用。
+    /// 本构建没有编译 mcp feature，外部 MCP 客户端不可用。
     pub const ENABLED: bool = false;
-
-    async fn mcp_disabled_handler() -> impl IntoResponse {
-        (
-            StatusCode::NOT_IMPLEMENTED,
-            axum::Json(json!({
-                "error": "mcp feature is disabled; rebuild with --features mcp"
-            })),
-        )
-    }
 
     pub async fn fetch_tools(_config: &Config, server: &McpServerConfig) -> Result<Vec<ToolSpec>> {
         if !server.tool_specs.is_empty() {

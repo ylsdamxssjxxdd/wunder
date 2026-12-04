@@ -39,6 +39,9 @@ pub struct Config {
     pub drawio: DrawioConfig,
     #[serde(default)]
     pub mcp: McpConfig,
+    /// 同步接口：管理员手动开启的系统 MCP，供外部智能体维护 wunder。
+    #[serde(default)]
+    pub sync: SyncConfig,
     #[serde(default)]
     pub lsp: LspConfig,
     #[serde(default)]
@@ -1966,6 +1969,20 @@ pub struct McpConfig {
     pub timeout_s: u64,
     #[serde(default)]
     pub servers: Vec<McpServerConfig>,
+}
+
+/// 同步接口：系统 MCP 端点默认关闭，由管理员在管理端手动开启。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SyncConfig {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub enabled: bool,
+    /// 专用同步令牌；与系统 API Key 解耦，启用时生成，可轮换。
+    #[serde(default)]
+    pub token: Option<String>,
+    /// 对外访问根地址（如 https://wunder.example.com）；留空时按请求头推断。
+    #[serde(default)]
+    pub public_base_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

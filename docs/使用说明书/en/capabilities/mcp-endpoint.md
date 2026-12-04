@@ -1,22 +1,24 @@
 ---
 title: MCP Endpoint
-summary: The two directions — the address and two built-in tools when exposing wunder, and the configuration order when connecting an external MCP service.
-updated_at: 2026-11-14
+summary: The two directions — the system MCP behind the Admin's Sync interface with its dedicated token and client config, plus the configuration order for external MCP services.
+updated_at: 2026-12-04
 ---
 
 # MCP Endpoint
 
-wunder can expose itself as an MCP service and act as an MCP client for external services. The two directions have different entry points and settings; tool-level registration, packing and routing are on [MCP](/docs/en/tools/mcp/).
+wunder can expose a system MCP on demand and act as an MCP client for external services. The two directions have different entry points and settings; tool-level registration, packing and routing are on [MCP](/docs/en/tools/mcp/).
 
-## Exposing wunder
+## Exposing wunder (sync interface)
 
-The outward entry is one address over Streamable HTTP.
+wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`:
 
-1. An external system connects with the MCP protocol.
-2. wunder negotiates the protocol version automatically, picking a range both sides support when talking to older servers.
-3. The system calls a specific tool.
+1. Enable the sync interface on the page; wunder generates a dedicated sync token that can be rotated at any time.
+2. Copy the connection config shown on the page — endpoint plus `Authorization: Bearer <token>`.
+3. External agents maintain the whole system through this MCP: organizations, people, preset agents, tools, models, skills, knowledge bases, threads and system settings.
 
-Two tools are built in: `excute` (run an agent task and return the final reply — the name really is spelled this way) and `doc2md` (parse a document and return Markdown). While running a task the endpoint computes the tool set fresh and removes itself, so an endpoint-driven agent cannot call back into it.
+While disabled the endpoint returns 404. The token is independent of the system API key; rotate it if it leaks. The public base URL is for reverse-proxy setups; leave it empty to derive the client config from the current address.
+
+The tool surface has three layers: `system_overview` for the current state, `admin_api_list` to search management endpoints, and `admin_api_call` to call any `/wunder/admin/**` endpoint. Higher-level tools cover organizations, people, preset agents, built-in tools, external MCP servers, system settings, skills and knowledge.
 
 ## Connecting an external service
 
@@ -28,4 +30,4 @@ External services usually carry database queries, exports, or knowledge retrieva
 
 ## Debug order
 
-If the tool list will not load, check the address and transport first, then whether the service is enabled and whether an allow-list blocks it. If the list loads but the model cannot call the tools, check ability selection and model capability filtering.
+If the tool list will not load, check the address and transport first, then whether the service is enabled and whether an allow-list blocks it. If the list loads but the model cannot call the tools, check ability selection and model capability filtering. For the sync interface, first confirm it is enabled and the token was not rotated, then check the public base URL and reverse proxy.
