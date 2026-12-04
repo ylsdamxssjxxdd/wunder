@@ -32,7 +32,9 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
             move || Ok(SystemMcpServer::new(state.clone()))
         },
         Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default(),
+        // rmcp 默认只放行 localhost，会挡住局域网与反向代理接入；
+        // 访问控制由下方 sync_guard 的专用令牌负责，这里关闭 Host 白名单。
+        StreamableHttpServerConfig::default().disable_allowed_hosts(),
     );
     Router::new()
         .nest_service(SYNC_PATH, service)
