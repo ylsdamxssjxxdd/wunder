@@ -1281,7 +1281,7 @@ export component MainWindow inherits Window {
     callback probe-model-context();
     callback probe-model-candidates();
     callback select-model-candidate(string);
-    callback provider-changed(string);
+    callback provider-changed(previous: string, provider: string);
     callback probe-model-voices();
     callback save-preferences();
     callback open-prompt-preview();
@@ -2384,7 +2384,7 @@ export component MainWindow inherits Window {
         probe-model-context => { root.probe-model-context(); }
         probe-model-candidates => { root.probe-model-candidates(); }
         select-model-candidate(value) => { root.select-model-candidate(value); }
-        provider-changed(value) => { root.provider-changed(value); }
+        provider-changed(previous, provider) => { root.provider-changed(previous, provider); }
         probe-model-voices => { root.probe-model-voices(); }
         theme <=> root.runtime-theme;
         send-key <=> root.runtime-send-key;

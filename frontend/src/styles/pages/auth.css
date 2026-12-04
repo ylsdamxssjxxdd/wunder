@@ -63,26 +63,66 @@
   margin-top: 12px;
 }
 
+/* 登录/注册：沿用桌面版的纯白工作面——白底、冷灰细描边、尺寸克制的卡片，
+   品牌信息放回表单顶部，不再用大渐变背景和发光按钮抢注意力。 */
 .auth-page--user {
-  background:
-    radial-gradient(circle at 16% 12%, rgba(var(--ui-accent-rgb), 0.15), transparent 38%),
-    radial-gradient(circle at 84% 0%, rgba(var(--ui-accent-secondary-rgb), 0.18), transparent 40%),
-    linear-gradient(145deg, #f6f7fb 0%, #eef1f8 52%, #f3f4f8 100%);
+  background: #ffffff;
 }
 
 .auth-page--user .auth-card--user {
-  width: min(420px, 100%);
-  border-radius: 16px;
-  border: 1px solid rgba(22, 30, 52, 0.08);
+  width: min(400px, 100%);
+  padding: 32px;
+  border-radius: 12px;
+  border: 1px solid #e5e7eb;
   background: #ffffff;
-  box-shadow: 0 22px 56px rgba(18, 29, 45, 0.14);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.07);
   position: relative;
 }
 
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 26px;
+}
+
+.auth-brand-mark {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 9px;
+}
+
+.auth-brand-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.auth-brand-name {
+  color: #202124;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.auth-brand-kind {
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  color: #8a919b;
+  font-size: 10px;
+  line-height: 16px;
+}
+
 .auth-page--user .auth-title {
-  margin: 0 0 18px;
-  color: #1f2433;
-  font-size: 24px;
+  margin: 0 0 20px;
+  color: #202124;
+  font-size: 22px;
   font-weight: 700;
   letter-spacing: 0.01em;
 }
@@ -113,7 +153,7 @@
 }
 
 .auth-page--user .auth-label {
-  color: #5d667d;
+  color: #4b5563;
   font-size: 13px;
   line-height: 1.2;
   font-weight: 600;
@@ -121,11 +161,11 @@
 
 .auth-page--user .auth-input {
   width: 100%;
-  height: 40px;
-  border-radius: 10px;
-  border: 1px solid #d8dde9;
-  background: #fbfcff;
-  color: #1d2538;
+  height: 42px;
+  border-radius: 8px;
+  border: 1px solid #d7dbe0;
+  background: #ffffff;
+  color: #202124;
   font-size: 14px;
   padding: 0 12px;
   outline: none;
@@ -133,16 +173,16 @@
 }
 
 .auth-page--user .auth-input::placeholder {
-  color: #9aa3ba;
+  color: #8a919b;
 }
 
 .auth-page--user .auth-input:hover {
-  border-color: #c6cfdf;
+  border-color: #b9c0c9;
 }
 
 .auth-page--user .auth-input:focus {
-  border-color: rgba(var(--ui-accent-rgb), 0.65);
-  box-shadow: 0 0 0 3px rgba(var(--ui-accent-rgb), 0.14);
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 3px rgba(var(--ui-accent-rgb), 0.12);
   background: #ffffff;
 }
 
@@ -173,49 +213,52 @@
 }
 
 .auth-page--user .auth-actions--user {
-  margin-top: 8px;
+  margin-top: 10px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
 .auth-page--user .auth-submit-btn,
 .auth-page--user .auth-link-btn {
   height: 38px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: none;
   padding: 0 15px;
   font-size: 14px;
   line-height: 38px;
   cursor: pointer;
-  transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
 
 .auth-page--user .auth-submit-btn {
-  min-width: 112px;
-  margin-right: auto;
+  order: -1;
+  flex: 1 0 100%;
+  width: 100%;
+  height: 42px;
+  margin-right: 0;
   color: #ffffff;
-  background: linear-gradient(
-    135deg,
-    var(--ui-accent-gradient-start),
-    var(--ui-accent-gradient-mid)
-  );
-  box-shadow: 0 10px 22px rgba(var(--ui-accent-rgb), 0.26);
+  background: var(--ui-accent);
+  font-weight: 600;
 }
 
 .auth-page--user .auth-submit-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
+  background: var(--ui-accent-deep);
 }
 
 .auth-page--user .auth-link-btn {
-  color: #5b6782;
+  height: 30px;
+  color: #6b7280;
   background: transparent;
+  font-size: 13px;
+  line-height: 30px;
 }
 
 .auth-page--user .auth-link-btn:hover {
-  color: #20283d;
-  background: rgba(93, 103, 125, 0.1);
+  color: #202124;
+  background: #f5f6f7;
 }
 
 .auth-page--user .auth-submit-btn:disabled,
@@ -228,7 +271,7 @@
 .auth-page--user .auth-reset-panel {
   margin-top: 18px;
   padding-top: 18px;
-  border-top: 1px solid rgba(148, 163, 184, 0.24);
+  border-top: 1px solid #e5e7eb;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -241,7 +284,7 @@
 }
 
 .auth-page--user .auth-reset-title {
-  color: #1f2433;
+  color: #202124;
   font-size: 16px;
   font-weight: 700;
 }
@@ -281,7 +324,7 @@
   }
   .auth-page--user .auth-card--user {
     width: 100%;
-    border-radius: 14px;
+    border-radius: 12px;
     padding: 24px 20px;
   }
   /* 16px 是 iOS Safari 聚焦输入框不自动放大的下限，同时把触面抬到 44px。 */

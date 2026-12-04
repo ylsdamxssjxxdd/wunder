@@ -26,6 +26,8 @@ export global ModelPresets {
         kind == "" || kind == "llm" ? "openai_compatible" : "vllm_omni"
     }
 
+    // 地址必须与 wunder-runtime `provider_default_base_url` 保持一致，否则
+    // 切换提供方时前端预设与引擎默认值对不上，地址替换会被判成「用户手填」。
     public pure function base-url(name: string) -> string {
         name == "openai" ? "https://api.openai.com/v1" :
         name == "anthropic" ? "https://api.anthropic.com/v1" :
@@ -33,8 +35,8 @@ export global ModelPresets {
         name == "google_vertex" ? "https://aiplatform.googleapis.com/v1" :
         name == "openrouter" ? "https://openrouter.ai/api/v1" :
         name == "siliconflow" ? "https://api.siliconflow.cn/v1" :
-        name == "deepseek" ? "https://api.deepseek.com/v1" :
-        name == "moonshot" ? "https://api.moonshot.cn/v1" :
+        name == "deepseek" ? "https://api.deepseek.com/anthropic" :
+        name == "moonshot" ? "https://api.moonshot.ai/v1" :
         name == "qwen" ? "https://dashscope.aliyuncs.com/compatible-mode/v1" :
         name == "groq" ? "https://api.groq.com/openai/v1" :
         name == "mistral" ? "https://api.mistral.ai/v1" :
@@ -48,7 +50,7 @@ export global ModelPresets {
         name == "nvidia" ? "https://integrate.api.nvidia.com/v1" :
         name == "perplexity" ? "https://api.perplexity.ai" :
         name == "vllm_omni" ? "http://127.0.0.1:8000/v1" :
-        name == "whisper_cpp" ? "http://127.0.0.1:8080/v1" :
+        name == "whisper_cpp" ? "http://127.0.0.1:8080" :
         name == "ollama" ? "http://127.0.0.1:11434/v1" :
         name == "lmstudio" ? "http://127.0.0.1:1234/v1" : ""
     }

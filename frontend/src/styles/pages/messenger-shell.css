@@ -14,17 +14,17 @@
   --mz-primary-hover: var(--ui-accent-ink-hover);
   --mz-primary-soft: var(--ui-accent-secondary);
   --mz-primary-tint: var(--ui-accent-soft);
-  --mz-bg: #fbfaf8;
+  --mz-bg: #ffffff;
   --mz-surface: #ffffff;
-  --mz-surface-soft: #f8fafc;
-  --mz-sidebar: #f6f5f3;
-  --mz-hover: #f1efec;
-  --mz-selected: #edeae6;
-  --mz-border: #e8e6e3;
-  --mz-border-strong: #d8d5d0;
-  --mz-text: #1f2329;
-  --mz-text-secondary: #3d3d3d;
-  --mz-text-muted: #8a8f99;
+  --mz-surface-soft: #f7f8fa;
+  --mz-sidebar: #ffffff;
+  --mz-hover: #f5f6f7;
+  --mz-selected: #eff1f3;
+  --mz-border: #e5e7eb;
+  --mz-border-strong: #d7dbe0;
+  --mz-text: #202124;
+  --mz-text-secondary: #4b5563;
+  --mz-text-muted: #8a919b;
   --mz-success: #1a8a5c;
   --mz-success-bg: #eaf7f0;
   --mz-danger: #d04a43;
@@ -34,12 +34,12 @@
 
   /* §7 timeline surfaces, mirroring the desktop tokens
      (`crates/wunder-desktop/frontend/ui/design_tokens.slint`). Note that desktop `hover`
-     (#F6F5F3) is a different token from desktop `selected` (#F1EFEC): the
+     (#F5F6F7) is a different token from desktop `selected` (#EFF1F3): the
      `--mz-hover` above already holds `selected`, so the timeline rows that
      need desktop `hover` use `--mz-timeline-hover` instead. */
-  --mz-timeline-bubble: #f3f2f0;
-  --mz-timeline-line: #e2dfda;
-  --mz-timeline-hover: #f6f5f3;
+  --mz-timeline-bubble: #f5f6f7;
+  --mz-timeline-line: #e2e5e9;
+  --mz-timeline-hover: #f5f6f7;
   --mz-thought: #3e9c7e;
   /* 思考/工具条目是过程信息，比正文与批次栏更淡一档。 */
   --mz-timeline-entry-soft: #9ba0a8;
@@ -169,8 +169,8 @@
   margin-bottom: 6px;
 }
 
-/* 设备选择器是控件不是树行，但整宽描边白盒在侧栏灰底上像座孤岛，
-   所以用「切换器行」结构：半粗标题 + 副标签 + 箭头直接坐在侧栏底色上，
+/* 设备选择器是控件不是树行，整宽描边白盒会显得笨重，
+   所以用「切换器行」结构：半粗标题 + 细描边版本徽标 + 箭头直接坐在侧栏底色上，
    不带前导图标——图标留给下方的工作区行，层级靠缩进与字重区分。 */
 .messenger-sidebar-device {
   display: flex;
@@ -210,8 +210,15 @@
 
 .messenger-sidebar-device-kind {
   flex-shrink: 0;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--mz-border);
+  border-radius: 6px;
+  background: var(--mz-surface);
   color: var(--mz-text-muted);
-  font-size: var(--mz-font-xs);
+  font-size: 10px;
+  line-height: 16px;
 }
 
 .messenger-sidebar-device-chevron {
@@ -234,7 +241,7 @@
   max-height: min(320px, calc(100vh - 96px));
   padding: 4px;
   overflow-y: auto;
-  border: 1px solid var(--mz-border, #e8e6e3);
+  border: 1px solid var(--mz-border, #e5e7eb);
   border-radius: 10px;
   background: var(--mz-surface, #ffffff);
   box-shadow: 0 10px 28px rgb(15 23 42 / 16%);
@@ -259,7 +266,7 @@
 
 .messenger-sidebar-device-option:hover,
 .messenger-sidebar-device-option:focus-visible {
-  background: var(--mz-hover, #f1efec);
+  background: var(--mz-hover, #f5f6f7);
   outline: none;
 }
 
@@ -325,20 +332,22 @@
   background: var(--mz-hover);
 }
 
-/* 选中工作区用主题色淡染（图标同步实心化），与下方线程行的中性灰选中底
-   （--mz-selected）在层级和色相上都拉开，不再撞在一起。 */
+/* 工作区与线程共用桌面版的浅橙选中底：整行淡染、文字转深橙，
+   层级只靠缩进与字重表达，不额外加装饰条。 */
 .messenger-sidebar-workspace-row.is-selected {
   background: var(--mz-primary-tint);
-  color: var(--mz-text);
+  color: var(--ui-accent-deep);
 }
 
 .messenger-sidebar-workspace-row.is-selected .messenger-sidebar-workspace-icon {
-  color: var(--mz-primary);
+  background: var(--mz-surface);
+  color: var(--ui-accent-deep);
 }
 
 .messenger-sidebar-workspace-icon.is-muted {
+  background: var(--mz-surface-soft);
   color: var(--mz-text-muted);
-  opacity: 0.72;
+  opacity: 1;
 }
 
 /* 工作区行拖拽排序（云端偏好，§6.3）：拖起半透明，悬停目标行给上沿指示。 */
@@ -361,9 +370,16 @@ button.messenger-sidebar-workspace-row {
 
 .messenger-sidebar-workspace-icon {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 20px;
-  color: var(--mz-primary);
-  font-size: var(--mz-row-icon);
+  height: 20px;
+  border-radius: 6px;
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent-deep);
+  font-size: 11px;
+  line-height: 1;
   text-align: center;
 }
 
@@ -459,19 +475,15 @@ button.messenger-sidebar-workspace-row {
   background: var(--mz-hover);
 }
 
+/* 选中态对齐桌面版 Sidebar：整行浅橙底 + accent-deep 文字，
+   不再额外画左侧竖条（桌面 drag_row.slint 只用底色表达选中）。 */
 .mz-thread-row.is-active {
-  background: var(--mz-selected);
+  background: var(--ui-accent-soft);
 }
 
-.mz-thread-row.is-active::before {
-  content: '';
-  position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 2px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--mz-primary);
+.mz-thread-row.is-active .mz-thread-select {
+  color: var(--ui-accent-deep);
+  font-weight: 500;
 }
 
 .mz-thread-select {
@@ -489,11 +501,6 @@ button.messenger-sidebar-workspace-row {
   font-size: var(--mz-font-md);
   text-align: left;
   cursor: pointer;
-}
-
-.mz-thread-row.is-active .mz-thread-select {
-  color: var(--mz-text);
-  font-weight: 500;
 }
 
 .mz-thread-status {
@@ -592,7 +599,7 @@ button.messenger-sidebar-workspace-row {
   flex-direction: column;
   min-width: 148px;
   padding: 4px;
-  border: 1px solid var(--mz-border, #e8e6e3);
+  border: 1px solid var(--mz-border, #e5e7eb);
   border-radius: var(--mz-radius-card, 12px);
   background: var(--mz-surface);
   box-shadow: 0 12px 32px rgba(31, 35, 41, 0.16);
@@ -623,7 +630,7 @@ button.messenger-sidebar-workspace-row {
 
 .mz-thread-context-item:hover:not(:disabled) {
   color: var(--mz-primary, var(--ui-accent-ink));
-  background: var(--mz-hover, #f1efec);
+  background: var(--mz-hover, #f5f6f7);
 }
 
 .mz-thread-context-item:disabled {
@@ -634,7 +641,7 @@ button.messenger-sidebar-workspace-row {
 .mz-thread-context-divider {
   height: 1px;
   margin: 3px 4px;
-  background: var(--mz-border, #e8e6e3);
+  background: var(--mz-border, #e5e7eb);
 }
 
 /* 多选模式：复选框、选中行与底部工具条。 */
@@ -1269,7 +1276,7 @@ button.messenger-sidebar-workspace-row {
   flex-direction: column;
   min-width: 148px;
   padding: 4px;
-  border: 1px solid var(--mz-border, #e8e6e3);
+  border: 1px solid var(--mz-border, #e5e7eb);
   border-radius: var(--mz-radius-card, 12px);
   background: var(--mz-surface);
   box-shadow: 0 12px 32px rgba(31, 35, 41, 0.16);
@@ -1294,7 +1301,7 @@ button.messenger-sidebar-workspace-row {
 
 .workspace-files-menu-item:hover {
   color: var(--mz-primary, var(--ui-accent-ink));
-  background: var(--mz-hover, #f1efec);
+  background: var(--mz-hover, #f5f6f7);
 }
 
 .workspace-files-menu-item.is-danger:hover {
@@ -1637,7 +1644,7 @@ button.messenger-sidebar-workspace-row {
   border: 0;
   background: var(--mz-surface, #ffffff);
   color: var(--mz-text-secondary, #3d3d3d);
-  box-shadow: inset 0 0 0 1px var(--mz-border, #e8e6e3);
+  box-shadow: inset 0 0 0 1px var(--mz-border, #e5e7eb);
 }
 
 .messenger-sidebar-open {
@@ -1707,7 +1714,7 @@ button.messenger-sidebar-workspace-row {
   width: 18px;
   height: 32px;
   padding: 0;
-  border: 1px solid var(--mz-border, #e8e6e3);
+  border: 1px solid var(--mz-border, #e5e7eb);
   border-radius: 6px;
   background: var(--mz-surface, #ffffff);
   color: var(--mz-text-muted, #8a8f99);
@@ -1900,7 +1907,7 @@ button.messenger-sidebar-workspace-row {
   padding: 8px 12px;
   border: 0;
   border-radius: 12px;
-  background: var(--mz-timeline-bubble, #f3f2f0);
+  background: var(--mz-timeline-bubble, #f5f6f7);
   color: var(--mz-text, #1f2329);
   font-size: calc(14px * var(--messenger-font-scale, 1));
   line-height: 1.7;

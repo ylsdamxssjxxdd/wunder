@@ -5312,7 +5312,7 @@
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
-  border: 1px solid var(--mz-border, #e8e6e3);
+  border: 1px solid var(--mz-border, #e5e7eb);
   border-radius: 16px;
   background: var(--mz-surface, #ffffff);
   min-height: 0;

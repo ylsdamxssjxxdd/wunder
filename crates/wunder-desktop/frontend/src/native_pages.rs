@@ -41,18 +41,14 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
 
 fn bind_model_provider_cache(app: &MainWindow) {
     let weak = app.as_weak();
-    app.on_provider_changed(move |provider| {
+    app.on_provider_changed(move |previous, provider| {
         let Some(app) = weak.upgrade() else { return };
         let model_key = app.get_model_key_draft().trim().to_string();
-        let previous_provider = MODEL_PROVIDER_BASE_URLS.with(|cache| {
-            cache
-                .borrow()
-                .get(&(model_key.clone(), "__current__".to_string()))
-                .cloned()
-                .unwrap_or_else(|| app.get_settings_model_provider().trim().to_string())
-        });
+        // 上一提供方由下拉在切换前显式带过来：缓存与已存配置都可能滞后于
+        // 草稿（类型切换也会改提供方），靠它们猜会拿错旧地址。
+        let previous_provider = previous.trim().to_string();
         let provider = provider.to_string();
-        if model_key.is_empty() || previous_provider == provider {
+        if model_key.is_empty() || previous_provider.is_empty() || previous_provider == provider {
             return;
         }
         let current_base_url = app.get_model_base_url_draft().to_string();
@@ -62,12 +58,8 @@ fn bind_model_provider_cache(app: &MainWindow) {
                 (model_key.clone(), previous_provider.clone()),
                 current_base_url.clone(),
             );
-            cache.insert(
-                (model_key.clone(), "__current__".to_string()),
-                provider.clone(),
-            );
-            if let Some(previous) = cache.get(&(model_key.clone(), provider.clone())) {
-                app.set_model_base_url_draft(previous.clone().into());
+            if let Some(remembered) = cache.get(&(model_key.clone(), provider.clone())) {
+                app.set_model_base_url_draft(remembered.clone().into());
                 return;
             }
             let old_default = wunder_server::llm::provider_default_base_url(&previous_provider)
@@ -86,14 +78,9 @@ pub(crate) fn seed_model_provider_cache(model_key: &str, provider: &str, base_ur
         return;
     }
     MODEL_PROVIDER_BASE_URLS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.insert(
+        cache.borrow_mut().insert(
             (model_key.trim().to_string(), provider.trim().to_string()),
             base_url.trim().to_string(),
-        );
-        cache.insert(
-            (model_key.trim().to_string(), "__current__".to_string()),
-            provider.trim().to_string(),
         );
     });
 }

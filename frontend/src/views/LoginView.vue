@@ -1,6 +1,13 @@
 <template>
   <div class="auth-page auth-page--user">
     <div class="auth-card auth-card--user">
+      <div class="auth-brand">
+        <img class="auth-brand-mark" src="/eva01-head.svg" alt="" />
+        <div class="auth-brand-copy">
+          <span class="auth-brand-name">wunder</span>
+          <span class="auth-brand-kind">{{ t('messenger.sidebar.deviceHostCloud') }}</span>
+        </div>
+      </div>
       <h2 class="auth-title">{{ t('auth.login.title') }}</h2>
       <p v-if="submitError" class="auth-alert" role="alert" aria-live="polite">
         {{ submitError }}

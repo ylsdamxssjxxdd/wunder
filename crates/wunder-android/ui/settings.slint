@@ -5575,7 +5575,6 @@ export component MobileSettings inherits Rectangle {
     callback probe-model(ModelCard, string);
     callback probe-model-candidates();
     callback select-model-candidate(string);
-    callback change-model-provider(string);
     callback delete-model(string);
     callback restore-archived(string);
     callback delete-archived(string);
@@ -5760,7 +5759,16 @@ export component MobileSettings inherits Rectangle {
             }
         }
         else if (id == 5) {
-            root.change-model-provider(value);
+            // 提供方切换只作用于草稿：保存时草稿才整体提交给引擎，绕到引擎
+            // 再回推会覆盖用户其它输入（之前就因此切不动）。地址只在空着
+            // 或仍是上一个提供方预设时替换，手填地址保留。
+            let previous = root.draft.provider;
+            let preset-url = ModelPresets.base-url(value);
+            root.draft.provider = value;
+            if (preset-url != ""
+                && (root.draft.base-url == "" || root.draft.base-url == ModelPresets.base-url(previous))) {
+                root.draft.base-url = preset-url;
+            }
         }
         else if (id == 6) { root.draft.reasoning-effort = value; }
         else if (id == 7) { root.draft.simulation-speed = value; }

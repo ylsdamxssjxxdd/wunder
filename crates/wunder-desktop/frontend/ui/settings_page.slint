@@ -422,6 +422,9 @@ component FormCombo inherits VerticalLayout {
     in property <bool> enabled: true;
     in property <bool> provider-badges: false;
     callback selected(string);
+    // 与 selected 同时触发，额外带上切换前的值。提供方切换要靠它判断旧地址
+    // 是不是上一个提供方的预设，不能依赖引擎侧去猜「上一个提供方」。
+    callback picked(previous: string, value: string);
     // 与 FormField 同节奏：标题 18px + 3px + 控件 36px + 5px 留白 = 62px，
     // 两行并排时标题和控件都能对齐。
     spacing: 3px;
@@ -446,6 +449,7 @@ component FormCombo inherits VerticalLayout {
         text: root.label-for(root.value);
         pick(index) => {
             let raw = root.raw-at(index);
+            let previous = root.value;
             if root.value != raw {
                 root.value = raw;
             }
@@ -453,6 +457,7 @@ component FormCombo inherits VerticalLayout {
             // the Slint codegen moves the local string into `value` and would
             // then borrow it again here ("borrow of moved value").
             root.selected(root.value);
+            root.picked(previous, root.value);
         }
     }
     Rectangle { height: 5px; }
@@ -880,7 +885,7 @@ export component SettingsPage inherits Rectangle {
     callback probe-model-context();
     callback probe-model-candidates();
     callback select-model-candidate(string);
-    callback provider-changed(string);
+    callback provider-changed(previous: string, provider: string);
     callback probe-model-voices();
     callback refresh();
     callback save-runtime();
@@ -926,7 +931,8 @@ export component SettingsPage inherits Rectangle {
     }
     // 换了模型类型后，当前提供方若不在新类型的预设里就切到该类型的默认
     // 提供方；服务地址只在「空着」或「还是上一个预设的地址」时替换，用户
-    // 手填的地址不会被冲掉（与管理端 applyProviderDefaults 一致）。
+    // 手填的地址不会被冲掉（与管理端 applyProviderDefaults 一致）。提供方
+    // 确实变了就通知引擎，让按提供方记住的地址与预设替换走同一条链路。
     function align-provider-to-type(kind: string) {
         if ModelPresets.for-type(kind).index-of(root.model-provider-draft) >= 0 {
             return;
@@ -940,6 +946,7 @@ export component SettingsPage inherits Rectangle {
             && (root.model-base-url-draft == "" || root.model-base-url-draft == ModelPresets.base-url(previous)) {
             root.model-base-url-draft = preset-url;
         }
+        root.provider-changed(previous, root.model-provider-draft);
     }
     // Slint cannot test a substring, so the query is projected out and the
     // matching categories come back as a bit set.
@@ -2002,8 +2009,10 @@ export component SettingsPage inherits Rectangle {
                                                     items: root.model-provider-options;
                                                     provider-badges: true;
                                                     value <=> root.model-provider-draft;
-                                                    selected(provider) => {
-                                                        root.provider-changed(provider);
+                                                    // 只走 picked：它带着切换前的提供方，
+                                                    // 引擎据此替换预设地址或恢复记住的地址。
+                                                    picked(previous, provider) => {
+                                                        root.provider-changed(previous, provider);
                                                     }
                                                 }
                                                 name-field := ModelNameCandidateField {

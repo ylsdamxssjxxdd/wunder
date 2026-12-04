@@ -304,6 +304,37 @@ pub fn run(
                     assert_state(app.get_selected_model_key() == "", "threadless switch left a thread pin in the label")?;
                     if app.get_selected_agent_model() != "threadless-model" { return Ok(false) }
                     crate::smoke::snapshot(&app, &directory.join("model-composer.png"))?;
+                    phase = 19;
+                }
+                19 => {
+                    // 提供方切换：下拉会把「切换前的提供方」一起带给引擎，
+                    // 地址要跟着切到新提供方的预设。这里先模拟「类型下拉把
+                    // 草稿提供方改为 vllm_omni、地址改为其预设」而引擎缓存
+                    // 仍停在上一个提供方的情况——旧实现靠缓存猜旧值，会因此
+                    // 判不出旧地址就是预设，切换后地址不变。
+                    app.set_settings_open(true);
+                    app.set_settings_active_panel(1);
+                    let before_provider = app.get_model_provider_draft().to_string();
+                    assert_state(
+                        before_provider == "openai_compatible",
+                        &format!("provider draft started at {before_provider:?}"),
+                    )?;
+                    app.set_model_provider_draft("vllm_omni".into());
+                    app.set_model_base_url_draft("http://127.0.0.1:8000/v1".into());
+                    app.set_model_provider_draft("deepseek".into());
+                    app.invoke_provider_changed("vllm_omni".into(), "deepseek".into());
+                    let expected = wunder_server::llm::provider_default_base_url("deepseek")
+                        .unwrap_or_default();
+                    assert_state(
+                        app.get_model_base_url_draft() == expected,
+                        &format!(
+                            "provider switch left base url {:?}, expected {expected:?}",
+                            app.get_model_base_url_draft()
+                        ),
+                    )?;
+                    phase = 20;
+                }
+                20 => {
                     // 回调检查走完再演示图像模型：它的提供方下拉只有 vllm_omni，
                     // 基础区也会出现尺寸上限。
                     app.set_settings_open(true);
@@ -311,15 +342,15 @@ pub fn run(
                     app.set_model_type_draft("image".into());
                     app.set_model_provider_draft("vllm_omni".into());
                     app.set_model_base_url_draft("http://127.0.0.1:8000/v1".into());
-                    phase = 19;
+                    phase = 21;
                 }
-                19 => {
+                21 => {
                     crate::smoke::snapshot(&app, &directory.join("model-editor-image.png"))?;
                     // 删除确认框的文案：说「模型」，不是「智能体」。
                     app.set_model_delete_open(true);
-                    phase = 20;
+                    phase = 22;
                 }
-                20 => {
+                22 => {
                     crate::smoke::snapshot(&app, &directory.join("model-delete-dialog.png"))?;
                     app.set_model_delete_open(false);
                     return Ok(true);

@@ -53,7 +53,7 @@
             v-for="(skill, index) in skills"
             :key="skill.name || index"
             class="mst-item mst-item--master"
-            :class="{ 'is-active': index === selectedIndex, 'has-delete': !isSkillReadonly(skill) }"
+            :class="{ 'is-active': index === selectedIndex }"
             role="button"
             tabindex="0"
             @click="selectSkill(skill, index)"

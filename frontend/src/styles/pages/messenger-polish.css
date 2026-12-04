@@ -1,42 +1,28 @@
 /* Messenger visual polish: replace divider-heavy sections with layered surfaces. */
 
 .messenger-view {
-  --messenger-polish-panel-bg:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.76));
-  --messenger-polish-panel-bg-soft:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.76), rgba(255, 255, 255, 0.58));
-  --messenger-polish-panel-outline: rgba(15, 23, 42, 0.06);
-  --messenger-polish-panel-highlight: rgba(255, 255, 255, 0.78);
-  --messenger-polish-panel-shadow: 0 18px 36px rgba(15, 23, 42, 0.08);
-  --messenger-polish-floating-shadow: 0 24px 48px rgba(15, 23, 42, 0.16);
-  --messenger-polish-edge-shadow: 10px 0 28px rgba(15, 23, 42, 0.04);
-  --messenger-polish-shell-overlay:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.08));
-  --messenger-polish-inner-surface:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(248, 250, 252, 0.74));
-  --messenger-polish-hover-surface: rgba(255, 255, 255, 0.78);
-  --messenger-polish-muted: rgba(71, 85, 105, 0.84);
-  --messenger-polish-subtle-muted: rgba(100, 116, 139, 0.76);
-  --messenger-polish-chip-bg: rgba(255, 255, 255, 0.68);
-  --messenger-polish-chip-outline: rgba(15, 23, 42, 0.06);
+  /* 对齐桌面版的纯白工作面：表面用实色白 + 冷灰细描边，
+     不再用半透明渐变和内侧高光堆叠层次。 */
+  --messenger-polish-panel-bg: #ffffff;
+  --messenger-polish-panel-bg-soft: #f7f8fa;
+  --messenger-polish-panel-outline: #e5e7eb;
+  --messenger-polish-panel-highlight: transparent;
+  --messenger-polish-panel-shadow: 0 12px 28px rgba(15, 23, 42, 0.06);
+  --messenger-polish-floating-shadow: 0 18px 38px rgba(15, 23, 42, 0.12);
+  --messenger-polish-edge-shadow: 8px 0 20px rgba(15, 23, 42, 0.03);
+  --messenger-polish-shell-overlay: transparent;
+  --messenger-polish-inner-surface: #f7f8fa;
+  --messenger-polish-hover-surface: #f5f6f7;
+  --messenger-polish-muted: #6b7280;
+  --messenger-polish-subtle-muted: #8a919b;
+  --messenger-polish-chip-bg: #ffffff;
+  --messenger-polish-chip-outline: #e5e7eb;
   --messenger-polish-accent-soft: rgba(var(--ui-accent-rgb), 0.14);
   --messenger-polish-accent-strong: rgba(var(--ui-accent-rgb), 0.24);
   --messenger-polish-secondary-soft: rgba(var(--ui-accent-secondary-rgb), 0.12);
-  --messenger-polish-divider: rgba(15, 23, 42, 0.06);
-  --messenger-polish-chat-surface: #fffaf7;
-  --messenger-polish-composer-surface: rgba(255, 255, 255, 0.98);
-}
-
-:root[data-user-accent='eva-orange'] .messenger-view {
-  /* 橙汁：暖白层以桌面版的 soft #FDF0DE 为落点，收在暖橙而不是赤陶粉。 */
-  --messenger-polish-panel-bg:
-    linear-gradient(180deg, rgba(254, 251, 246, 0.94), rgba(253, 240, 222, 0.78));
-  --messenger-polish-panel-bg-soft:
-    linear-gradient(180deg, rgba(255, 252, 248, 0.78), rgba(253, 243, 228, 0.6));
-  --messenger-polish-shell-overlay:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(254, 247, 238, 0.08));
-  --messenger-polish-inner-surface:
-    linear-gradient(180deg, rgba(254, 250, 244, 0.72), rgba(253, 242, 228, 0.78));
+  --messenger-polish-divider: #e5e7eb;
+  --messenger-polish-chat-surface: #ffffff;
+  --messenger-polish-composer-surface: #ffffff;
 }
 
 :root[data-user-accent='mountain'] .messenger-view {
@@ -52,17 +38,13 @@
 }
 
 :root[data-user-accent='minimal'] .messenger-view {
-  --messenger-polish-panel-bg:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(248, 250, 252, 0.84));
-  --messenger-polish-panel-bg-soft:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.84), rgba(244, 246, 248, 0.72));
-  --messenger-polish-panel-outline: rgba(15, 23, 42, 0.05);
-  --messenger-polish-shell-overlay:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(248, 250, 252, 0.06));
-  --messenger-polish-inner-surface:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.74), rgba(243, 244, 246, 0.84));
-  --messenger-polish-chip-bg: rgba(248, 250, 252, 0.82);
-  --messenger-polish-chip-outline: rgba(15, 23, 42, 0.05);
+  --messenger-polish-panel-bg: #ffffff;
+  --messenger-polish-panel-bg-soft: #f7f8fa;
+  --messenger-polish-panel-outline: #e5e7eb;
+  --messenger-polish-shell-overlay: transparent;
+  --messenger-polish-inner-surface: #f7f8fa;
+  --messenger-polish-chip-bg: #ffffff;
+  --messenger-polish-chip-outline: #e5e7eb;
   --messenger-polish-accent-soft: rgba(var(--ui-accent-rgb), 0.12);
   --messenger-polish-accent-strong: rgba(var(--ui-accent-rgb), 0.18);
   --messenger-polish-secondary-soft: rgba(148, 163, 184, 0.1);
@@ -70,18 +52,14 @@
 }
 
 :root[data-user-accent='tech-blue'] .messenger-view {
-  --messenger-polish-panel-bg:
-    linear-gradient(180deg, rgba(248, 252, 255, 0.94), rgba(236, 245, 255, 0.8));
-  --messenger-polish-panel-bg-soft:
-    linear-gradient(180deg, rgba(247, 252, 255, 0.82), rgba(233, 243, 255, 0.66));
-  --messenger-polish-shell-overlay:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(240, 248, 255, 0.08));
-  --messenger-polish-inner-surface:
-    linear-gradient(180deg, rgba(247, 252, 255, 0.76), rgba(232, 242, 255, 0.8));
+  --messenger-polish-panel-bg: #ffffff;
+  --messenger-polish-panel-bg-soft: #f7f9fb;
+  --messenger-polish-shell-overlay: transparent;
+  --messenger-polish-inner-surface: #f7f9fb;
   --messenger-polish-accent-soft: rgba(var(--ui-accent-rgb), 0.16);
   --messenger-polish-accent-strong: rgba(var(--ui-accent-rgb), 0.26);
   --messenger-polish-secondary-soft: rgba(var(--ui-accent-secondary-rgb), 0.16);
-  --messenger-polish-chat-surface: #f7fbff;
+  --messenger-polish-chat-surface: #ffffff;
 }
 
 .messenger-chat{
@@ -185,7 +163,7 @@
 .messenger-right-panel {
   padding: 14px;
   border: 0;
-  border-radius: 18px;
+  border-radius: 12px;
   background: var(--messenger-polish-panel-bg);
   box-shadow:
     inset 0 1px 0 var(--messenger-polish-panel-highlight),
@@ -360,14 +338,14 @@
 
 .messenger-workspace-scope.chat-shell .workspace-panel {
   border: 0;
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--messenger-polish-panel-bg-soft);
   box-shadow: inset 0 0 0 1px var(--messenger-polish-panel-outline);
 }
 
 .messenger-right-panel--sandbox .workspace-panel {
   padding: 14px;
-  border-radius: 18px;
+  border-radius: 12px;
   background: var(--messenger-polish-panel-bg);
   box-shadow:
     inset 0 1px 0 var(--messenger-polish-panel-highlight),

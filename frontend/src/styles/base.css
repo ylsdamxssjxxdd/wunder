@@ -1,9 +1,11 @@
 :root {
-  --dark-bg: #f1f1f1;
+  /* 中性色对齐桌面版 design_tokens.slint：纯白工作面 + 冷灰分隔线，
+     不再使用偏暖的米白/暖灰。 */
+  --dark-bg: #f7f8fa;
   --dark-panel: #ffffff;
-  --dark-border: #e3e3e3;
-  --dark-text: #18181c;
-  --dark-muted: #808080;
+  --dark-border: #e5e7eb;
+  --dark-text: #202124;
+  --dark-muted: #8a919b;
   /* 默认强调色 = 橙汁（amber），色值逐项对齐桌面版 crates/wunder-desktop/frontend/ui/design_tokens.slint
      的 terracotta 色板：accent #F58A24 / deep #E07A12 / secondary #FFC98A / soft #FDF0DE。
      橙汁以桌面版为准，云端版只按自身变量名映射，不另立色值。
@@ -38,7 +40,7 @@
   --ui-accent-gradient-start: #fbd7b1;
   --ui-accent-gradient-mid: #f8af68;
   --ui-accent-hover: var(--ui-accent-ink-hover);
-  --ui-accent-disabled: #e3ddd9;
+  --ui-accent-disabled: #e5e7eb;
   --ui-accent-link-hover: var(--ui-accent-ink-hover);
   --accent: var(--ui-accent);
 }
@@ -62,7 +64,7 @@
   --ui-accent-gradient-start: #fbd7b1;
   --ui-accent-gradient-mid: #f8af68;
   --ui-accent-hover: var(--ui-accent-ink-hover);
-  --ui-accent-disabled: #e3ddd9;
+  --ui-accent-disabled: #e5e7eb;
   --ui-accent-link-hover: var(--ui-accent-ink-hover);
 }
 
@@ -220,17 +222,17 @@
    （不在 .messenger-view 内）也能解析 --mz-*；工作台内仍由
    pages/messenger-shell.css 的同名变量覆盖。 */
 :root {
-  --mz-bg: #fbfaf8;
+  --mz-bg: #ffffff;
   --mz-surface: #ffffff;
-  --mz-surface-soft: #f8fafc;
-  --mz-sidebar: #f6f5f3;
-  --mz-hover: #f1efec;
-  --mz-selected: #edeae6;
-  --mz-border: #e8e6e3;
-  --mz-border-strong: #d8d5d0;
-  --mz-text: #1f2329;
-  --mz-text-secondary: #3d3d3d;
-  --mz-text-muted: #8a8f99;
+  --mz-surface-soft: #f7f8fa;
+  --mz-sidebar: #ffffff;
+  --mz-hover: #f5f6f7;
+  --mz-selected: #eff1f3;
+  --mz-border: #e5e7eb;
+  --mz-border-strong: #d7dbe0;
+  --mz-text: #202124;
+  --mz-text-secondary: #4b5563;
+  --mz-text-muted: #8a919b;
   --mz-success: #1a8a5c;
   --mz-success-bg: #eaf7f0;
   --mz-danger: #d04a43;
