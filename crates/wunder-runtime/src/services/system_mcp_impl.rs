@@ -1,6 +1,8 @@
 //! 同步接口（系统 MCP）：管理员开启后，外部智能体用专用令牌维护 wunder。
 
-use super::system_mcp_bridge::{admin_request, record_auth, record_tool, system_overview};
+use super::system_mcp_bridge::{
+    admin_request, decode_json_arg, decode_json_items, record_auth, record_tool, system_overview,
+};
 use super::system_mcp_tools::{tool_specs, CATALOG};
 use crate::state::AppState;
 use axum::body::Body;
@@ -234,7 +236,7 @@ impl SystemMcpServer {
                 let items = args
                     .get("items")
                     .filter(|value| value.is_array())
-                    .cloned()
+                    .map(decode_json_items)
                     .ok_or_else(|| McpError::invalid_params("缺少必填参数 items 数组", None))?;
                 admin_request(
                     &self.state,
@@ -274,6 +276,9 @@ impl SystemMcpServer {
                         })?,
                 );
                 copy_fields(args, &mut body, &["visibility_rules"]);
+                if let Some(rules) = body.get("visibility_rules").cloned() {
+                    body.insert("visibility_rules".to_string(), decode_json_items(&rules));
+                }
                 admin_request(
                     &self.state,
                     Method::POST,
@@ -288,7 +293,7 @@ impl SystemMcpServer {
                 let servers = args
                     .get("servers")
                     .filter(|value| value.is_array())
-                    .cloned()
+                    .map(decode_json_items)
                     .ok_or_else(|| McpError::invalid_params("缺少必填参数 servers 数组", None))?;
                 admin_request(
                     &self.state,
@@ -303,8 +308,8 @@ impl SystemMcpServer {
             "system_settings_update" => {
                 let patch = args
                     .get("patch")
+                    .map(decode_json_arg)
                     .filter(|value| value.is_object())
-                    .cloned()
                     .ok_or_else(|| McpError::invalid_params("缺少必填参数 patch 对象", None))?;
                 admin_request(
                     &self.state,

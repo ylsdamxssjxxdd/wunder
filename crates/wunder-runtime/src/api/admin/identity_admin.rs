@@ -382,6 +382,13 @@ async fn admin_org_units_delete(
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
     let actor = resolve_admin_actor(&state, &headers, true, &units)?;
     ensure_unit_scope(&actor, Some(cleaned))?;
+    // 删除不存在的单元必须明确失败，否则调用方无法区分「已删除」和「本来就没有」。
+    if !units.iter().any(|unit| unit.unit_id == cleaned) {
+        return Err(error_response(
+            StatusCode::NOT_FOUND,
+            i18n::t("error.org_unit_not_found"),
+        ));
+    }
     if units
         .iter()
         .any(|unit| unit.parent_id.as_deref() == Some(cleaned))

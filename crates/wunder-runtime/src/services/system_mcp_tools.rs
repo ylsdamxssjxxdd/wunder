@@ -403,7 +403,8 @@ pub(crate) fn tool_specs() -> Vec<Tool> {
                         "description": "查询参数对象，值可为字符串、数字、布尔或数组"
                     },
                     "body": {
-                        "description": "JSON 请求体；数组接口直接传数组"
+                        "anyOf": [{ "type": "object" }, { "type": "array" }],
+                        "description": "JSON 请求体；对象接口传对象，数组接口直接传数组。部分客户端只能传 JSON 字符串，服务端会自动解析"
                     }
                 },
                 "required": ["method", "path"]
@@ -533,6 +534,7 @@ pub(crate) fn tool_specs() -> Vec<Tool> {
                 "properties": {
                     "items": {
                         "type": "array",
+                        "items": { "type": "object", "additionalProperties": true },
                         "description": "完整预设数组；每项至少包含 name，可带 preset_id、description、system_prompt、model_name、tool_names、visible_unit_ids 等"
                     }
                 },

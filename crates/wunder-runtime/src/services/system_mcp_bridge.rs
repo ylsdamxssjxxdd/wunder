@@ -100,8 +100,37 @@ fn validate_path(path: &str) -> Result<&str, McpError> {
     Ok(trimmed)
 }
 
+/// 部分客户端无法表达嵌套的对象/数组，会把结构化参数压成 JSON 字符串发过来。
+/// 这里统一还原一次，避免管理面收到字符串字面量后直接反序列化失败（422）。
+pub(crate) fn decode_json_arg(value: &Value) -> Value {
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim_start();
+            if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                serde_json::from_str(text).unwrap_or_else(|_| value.clone())
+            } else {
+                value.clone()
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+/// 还原数组元素：客户端常把「对象数组」发成「JSON 字符串数组」。
+pub(crate) fn decode_json_items(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(decode_json_arg).collect()),
+        other => decode_json_arg(other),
+    }
+}
+
 fn encode_query(query: Option<&Value>) -> String {
-    let Some(Value::Object(map)) = query else {
+    // 客户端可能把 query 对象压成 JSON 字符串，先还原再编码。
+    let decoded = query.and_then(|value| match value {
+        Value::String(_) => Some(decode_json_arg(value)),
+        _ => None,
+    });
+    let Some(Value::Object(map)) = decoded.as_ref().or(query) else {
         return String::new();
     };
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
@@ -147,8 +176,12 @@ pub(crate) async fn admin_request(
         Vec::new()
     } else {
         match body {
-            Some(value) => serde_json::to_vec(&value)
-                .map_err(|err| McpError::invalid_params(format!("body 无法序列化: {err}"), None))?,
+            Some(value) => {
+                let value = decode_json_arg(&value);
+                serde_json::to_vec(&value).map_err(|err| {
+                    McpError::invalid_params(format!("body 无法序列化: {err}"), None)
+                })?
+            }
             None => Vec::new(),
         }
     };
@@ -221,6 +254,36 @@ mod tests {
         let query = json!({ "unit_id": "u1", "ids": ["a", "b"], "limit": 10, "skip": null });
         let encoded = encode_query(Some(&query));
         assert_eq!(encoded, "ids=a&ids=b&limit=10&unit_id=u1");
+    }
+
+    #[test]
+    fn encode_query_accepts_json_string() {
+        let query = json!("{\"unit_id\":\"u1\",\"limit\":5}");
+        assert_eq!(encode_query(Some(&query)), "limit=5&unit_id=u1");
+    }
+
+    #[test]
+    fn decode_json_arg_parses_object_and_array_strings() {
+        let body = json!("{\"servers\":[]}");
+        assert_eq!(decode_json_arg(&body), json!({ "servers": [] }));
+        let array = json!("[{\"name\":\"x\"}]");
+        assert_eq!(decode_json_arg(&array), json!([{ "name": "x" }]));
+    }
+
+    #[test]
+    fn decode_json_arg_keeps_plain_strings_and_objects() {
+        assert_eq!(decode_json_arg(&json!("plain")), json!("plain"));
+        assert_eq!(decode_json_arg(&json!({ "a": 1 })), json!({ "a": 1 }));
+        assert_eq!(decode_json_arg(&json!("{not json")), json!("{not json"));
+    }
+
+    #[test]
+    fn decode_json_items_unpacks_array_elements() {
+        let items = json!(["{\"name\":\"a\"}", "{\"name\":\"b\"}", 7]);
+        assert_eq!(
+            decode_json_items(&items),
+            json!([{ "name": "a" }, { "name": "b" }, 7])
+        );
     }
 }
 
