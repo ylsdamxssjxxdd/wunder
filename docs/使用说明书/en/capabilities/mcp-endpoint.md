@@ -12,11 +12,11 @@ wunder can expose a system MCP on demand and act as an MCP client for external s
 
 wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`:
 
-1. Enable the sync interface on the page; wunder generates a dedicated sync token that can be rotated at any time.
+1. Enable the sync interface from the top-right of the page; wunder generates a dedicated sync token.
 2. Copy the connection config shown on the page — endpoint plus `Authorization: Bearer <token>`.
 3. External agents maintain the whole system through this MCP: organizations, people, preset agents, tools, models, skills, knowledge bases, threads and system settings.
 
-While disabled the endpoint returns 404. The token is independent of the system API key; rotate it if it leaks. The public base URL is for reverse-proxy setups; leave it empty to derive the client config from the current address.
+While disabled the endpoint returns 404. The token is independent of the system API key; rotate it with `rotate_token` on `POST /wunder/admin/sync` if it leaks. The endpoint derives from the address you are using; for reverse-proxy setups set `public_base_url` through the same API.
 
 The tool surface has three layers: `system_overview` for the current state, `admin_api_list` to search management endpoints, and `admin_api_call` to call any `/wunder/admin/**` endpoint. Higher-level tools cover organizations, people, preset agents, built-in tools, external MCP servers, system settings, skills and knowledge.
 
@@ -30,4 +30,4 @@ External services usually carry database queries, exports, or knowledge retrieva
 
 ## Debug order
 
-If the tool list will not load, check the address and transport first, then whether the service is enabled and whether an allow-list blocks it. If the list loads but the model cannot call the tools, check ability selection and model capability filtering. For the sync interface, first confirm it is enabled and the token was not rotated, then check the public base URL and reverse proxy.
+If the tool list will not load, check the address and transport first, then whether the service is enabled and whether an allow-list blocks it. If the list loads but the model cannot call the tools, check ability selection and model capability filtering. For the sync interface, first confirm it is enabled and the token in the client config is current, then check that the reverse-proxy address is reachable.

@@ -9,22 +9,6 @@
   }
 }
 
-.sync-copy-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sync-copy-row input {
-  flex: 1;
-  min-width: 0;
-}
-
-.sync-copy-row .icon-btn {
-  flex: 0 0 auto;
-  padding: 6px 10px;
-}
-
 .sync-card-actions {
   display: flex;
   justify-content: flex-end;
@@ -55,17 +39,31 @@
 
 .sync-tools {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 6px;
+  max-height: 420px;
+  overflow: auto;
 }
 
-.sync-tool-chip {
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: #eef2f7;
-  color: #334155;
+.sync-tool-item {
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+.sync-tool-name {
+  color: #0f172a;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
+  font-weight: 600;
+}
+
+.sync-tool-desc {
+  display: block;
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .sync-tools-empty {

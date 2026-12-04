@@ -39,11 +39,16 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .layer(middleware::from_fn_with_state(state, sync_guard))
 }
 
-/// 已注册的工具名，供管理端展示。
-pub fn tool_names() -> Vec<String> {
+/// 工具名与简介，供管理端展示。
+pub fn tool_catalog() -> Vec<Value> {
     tool_specs()
         .into_iter()
-        .map(|tool| tool.name.to_string())
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description.as_deref().unwrap_or_default(),
+            })
+        })
         .collect()
 }
 

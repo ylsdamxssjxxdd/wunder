@@ -22,7 +22,7 @@ mod disabled {
         Router::new().route("/wunder/sync/mcp", any(sync_disabled_handler))
     }
 
-    pub fn tool_names() -> Vec<String> {
+    pub fn tool_catalog() -> Vec<serde_json::Value> {
         Vec::new()
     }
 

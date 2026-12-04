@@ -130,7 +130,7 @@ async fn build_status(state: &Arc<AppState>, headers: &HeaderMap) -> Value {
         "public_base_url": config.sync.public_base_url,
         "token": token,
         "client_config": client_config,
-        "tools": crate::system_mcp::tool_names(),
+        "tools": crate::system_mcp::tool_catalog(),
     })
 }
 

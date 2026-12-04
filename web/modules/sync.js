@@ -9,13 +9,6 @@ const syncElements = () => ({
   refreshBtn: elements.syncRefreshBtn,
   toggleBtn: elements.syncToggleBtn,
   toggleLabel: elements.syncToggleLabel,
-  endpoint: elements.syncEndpoint,
-  copyEndpointBtn: elements.syncCopyEndpointBtn,
-  publicBaseUrl: elements.syncPublicBaseUrl,
-  token: elements.syncToken,
-  revealTokenBtn: elements.syncRevealTokenBtn,
-  copyTokenBtn: elements.syncCopyTokenBtn,
-  rotateTokenBtn: elements.syncRotateTokenBtn,
   copyClientBtn: elements.syncCopyClientBtn,
   clientConfig: elements.syncClientConfig,
   tools: elements.syncTools,
@@ -38,17 +31,46 @@ const requestFailed = async (response) => {
   return new Error(`HTTP ${response.status}${detail ? ` ${detail}` : ""}`);
 };
 
+/// 非安全上下文（http + 非 localhost）没有 navigator.clipboard，退回临时 textarea。
+const legacyCopy = (text) => {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-1000px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch {
+    copied = false;
+  }
+  document.body.removeChild(area);
+  return copied;
+};
+
 const copyText = async (text) => {
   if (!text) {
     notify(t("sync.toast.copyFailed"), "error");
     return;
   }
-  try {
-    await navigator.clipboard.writeText(text);
-    notify(t("sync.toast.copySuccess"), "success");
-  } catch {
-    notify(t("sync.toast.copyFailed"), "error");
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(t("sync.toast.copySuccess"), "success");
+      return;
+    } catch {
+      // 浏览器拒绝剪贴板权限时继续走旧方案
+    }
   }
+  if (legacyCopy(text)) {
+    notify(t("sync.toast.copySuccess"), "success");
+    return;
+  }
+  notify(t("sync.toast.copyFailed"), "error");
 };
 
 const renderTools = (tools) => {
@@ -64,11 +86,20 @@ const renderTools = (tools) => {
     refs.tools.appendChild(empty);
     return;
   }
-  for (const name of tools) {
-    const chip = document.createElement("span");
-    chip.className = "sync-tool-chip";
-    chip.textContent = name;
-    refs.tools.appendChild(chip);
+  for (const tool of tools) {
+    const item = document.createElement("div");
+    item.className = "sync-tool-item";
+
+    const name = document.createElement("code");
+    name.className = "sync-tool-name";
+    name.textContent = tool?.name || "";
+
+    const desc = document.createElement("span");
+    desc.className = "sync-tool-desc";
+    desc.textContent = tool?.description || "";
+
+    item.append(name, desc);
+    refs.tools.appendChild(item);
   }
 };
 
@@ -89,27 +120,11 @@ const renderStatus = (payload) => {
         ? t("sync.action.disable")
         : t("sync.action.enable");
   }
-  if (refs.rotateTokenBtn) {
-    refs.rotateTokenBtn.disabled = !supported;
-  }
 };
 
 const render = (payload) => {
   const refs = syncElements();
   renderStatus(payload);
-  if (refs.endpoint) {
-    refs.endpoint.value = payload?.endpoint || "";
-  }
-  if (refs.publicBaseUrl && document.activeElement !== refs.publicBaseUrl) {
-    refs.publicBaseUrl.value = payload?.public_base_url || "";
-  }
-  if (refs.token) {
-    refs.token.value = payload?.token || "";
-    refs.token.type = "password";
-  }
-  if (refs.revealTokenBtn) {
-    refs.revealTokenBtn.title = t("sync.action.reveal");
-  }
   currentClientConfig = payload?.client_config || null;
   if (refs.clientConfig) {
     refs.clientConfig.textContent = currentClientConfig
@@ -212,35 +227,6 @@ const setEnabled = async (enabled) => {
   await loadLogs();
 };
 
-const savePublicBaseUrl = async () => {
-  const refs = syncElements();
-  if (!refs.publicBaseUrl) {
-    return;
-  }
-  const response = await fetch(`${getWunderBase()}/admin/sync`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ public_base_url: refs.publicBaseUrl.value || "" }),
-  });
-  if (!response.ok) {
-    throw await requestFailed(response);
-  }
-  render(await response.json());
-};
-
-const rotateToken = async () => {
-  const response = await fetch(`${getWunderBase()}/admin/sync`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rotate_token: true }),
-  });
-  if (!response.ok) {
-    throw await requestFailed(response);
-  }
-  render(await response.json());
-  await loadLogs();
-};
-
 export const initSyncPanel = () => {
   const refs = syncElements();
   if (!refs.panel) {
@@ -252,13 +238,9 @@ export const initSyncPanel = () => {
     );
   });
   refs.toggleBtn?.addEventListener("click", () => {
-    setEnabled(!currentEnabled)
-      .then(() =>
-        notify(
-          t(currentEnabled ? "sync.toast.disabled" : "sync.toast.enabled"),
-          "success"
-        )
-      )
+    const next = !currentEnabled;
+    setEnabled(next)
+      .then(() => notify(t(next ? "sync.toast.enabled" : "sync.toast.disabled"), "success"))
       .catch((error) =>
         notify(t("sync.toast.saveFailed", { message: error.message }), "error")
       );
@@ -268,35 +250,12 @@ export const initSyncPanel = () => {
       notify(t("sync.toast.loadFailed", { message: error.message }), "error")
     );
   });
-  refs.publicBaseUrl?.addEventListener("change", () => {
-    savePublicBaseUrl()
-      .then(() => notify(t("sync.toast.saveSuccess"), "success"))
-      .catch((error) =>
-        notify(t("sync.toast.saveFailed", { message: error.message }), "error")
-      );
-  });
-  refs.rotateTokenBtn?.addEventListener("click", () => {
-    if (!window.confirm(t("sync.confirm.rotate"))) {
+  refs.copyClientBtn?.addEventListener("click", () => {
+    if (!currentClientConfig) {
+      notify(t("sync.empty.client"), "error");
       return;
     }
-    rotateToken()
-      .then(() => notify(t("sync.toast.rotateSuccess"), "success"))
-      .catch((error) =>
-        notify(t("sync.toast.rotateFailed", { message: error.message }), "error")
-      );
-  });
-  refs.copyEndpointBtn?.addEventListener("click", () => copyText(refs.endpoint?.value));
-  refs.copyTokenBtn?.addEventListener("click", () => copyText(refs.token?.value));
-  refs.copyClientBtn?.addEventListener("click", () =>
-    copyText(currentClientConfig ? JSON.stringify(currentClientConfig, null, 2) : "")
-  );
-  refs.revealTokenBtn?.addEventListener("click", () => {
-    if (!refs.token) {
-      return;
-    }
-    const revealing = refs.token.type === "password";
-    refs.token.type = revealing ? "text" : "password";
-    refs.revealTokenBtn.title = t(revealing ? "sync.action.hide" : "sync.action.reveal");
+    copyText(JSON.stringify(currentClientConfig, null, 2));
   });
 };
 

@@ -69,7 +69,7 @@ import {
   loadAnnouncementPanel,
 } from "./modules/announcement.js?v=20261113-01";
 import { initUpdatesPanel, loadUpdatesPanel } from "./modules/updates.js?v=20261101-01";
-import { initSyncPanel, loadSyncPanel } from "./modules/sync.js?v=20261204-02";
+import { initSyncPanel, loadSyncPanel } from "./modules/sync.js?v=20261204-06";
 
 import { initApiDocsPanel } from "./modules/api-docs.js?v=20260215-01";
 import { initThroughputPanel, toggleThroughputPolling } from "./modules/throughput.js?v=20261012-01";

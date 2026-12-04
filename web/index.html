@@ -24,7 +24,7 @@
     <link rel="stylesheet" href="./app.css?v=20261130-01" />
     <link rel="stylesheet" href="./styles/throughput.css?v=20261012-01" />
     <link rel="stylesheet" href="styles/interlink-fleet.css?v=20261016-01" />
-    <link rel="stylesheet" href="./styles/sync.css?v=20261204-02" />
+    <link rel="stylesheet" href="./styles/sync.css?v=20261204-03" />
     <link rel="stylesheet" href="./styles/wunder-model-viewer.css?v=20261018-08" />
     <link rel="stylesheet" href="./styles/wunder-model.css?v=20261018-07" />
 </head>
@@ -2270,47 +2270,6 @@
                 <span data-i18n="sync.card.client">接入配置</span>
               </div>
               <div class="settings-card-body">
-                <div class="form-row">
-                  <label for="syncEndpoint" data-i18n="sync.label.endpoint">端点地址</label>
-                  <div class="sync-copy-row">
-                    <input id="syncEndpoint" type="text" readonly />
-                    <button id="syncCopyEndpointBtn" class="secondary btn-with-icon" type="button">
-                      <i class="fa-solid fa-copy"></i>
-                      <span data-i18n="common.copy">复制</span>
-                    </button>
-                  </div>
-                </div>
-                <div class="form-row">
-                  <label for="syncPublicBaseUrl" data-i18n="sync.label.publicBaseUrl">公网根地址</label>
-                  <input
-                    id="syncPublicBaseUrl"
-                    type="text"
-                    placeholder="https://wunder.example.com"
-                    data-i18n-placeholder="sync.placeholder.publicBaseUrl"
-                  />
-                </div>
-                <div class="settings-hint" data-i18n="sync.hint.publicBaseUrl">
-                  留空时按当前访问地址生成；修改后离开输入框即保存。
-                </div>
-                <div class="form-row">
-                  <label for="syncToken" data-i18n="sync.label.token">同步令牌</label>
-                  <div class="sync-copy-row">
-                    <input id="syncToken" type="password" readonly autocomplete="off" />
-                    <button id="syncRevealTokenBtn" class="icon-btn" type="button" data-i18n-title="sync.action.reveal">
-                      <i class="fa-solid fa-eye"></i>
-                    </button>
-                    <button id="syncCopyTokenBtn" class="icon-btn" type="button" data-i18n-title="common.copy">
-                      <i class="fa-solid fa-copy"></i>
-                    </button>
-                    <button id="syncRotateTokenBtn" class="secondary btn-with-icon" type="button">
-                      <i class="fa-solid fa-rotate"></i>
-                      <span data-i18n="sync.action.rotate">轮换</span>
-                    </button>
-                  </div>
-                </div>
-                <div class="settings-hint" data-i18n="sync.hint.token">
-                  令牌与系统 API Key 相互独立，泄露后只需轮换此令牌。
-                </div>
                 <div class="sync-card-actions">
                   <button id="syncCopyClientBtn" class="secondary btn-with-icon" type="button">
                     <i class="fa-solid fa-copy"></i>
