@@ -1025,7 +1025,12 @@ wunder 是一个**泛用型人工智能操作系统**（wunder = 模型 + 拘束
   - `admin_api_list`：按关键词检索管理接口目录
   - `admin_api_call`：调用任意 `/wunder/admin/**` 接口，参数为 `method` / `path` / `query` / `body`
   - 高频工具：组织单元、用户账号、预设智能体、内置工具、外部 MCP、系统设置、技能、知识库
-- 限制：仅允许 `/wunder/admin/**`；响应体上限 1MB，超出时返回 `truncated: true`；不支持 multipart 上传接口
+- 工具行为（为节省智能体上下文，写操作默认按增量语义）：
+  - `org_units_list` 默认只返回扁平 `items`；`include_tree=true` 追加 `tree`，`include_meta=true` 保留 `path` / `path_name` / `level` 与时间戳
+  - `builtin_tools_get` / `builtin_tools_update` 默认省略 `input_schema` 并截断描述；传 `full=true` 返回完整工具目录
+  - `preset_agents_update` / `mcp_servers_update` 默认 `mode=merge`：按 `preset_id`（无则 `name`）或服务器 `name` 合并，未传字段沿用原值、未提及项保留；`mode=replace` 才是全量覆盖并移除未包含项
+  - `builtin_tools_update` 传 `enabled` 为完整替换；只传 `enable` / `disable` 时在当前启用集合上增量增减；省略 `visibility_rules` 时保留原规则
+- 限制：仅允许 `/wunder/admin/**`；响应体上限 1MB，超出时返回 `truncated: true`；不支持 multipart 上传接口；未知 `/wunder/admin/**` 路径返回 404，不再被同步令牌校验拦截为 401
 - 管理配置：`GET/POST /wunder/admin/sync`，字段 `enabled` / `public_base_url` / `rotate_token`，返回端点、令牌、客户端配置与工具清单
 - 最近活动：`GET /wunder/admin/sync/logs?limit=50`，返回进程内最近 200 条工具调用与鉴权拒绝记录（`at` / `level` / `source` / `detail` / `ok` / `duration_ms`），管理端「最近日志」区域使用
 - 超时配置：MCP 调用全局超时由 `config.mcp.timeout_s` 控制（秒）
@@ -2191,7 +2196,7 @@ wunder 是一个**泛用型人工智能操作系统**（wunder = 模型 + 拘束
   - 入参（Query）：`keyword`、`offset`、`limit`，可选 `activity_days`（近几天活跃度窗口，默认 7）。
   - 返回（JSON）：`data.items[]` 中除用户基础资料与额度字段外，额外包含 `activity_series[]`，每项为 `{ date, tokens }`，表示近几天按日聚合的 Token 消耗，可直接用于管理端绘制用户活跃度小曲线图。
 - `POST /wunder/admin/user_accounts/import`：管理员通过 multipart `file` 上传 Excel 批量创建用户，支持 `.xlsx/.xls/.xlsm/.xlsb/.ods`，文件上限 8MB，单次最多 1000 行。首行需包含 `username` 与 `password`（也支持 `用户名/账号`、`密码`），可选列为 `email/mail/邮箱/邮件`、`unit_id/unit/org_unit/单位id/单位`、`status/状态`、`roles/role/角色/权限`。返回 `data.created/data.failed/data.items/data.errors`，行级失败不会回滚已成功创建的账号。
-- `PATCH /wunder/admin/user_accounts/{user_id}`：`quota_balance` 为非负整数，直接设置结转当天发放后的最终余额；不改变累计消耗。普通资料、密码和登录更新不会覆盖并发额度变更。管理员账户不支持设置额度。
+- `PATCH /wunder/admin/user_accounts/{user_id}`：`quota_balance` 为非负整数，直接设置结转当天发放后的最终余额；不改变累计消耗，若设置值高于当前 `quota_granted_total` 则同步抬高累计获得，保证余额不超过累计授予。普通资料、密码和登录更新不会覆盖并发额度变更。管理员账户不支持设置额度。
 - `POST /wunder/admin/user_accounts/{user_id}/quota_adjustment`：管理员对指定用户执行额度发放或扣除。
   - 入参（JSON）：`action=grant|deduct`、`amount`
   - 行为：`grant` 会增加余额与累计获得；`deduct` 会减少余额并增加累计消耗；两者都会先结转当天应发放但尚未入账的每日额度。`deduct` 余额不足时原子拒绝，不做部分扣除；`amount` 必须为正整数。

@@ -20,6 +20,8 @@ wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口�
 
 工具面由三部分组成：`system_overview` 查看系统现状；`admin_api_list` 检索管理接口；`admin_api_call` 直接调用任意 `/wunder/admin/**` 接口。另有组织、人员、预设智能体、内置工具、外部 MCP、系统设置、技能与知识库等高频专用工具。
 
+为节省智能体上下文，列表默认只返回精简字段，需要树结构、完整字段或工具参数 schema 时再显式打开；`preset_agents_update`、`mcp_servers_update` 默认按名称合并，未传字段保持原值，只有显式 `mode=replace` 才全量覆盖；`builtin_tools_update` 可只传 `enable` / `disable` 做增量调整。
+
 ## 接入外部服务
 
 1. 在配置里声明服务名、地址与传输方式（只支持 Streamable HTTP）；

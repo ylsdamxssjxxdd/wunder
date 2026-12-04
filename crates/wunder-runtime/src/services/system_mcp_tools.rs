@@ -412,8 +412,14 @@ pub(crate) fn tool_specs() -> Vec<Tool> {
         ),
         tool(
             "org_units_list",
-            "列出组织架构（扁平列表与树形结构）。",
-            json!({ "type": "object", "properties": {} }),
+            "列出组织架构。默认只返回扁平 items（去掉树形副本与路径、时间戳）；需要树结构或完整字段时显式打开。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "include_tree": { "type": "boolean", "description": "同时返回 tree 树形结构，默认 false" },
+                    "include_meta": { "type": "boolean", "description": "保留 path、path_name、level 与时间戳，默认 false" }
+                }
+            }),
         ),
         tool(
             "org_units_create",
@@ -528,15 +534,16 @@ pub(crate) fn tool_specs() -> Vec<Tool> {
         ),
         tool(
             "preset_agents_update",
-            "全量保存预设智能体列表。必须提交完整 items 数组，未包含的预设会被移除；建议先 preset_agents_list 取回再修改。",
+            "保存预设智能体。默认 mode=merge：按 preset_id（或 name）合并，未传字段沿用原值、未提及的预设保留；mode=replace 才是全量覆盖并移除未包含项。",
             json!({
                 "type": "object",
                 "properties": {
                     "items": {
                         "type": "array",
                         "items": { "type": "object", "additionalProperties": true },
-                        "description": "完整预设数组；每项至少包含 name，可带 preset_id、description、system_prompt、model_name、tool_names、visible_unit_ids 等"
-                    }
+                        "description": "预设数组；每项至少包含 name，可带 preset_id、description、system_prompt、model_name、tool_names、visible_unit_ids 等"
+                    },
+                    "mode": { "type": "string", "enum": ["merge", "replace"], "description": "默认 merge" }
                 },
                 "required": ["items"]
             }),
@@ -557,16 +564,23 @@ pub(crate) fn tool_specs() -> Vec<Tool> {
         ),
         tool(
             "builtin_tools_get",
-            "查看内置工具启用列表与可见范围规则。",
-            json!({ "type": "object", "properties": {} }),
-        ),
-        tool(
-            "builtin_tools_update",
-            "全量保存内置工具启用列表与可见范围规则，未包含的工具会被停用；建议先 builtin_tools_get。",
+            "查看内置工具启用列表与可见范围规则。默认省略 input_schema、截断描述；需要完整目录时传 full=true。",
             json!({
                 "type": "object",
                 "properties": {
-                    "enabled": { "type": "array", "items": { "type": "string" } },
+                    "full": { "type": "boolean", "description": "返回完整工具目录（含 input_schema），默认 false" }
+                }
+            }),
+        ),
+        tool(
+            "builtin_tools_update",
+            "调整内置工具。传 enabled 数组表示完整替换；只传 enable/disable 表示在当前启用集合上增量增减。不传 visibility_rules 时保留原有规则。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "array", "items": { "type": "string" }, "description": "完整启用列表；与 enable/disable 二选一" },
+                    "enable": { "type": "array", "items": { "type": "string" }, "description": "增量启用的工具名" },
+                    "disable": { "type": "array", "items": { "type": "string" }, "description": "增量停用的工具名" },
                     "visibility_rules": {
                         "type": "array",
                         "items": {
@@ -577,9 +591,9 @@ pub(crate) fn tool_specs() -> Vec<Tool> {
                             },
                             "required": ["name"]
                         }
-                    }
-                },
-                "required": ["enabled"]
+                    },
+                    "full": { "type": "boolean", "description": "响应返回完整工具目录，默认只返回精简列表" }
+                }
             }),
         ),
         tool(
@@ -589,11 +603,12 @@ pub(crate) fn tool_specs() -> Vec<Tool> {
         ),
         tool(
             "mcp_servers_update",
-            "全量保存外部 MCP 服务器配置，未包含的服务器会被移除；建议先 mcp_servers_get。每项包含 name、endpoint、transport、headers、enabled 等字段。",
+            "保存外部 MCP 服务器。默认 mode=merge：按 name 合并，未传字段沿用原值、未提及的服务器保留；mode=replace 才是全量覆盖并移除未包含项。每项包含 name、endpoint、transport、headers、enabled 等字段。",
             json!({
                 "type": "object",
                 "properties": {
-                    "servers": { "type": "array", "items": { "type": "object" } }
+                    "servers": { "type": "array", "items": { "type": "object" } },
+                    "mode": { "type": "string", "enum": ["merge", "replace"], "description": "默认 merge" }
                 },
                 "required": ["servers"]
             }),

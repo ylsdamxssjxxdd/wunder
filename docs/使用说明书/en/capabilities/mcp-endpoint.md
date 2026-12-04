@@ -20,6 +20,8 @@ While disabled the endpoint returns 404. The token is independent of the system 
 
 The tool surface has three layers: `system_overview` for the current state, `admin_api_list` to search management endpoints, and `admin_api_call` to call any `/wunder/admin/**` endpoint. Higher-level tools cover organizations, people, preset agents, built-in tools, external MCP servers, system settings, skills and knowledge.
 
+To keep agent context small, list tools return slim fields by default; ask for the tree, full fields or tool schemas explicitly. `preset_agents_update` and `mcp_servers_update` merge by name by default, leaving omitted fields untouched, and only overwrite everything with an explicit `mode=replace`; `builtin_tools_update` accepts `enable` / `disable` for incremental changes.
+
 ## Connecting an external service
 
 1. Declare the service name, address and transport (Streamable HTTP only).

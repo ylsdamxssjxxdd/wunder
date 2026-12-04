@@ -256,6 +256,8 @@ impl PostgresQuotaBalanceStorage for PostgresStorage {
             granted_total = granted_total.saturating_add(safe_daily_grant);
         }
         let balance = target_balance.max(0);
+        // 显式设置的余额计入累计授予，避免出现 balance > granted_total
+        let granted_total = granted_total.max(balance);
         // The explicit value is the final balance after today's automatic grant.
         last_grant_date = Some(today.to_string());
         let updated_at = Self::now_ts();
