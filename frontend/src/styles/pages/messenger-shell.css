@@ -196,7 +196,7 @@
 }
 
 .messenger-sidebar-device-label {
-  /* 吃掉剩余宽度：种类标签与箭头才能贴到行右缘（桌面版同行语法），不挤在名称后。 */
+  /* 吃掉剩余宽度：箭头才能贴到行右缘（桌面版同行语法），不挤在名称后。 */
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -206,19 +206,6 @@
   letter-spacing: 0.02em;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.messenger-sidebar-device-kind {
-  flex-shrink: 0;
-  box-sizing: border-box;
-  height: 18px;
-  padding: 0 6px;
-  border: 1px solid var(--mz-border);
-  border-radius: 6px;
-  background: var(--mz-surface);
-  color: var(--mz-text-muted);
-  font-size: 10px;
-  line-height: 16px;
 }
 
 .messenger-sidebar-device-chevron {

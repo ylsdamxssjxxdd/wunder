@@ -22,7 +22,6 @@
           @keydown.esc.prevent="closeDeviceMenu"
         >
           <span class="messenger-sidebar-device-label">{{ selectedDevice.label }}</span>
-          <span class="messenger-sidebar-device-kind">{{ selectedDeviceKindLabel }}</span>
           <i
             class="fa-solid fa-chevron-down messenger-sidebar-device-chevron"
             :class="{ 'is-open': deviceMenuOpen }"
@@ -387,7 +386,6 @@ const deviceKindLabel = (device: DeviceOption): string =>
     ? t('messenger.sidebar.deviceHostCloud')
     : t(nodeTypeLabelKey(device.node?.node_type));
 
-const selectedDeviceKindLabel = computed(() => deviceKindLabel(selectedDevice.value));
 const deviceSelectLabel = computed(
   () => `${t('messenger.sidebar.deviceSelect')}: ${selectedDevice.value.label}`
 );
