@@ -158,7 +158,7 @@ fn anthropic_cache_tail_skips_thinking_only_assistant_output() {
 }
 
 #[test]
-fn openai_prompt_cache_key_is_scoped_to_official_openai_payloads() {
+fn prompt_cache_key_follows_the_endpoint_flavor() {
     let mut replay = messages();
     replay[2].anthropic_thinking_blocks = Some(json!([
         {"type": "thinking", "thinking": "step one", "signature": "signed-abc"}
@@ -172,11 +172,23 @@ fn openai_prompt_cache_key_is_scoped_to_official_openai_payloads() {
         assert_eq!(payload["prompt_cache_key"], json!("thread-cache-key"));
         assert!(!payload.to_string().contains("anthropic_thinking_blocks"));
     }
+    // ChatCompletions 兼容端点统一携带路由键；Responses 模式仍只对官方端点发送。
     let client = LlmClient::new(Client::new(), config("openai_compatible"))
         .with_prompt_cache_key("thread-cache-key".into());
-    let payload = client.build_request_payload(&replay, false);
-    assert!(payload.get("prompt_cache_key").is_none());
-    assert!(!payload.to_string().contains("anthropic_thinking_blocks"));
+    let chat = client.build_request_payload(&replay, false);
+    assert_eq!(chat["prompt_cache_key"], json!("thread-cache-key"));
+    assert!(!chat.to_string().contains("anthropic_thinking_blocks"));
+    let mut responses_mode = config("openai_compatible");
+    responses_mode.api_mode = Some("responses".into());
+    let responses = LlmClient::new(Client::new(), responses_mode)
+        .with_prompt_cache_key("thread-cache-key".into())
+        .build_request_payload(&replay, false);
+    assert!(responses.get("prompt_cache_key").is_none());
+    // Anthropic Messages 用 cache_control 断点，不接受这个字段。
+    let anthropic = LlmClient::new(Client::new(), config("anthropic"))
+        .with_prompt_cache_key("thread-cache-key".into())
+        .build_request_payload(&replay, false);
+    assert!(anthropic.get("prompt_cache_key").is_none());
 }
 
 #[tokio::test]

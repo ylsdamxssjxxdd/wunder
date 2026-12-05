@@ -1139,6 +1139,14 @@ impl LlmClient {
         self
     }
 
+    /// 严格网关（部分自建兼容服务）会拒绝未知字段。缓存路由键只是优化项，
+    /// 被拒时去掉重试，不能让它导致整个请求失败。
+    fn without_prompt_cache_key(&self) -> Self {
+        let mut next = self.clone();
+        next.prompt_cache_key = None;
+        next
+    }
+
     pub(crate) fn with_provider_file_store(
         mut self,
         store: Arc<crate::workspace::WorkspaceManager>,
@@ -1444,6 +1452,18 @@ impl LlmClient {
                 )
                 .await;
             }
+            if self.prompt_cache_key.is_some()
+                && should_retry_without_prompt_cache_key(status.as_u16(), &body_text)
+            {
+                warn!(
+                    "llm endpoint rejected prompt_cache_key with {status}, retrying without it"
+                );
+                return Box::pin(
+                    self.without_prompt_cache_key()
+                        .complete_with_tools(messages, tools),
+                )
+                .await;
+            }
             return Err(LlmHttpError::new(status.as_u16(), &body_text).into());
         }
         if body == Value::Null {
@@ -1613,6 +1633,21 @@ impl LlmClient {
                         self.config.reasoning_effort, next_effort
                     );
                     return Box::pin(self.with_reasoning_effort(next_effort).stream_attempt(
+                        messages,
+                        tools,
+                        on_delta,
+                        budget_tokens,
+                        abort_on_budget,
+                    ))
+                    .await;
+                }
+                if self.prompt_cache_key.is_some()
+                    && should_retry_without_prompt_cache_key(status.as_u16(), &text)
+                {
+                    warn!(
+                        "llm endpoint rejected prompt_cache_key with {status}, retrying without it"
+                    );
+                    return Box::pin(self.without_prompt_cache_key().stream_attempt(
                         messages,
                         tools,
                         on_delta,
@@ -2040,7 +2075,10 @@ impl LlmClient {
                 payload["tool_choice"] = json!("auto");
             }
         }
-        if uses_openai_action_tools(&self.config) {
+        // OpenAI 兼容的 ChatCompletions 端点普遍用 prompt_cache_key 做前缀缓存
+        // 路由；显式 Anthropic Messages 有自己的 cache_control 断点，不需要也不
+        // 接受该字段。
+        if !uses_anthropic_messages(&self.config) {
             self.apply_openai_prompt_cache_key(&mut payload);
         }
         payload
@@ -2121,6 +2159,11 @@ fn should_fallback_stream_failure_to_non_stream(status: u16, body_text: &str) ->
     ]
     .iter()
     .any(|needle| normalized.contains(needle))
+}
+
+/// 端点把 `prompt_cache_key` 当作未知参数拒绝时，只丢掉这个可选优化字段。
+fn should_retry_without_prompt_cache_key(status: u16, body_text: &str) -> bool {
+    matches!(status, 400 | 422) && body_text.to_ascii_lowercase().contains("prompt_cache_key")
 }
 
 pub fn build_llm_client(config: &LlmModelConfig, http: Client) -> LlmClient {
@@ -3064,6 +3107,31 @@ mod tests {
         let second = take_next_sse_event(&mut buffer, &mut cursor).expect("second event");
         assert_eq!(second, "data: {\"y\":2}");
         assert!(take_next_sse_event(&mut buffer, &mut cursor).is_none());
+    }
+
+    #[test]
+    fn prompt_cache_key_is_dropped_only_when_the_endpoint_rejects_it() {
+        let mut config = thinking_budget_config("openai_compatible", "chat_completions");
+        config.base_url = Some("https://gateway.example.invalid/v1".to_string());
+        let client = LlmClient::new(Client::new(), config)
+            .with_prompt_cache_key("wunder:thread".to_string());
+        assert_eq!(
+            client.build_request_payload(&[], false)["prompt_cache_key"],
+            "wunder:thread"
+        );
+        assert!(client
+            .without_prompt_cache_key()
+            .build_request_payload(&[], false)
+            .get("prompt_cache_key")
+            .is_none());
+        assert!(should_retry_without_prompt_cache_key(
+            400,
+            r#"{"error":{"message":"Unknown parameter: prompt_cache_key"}}"#
+        ));
+        assert!(!should_retry_without_prompt_cache_key(
+            400,
+            "invalid api key"
+        ));
     }
 
     #[test]
@@ -6633,7 +6701,9 @@ mod tests {
     fn non_anthropic_payload_contains_no_cache_control() {
         let messages = prompt_cache_messages();
         let tools = prompt_cache_tools();
-        for provider in ["deepseek", "openai_compatible", "qwen", "vllm"] {
+        // provider=deepseek 默认走 Anthropic Messages（cache_control 断点），
+        // 其 OpenAI 兼容入口用 openai_compatible 配置，不在本组断言内。
+        for provider in ["openai_compatible", "qwen", "vllm"] {
             let client = LlmClient::new(Client::new(), provider_test_config(provider));
             let payload =
                 client.build_request_payload_with_tools(&messages, false, Some(tools.as_slice()));

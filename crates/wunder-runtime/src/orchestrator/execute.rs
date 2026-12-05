@@ -19,6 +19,9 @@ use super::execute_support::*;
 /// 服务端观测到的输入 token 单轮下降超过该值且本地未压缩时，记录一条轨迹，
 /// 解释模型为什么突然“忘了”此前的上下文。
 const CONTEXT_SHRINK_ALERT_TOKENS: i64 = 1024;
+/// 纯追加请求却 0 命中时，低于该提示词规模的请求不记审计：小请求本来就可能
+/// 落在提供方的缓存粒度以下，报出来只会制造噪声。
+const CACHE_MISS_AUDIT_MIN_PROMPT_TOKENS: i64 = 4096;
 
 fn attach_provider_reasoning(
     target: &mut Value,
@@ -789,6 +792,11 @@ impl Orchestrator {
                 .workspace
                 .load_session_sent_prefix(&user_id, &session_id)
                 .unwrap_or_default();
+            // 上一轮请求的提示词规模，只用于解释缓存命中率的突变。
+            let mut last_request_prompt_tokens: i64 = 0;
+            // 本轮执行里是否见过提供方上报缓存桶。完全不上报缓存的端点（本地
+            // 自建等）每轮都会是 0，审计它们只会制造噪声。
+            let mut provider_cache_observed = false;
 
             // Every admitted goal round is its own visible user turn, so the
             // model-round sequence always starts fresh inside that turn.
@@ -1073,7 +1081,12 @@ impl Orchestrator {
                     .iter()
                     .enumerate()
                     .position(|(index, hash)| current_prefix_hashes.get(index) != Some(hash));
+                // 本轮相对上一轮发出的请求是不是“纯追加”。纯追加时提供方有条件
+                // 复用整段前缀，此刻仍然 0 命中就与本地请求内容无关。
+                let had_previous_request = !last_sent_message_hashes.is_empty();
+                let mut prefix_append_only = divergence.is_none();
                 if let Some(index) = divergence {
+                    prefix_append_only = false;
                     // 上一轮发出的是别的用户轮次的尾部时，这次分歧就是“新消息
                     // 把旧前缀改写了”，比轮内分歧更值得关注。
                     let previous_turn = self
@@ -1345,6 +1358,33 @@ impl Orchestrator {
                         .then(|| super::usage_accounting::simulated_request_context_tokens(&usage))
                         .flatten()
                     });
+                // 纯追加请求仍有整段前缀可用时，0 命中只能来自提供方：本地既没有
+                // 改写历史，也没有换模型/工具/参数。把它落成一条审计轨迹，让导出
+                // 日志能直接回答“是系统还是模型那边”。
+                if prefix_append_only
+                    && had_previous_request
+                    && provider_cache_observed
+                    && usage.cache_read == 0
+                {
+                    let prompt_tokens = request_context_tokens.unwrap_or(0);
+                    if prompt_tokens >= CACHE_MISS_AUDIT_MIN_PROMPT_TOKENS {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            prompt_tokens = prompt_tokens,
+                            previous_prompt_tokens = last_request_prompt_tokens,
+                            "provider prompt cache missed on an append-only request; no local prefix rewrite"
+                        );
+                        let mut payload = json!({
+                            "verdict": "provider_side",
+                            "prompt_tokens": prompt_tokens,
+                            "previous_prompt_tokens": last_request_prompt_tokens,
+                            "cache_read_tokens": 0,
+                            "summary": "请求前缀与上一轮逐字节一致，提供方未复用缓存；属于提供方侧。",
+                        });
+                        round_info.insert_into(payload.as_object_mut().expect("cache audit object"));
+                        emitter.emit("cache_audit", payload).await;
+                    }
+                }
                 if let Some(tokens) = request_context_tokens {
                     confirmed_context_occupancy_tokens = Some(tokens);
                     persisted_context_tokens = tokens;
@@ -1405,6 +1445,12 @@ impl Orchestrator {
                     });
                     round_info.insert_into(snapshot.as_object_mut().expect("context object"));
                     emitter.emit("context_usage", snapshot).await;
+                }
+                if usage.cache_read > 0 || usage.cache_write > 0 {
+                    provider_cache_observed = true;
+                }
+                if let Some(tokens) = request_context_tokens {
+                    last_request_prompt_tokens = tokens;
                 }
                 let mut tool_calls = if prepared.skip_tool_calls {
                     Vec::new()
