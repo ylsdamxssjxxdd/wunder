@@ -10,8 +10,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class ModelHandler(BaseHTTPRequestHandler):
+    # 模型名称候选探测走 GET /v1/models：候选顺序刻意让远端条目排在
+    # zeta-large 前面，冒烟据此验证输入 "zeta" 后它被排到第一位。
+    MODELS = ["zeta-large", "beta-gpt-4o", "gamma-chat", "alpha-gpt-4o-mini", "delta-gpt-4.1"]
+
     def log_message(self, *_args):
         pass
+
+    def do_GET(self):
+        if not self.path.rstrip("/").endswith("/models"):
+            self.send_error(404, "unexpected probe path")
+            return
+        body = json.dumps({"object": "list", "data": [{"id": m} for m in self.MODELS]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))

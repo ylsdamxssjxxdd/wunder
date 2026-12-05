@@ -790,6 +790,68 @@ pub fn run(
                             app.get_model_save_error()
                         ),
                     )?;
+                    // 候选排序：选中预置的本地模型（地址指向冒烟里的 mock
+                    // 服务），真实探测一次名称候选。
+                    crate::entity_state::restore_model(&app, "test-model");
+                    phase = 37;
+                }
+                37 => {
+                    if app.get_settings_model_key() != "test-model" {
+                        return Ok(false)
+                    }
+                    app.invoke_probe_model_candidates();
+                    phase = 38;
+                }
+                38 => {
+                    let options = app.get_model_candidate_options();
+                    let upstream = options
+                        .iter()
+                        .map(|option| option.to_string())
+                        .collect::<Vec<_>>();
+                    if upstream.is_empty() {
+                        // 探测在后台线程跑；失败原因写在状态栏。
+                        assert_state(
+                            !app.get_status().contains("无法获取模型候选"),
+                            &format!("candidate probe failed: {}", app.get_status()),
+                        )?;
+                        return Ok(false);
+                    }
+                    assert_state(
+                        upstream.iter().any(|option| option == "zeta-large"),
+                        &format!("remote candidates missing from the probe: {upstream:?}"),
+                    )?;
+                    // 输入等价：名称草稿变化后触发同一个排序回调（真实打字由
+                    // Slint 的 changed 处理器调用它）。
+                    app.set_model_name_draft("zeta".into());
+                    app.invoke_rank_model_candidates();
+                    let ranked = app
+                        .get_model_candidate_options()
+                        .iter()
+                        .map(|option| option.to_string())
+                        .collect::<Vec<_>>();
+                    assert_state(
+                        ranked.first().is_some_and(|option| option == "zeta-large"),
+                        &format!("a matching candidate did not move to the front: {ranked:?}"),
+                    )?;
+                    assert_state(
+                        ranked.len() == upstream.len(),
+                        "candidate ranking dropped options",
+                    )?;
+                    // 清空输入后恢复上游原顺序。
+                    app.set_model_name_draft("".into());
+                    app.invoke_rank_model_candidates();
+                    let restored = app
+                        .get_model_candidate_options()
+                        .iter()
+                        .map(|option| option.to_string())
+                        .collect::<Vec<_>>();
+                    assert_state(
+                        restored == upstream,
+                        &format!(
+                            "clearing the input did not restore the probe order: {restored:?}"
+                        ),
+                    )?;
+                    app.set_model_name_draft("test-model".into());
                     return Ok(true);
                 }
                 _ => unreachable!(),
@@ -798,13 +860,12 @@ pub fn run(
         })();
         if matches!(checked, Ok(false)) { return; }
         let report = match &checked {
-            Ok(_) => "PASS: model add-persists/catalogue/unsaved-guard/validation/required-fields/reserved-key/subagent-limit/default-promotion/rename/picker-click/threadless-default/revert/provider-url/field-roundtrip/typed-fields/type-default-move/delete-dirty\n".to_owned(),
+            Ok(_) => "PASS: model add-persists/catalogue/unsaved-guard/validation/required-fields/reserved-key/subagent-limit/default-promotion/rename/picker-click/threadless-default/revert/provider-url/field-roundtrip/typed-fields/type-default-move/delete-dirty/candidate-rank\n".to_owned(),
             Err(error) => format!("FAIL: {error}\n"),
         };
         *output.borrow_mut() = Some(std::fs::write(directory.join("smoke.txt"), report)
             .map_err(|error| error.to_string())
-            .and(checked.map(|_| ()).map_err(|error| error.to_string())));
-        let _ = slint::quit_event_loop();
+            .and(checked.map(|_| ()).map_err(|error| error.to_string())));        let _ = slint::quit_event_loop();
     });
     app.run()?;
     timer.stop();
