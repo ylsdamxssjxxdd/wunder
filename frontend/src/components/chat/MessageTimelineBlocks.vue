@@ -545,7 +545,7 @@ watch(
 
 <style scoped>
 /* §7.3 A BodyBlock：全宽、无气泡；左右内边距 24px、上下 6px；
-   hover 底 `hover` 45% 透明；正文 14px `text`。 */
+   悬停不改底色（纯白底上整行灰闪会像消息被选中）；正文 14px `text`。 */
 .timeline-body-block {
   position: relative;
   width: 100%;
@@ -554,11 +554,6 @@ watch(
   color: var(--mz-text, #1f2329);
   font-size: calc(14px * var(--messenger-font-scale, 1));
   line-height: 1.7;
-  transition: background-color 0.12s ease;
-}
-
-.timeline-body-block:hover {
-  background: var(--mz-timeline-hover, rgba(246, 245, 243, 0.45));
 }
 
 /* ----------------------------------------------- 工作过程折叠条

@@ -165,8 +165,8 @@
   box-sizing: border-box;
   height: var(--mz-group-title-height);
   padding: 0 var(--mz-sidebar-padding);
-  /* 与下面的工作区行稍稍隔开：设备是段落控件，工作区才是树条目。 */
-  margin-bottom: 6px;
+  /* 设备标题与下方工作区行只留组内气口，不再额外加一段空白。 */
+  margin-bottom: 0;
 }
 
 /* 设备选择器是控件不是树行，整宽描边白盒会显得笨重，

@@ -638,8 +638,8 @@ watch(
 
 /* 回退分支（问候语、无投影块的旧行）自己就是正文块，度量与
    MessageTimelineBlocks 的 `.timeline-body-block` 保持一致：全宽、无气泡、
-   左右 24px、上下 6px、hover 底 45% 透明。少了这一段，问候语会贴到
-   视口左缘（§7 让视口左右内边距归 0，缩进全靠每一行自承担）。 */
+   左右 24px、上下 6px、悬停不上色。少了这一段，问候语会贴到视口左缘
+   （§7 让视口左右内边距归 0，缩进全靠每一行自承担）。 */
 .timeline-body-block {
   position: relative;
   width: 100%;
@@ -648,11 +648,6 @@ watch(
   color: var(--mz-text, #1f2329);
   font-size: calc(14px * var(--messenger-font-scale, 1));
   line-height: 1.7;
-  transition: background-color 0.12s ease;
-}
-
-.timeline-body-block:hover {
-  background: var(--mz-timeline-hover, rgba(246, 245, 243, 0.45));
 }
 
 /* 轮次统计行：高 22px、间距 12px、图标 12px + 数值 11px muted（见 MessageStats 的

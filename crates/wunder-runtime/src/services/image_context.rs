@@ -4,9 +4,11 @@
 //! model request. A long visual iteration (render → read → edit → read) can
 //! therefore accumulate dozens of multi-megabyte data URLs until the provider
 //! closes the connection before returning an HTTP status. The runtime keeps the
-//! newest images, collapses identical repeated reads and superseded versions of
-//! the same path, and replaces evicted images with text placeholders that keep
-//! the original path for an on-demand re-read.
+//! newest images, collapses identical repeated reads, folds older versions of
+//! the same path only once the budget is exceeded, and replaces evicted images
+//! with text placeholders that keep the original path for an on-demand re-read.
+//! Within budget the history is append-only, so the provider prompt prefix stays
+//! cacheable across consecutive reads.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -342,8 +344,10 @@ fn enforce_image_budget_with_limits(
 
     let mut reasons: HashMap<usize, DemoteReason> = HashMap::new();
 
-    // Keep the newest copy of an exact repeated read. Visual iteration often
-    // reads the same unchanged frame several times; only the pixels matter.
+    // An exact repeated read adds no pixels. Keep the **earliest** inline copy
+    // and demote later ones: the earliest copy is already part of the prompt
+    // prefix that previous requests were cached on, so folding the later
+    // duplicates keeps the prefix byte-identical instead of rewriting history.
     let mut by_digest: HashMap<(u64, usize), Vec<usize>> = HashMap::new();
     for (index, part) in parts.iter().enumerate() {
         by_digest
@@ -355,29 +359,40 @@ fn enforce_image_budget_with_limits(
         if indexes.len() <= 1 {
             continue;
         }
-        for &index in &indexes[..indexes.len() - 1] {
+        for &index in &indexes[1..] {
             reasons.entry(index).or_insert(DemoteReason::Duplicate);
         }
     }
 
-    // A rendered file is usually overwritten before it is read again. Keep the
-    // newest versions of one path and demote older ones as superseded.
-    let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (index, part) in parts.iter().enumerate() {
-        if reasons.contains_key(&index) || !part.internal_followup {
-            continue;
+    // A rendered file is usually overwritten before it is read again. Under
+    // budget the history is strictly append-only: every version keeps its
+    // pixels and the prompt prefix stays byte-identical, so consecutive reads
+    // hit the provider cache at ~100%. Only when the count/byte budget is
+    // exceeded do we fold older versions of the same path (never the current
+    // turn, those bytes were already sent) to buy back room in one batch.
+    let in_budget = parts.len() <= max_images
+        && parts.iter().map(|part| part.url_len).sum::<usize>() <= max_bytes;
+    if !in_budget {
+        let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, part) in parts.iter().enumerate() {
+            if reasons.contains_key(&index) || !part.internal_followup {
+                continue;
+            }
+            if let Some(path) = part.path.as_deref() {
+                by_path.entry(path).or_default().push(index);
+            }
         }
-        if let Some(path) = part.path.as_deref() {
-            by_path.entry(path).or_default().push(index);
-        }
-    }
-    let keep_versions = policy.max_versions_per_path.max(1);
-    for indexes in by_path.values() {
-        if indexes.len() <= keep_versions {
-            continue;
-        }
-        for &index in &indexes[..indexes.len() - keep_versions] {
-            reasons.entry(index).or_insert(DemoteReason::Superseded);
+        let keep_versions = policy.max_versions_per_path.max(1);
+        for indexes in by_path.values() {
+            if indexes.len() <= keep_versions {
+                continue;
+            }
+            for &index in &indexes[..indexes.len() - keep_versions] {
+                if parts[index].in_current_turn {
+                    continue;
+                }
+                reasons.entry(index).or_insert(DemoteReason::Superseded);
+            }
         }
     }
 
@@ -830,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn identical_images_keep_only_latest_copy() {
+    fn identical_images_keep_earliest_copy() {
         let url = "data:image/png;base64,AAAA";
         let mut messages = vec![
             followup("/tmp/a.png", url),
@@ -840,17 +855,17 @@ mod tests {
 
         let report = enforce_image_budget(&mut messages, &policy(24, 24 * 1024 * 1024, 2));
 
+        // 保留最早一份：它已经在之前请求的前缀里，折叠更晚的重复不会改写历史。
         assert_eq!(report.duplicate_images_removed, 2);
         assert_eq!(report.images_after, 1);
         assert_eq!(inline_image_stats(&messages).0, 1);
-        let last = &messages[2]["content"][1];
-        assert_eq!(last["type"], "image_url");
-        assert_eq!(messages[0]["content"][1]["type"], "text");
+        assert_eq!(messages[0]["content"][1]["type"], "image_url");
         assert_eq!(messages[1]["content"][1]["type"], "text");
+        assert_eq!(messages[2]["content"][1]["type"], "text");
     }
 
     #[test]
-    fn repeated_path_keeps_latest_versions_only() {
+    fn repeated_path_keeps_current_turn_versions_inline() {
         let mut messages = vec![
             followup("/tmp/frame.png", "data:image/png;base64,AAAA"),
             followup("/tmp/frame.png", "data:image/png;base64,BBBB"),
@@ -859,11 +874,45 @@ mod tests {
 
         let report = enforce_image_budget(&mut messages, &policy(24, 24 * 1024 * 1024, 1));
 
-        assert_eq!(report.superseded_images_removed, 2);
-        assert_eq!(inline_image_stats(&messages).0, 1);
+        // 同一用户轮次内连续读同一路径：不折叠，已发送的前缀保持逐字稳定。
+        assert_eq!(report.superseded_images_removed, 0);
+        assert_eq!(inline_image_stats(&messages).0, 3);
+        for entry in &messages {
+            assert_eq!(entry["content"][1]["type"], "image_url");
+        }
+    }
+
+    #[test]
+    fn repeated_path_stays_inline_across_turns_under_budget() {
+        let mut messages = vec![
+            followup("/tmp/frame.png", "data:image/png;base64,AAAA"),
+            message(vec![serde_json::json!({ "type": "text", "text": "下一轮" })]),
+            followup("/tmp/frame.png", "data:image/png;base64,BBBB"),
+        ];
+
+        let report = enforce_image_budget(&mut messages, &policy(24, 24 * 1024 * 1024, 1));
+
+        // 预算内只追加、不改写：旧版本仍内联，前缀逐字稳定。
+        assert_eq!(report.superseded_images_removed, 0);
+        assert_eq!(inline_image_stats(&messages).0, 2);
+        assert_eq!(messages[0]["content"][1]["type"], "image_url");
         assert_eq!(messages[2]["content"][1]["type"], "image_url");
+    }
+
+    #[test]
+    fn repeated_path_folds_previous_turn_versions_over_budget() {
+        let mut messages = vec![
+            followup("/tmp/frame.png", "data:image/png;base64,AAAA"),
+            message(vec![serde_json::json!({ "type": "text", "text": "下一轮" })]),
+            followup("/tmp/frame.png", "data:image/png;base64,BBBB"),
+        ];
+
+        // 预算只够 1 张图时触发一次批量折叠：上一轮的旧版本让位给最新像素。
+        let report = enforce_image_budget(&mut messages, &policy(1, 24 * 1024 * 1024, 1));
+
+        assert_eq!(report.superseded_images_removed, 1);
         assert_eq!(messages[0]["content"][1]["type"], "text");
-        assert_eq!(messages[1]["content"][1]["type"], "text");
+        assert_eq!(messages[2]["content"][1]["type"], "image_url");
     }
 
     #[test]
@@ -958,7 +1007,9 @@ mod tests {
 
         enforce_image_budget(&mut messages, &policy(2, 24 * 1024 * 1024, 1));
 
-        let placeholder = messages[0]["content"][1]["text"]
+        // 重复图保留最早一份，折叠的是后来追加的那份。
+        assert_eq!(messages[0]["content"][1]["type"], "image_url");
+        let placeholder = messages[1]["content"][1]["text"]
             .as_str()
             .expect("placeholder text");
         assert!(
@@ -967,7 +1018,7 @@ mod tests {
         );
         assert_eq!(
             omitted_image_path_in_text(placeholder).as_deref(),
-            Some("/tmp/frame_0.png")
+            Some("/tmp/frame_1.png")
         );
     }
 

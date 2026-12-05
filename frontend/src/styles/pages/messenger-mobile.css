@@ -52,6 +52,16 @@
     opacity: 0.45;
   }
 
+  /* 大脑 + 模型是一组：外层吃掉中间空间并整体居中，大脑不会被甩到最左侧。 */
+  .messenger-mobile-head-center {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+  }
+
   /* 顶部大脑：独立上下文入口，固定方形热区，不随模型胶囊挤压变形。 */
   .messenger-mobile-head-context {
     display: inline-flex;
@@ -60,7 +70,7 @@
     justify-content: center;
     width: 36px;
     height: 36px;
-    margin: 0 2px;
+    margin: 0;
     padding: 0;
     border: 0;
     border-radius: 18px;
@@ -81,14 +91,14 @@
   /* 顶部模型胶囊：点击呼出模型面板（安卓版同名交互），不再显示线程标题。 */
   .messenger-mobile-head-model {
     display: inline-flex;
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     align-items: center;
     justify-content: center;
     gap: 7px;
     min-width: 0;
     height: 36px;
-    margin: 0 4px;
-    padding: 0 12px;
+    margin: 0;
+    padding: 0 8px 0 4px;
     border: 0;
     border-radius: 18px;
     background: transparent;

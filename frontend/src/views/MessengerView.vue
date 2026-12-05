@@ -75,33 +75,36 @@
           >
             <i class="fa-solid fa-bars" aria-hidden="true"></i>
           </button>
-          <!-- 大脑是独立的上下文入口：点击直接打开上下文窗口卡片，不与模型胶囊共用热区。 -->
-          <button
-            class="messenger-mobile-head-context"
-            type="button"
-            :title="phoneContextEntryTitle"
-            :aria-label="phoneContextEntryTitle"
-            @click="contextCardOpen = true"
-          >
-            <ContextUsageIcon
-              class="messenger-mobile-head-context-icon"
-              :ratio="phoneContextUsage.ratio"
-              :compacted="phoneContextUsage.compacted"
-            />
-          </button>
-          <!-- 顶部标题区只保留模型（对齐安卓版）：点击呼出模型面板，线程标题不再占位。 -->
-          <button
-            class="messenger-mobile-head-model"
-            type="button"
-            :disabled="phoneModelChipDisabled"
-            :title="phoneModelChipTitle"
-            :aria-label="phoneModelChipTitle"
-            :aria-expanded="phoneModelSheetOpen"
-            @click="phoneModelSheetOpen = true"
-          >
-            <span class="messenger-mobile-head-model-label">{{ phoneHeaderModelLabel }}</span>
-            <i class="fa-solid fa-chevron-down messenger-mobile-head-model-caret" aria-hidden="true"></i>
-          </button>
+          <!-- 大脑 + 模型作为一组居中：大脑紧贴模型左侧，左右两端仍是抽屉与新建。 -->
+          <div class="messenger-mobile-head-center">
+            <!-- 大脑是独立的上下文入口：点击直接打开上下文窗口卡片，不与模型胶囊共用热区。 -->
+            <button
+              class="messenger-mobile-head-context"
+              type="button"
+              :title="phoneContextEntryTitle"
+              :aria-label="phoneContextEntryTitle"
+              @click="contextCardOpen = true"
+            >
+              <ContextUsageIcon
+                class="messenger-mobile-head-context-icon"
+                :ratio="phoneContextUsage.ratio"
+                :compacted="phoneContextUsage.compacted"
+              />
+            </button>
+            <!-- 顶部标题区只保留模型（对齐安卓版）：点击呼出模型面板，线程标题不再占位。 -->
+            <button
+              class="messenger-mobile-head-model"
+              type="button"
+              :disabled="phoneModelChipDisabled"
+              :title="phoneModelChipTitle"
+              :aria-label="phoneModelChipTitle"
+              :aria-expanded="phoneModelSheetOpen"
+              @click="phoneModelSheetOpen = true"
+            >
+              <span class="messenger-mobile-head-model-label">{{ phoneHeaderModelLabel }}</span>
+              <i class="fa-solid fa-chevron-down messenger-mobile-head-model-caret" aria-hidden="true"></i>
+            </button>
+          </div>
           <button
             class="messenger-mobile-head-btn"
             type="button"
