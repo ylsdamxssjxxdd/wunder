@@ -116,3 +116,12 @@ export const presetLockedFields = computed<string[]>(() => {
   if (!customizable) return [];
   return PRESET_CUSTOMIZABLE_FIELDS.filter((field) => customizable[field] === false);
 });
+
+/**
+ * 绑定预设生效时，只有 `customizable` 放开的六个字段允许写入，
+ * 名称、图标、容器等由预设持有；写入请求必须裁掉这些字段。
+ */
+export const presetGovernsAgent = computed<boolean>(() => {
+  const state = userAgentPresetState.value;
+  return state.available && Boolean(state.presetId);
+});

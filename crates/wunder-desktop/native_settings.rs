@@ -539,6 +539,11 @@ impl NativeDesktop {
 
     pub fn save_model(&self, edit: ModelEdit<'_>) -> Result<DesktopSettings> {
         validate_text(edit.key, 96)?;
+        if edit.key.trim().starts_with("cloud/") {
+            // `cloud/` 是云端投影条目的保留前缀：本地配置占用后会被当成云端
+            // 模型锁定，既不能编辑也不能删除。
+            bail!("配置名称不能以 cloud/ 开头");
+        }
         validate_text(edit.provider, 128)?;
         validate_text(edit.model, 512)?;
         if edit.base_url.len() > 4096
@@ -626,6 +631,9 @@ impl NativeDesktop {
         let renaming = !original_key.is_empty() && original_key != new_key;
         // The default seat this save vacated, when it moved to the saved model.
         let mut promoted_default: Option<String> = None;
+        // 这条配置从 LLM 改成了别的类型：旧默认位、线程钉选与子智能体引用
+        // 都要一起收尾。
+        let mut left_llm = false;
         let settings = self.update_settings(|config, _| {
             let key = new_key.clone();
             if renaming {
@@ -645,9 +653,26 @@ impl NativeDesktop {
                 bail!("模型配置已达到 200 项上限");
             }
             if let Some(previous) = config.llm.models.get(&key) {
-                let old_kind = previous.model_type.as_deref().unwrap_or("llm");
-                if old_kind != kind && default_for(&config.llm, old_kind) == key {
-                    bail!("请先更换该类型的默认模型，再修改模型类型");
+                let old_kind = previous
+                    .model_type
+                    .clone()
+                    .unwrap_or_else(|| "llm".into());
+                if old_kind != kind {
+                    // 类型变更后旧类型的默认位不能悬空：有同类型模型就转交，
+                    // 没有就清空。直接拒绝会让「唯一一条该类型模型」永远改
+                    // 不了类型（先换默认又会被未保存改动拦下）。
+                    if default_for(&config.llm, old_kind.as_str()) == key {
+                        match fallback_default_excluding(&config.llm, old_kind.as_str(), &key) {
+                            Some(fallback) => {
+                                set_default(&mut config.llm, old_kind.as_str(), fallback)
+                            }
+                            None => clear_default(&mut config.llm, old_kind.as_str()),
+                        }
+                    }
+                    if old_kind.eq_ignore_ascii_case("llm") {
+                        left_llm = true;
+                        config.llm.retarget_subagent_references(&key, None);
+                    }
                 }
             }
             let entry = config.llm.models.entry(key.clone()).or_default();
@@ -755,6 +780,25 @@ impl NativeDesktop {
             // reach it. Without this the composer keeps projecting the old key
             // and shows a model the config no longer has.
             self.point_default_agent_at(&new_key, Some(&original_key));
+        }
+        if left_llm {
+            // 这条配置已经不再是 LLM：内置智能体与线程钉选都不能继续指向它，
+            // 跟随改类型后的默认 LLM（没有默认就清空）。
+            let promoted = default_for(
+                &self.runtime.block_on(self.state().config_store.get()).llm,
+                "llm",
+            )
+            .to_string();
+            self.point_default_agent_at(&promoted, Some(&new_key));
+            if let Err(error) = self
+                .state()
+                .workspace
+                .clear_session_model_overrides(self.user_id(), &new_key)
+            {
+                tracing::warn!(%error, "model type change could not clear session pins");
+            }
+        }
+        if renaming {
             // Re-project so the returned list already reflects the migrated
             // display order and the new key.
             return self.get_desktop_settings();
@@ -1283,10 +1327,17 @@ fn should_take_default_seat(llm: &LlmConfig, kind: &str, key: &str) -> bool {
 }
 
 fn fallback_default(llm: &LlmConfig, kind: &str) -> Option<String> {
+    fallback_default_excluding(llm, kind, "")
+}
+
+/// 同 [`fallback_default`]，但跳过 `exclude`：类型变更时它还在配置里，
+/// 不能把自己再选成默认。
+fn fallback_default_excluding(llm: &LlmConfig, kind: &str, exclude: &str) -> Option<String> {
     llm.models
         .iter()
         .filter(|(key, model)| {
-            model.model_type.as_deref().unwrap_or("llm") == kind
+            key.as_str() != exclude
+                && model.model_type.as_deref().unwrap_or("llm") == kind
                 && model.enable != Some(false)
                 && !key.starts_with("cloud/")
                 && model

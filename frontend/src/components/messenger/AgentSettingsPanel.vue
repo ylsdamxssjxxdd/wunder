@@ -6,7 +6,15 @@
 
     <template v-else>
       <el-form :model="form" label-position="top" class="messenger-agent-form messenger-form">
-        <el-form-item :label="t('portal.agent.form.name')" class="messenger-agent-form-item">
+        <el-form-item class="messenger-agent-form-item">
+          <template #label>
+            <div class="messenger-agent-section-head">
+              <span>{{ t('portal.agent.form.name') }}</span>
+              <span v-if="presetGovernsAgent" class="messenger-agent-preset-lock">
+                {{ t('messenger.settingsPage.lockedByAdmin') }}
+              </span>
+            </div>
+          </template>
           <div class="messenger-agent-name-row">
             <el-input
               v-model="form.name"
@@ -450,6 +458,7 @@ import { invalidateUserToolsCatalogCache, loadUserToolsCatalogCache } from '@/ut
 import { onUserToolsUpdated } from '@/utils/userToolsEvents';
 import { DEFAULT_AVATAR_COLOR, normalizeAvatarColor, normalizeAvatarIcon } from '@/utils/userPreferences';
 import { STATIC_COMPANION_AVATAR_STATE } from '@/utils/companionRuntimeState';
+import { presetGovernsAgent, userAgentPresetState } from '@/views/messenger/settings/userAgentPreset';
 
 type ToolOption = {
   label: string;
@@ -568,7 +577,9 @@ const isDefaultAgent = computed(() => isDefaultAgentAlias(normalizedAgentId.valu
 const isReadonlyMode = computed(() => Boolean(props.readonly));
 const deleting = ref(false);
 const isInteractionDisabled = computed(() => isReadonlyMode.value || deleting.value);
-const isAgentNameDisabled = computed(() => isInteractionDisabled.value || isDefaultAgent.value);
+const isAgentNameDisabled = computed(
+  () => isInteractionDisabled.value || isDefaultAgent.value || presetGovernsAgent.value
+);
 const dependencyNoticeKey = computed(() => `agent:${normalizedAgentId.value || '__default__'}`);
 const canView = computed(() => isReadonlyMode.value || Boolean(normalizedAgentId.value));
 const canEdit = computed(() => !isInteractionDisabled.value && Boolean(normalizedAgentId.value));
@@ -578,6 +589,11 @@ const lockedPresetFieldSet = computed(
   () => new Set((props.presetLockedFields || []).map((item) => String(item || '').trim()))
 );
 const isPresetFieldLocked = (field: string): boolean => lockedPresetFieldSet.value.has(field);
+/** 预设生效时只允许写入 `customizable` 放开的字段，其余字段由预设持有。 */
+const isPresetFieldWritable = (
+  field: 'system_prompt' | 'welcome' | 'model_name' | 'tool_names' | 'approval_mode'
+): boolean =>
+  !presetGovernsAgent.value || userAgentPresetState.value.customizable?.[field] === true;
 
 const form = reactive({
   name: '',
@@ -1604,39 +1620,53 @@ const saveAgent = async (options: { silent?: boolean } = {}) => {
     return;
   }
   const name = String(form.name || '').trim();
-  if (!name) {
+  // 预设生效时名称由预设持有，保存请求不带 name，也就无需名称校验。
+  if (!presetGovernsAgent.value && !name) {
     ElMessage.warning(t('portal.agent.nameRequired'));
     return;
   }
   saving.value = true;
   try {
     const dependencyPayload = buildCurrentDeclaredDependencyPayload();
-    const payload: Record<string, unknown> = {
-      name,
-      description: String(form.description || '').trim(),
-      is_shared: false,
-      tool_names: filterUserAgentToolNames(
+    // 预设只接受 customizable 放开的字段；把名称、图标、容器等预设持有字段
+    // 一并回传会被后端以 422 FIELD_NOT_CUSTOMIZABLE 拒绝。
+    const payload: Record<string, unknown> = {};
+    if (isPresetFieldWritable('welcome')) {
+      payload.description = String(form.description || '').trim();
+      payload.preset_questions = normalizeAgentPresetQuestions(form.preset_questions);
+    }
+    if (isPresetFieldWritable('system_prompt')) {
+      payload.system_prompt = String(form.system_prompt || '');
+    }
+    if (isPresetFieldWritable('model_name')) {
+      payload.model_name = String(form.model_name || '').trim();
+    }
+    if (isPresetFieldWritable('tool_names')) {
+      payload.tool_names = filterUserAgentToolNames(
         normalizeAgentToolNamesForSettings(dependencyPayload.tool_names),
         USER_AGENT_TOOL_CATALOG_OPTIONS
-      ),
-      declared_tool_names: dependencyPayload.declared_tool_names,
-      declared_skill_names: dependencyPayload.declared_skill_names,
-      preset_questions: normalizeAgentPresetQuestions(form.preset_questions),
-      system_prompt: String(form.system_prompt || ''),
-      model_name: String(form.model_name || '').trim(),
-      sandbox_container_id: normalizeSandboxContainerId(form.sandbox_container_id),
-      approval_mode: normalizeApprovalMode(form.approval_mode),
-      preview_skill: Boolean(form.preview_skill),
-      silent: Boolean(form.silent),
-      prefer_mother: Boolean(form.prefer_mother),
-      icon: stringifyAgentAvatarIconConfig(buildCurrentIconConfig())
-    };
+      );
+      payload.declared_tool_names = dependencyPayload.declared_tool_names;
+      payload.declared_skill_names = dependencyPayload.declared_skill_names;
+    }
+    if (isPresetFieldWritable('approval_mode')) {
+      payload.approval_mode = normalizeApprovalMode(form.approval_mode);
+    }
+    if (!presetGovernsAgent.value) {
+      payload.name = name;
+      payload.is_shared = false;
+      payload.sandbox_container_id = normalizeSandboxContainerId(form.sandbox_container_id);
+      payload.preview_skill = Boolean(form.preview_skill);
+      payload.silent = Boolean(form.silent);
+      payload.prefer_mother = Boolean(form.prefer_mother);
+      payload.icon = stringifyAgentAvatarIconConfig(buildCurrentIconConfig());
+    }
     if (!payload.hive_name) delete payload.hive_name;
     if (!payload.hive_description) delete payload.hive_description;
     const updated = await agentStore.updateAgent(normalizedAgentId.value, payload);
     currentAgent.value = (updated as Record<string, unknown> | null) || currentAgent.value;
     form.tool_names = normalizeAgentToolNamesForSettings(
-      (currentAgent.value?.tool_names as unknown) || payload.tool_names
+      (currentAgent.value?.tool_names as unknown) || payload.tool_names || form.tool_names
     );
     if (form.icon_kind === 'companion' && String(form.companion_id || '').trim()) {
       companionStore.setAgentOverride(normalizedAgentId.value, {

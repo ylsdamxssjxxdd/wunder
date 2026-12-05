@@ -8801,10 +8801,15 @@ fn model_edit<'a>(card: &'a ModelCard, secret: &'a str, original_key: &'a str) -
         support_hearing: card.support_hearing,
         stream_include_usage: card.stream_include_usage,
         api_mode: card.api_mode.as_str(),
-        tool_call_mode: if card.api_mode.eq_ignore_ascii_case("responses") {
-            "freeform_call"
+        tool_call_mode: if card.tool_call_mode.trim().is_empty() {
+            // 旧配置没存过这一项时才按 `api_mode` 推导默认值。
+            if card.api_mode.eq_ignore_ascii_case("responses") {
+                "freeform_call"
+            } else {
+                "function_call"
+            }
         } else {
-            "function_call"
+            card.tool_call_mode.as_str()
         },
         tts_voice: card.tts_voice.as_str(),
         tts_response_format: card.tts_response_format.as_str(),
@@ -8925,10 +8930,16 @@ fn model_card(record: &wunder_desktop::ModelRecord) -> ModelCard {
         support_hearing: record.support_hearing,
         stream_include_usage: record.stream_include_usage,
         api_mode: record.api_mode.as_str().into(),
-        tool_call_mode: if record.api_mode.eq_ignore_ascii_case("responses") {
-            "freeform_call".into()
+        tool_call_mode: if record.tool_call_mode.trim().is_empty() {
+            // 旧配置没存过这一项时才按 `api_mode` 推导默认值；存过就原样
+            // 回显，避免用户打开一次表单再保存就丢掉手动选择。
+            if record.api_mode.eq_ignore_ascii_case("responses") {
+                "freeform_call".into()
+            } else {
+                "function_call".into()
+            }
         } else {
-            "function_call".into()
+            record.tool_call_mode.as_str().into()
         },
         tts_voice: record.tts_voice.as_str().into(),
         tts_response_format: record.tts_response_format.as_str().into(),

@@ -1058,10 +1058,7 @@ export component MainWindow inherits Window {
     changed model-stream-include-usage-draft => { root.model-edited(); }
     changed model-subagent-enabled-draft => { root.model-edited(); }
     changed model-subagent-max-draft => { root.model-edited(); }
-    changed model-api-mode-draft => {
-        root.model-tool-call-mode-draft = root.model-api-mode-draft == "responses" ? "freeform_call" : "function_call";
-        root.model-edited();
-    }
+    changed model-api-mode-draft => { root.model-edited(); }
     changed model-tool-call-mode-draft => { root.model-edited(); }
     changed model-tts-voice-draft => { root.model-edited(); }
     changed model-tts-format-draft => { root.model-edited(); }
@@ -1089,6 +1086,8 @@ export component MainWindow inherits Window {
     changed model-video-flow-shift-draft => { root.model-edited(); }
     changed model-video-frame-interpolation-draft => { root.model-edited(); }
     changed model-video-sync-mode-draft => { root.model-edited(); }
+    // 有未保存的编辑时「复原」可用；由引擎按基线比较后回填。
+    in-out property <bool> model-draft-dirty: false;
     in-out property <string> model-key-draft;
     in-out property <string> model-provider-draft;
     in-out property <string> model-name-draft;
@@ -1281,6 +1280,7 @@ export component MainWindow inherits Window {
     callback probe-model-context();
     callback probe-model-candidates();
     callback select-model-candidate(string);
+    callback revert-model();
     callback provider-changed(previous: string, provider: string);
     callback probe-model-voices();
     callback save-preferences();
@@ -2329,6 +2329,8 @@ export component MainWindow inherits Window {
         open-wunder-model => { root.open-wunder-model(); }
         cloud-toggle-sync(enabled) => { root.cloud-toggle-sync(enabled); }
         model-save-error: root.model-save-error;
+        model-draft-dirty: root.model-draft-dirty;
+        revert-model() => { root.revert-model(); }
         model-key-draft <=> root.model-key-draft;
         model-provider-draft <=> root.model-provider-draft;
         model-candidate-options: root.model-candidate-options;

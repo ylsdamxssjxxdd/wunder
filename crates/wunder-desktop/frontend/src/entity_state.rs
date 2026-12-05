@@ -2,19 +2,16 @@
 use crate::{AgentCard, MainWindow, ModelCard};
 use slint::{ComponentHandle, Model};
 
-/// The editor drafts projected onto a card. `fallback_key` keeps the list
-/// identity when the key field is blank.
-pub(crate) fn draft_model_card(app: &MainWindow, fallback_key: &str) -> ModelCard {
+/// The editor drafts projected onto a card. The key is kept exactly as typed
+/// (empty included): silently falling back to the stored key would let a save
+/// with a cleared name succeed against the old entry without telling anyone.
+pub(crate) fn draft_model_card(app: &MainWindow) -> ModelCard {
     let key = app.get_model_key_draft().trim().to_string();
     let provider = app.get_model_provider_draft();
     let base_url = app.get_model_base_url_draft();
     let model = app.get_model_name_draft();
     ModelCard {
-        key: if key.is_empty() {
-            fallback_key.into()
-        } else {
-            key.into()
-        },
+        key: key.into(),
         provider: provider.clone(),
         // 草稿也立刻换图标：通用接入按 base_url / 模型名补成真实厂商。
         vendor: wunder_server::stable_core::model_vendor::resolve_vendor(
@@ -41,7 +38,10 @@ pub(crate) fn draft_model_card(app: &MainWindow, fallback_key: &str) -> ModelCar
         support_hearing: app.get_model_support_hearing_draft(),
         stream_include_usage: app.get_model_stream_include_usage_draft(),
         api_mode: app.get_model_api_mode_draft(),
-        tool_call_mode: tool_call_mode_for_api_mode(&app.get_model_api_mode_draft()).into(),
+        // 工具调用方式以草稿里的选择为准：`api_mode` 只负责在切换时给出
+        // 默认值，用户之后手动选的 `tool_call` / `freeform_call` 不能被
+        // 保存时又按 `api_mode` 覆盖掉。
+        tool_call_mode: app.get_model_tool_call_mode_draft(),
         tts_voice: app.get_model_tts_voice_draft(),
         tts_response_format: app.get_model_tts_format_draft(),
         tts_speed: app.get_model_tts_speed_draft(),
@@ -220,6 +220,15 @@ pub fn restore_model(app: &MainWindow, key: &str) {
     }
 }
 
+/// 放弃草稿里的未保存修改，恢复成当前选中模型已落库的配置。
+pub(crate) fn revert_model_draft(app: &MainWindow) {
+    let key = app.get_settings_model_key().to_string();
+    let Some(model) = app.get_models().iter().find(|model| model.key == key) else {
+        return;
+    };
+    apply_model(app, model);
+}
+
 /// Project an agent record over the editor drafts. Equal-value writes are
 /// no-ops for Slint, so re-applying the saved record after a live-save never
 /// repaints the form; only genuinely normalized fields update. The callers
@@ -298,7 +307,13 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
     app.set_model_support_hearing_draft(model.support_hearing);
     app.set_model_stream_include_usage_draft(model.stream_include_usage);
     app.set_model_api_mode_draft(model.api_mode.clone());
-    app.set_model_tool_call_mode_draft(tool_call_mode_for_api_mode(&model.api_mode).into());
+    // 旧配置可能没存过工具调用方式，这时才按 `api_mode` 推导默认值；存过就
+    // 原样回显，否则用户打开一次表单再保存就会悄悄丢掉手动选择。
+    app.set_model_tool_call_mode_draft(if model.tool_call_mode.trim().is_empty() {
+        tool_call_mode_for_api_mode(&model.api_mode).into()
+    } else {
+        model.tool_call_mode.clone()
+    });
     app.set_model_tts_voice_draft(model.tts_voice.clone());
     app.set_model_tts_format_draft(model.tts_response_format.clone());
     app.set_model_tts_speed_draft(model.tts_speed.clone());

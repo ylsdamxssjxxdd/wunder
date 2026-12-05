@@ -2639,9 +2639,21 @@ function installMessengerControllerAgentIdentityState(ctx: MessengerControllerCo
       hive_id: ctx.defaultBeeroomGroupId.value
   }, ctx.keyword.value.toLowerCase()));
 
-  ctx.showDefaultAgentEntry = computed(() => ctx.defaultAgentMatchesKeyword.value &&
-      (!ctx.selectedAgentHiveGroupId.value ||
-          ctx.normalizeAgentHiveGroupId(ctx.selectedAgentHiveGroupId.value) === ctx.defaultBeeroomGroupId.value));
+  ctx.showDefaultAgentEntry = computed(() => {
+      // 单智能体契约：后端每个用户只返回一个实例。用户已绑定智能体时，
+      // 侧栏再挂一张「默认智能体」卡片会选中一个并不独立存在的别名目标，
+      // 打开设置后就会把更新写到别名上并被后端判定为「智能体不存在」。
+      const hasBoundAgent = ctx.ownedAgents.value.some((agent) => {
+          const agentId = ctx.normalizeAgentId(agent?.id);
+          return agentId && agentId !== DEFAULT_AGENT_KEY;
+      });
+      if (hasBoundAgent) {
+          return false;
+      }
+      return ctx.defaultAgentMatchesKeyword.value &&
+          (!ctx.selectedAgentHiveGroupId.value ||
+              ctx.normalizeAgentHiveGroupId(ctx.selectedAgentHiveGroupId.value) === ctx.defaultBeeroomGroupId.value);
+  });
 
   ctx.defaultAgentApprovalMode = computed(() => 'full_auto');
 

@@ -15,7 +15,7 @@ struct Draft {
 impl Draft {
     fn read(app: &MainWindow) -> Self {
         Self {
-            card: crate::entity_state::draft_model_card(app, app.get_settings_model_key().as_str()),
+            card: crate::entity_state::draft_model_card(app),
             secret: app.get_model_token_draft().trim().to_owned(),
             original_key: app.get_settings_model_key().to_string(),
         }
@@ -138,6 +138,7 @@ pub(crate) fn rebase(app: &MainWindow) {
         }
     });
     app.set_model_save_error("".into());
+    app.set_model_draft_dirty(false);
 }
 
 pub(crate) fn has_unsaved(app: &MainWindow) -> bool {
@@ -245,6 +246,15 @@ fn finish_action(app: &MainWindow) {
     }
 }
 
+/// 丢弃排队动作：保存失败，或保存期间又有新输入时，排队时的意图已经过期。
+fn drop_action() {
+    EDITOR.with(|slot| {
+        if let Some(editor) = slot.borrow_mut().as_mut() {
+            editor.after = None;
+        }
+    });
+}
+
 /// 「添加模型」立即生成一条完整配置并落盘：唯一标识 + 占位模型名 + 默认参数。
 /// 之后它就是一条真实配置，编辑、保存、删除都按普通模型走，不再有「未保存的
 /// 草稿行」这种只存在于前端的半成品。
@@ -335,7 +345,14 @@ fn run_save(app: &MainWindow, api: &Arc<NativeDesktop>) {
         // 配置一落库就合法；用户清空了必填项时，显式保存要说清缺什么。
         if has_unsaved(app) {
             if !draft.fields_ready() {
-                app.set_model_save_error("请补全模型标识、提供方和模型名称".into());
+                // `cloud/` 是云端条目的保留前缀，单独说清楚，不能笼统地让用户
+                // 去补必填项。
+                let message = if draft.card.key.starts_with("cloud/") {
+                    "配置名称不能以 cloud/ 开头"
+                } else {
+                    "请补全模型标识、提供方和模型名称"
+                };
+                app.set_model_save_error(message.into());
             } else {
                 let message = crate::model_subagent::max_error_text(app);
                 app.set_model_save_error(message.as_str().into());
@@ -425,12 +442,19 @@ fn run_save(app: &MainWindow, api: &Arc<NativeDesktop>) {
                     crate::native_pages::show_toast(&app, saved_message(&app, &key), 1);
                     // 保存期间的新输入保持未保存状态，等用户再点保存；
                     // 不再自动落库。
-                    if !changed {
+                    if changed {
+                        // 排队动作（例如保存中点的删除）已经过期：不能等
+                        // 下一次保存成功后再执行。
+                        drop_action();
+                    } else {
                         finish_action(&app);
                     }
                     app.invoke_refresh_agents();
                 }
                 Err(error) => {
+                    // 保存失败时排队动作也一并作废，避免下一次保存成功后
+                    // 突然执行一个用户早已忘掉的删除/设默认。
+                    drop_action();
                     app.set_model_save_error(format!("保存失败：{error}").into());
                 }
             }
@@ -450,7 +474,16 @@ pub(crate) fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         // 模型配置只在显式保存时落库（防抖自动保存已移除）；输入过程中
         // 只清掉上一次的错误提示，并刷新子智能体能力组的行内校验。
         app.set_model_save_error("".into());
+        app.set_model_draft_dirty(has_unsaved(&app));
         crate::model_subagent::sync_error(&app);
+    });
+    let weak = app.as_weak();
+    app.on_revert_model(move || {
+        let Some(app) = weak.upgrade() else { return };
+        if app.get_model_projecting() || app.get_settings_model_key().starts_with("cloud/") {
+            return;
+        }
+        crate::entity_state::revert_model_draft(&app);
     });
     let save_api = api.clone();
     let weak = app.as_weak();

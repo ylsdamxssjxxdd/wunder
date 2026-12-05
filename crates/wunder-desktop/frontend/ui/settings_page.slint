@@ -808,6 +808,10 @@ export component SettingsPage inherits Rectangle {
     callback create-model();
     // 「添加模型」已经落库，保存按钮只提交对当前配置的编辑。
     callback save-model();
+    // 放弃未保存的编辑，把草稿恢复成已落库的配置。
+    callback revert-model();
+    // 草稿相对已保存配置是否有改动（决定「复原」是否可用）。
+    in property <bool> model-draft-dirty: false;
     // Renames the selected model on commit instead of every keystroke, then
     // saves through the same path as 「保存」.
     callback commit-model-key();
@@ -930,22 +934,16 @@ export component SettingsPage inherits Rectangle {
             + (root.settings-category-flags[12] ? 1 : 0);
     }
     // 换了模型类型后，当前提供方若不在新类型的预设里就切到该类型的默认
-    // 提供方；服务地址只在「空着」或「还是上一个预设的地址」时替换，用户
-    // 手填的地址不会被冲掉（与管理端 applyProviderDefaults 一致）。提供方
-    // 确实变了就通知引擎，让按提供方记住的地址与预设替换走同一条链路。
+    // 提供方，并通知引擎按「记住的地址 → 新提供方预设」替换服务地址。
     function align-provider-to-type(kind: string) {
         if ModelPresets.for-type(kind).index-of(root.model-provider-draft) >= 0 {
             return;
         }
         let previous = root.model-provider-draft;
         root.model-provider-draft = ModelPresets.default-provider(kind);
-        // Read the property back instead of reusing a local: the Slint codegen
-        // moves a local string into the property and would then borrow it.
-        let preset-url = ModelPresets.base-url(root.model-provider-draft);
-        if preset-url != ""
-            && (root.model-base-url-draft == "" || root.model-base-url-draft == ModelPresets.base-url(previous)) {
-            root.model-base-url-draft = preset-url;
-        }
+        // 地址交给 provider-changed：它先把当前地址记在旧提供方名下，再填入
+        // 新提供方的预设。这里若先改地址，缓存会把新预设错记成旧提供方的
+        // 地址，切回时还原出错误端点。
         root.provider-changed(previous, root.model-provider-draft);
     }
     // Slint cannot test a substring, so the query is projected out and the
@@ -1945,7 +1943,15 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 // 保存与默认常驻：配置只在点「保存」时落库（以及
                                 // 回车提交配置名称），按钮提供「立刻生效」的确定感。
-                                // 两个按钮都带文字，避免只有图标时无从判断。
+                                // 「复原」把草稿退回上次保存的状态，没有改动时不可用。
+                                // 三个按钮都带文字，避免只有图标时无从判断。
+                                Action {
+                                    height: 32px; width: 76px; icon: @image-url("../assets/icons/clock-rotate-left.svg");
+                                    label: I18n.st_model_revert; show-label: true;
+                                    enabled: !root.loading && !root.saving && !root.cloud-locked
+                                        && root.model-draft-dirty;
+                                    clicked => { root.revert-model(); }
+                                }
                                 Action {
                                     height: 32px; width: 76px; icon: @image-url("../assets/icons/save.svg");
                                     label: I18n.common_save; show-label: true; primary: true;
@@ -2094,6 +2100,12 @@ export component SettingsPage inherits Rectangle {
                                                     items: ["Chat Completions", "Responses"];
                                                     values: ["chat_completions", "responses"];
                                                     value <=> root.model-api-mode-draft;
+                                                    // 只有用户手动切换 API 模式时才回填工具调用
+                                                    // 方式的默认值。模型投影也会写这两项，挂在全局
+                                                    // changed 上会把已保存的工具调用方式覆盖掉。
+                                                    selected(mode) => {
+                                                        root.model-tool-call-mode-draft = mode == "responses" ? "freeform_call" : "function_call";
+                                                    }
                                                 }
                                                 FormCombo { label: "工具调用方式"; items: ["tool_call", "function_call", "freeform_call"]; value <=> root.model-tool-call-mode-draft; }
                                                 // 子智能体能力组：默认子智能体是全局单一席位（旧模型

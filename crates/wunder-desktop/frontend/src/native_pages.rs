@@ -43,7 +43,16 @@ fn bind_model_provider_cache(app: &MainWindow) {
     let weak = app.as_weak();
     app.on_provider_changed(move |previous, provider| {
         let Some(app) = weak.upgrade() else { return };
-        let model_key = app.get_model_key_draft().trim().to_string();
+        // 编辑中的标识为空（用户正在改名）时仍按已选配置记缓存，否则切
+        // 提供方会静默不改地址。
+        let model_key = {
+            let draft = app.get_model_key_draft().trim().to_string();
+            if draft.is_empty() {
+                app.get_settings_model_key().trim().to_string()
+            } else {
+                draft
+            }
+        };
         // 上一提供方由下拉在切换前显式带过来：缓存与已存配置都可能滞后于
         // 草稿（类型切换也会改提供方），靠它们猜会拿错旧地址。
         let previous_provider = previous.trim().to_string();
@@ -62,11 +71,10 @@ fn bind_model_provider_cache(app: &MainWindow) {
                 app.set_model_base_url_draft(remembered.clone().into());
                 return;
             }
-            let old_default = wunder_server::llm::provider_default_base_url(&previous_provider)
-                .unwrap_or("");
-            let next_default = wunder_server::llm::provider_default_base_url(&provider)
-                .unwrap_or("");
-            if current_base_url.trim().is_empty() || current_base_url.trim() == old_default {
+            // 切到没记录过的提供方时直接填它的预设地址：用户切供应商就是想
+            // 换端点，不能因为旧地址是手填的就留在那里。没有预设的通用接入
+            // 保留当前地址（用户接下来自己填），切回时再从上面的缓存恢复。
+            if let Some(next_default) = wunder_server::llm::provider_default_base_url(&provider) {
                 app.set_model_base_url_draft(next_default.into());
             }
         });

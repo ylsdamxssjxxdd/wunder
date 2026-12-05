@@ -746,13 +746,11 @@ async fn get_agent(
     }
     let normalized_agent_id = normalize_agent_id(cleaned);
     if normalized_agent_id.is_empty() {
-        let config = resolve_default_agent_config(&state, &resolved.user).await?;
-        let tool_context = build_user_tool_context(&state, &user_id).await;
-        let skill_name_keys = collect_context_skill_names(&tool_context);
-        let app_config = state.config_store.get().await;
-        let configured_model_name = resolve_default_model_name(&app_config);
+        // 单智能体契约下，默认别名始终指向该用户唯一的实例；
+        // 用户绑定过智能体时也返回实例本身，避免与列表数据不一致后被自动保存覆盖。
+        let instance = resolve_single_instance(&state, &resolved.user).await?;
         return Ok(Json(
-            json!({ "data": default_agent_payload(&config, &app_config.llm, configured_model_name.as_deref(), &skill_name_keys) }),
+            json!({ "data": instance_payload(&state, &instance).await }),
         ));
     }
     let record = state
@@ -1626,16 +1624,9 @@ async fn update_agent(
     }
     let instance = resolve_single_instance(&state, &resolved.user).await?;
     let normalized_agent_id = normalize_agent_id(cleaned);
-    let instance_is_default =
-        crate::services::user_agent_presets::is_default_agent_record(&instance.record);
-    if normalized_agent_id.is_empty() {
-        if !instance_is_default {
-            return Err(error_response(
-                StatusCode::NOT_FOUND,
-                i18n::t("error.agent_not_found"),
-            ));
-        }
-    } else if instance_is_default || instance.record.agent_id != normalized_agent_id {
+    // 默认别名（__default__）同样写入用户唯一的实例；只有显式指定了其他
+    // 智能体 id 时才拒绝，避免旧客户端因别名写法不同而误报「智能体不存在」。
+    if !normalized_agent_id.is_empty() && instance.record.agent_id != normalized_agent_id {
         return Err(error_response(
             StatusCode::NOT_FOUND,
             i18n::t("error.agent_not_found"),
