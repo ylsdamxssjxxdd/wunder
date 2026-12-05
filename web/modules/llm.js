@@ -225,6 +225,27 @@ const normalizeModelCandidate = (candidate) => {
 
 const modelCandidateKey = (model) => String(model || "").trim().toLowerCase();
 
+// 输入过程中把与输入匹配的候选排到前面：完全匹配优先，其次前缀命中、
+// 包含命中，其余保持预置/端点分组和名称顺序。只调次序，不删候选。
+const sortModelCandidates = (candidates, typed) => {
+  const key = modelCandidateKey(typed);
+  const matchScore = (candidate) => {
+    if (!key) return 0;
+    const model = modelCandidateKey(candidate.model);
+    if (model === key) return 0;
+    if (model.startsWith(key)) return 1;
+    if (model.includes(key)) return 2;
+    return 3;
+  };
+  return candidates.sort((left, right) => {
+    const byMatch = matchScore(left) - matchScore(right);
+    if (byMatch !== 0) return byMatch;
+    const leftPreset = left.source === "preset" ? 0 : 1;
+    const rightPreset = right.source === "preset" ? 0 : 1;
+    return leftPreset - rightPreset || left.model.localeCompare(right.model);
+  });
+};
+
 const renderModelCandidates = (candidates) => {
   const normalized = (Array.isArray(candidates) ? candidates : [])
     .map(normalizeModelCandidate)
@@ -241,16 +262,12 @@ const renderModelCandidates = (candidates) => {
       support_vision: elements.llmVision?.checked !== false,
     });
   }
-  normalized.sort((left, right) => {
-    const leftCurrent = modelCandidateKey(left.model) === current ? 0 : 1;
-    const rightCurrent = modelCandidateKey(right.model) === current ? 0 : 1;
-    if (leftCurrent !== rightCurrent) return leftCurrent - rightCurrent;
-    const leftPreset = left.source === "preset" ? 0 : 1;
-    const rightPreset = right.source === "preset" ? 0 : 1;
-    return leftPreset - rightPreset || left.model.localeCompare(right.model);
-  });
-  modelCandidates = normalized;
+  modelCandidates = sortModelCandidates(normalized, elements.llmModel?.value);
   renderModelCandidateMenu();
+  renderModelCandidateDatalist();
+};
+
+const renderModelCandidateDatalist = () => {
   if (!elements.llmModelOptions) {
     return;
   }
@@ -381,12 +398,22 @@ const requestModelCandidates = async ({ force = false } = {}) => {
 };
 
 const handleModelCandidateInput = () => {
+  const typed = elements.llmModel?.value || "";
   const selected = modelCandidates.find((candidate) =>
-    modelCandidateKey(candidate.model) === modelCandidateKey(elements.llmModel?.value),
+    modelCandidateKey(candidate.model) === modelCandidateKey(typed),
   );
   if (selected) {
     applyModelCandidate(selected);
+    return;
   }
+  if (!modelCandidates.length) {
+    return;
+  }
+  // 输入时把匹配的候选排到前面，不重新请求上游；菜单保持展开。
+  modelCandidates = sortModelCandidates([...modelCandidates], typed);
+  renderModelCandidateMenu();
+  renderModelCandidateDatalist();
+  showModelCandidateMenu();
 };
 
 const TOOL_CALL_MODE_OPTIONS = new Set(["tool_call", "function_call", "freeform_call"]);
