@@ -1943,13 +1943,13 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 // 保存与默认常驻：配置只在点「保存」时落库（以及
                                 // 回车提交配置名称），按钮提供「立刻生效」的确定感。
-                                // 「复原」把草稿退回上次保存的状态，没有改动时不可用。
+                                // 「复原」只在草稿确实有改动时出现，没有可退回的
+                                // 内容就不占位置。
                                 // 三个按钮都带文字，避免只有图标时无从判断。
-                                Action {
+                                if root.model-draft-dirty && !root.cloud-locked : Action {
                                     height: 32px; width: 76px; icon: @image-url("../assets/icons/clock-rotate-left.svg");
                                     label: I18n.st_model_revert; show-label: true;
-                                    enabled: !root.loading && !root.saving && !root.cloud-locked
-                                        && root.model-draft-dirty;
+                                    enabled: !root.loading && !root.saving;
                                     clicked => { root.revert-model(); }
                                 }
                                 Action {
