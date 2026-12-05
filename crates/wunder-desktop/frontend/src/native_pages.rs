@@ -7,6 +7,56 @@ use wunder_desktop::{AgentRecord, CloudStatusView, DesktopSettings, NativeDeskto
 thread_local! {
     static MODEL_PROVIDER_BASE_URLS: RefCell<HashMap<(String, String), String>> =
         RefCell::new(HashMap::new());
+    /// 最近一次探测到的模型名称候选（上游原顺序）。输入变化时在本地重排，
+    /// 不必每敲一个字都重新请求上游。
+    static MODEL_CANDIDATE_SOURCE: RefCell<Vec<slint::SharedString>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// 把与输入匹配的候选排到前面：前缀命中优先，其次包含命中，其余保持上游
+/// 原顺序。稳定排序，只调次序不删候选。
+fn rank_candidate_options(
+    options: &[slint::SharedString],
+    typed: &str,
+) -> Vec<slint::SharedString> {
+    let typed = typed.trim().to_lowercase();
+    if typed.is_empty() {
+        return options.to_vec();
+    }
+    let mut ranked = options
+        .iter()
+        .map(|option| {
+            let text = option.to_lowercase();
+            let score = if text.starts_with(&typed) {
+                0
+            } else if text.contains(&typed) {
+                1
+            } else {
+                2
+            };
+            (score, option.clone())
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(score, _)| *score);
+    ranked.into_iter().map(|(_, option)| option).collect()
+}
+
+/// 清空候选（含原始顺序）：切换或投影模型时必须一起清，旧提供方的候选
+/// 不能在新模型上复活。
+pub(crate) fn clear_model_candidates(app: &MainWindow) {
+    MODEL_CANDIDATE_SOURCE.with(|source| source.borrow_mut().clear());
+    app.set_model_candidate_options(slint::ModelRc::default());
+}
+
+/// 名称输入变化后重排候选：匹配项提前，其余顺序不变。
+fn rank_model_candidates(app: &MainWindow) {
+    let ranked = MODEL_CANDIDATE_SOURCE.with(|source| {
+        rank_candidate_options(
+            source.borrow().as_slice(),
+            app.get_model_name_draft().as_str(),
+        )
+    });
+    app.set_model_candidate_options(model_from(ranked));
 }
 
 pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
@@ -136,7 +186,11 @@ fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {
                         .into_iter()
                         .map(|candidate| candidate.model.into())
                         .collect::<Vec<slint::SharedString>>();
-                    app.set_model_candidate_options(model_from(values));
+                    MODEL_CANDIDATE_SOURCE.with(|source| *source.borrow_mut() = values.clone());
+                    app.set_model_candidate_options(model_from(rank_candidate_options(
+                        &values,
+                        app.get_model_name_draft().as_str(),
+                    )));
                     if let Some((api_mode, tool_call_mode, reasoning_effort, support_vision)) = selected {
                         app.set_model_api_mode_draft(api_mode.into());
                         app.set_model_tool_call_mode_draft(tool_call_mode.into());
@@ -176,6 +230,13 @@ fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {
             app.set_model_support_vision_draft(true);
         }
         app.set_status("已应用模型预置".into());
+    });
+
+    let weak = app.as_weak();
+    app.on_rank_model_candidates(move || {
+        if let Some(app) = weak.upgrade() {
+            rank_model_candidates(&app);
+        }
     });
 }
 
@@ -1502,7 +1563,10 @@ pub(crate) fn show_toast(app: &MainWindow, message: String, kind: i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_palette, profile_brush, profile_glyph, toggle_name_in_model};
+    use super::{
+        normalize_palette, profile_brush, profile_glyph, rank_candidate_options,
+        toggle_name_in_model,
+    };
 
     /// The backend default (`DEFAULT_AVATAR_COLOR` in `wunder-desktop`), which
     /// every unreadable preference falls back to.
@@ -1539,6 +1603,35 @@ mod tests {
                     as Box<dyn Fn(&SharedString) -> bool>),
         );
         assert!(!toggle_name_in_model(&filtered, "web_search"));
+    }
+
+    #[test]
+    fn candidate_ranking_puts_prefix_hits_first_then_contains_hits() {
+        use slint::SharedString;
+        let options = vec![
+            SharedString::from("gpt-4o-mini"),
+            SharedString::from("o3-mini"),
+            SharedString::from("gpt-4.1"),
+            SharedString::from("mini-embed"),
+        ];
+        let order = |typed: &str| {
+            rank_candidate_options(&options, typed)
+                .iter()
+                .map(|option| option.to_string())
+                .collect::<Vec<_>>()
+        };
+        // 前缀命中（不区分大小写）排前，同档保持上游原顺序，其余留在末尾。
+        assert_eq!(
+            order("GPT"),
+            vec!["gpt-4o-mini", "gpt-4.1", "o3-mini", "mini-embed"]
+        );
+        // 前缀命中优先于包含命中；两者都不命中的留在末尾并保持原序。
+        assert_eq!(
+            order("mini"),
+            vec!["mini-embed", "gpt-4o-mini", "o3-mini", "gpt-4.1"]
+        );
+        // 未输入时不改动候选顺序，也不删候选。
+        assert_eq!(order("  "), vec!["gpt-4o-mini", "o3-mini", "gpt-4.1", "mini-embed"]);
     }
 
     #[test]

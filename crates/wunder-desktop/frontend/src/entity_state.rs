@@ -289,7 +289,7 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
         model.provider.as_str(),
         model.base_url.as_str(),
     );
-    app.set_model_candidate_options(slint::ModelRc::default());
+    crate::native_pages::clear_model_candidates(app);
     app.set_model_name_draft(model.model.clone());
     app.set_model_base_url_draft(model.base_url.clone());
     app.set_model_token_draft("".into());

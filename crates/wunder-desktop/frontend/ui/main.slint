@@ -1040,7 +1040,7 @@ export component MainWindow inherits Window {
     callback model-edited();
     changed model-key-draft => { root.model-edited(); }
     changed model-provider-draft => { root.model-edited(); }
-    changed model-name-draft => { root.model-edited(); }
+    changed model-name-draft => { root.model-edited(); root.rank-model-candidates(); }
     changed model-base-url-draft => { root.model-edited(); }
     changed model-token-draft => { root.model-edited(); }
     changed model-type-draft => { root.model-edited(); }
@@ -1279,6 +1279,8 @@ export component MainWindow inherits Window {
     callback delete-cron(string);
     callback probe-model-context();
     callback probe-model-candidates();
+    // 名称输入变化后，把匹配的候选排到前面（候选本身由 Rust 缓存并重排）。
+    callback rank-model-candidates();
     callback select-model-candidate(string);
     callback revert-model();
     callback provider-changed(previous: string, provider: string);
