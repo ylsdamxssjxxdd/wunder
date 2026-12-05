@@ -30,18 +30,11 @@
         </button>
       </div>
 
-      <!-- 当前设备的云端工作区：线程树是它的子级。打开线程同时把目录目标切回云端。 -->
+      <!-- 当前设备的云端工作区：云端只有一个工作区，行固定展开、不可点击，仅图标高亮。 -->
       <template v-if="!interlinkRemoteSelected">
         <div
-          class="messenger-sidebar-workspace-row"
-          :class="{ 'is-selected': cloudRowSelected }"
-          role="button"
-          tabindex="0"
+          class="messenger-sidebar-workspace-row is-static"
           :aria-label="cloudWorkspaceName"
-          :aria-expanded="expandedWorkspaceKey === CLOUD_ENTRY_KEY"
-          @click="handleWorkspaceRowClick"
-          @keydown.enter.self.prevent="handleWorkspaceRowClick"
-          @keydown.space.self.prevent="handleWorkspaceRowClick"
         >
           <i class="messenger-sidebar-workspace-icon fa-solid fa-cloud" aria-hidden="true"></i>
           <span class="messenger-sidebar-workspace-name" :title="cloudWorkspaceName">{{ cloudWorkspaceName }}</span>
@@ -59,9 +52,8 @@
           </button>
         </div>
 
-        <!-- 展开与目录选中独立：收起线程树仍保留当前会话和文件目录。 -->
+        <!-- 线程树常驻：唯一工作区无需收起。 -->
         <MessengerThreadTree
-          v-if="cloudRowSelected && expandedWorkspaceKey === CLOUD_ENTRY_KEY"
           :items="threads"
           :active-session-id="activeSessionId"
           :agent-id="agentIdForApi"
@@ -565,9 +557,6 @@ const isRowSelected = (row: InterlinkWorkspaceRow): boolean => {
   return ws === row.workspaceId;
 };
 
-/** 目录选中态不随线程树收起而改变。 */
-const cloudRowSelected = computed(() => !interlinkRemoteSelected.value);
-
 /** The selected local workspace owns its own thread directory, mirroring the
  * cloud workspace/tree shape.  The directory comes from the bounded shadow;
  * full conversation data remains on-demand in the existing control dialog. */
@@ -807,19 +796,6 @@ watch(
 const selectWorkspaceRow = (row: InterlinkWorkspaceRow): void => {
   expandedWorkspaceKey.value = isRowSelected(row) && expandedWorkspaceKey.value === row.key ? '' : row.key;
   void writeInterlinkTarget(interlinkDeviceTarget(row.deviceId), row.workspaceId);
-};
-
-const handleWorkspaceRowClick = async (): Promise<void> => {
-  if (cloudRowSelected.value) {
-    expandedWorkspaceKey.value = expandedWorkspaceKey.value === CLOUD_ENTRY_KEY ? '' : CLOUD_ENTRY_KEY;
-    return;
-  }
-  // The draft action also replaces the route from its current query. Wait for
-  // the target change so it cannot reintroduce a stale local node/workspace.
-  await backToCloudWorkspace();
-  if (interlinkRemoteSelected.value) return;
-  expandedWorkspaceKey.value = CLOUD_ENTRY_KEY;
-  emit('select-workspace');
 };
 
 /** 线程是云端工作区的内容：打开线程（含新建）即把目录目标切回云端，

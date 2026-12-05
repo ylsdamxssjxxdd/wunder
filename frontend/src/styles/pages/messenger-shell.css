@@ -319,6 +319,15 @@
   background: var(--mz-hover);
 }
 
+/* 云端只有一个工作区：行固定展开、不可点击，也不做选中上色，只保留图标高亮。 */
+.messenger-sidebar-workspace-row.is-static {
+  cursor: default;
+}
+
+.messenger-sidebar-workspace-row.is-static:hover {
+  background: none;
+}
+
 /* 工作区与线程共用桌面版的浅橙选中底：整行淡染、文字转深橙，
    层级只靠缩进与字重表达，不额外加装饰条。 */
 .messenger-sidebar-workspace-row.is-selected {
