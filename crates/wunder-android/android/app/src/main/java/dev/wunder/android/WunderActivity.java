@@ -74,7 +74,8 @@ public class WunderActivity extends NativeActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        UiBridge.attach(this);
+        // 前台资格随 onResume 转移，重建时旧窗口的渲染 tick 从此不能再取键。
+        UiBridge.onHostResume(this);
         registerBackCallback();
         applyLightSystemBars();
         ScreenCaptureBridge.attach(this);
@@ -84,7 +85,7 @@ public class WunderActivity extends NativeActivity {
     protected void onPause() {
         // A toast raised just before the user left must not be waiting when
         // the window comes back; the engine is process-scoped.
-        UiBridge.onHostPause();
+        UiBridge.onHostPause(this);
         super.onPause();
     }
 

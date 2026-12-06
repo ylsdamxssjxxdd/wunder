@@ -79,6 +79,13 @@ public final class UiBridge {
     private static final int KEEP_VOICE_FILES = 2;
 
     private static volatile WeakReference<Activity> activity = new WeakReference<>(null);
+    /**
+     * 处于 resumed 状态的窗口。按键队列与“关掉当前窗口”都是进程级的，而
+     * Activity 重建时新旧两个窗口的渲染 tick 会短暂共存：只有 resumed 的窗口
+     * 有权取键和关窗，否则旧窗口会抢走新窗口的返回键，甚至把刚建好的窗口
+     * finish 掉。
+     */
+    private static volatile WeakReference<Activity> resumed = new WeakReference<>(null);
     private static volatile Consumer<Boolean> handlesSuppression;
     private static String pendingSaveSource;
     private static String pendingSaveName;
@@ -120,11 +127,32 @@ public final class UiBridge {
         }
     }
 
+    /** Activity 回到前台：从这一刻起由它独占返回键与关窗。 */
+    static void onHostResume(Activity current) {
+        attach(current);
+        resumed = new WeakReference<>(current);
+        // 后台期间攒下的按键与“请过收键盘”的记号都不再成立。
+        BackNavigation.reset();
+    }
+
     static void detach(Activity current) {
+        if (resumed.get() == current) {
+            resumed = new WeakReference<>(null);
+        }
         if (activity.get() == current) {
             activity = new WeakReference<>(null);
             BackNavigation.reset();
         }
+    }
+
+    /**
+     * 只有前台窗口能取返回键。重建过程中旧窗口的 tick 还在跑，而按键队列是
+     * 进程级单例；不设这道闸，旧窗口会把新窗口的按键取走（页面不动），并且
+     * finishActivity 关掉的是当前窗口。
+     */
+    private static boolean ownsForeground() {
+        Activity current = activity.get();
+        return current != null && current == resumed.get() && !current.isFinishing();
     }
 
     public static void registerHandlesSuppression(Consumer<Boolean> controller) {
@@ -138,12 +166,16 @@ public final class UiBridge {
         }
     }
 
-    /** Dismiss the soft keyboard, e.g. when the plus function panel opens. */
-    public static void hideKeyboard() {
+    /**
+     * Dismiss the soft keyboard, e.g. when the plus function panel opens.
+     * Returns false when there is no window to act on, so the caller knows the
+     * press was not consumed instead of assuming the IME took it.
+     */
+    public static boolean hideKeyboard() {
         suppressHandles(true);
         Activity current = activity.get();
         if (current == null) {
-            return;
+            return false;
         }
         current.runOnUiThread(() -> {
             if (Build.VERSION.SDK_INT >= 30 && current.getWindow().getInsetsController() != null) {
@@ -157,6 +189,7 @@ public final class UiBridge {
             View decor = current.getWindow().getDecorView();
             imm.hideSoftInputFromWindow(decor.getWindowToken(), 0);
         });
+        return true;
     }
 
     public static void setInputOverlayOpen(boolean open) {
@@ -217,20 +250,32 @@ public final class UiBridge {
      * Record one Back press for the Rust shell. Called from the activity's
      * key and OnBackInvoked paths; a single physical press can arrive through
      * both on some ROMs, so presses within 40 ms collapse into one.
+     *
+     * @return false when no window could take the press; the native side then
+     *         records it in its own fallback queue instead of losing it.
      */
-    public static void requestBack() {
+    public static boolean requestBack() {
         Activity current = activity.get();
-        if (current != null) {
-            current.runOnUiThread(() -> {
-                if (current == activity.get()) {
-                    BackNavigation.request(current);
-                }
-            });
+        if (current == null) {
+            return false;
         }
+        current.runOnUiThread(() -> {
+            if (current == activity.get()) {
+                BackNavigation.request(current);
+            }
+        });
+        return true;
     }
 
-    /** Drain only navigation requests. Keyboard dismissal runs on the Android UI thread. */
+    /**
+     * Drain only navigation requests, and only for the foreground window:
+     * the queue is process-scoped, so a recreated activity's predecessor must
+     * not consume the new window's presses.
+     */
     public static int takeBackRequests() {
+        if (!ownsForeground()) {
+            return 0;
+        }
         return BackNavigation.drain();
     }
 
@@ -242,7 +287,11 @@ public final class UiBridge {
      * next window must not paint a toast the user already walked away from;
      * the Rust tick polls this and clears the message.
      */
-    public static void onHostPause() {
+    public static void onHostPause(Activity current) {
+        // 重建时旧窗口可能晚于新窗口暂停：只认自己，别把新窗口的前台资格撤掉。
+        if (resumed.get() == current) {
+            resumed = new WeakReference<>(null);
+        }
         hostPauseEvents.incrementAndGet();
     }
 
@@ -253,10 +302,15 @@ public final class UiBridge {
 
     /** Close the visible activity after the shell accepted a Back-to-exit. */
     public static void finishActivity() {
-        Activity current = activity.get();
-        if (current != null) {
-            current.runOnUiThread(current::finish);
+        // 只有前台窗口能关自己：旧窗口的 tick 晚一拍跑完时不许把新窗口关掉。
+        if (!ownsForeground()) {
+            return;
         }
+        Activity current = activity.get();
+        if (current == null) {
+            return;
+        }
+        current.runOnUiThread(current::finish);
     }
 
     /**

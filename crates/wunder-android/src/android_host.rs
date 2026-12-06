@@ -98,7 +98,7 @@ pub fn hide_keyboard() {
     let Ok(mut env) = host.vm.attach_current_thread() else {
         return;
     };
-    let result = env.call_static_method(&host.ui_bridge, "hideKeyboard", "()V", &[]);
+    let result = env.call_static_method(&host.ui_bridge, "hideKeyboard", "()Z", &[]);
     if result.is_err() {
         clear_java_exception(&mut env);
     }
@@ -148,18 +148,20 @@ static SLINT_BACK_REQUESTS: AtomicI32 = AtomicI32::new(0);
 /// Native key and predictive gesture deliveries use the same IME check and
 /// duplicate filter on the Android UI thread.
 pub fn request_back() {
+    let mut accepted = false;
     if let Some(host) = HOST.get() {
         if let Ok(mut env) = host.vm.attach_current_thread() {
-            if env
-                .call_static_method(&host.ui_bridge, "requestBack", "()V", &[])
-                .is_ok()
-            {
-                return;
+            match env.call_static_method(&host.ui_bridge, "requestBack", "()Z", &[]) {
+                Ok(value) => accepted = value.z().unwrap_or(false),
+                Err(_) => clear_java_exception(&mut env),
             }
-            clear_java_exception(&mut env);
         }
     }
-    SLINT_BACK_REQUESTS.store(1, Ordering::Relaxed);
+    // Java 没接住（窗口已销毁或宿主没装上）时记在本进程里，交给渲染 tick。
+    // 否则这次返回会彻底消失——这正是“返回键整体失灵”的来源之一。
+    if !accepted {
+        SLINT_BACK_REQUESTS.store(1, Ordering::Relaxed);
+    }
 }
 
 pub fn take_slint_back_requests() -> i32 {
@@ -167,7 +169,9 @@ pub fn take_slint_back_requests() -> i32 {
 }
 
 /// Drain Back presses recorded by the activity. The UI tick turns them into
-/// page navigation; a second Back on the chat root closes the activity.
+/// page navigation; a second Back on the chat root closes the activity. Java
+/// only lets the foreground window drain, so a recreated activity cannot lose
+/// its presses to the window it replaced.
 pub fn take_back_requests() -> i32 {
     let Some(host) = HOST.get() else {
         return 0;

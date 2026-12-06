@@ -79,13 +79,20 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     // under WUNDER_HOME/logs; there is no console on a release device.
     #[cfg(target_os = "android")]
     crash::install();
+    // 原生信号（abort / 非法指令等）不经过 panic hook，单独落一行到崩溃目录。
+    #[cfg(target_os = "android")]
+    crash::install_native_signals();
 
     // `ndk_context` publishes the Application, not the Activity; JNI methods
     // such as requestPermissions need the Activity, which only the AndroidApp
     // borrows. Capture it before init consumes the app.
     let activity = app.activity_as_ptr();
+    // init 失败后只要 return，`android-activity` 就会立刻 finish 掉 Activity，
+    // 用户看到的就是“启动闪退”。它在 Android 上只有一个失败原因（本线程的
+    // 平台槽已被占用），重试注定同样失败；能做的只有把原因写进 logcat 与
+    // 崩溃目录——fd 2 在设备上指向 /dev/null，`eprintln!` 永远看不到。
     if let Err(error) = slint::android::init(app) {
-        eprintln!("slint android init failed: {error}");
+        log::error!("slint android init failed, the window cannot start: {error}");
         return;
     }
     init_tls_verifier();
@@ -96,7 +103,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     android_host::install(activity);
     let ui = app::build();
     if let Err(error) = ui.run() {
-        eprintln!("wunder android event loop failed: {error}");
+        log::error!("wunder android event loop failed: {error}");
     }
 }
 

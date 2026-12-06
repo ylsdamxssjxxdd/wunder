@@ -3005,13 +3005,14 @@ fn start_tick(
         // snapshot the user is looking at.
         #[cfg(target_os = "android")]
         if host_ticks % 3 == 0 {
+            // 一次 tick 只兑现一次返回。按键队列是进程级单例，宿主缺失或渲染
+            // tick 停摆时会攒下多次按键；恢复瞬间全部回放会连退几页甚至直接
+            // 退出，而那些按键早已不是用户此刻的意图。多出来的直接丢弃：界面
+            // 最多慢半拍，绝不会连退。
             let presses = crate::android_host::take_back_requests()
                 + crate::android_host::take_slint_back_requests();
-            for _ in 0..presses {
-                if !handle_back(&ui, &shared, &mut last_back) {
-                    crate::android_host::finish_activity();
-                    break;
-                }
+            if presses > 0 && !handle_back(&ui, &shared, &mut last_back) {
+                crate::android_host::finish_activity();
             }
         }
         // A cancelled or failed system install must return the update card to
@@ -4498,9 +4499,14 @@ fn handle_back(
     shared: &Arc<Mutex<Shared>>,
     last_back: &mut Option<Instant>,
 ) -> bool {
-    // 首装部署引导：安装期间返回键不离开页面；只有失败态可以退回聊天。
+    // 首装部署引导：等待安装和安装中返回键不离开页面；其余状态（已就绪的
+    // 收尾停留、失败、设备不支持）一律放行，否则引导页会把返回键永久吃掉——
+    // 它只在 missing/installing 时自动打开，状态一变就不会自己关掉当前帧。
     if ui.get_env_setup_open() {
-        if ui.get_settings_ubuntu_state() == "error" {
+        if !matches!(
+            ui.get_settings_ubuntu_state().as_str(),
+            "missing" | "installing"
+        ) {
             ui.invoke_env_setup_dismiss();
         }
         *last_back = None;

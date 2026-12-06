@@ -8,10 +8,15 @@
 //! not panic: every IO failure is ignored.
 
 use std::io::{Read as _, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 const FILE_PREFIX: &str = "crash-rust-";
 const FILE_SUFFIX: &str = ".log";
+/// 原生信号只有一行，追加写同一个文件即可；时间取文件修改时间，处理器里
+/// 不做任何格式化。
+const NATIVE_FILE: &str = "crash-native.log";
 const KEEP_REPORTS: usize = 10;
 /// One report read by 设置 → 数据与恢复; enough for a stack trace.
 pub const REPORT_READ_LIMIT: usize = 64 * 1024;
@@ -31,6 +36,70 @@ pub fn install() {
         }));
         previous(info);
     }));
+}
+
+/// 原生信号同样不留报告：进程被系统直接终结，panic hook 根本不会跑。安装时
+/// 先打开一个只追加的 fd 并常驻，处理器里只调用 async-signal-safe 的
+/// `write`，记下是哪个信号，再把默认动作交还系统。
+///
+/// 不接管 SIGSEGV/SIGBUS：ART 的隐式空指针检查与栈溢出检测都靠这两个信号，
+/// 换掉处理器会让正常的 Java 空指针从“抛异常”变成“进程猝死”。这两类崩溃
+/// 仍由系统的 tombstone 记录。
+pub fn install_native_signals() {
+    let directory = logs_dir();
+    if std::fs::create_dir_all(&directory).is_err() {
+        return;
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join(NATIVE_FILE))
+    else {
+        return;
+    };
+    // 处理器里不能再碰文件系统：fd 现在算好，随进程常驻（刻意泄漏这一个 fd）。
+    NATIVE_FD.store(file.as_raw_fd(), Ordering::Release);
+    std::mem::forget(file);
+    for signal in [libc::SIGABRT, libc::SIGILL] {
+        // SAFETY: 处理器只调用 write/signal/raise，不分配、不加锁。
+        unsafe {
+            libc::signal(
+                signal,
+                handle_native_signal as *const () as libc::sighandler_t,
+            );
+        }
+    }
+}
+
+static NATIVE_FD: AtomicI32 = AtomicI32::new(-1);
+static NATIVE_HANDLING: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_native_signal(signal: libc::c_int) {
+    // 处理器里再次触发（写日志本身出错）时立刻交还系统，绝不递归。
+    if NATIVE_HANDLING.swap(true, Ordering::SeqCst) {
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+        return;
+    }
+    let fd = NATIVE_FD.load(Ordering::Acquire);
+    if fd >= 0 {
+        let line: &[u8] = match signal {
+            libc::SIGABRT => b"native crash: SIGABRT\n",
+            libc::SIGILL => b"native crash: SIGILL\n",
+            _ => b"native crash: unknown signal\n",
+        };
+        // SAFETY: fd 安装后不再关闭，write 是 async-signal-safe 的。
+        unsafe {
+            libc::write(fd, line.as_ptr().cast(), line.len());
+        }
+    }
+    // 恢复默认动作再重新抛出：系统照样看到“信号致死”，崩溃上报流程不变。
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
 }
 
 pub fn logs_dir() -> PathBuf {

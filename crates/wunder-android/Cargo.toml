@@ -60,6 +60,9 @@ jni = "=0.21.1"
 jni022 = { package = "jni", version = "=0.22.4", default-features = false }
 rustls-platform-verifier = { version = "=0.7.1", default-features = false }
 ndk-context = "0.1.1"
+# src/crash.rs 用 libc 只做一件事：给 abort 一类原生信号装一个只写一行的
+# 处理器，把“没有任何痕迹的闪退”变成崩溃目录里的一行记录。
+libc = "0.2"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 slint = { version = "=1.19.1", default-features = false, features = [
