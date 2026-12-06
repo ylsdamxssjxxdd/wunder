@@ -27,6 +27,48 @@ bash build.sh portable -a linux-x64
 
 `--docker` 固定使用 ARM64 Ubuntu 18.04 构建镜像并读取 `Rust-builder/kylin-arm`，与宿主架构无关；ARM64 宿主的默认 `--native` 走 kylin-arm，x86_64 宿主走 kylin-x86。
 
+## macOS（桌面 .app 与 CLI）
+
+macOS 走同一套构建入口，宿主分两种：Darwin 上用 Xcode 命令行工具原生编译，Linux 上用套件预制的
+`macos-cross`（osxcross + MacOSX*.sdk + darwin std）交叉产出 Mach-O，CI 不需要 Mac 在环。
+
+```bash
+# Darwin 原生：先 rustup target add x86_64-apple-darwin / aarch64-apple-darwin
+bash build.sh -t desktop -a macos-arm64
+bash build.sh -t cli -a macos-arm64
+
+# Linux 交叉：读 $WUNDER_OFFLINE_ROOT/macos-cross（准备方法见 packaging/gitea/README.md）
+bash build.sh -t desktop -a macos-x64
+bash build.sh -t cli -a macos-x64
+
+# 组包：只包装已编译好的二进制，不再编译
+bash build.sh pack-macos -a macos-arm64 \
+  --desktop target/slint/dist/macos-arm64/wunder-desktop-<ver>-macos-arm64 \
+  --cli target/cli/dist/macos-arm64/wunder-cli-<ver>-macos-arm64
+```
+
+- 桌面产物 `wunder-desktop-<版本>-macos-<x64|arm64>.tar.gz` 解出的是 `wunder-desktop.app`：
+  `Contents/MacOS/wunder-desktop` 为可执行文件，`Contents/Resources/{config,images,wunder.icns}` 是
+  引擎按 `app_dir.parent()/Resources` 期望的资产根，用户数据仍落 `~/.wunder`。
+- `Info.plist` 的 `CFBundleIdentifier` 固定 `dev.wunder.desktop`，`LSMinimumSystemVersion` 与
+  `MACOSX_DEPLOYMENT_TARGET` 都是 11.0（`WUNDER_MACOSX_DEPLOYMENT_TARGET` 可覆盖）。
+- 图标由 `scripts/generate_macos_icns.py` 把 `images/eva01-head.png` 原样包成 icns，不引入图像库。
+- 命令行产物 `wunder-cli-<版本>-macos-<arch>.tar.gz` 内含 `wunder-cli` 与它旁边的 `config/`，
+  CLI 按可执行文件所在目录解析资产。
+- 默认只出 arm64：`build.sh -all`、GitHub 夜间任务和 Gitea 任务都只构建 `macos-arm64`；Intel 版要显式
+  `-a macos-x64`（GitHub 手动触发勾选 `macos_x64`）。
+- macOS 补充包由 `packaging/macos/scripts/build_macos_supplement.py` 生成
+  `wunder-supplement-macos-arm64.tar.gz`：内含 Playwright Chromium 与 ripgrep 两个 arm64 Mach-O，
+  落到 `opt/browser/chromium-<rev>/chrome-mac/Chromium.app`、`opt/rg/bin/rg` 和
+  `wunder-macos-supplement.json`，下载项与 SHA256 都在 `packaging/macos/scripts/macos-supplement-manifest.json`。
+  该脚本只做下载、解包与 Mach-O 头校验，Linux worker 也能跑。
+  组包时 `pack-macos --supplement <tar.gz>` 把它解到 `Contents/Resources`，引擎在 `.app` 里就从这一层
+  找 `opt/`（`app_dir.parent()/Resources`）。x64 没有补充包，Chromium 与 ripgrep 都只有 arm64 版本。
+- 签名：Darwin 上组包时会用 `codesign --sign -` 做 ad-hoc 签名；Linux 交叉机没有签名身份，arm64 产物
+  未签名（Apple Silicon 要求至少有签名），发布前需在 Mac 上补
+  `codesign --force --sign - wunder-desktop.app`。两种来源都未做公证，首次打开需
+  `xattr -dr com.apple.quarantine wunder-desktop.app`，或右键“打开”一次放行。
+
 Windows 使用同一套目标/架构名称。Windows 上的 Linux 目标通过 Docker 使用 `kylin-arm`；`win7-x86` 在 Windows 上通过 `win7` SDK 本地构建，Linux 宿主用 `build.sh` 交叉生成（ARM64 与 x86_64 均可，Desktop 与 CLI 同一 `i686-win7-windows-gnu` 目标，build-std 方式）。旧的 `win32-x86` 名称已并入 `win7-x86`（Win7 兼容构建覆盖全部 32 位 Windows 场景）：
 
 ```bat
@@ -68,7 +110,7 @@ Linux 安装包是单文件自解压 `.run`，由 Python 3.6+ 组装，不需要
 
 ## CI 发布
 
-`.github/workflows/desktop-nightly.yml` 在每次分支推送时构建三套桌面版和命令行，并从隐藏草稿 `supplement` release 下载对应补充包，再用 `builders/pack.ps1` / `builders/pack.sh` 组装安装包。`nightly` release 只发布安装包：Win7 x86 setup、Linux x64/arm64 的 `.run` 与 Android arm64 APK；裸桌面程序、`.portable` 和补充包都不作为公开资产。打包前会等待同一提交触发的 Desktop Supplements 运行完成，避免旧补充包被打进安装包。
+`.github/workflows/desktop-nightly.yml` 在每次分支推送时构建三套桌面版和命令行，并从隐藏草稿 `supplement` release 下载对应补充包，再用 `builders/pack.ps1` / `builders/pack.sh` 组装安装包。`nightly` release 只发布可直接分发的东西：Win7 x86 setup、Linux x64/arm64 的 `.run`、Android arm64 APK，以及 macOS arm64 的桌面 `.app` 与命令行归档（`.app` 内已含 Chromium 与 ripgrep 补充包；macOS x64 只在手动触发并勾选 `macos_x64` 时产出）；裸桌面程序、`.portable` 和补充包都不作为公开资产。打包前会等待同一提交触发的 Desktop Supplements 运行完成，避免旧补充包被打进安装包。macOS 补充包缺位时不会阻塞夜间构建，只打印警告并出不含 `opt/` 的 `.app`。
 
 草稿 Release 对 `GITHUB_TOKEN` 不可见，因此补充包/Android runtime 的发布与下载使用仓库 Secret `RELEASE_TOKEN`（Fine-grained PAT，仅本仓库，Contents: Read and write；或 classic PAT 的 `repo` scope）。未配置时 Linux ARM64/Android 下载步骤会明确报 `RELEASE_TOKEN secret is not configured`，而不是含糊的 `release not found`。
 
@@ -87,6 +129,7 @@ CI 使用的构建入口：
 
 - Windows：`builders/build-win7-cli.ps1 -Toolchain <rustup工具链> -MingwBin <mingw32/bin> -HostMingwBin <mingw64/bin> -OutputDirectory <目录>`；不传 `-Toolchain` 时仍使用相邻离线 SDK。
 - Linux：`builders/build-linux-cli-native.sh`，在 `packaging/docker/Dockerfile.ubuntu18-desktop` 容器内原生构建 x64 或交叉构建 arm64；输出到 `target/cli/dist/linux-<arch>/`，可用 `WUNDER_CLI_OUTPUT_DIR` 覆盖。
+- macOS：`build-macos` 任务跑在原生 runner 上（`macos-15-intel` 出 x64、`macos-15` 出 arm64），只需 `rustup target add`，不需要 osxcross 与 SDK 预制；先 `builders/build-macos-desktop.sh -a <arch>` 与 `builders/build-macos-cli.sh -a <arch>` 出裸 Mach-O，再 `build.sh pack-macos` 组归档并 `packaging/gitea/ci/verify.py release-assets macos-<arch>` 校验。runner 自带 `codesign`，arm64 产物在其中完成 ad-hoc 签名。
 
 `-all` 为完整发布构建 Linux ARM64、Linux x64 与 Win7 x86 的 Desktop/CLI；Linux Desktop 产物为 AppDir 目录归档，`.run` 与 `-portable` 都从它解压，目标机不需要 FUSE；CLI 在所有目标都只产生普通 ELF/EXE。Windows 的 `-All` 默认分别使用相邻的 `Rust-builder/kylin-arm` 和 `Rust-builder/win7`；如需覆盖，使用 `-KylinBuilderRoot` 与 `-Win7BuilderRoot`，不要把两套 SDK 指到同一目录。
 

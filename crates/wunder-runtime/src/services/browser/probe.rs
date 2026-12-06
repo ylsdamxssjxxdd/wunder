@@ -121,6 +121,8 @@ fn supplement_browser_candidates(root: &Path) -> Vec<PathBuf> {
         "chrome-linux64/chrome",
         "chrome-linux-arm64/chrome",
         "chrome-linux/chrome",
+        "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        "chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium",
         "chrome.exe",
     ];
     let browser_root = root.join("opt/browser");
@@ -159,6 +161,8 @@ fn playwright_chromium_executables(browsers_path: Option<&str>) -> Vec<PathBuf> 
                 executables.push(dir.join("chrome-linux/chrome"));
                 executables.push(dir.join("chrome-linux64/chrome"));
                 executables.push(dir.join("chrome-linux-arm64/chrome"));
+                executables.push(dir.join("chrome-mac/Chromium.app/Contents/MacOS/Chromium"));
+                executables.push(dir.join("chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium"));
             }
         }
     }
@@ -186,7 +190,13 @@ fn playwright_browsers_root(configured: Option<&str>) -> Option<PathBuf> {
             })
             .map(|base| base.join("ms-playwright"))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join("Library/Caches/ms-playwright"))
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -214,7 +224,8 @@ fn supplement_roots() -> Vec<PathBuf> {
 }
 
 /// System browsers in probe order: Edge first (present on every supported
-/// Windows), then Chrome. Linux relies on the Playwright bundled browser.
+/// Windows), then Chrome. Linux relies on the Playwright bundled browser;
+/// macOS uses the apps under /Applications (see the platform variant below).
 #[cfg(windows)]
 fn system_browsers() -> Vec<(&'static str, PathBuf)> {
     let program_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
@@ -239,7 +250,34 @@ fn system_browsers() -> Vec<(&'static str, PathBuf)> {
     browsers
 }
 
-#[cfg(not(windows))]
+/// macOS has no bundled browser in the local forms: the system Chrome/Chromium
+/// under /Applications is the realistic target, and Playwright's own cache is
+/// the preferred path when it is installed.
+#[cfg(target_os = "macos")]
+fn system_browsers() -> Vec<(&'static str, PathBuf)> {
+    let mut roots = vec![PathBuf::from("/Applications")];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        roots.push(home.join("Applications"));
+    }
+    let mut browsers = Vec::new();
+    for root in &roots {
+        browsers.push((
+            "系统 Edge",
+            root.join("Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        ));
+        browsers.push((
+            "系统 Chrome",
+            root.join("Google Chrome.app/Contents/MacOS/Google Chrome"),
+        ));
+        browsers.push((
+            "系统 Chromium",
+            root.join("Chromium.app/Contents/MacOS/Chromium"),
+        ));
+    }
+    browsers
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn system_browsers() -> Vec<(&'static str, PathBuf)> {
     Vec::new()
 }
@@ -346,6 +384,24 @@ mod tests {
         assert!(cached
             .iter()
             .any(|path| path.ends_with("chromium-1248/chrome-linux-arm64/chrome")));
+    }
+
+    #[test]
+    fn chrome_mac_layout_is_recognized() {
+        let bundled = PathBuf::from(
+            "supplement/opt/browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        );
+        let exists = |path: &Path| path == bundled.as_path();
+        let selected =
+            select_fallback_executable(&[], &[PathBuf::from("supplement")], &[], &exists);
+        assert_eq!(selected, Some(bundled));
+
+        let root = tempfile::tempdir().unwrap();
+        touch(&root.path().join("chromium-1248/chrome-mac/Chromium.app/Contents/MacOS/Chromium"));
+        let cached = playwright_chromium_executables(Some(root.path().to_str().unwrap()));
+        assert!(cached.iter().any(|path| path.ends_with(
+            "chromium-1248/chrome-mac/Chromium.app/Contents/MacOS/Chromium"
+        )));
     }
 
     #[test]

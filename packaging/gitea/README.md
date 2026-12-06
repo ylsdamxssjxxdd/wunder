@@ -124,6 +124,11 @@ git push gitea main
 - `win7-installer`（`needs: win7`）：在带 Wine + Inno Setup 的第四个镜像里跑 `ISCC.exe`，用交接 PE 与预置的
   `wunder-supplement-win7-ia32-common.zip` 组出 `wunder-desktop-<版本>-win7-x86-setup.exe`。x86_64 宿主原生运行
   该镜像；ARM 宿主由随包的 qemu-x86_64/i386 binfmt 模拟运行同一个 amd64 镜像，两个剖面的 Release 都带这一附件。
+- `macos`（矩阵 macos-arm64/macos-x64）：`wunder-desktop-<版本>-macos-<x64|arm64>.tar.gz`（内含
+  `wunder-desktop.app`）与 `wunder-cli-<版本>-macos-<x64|arm64>.tar.gz`。宿主仍是 Linux worker，
+  Mach-O 由套件 `macos-cross/` 里预制的 osxcross 交叉产出；`verify.py` 校验 Mach-O 魔数、cputype、
+  `.app` 布局（Info.plist/icns/Resources/config）与 CLI 归档里的可执行文件。套件没预制交叉环境时任务
+  打印 SKIP 并以成功退出，不阻塞其它架构。预制方法见下节。
 - `android`（x86_64 或 aarch64 worker）：`wunder-android-<版本>-arm64.apk`，内嵌 proot Ubuntu rootfs、离线
   工具补充包 `common.tar.xz`、浏览器补充包 `browser.tar.xz`（Playwright + Chromium，供知识短片等技能开箱即用）
   与 proot/busybox 运行库。工具链（Android SDK 36、NDK 30、Temurin JDK 17、
@@ -144,6 +149,45 @@ git push gitea main
 `git ls-remote` 取分支头，头已经不是本次提交就打印「已被取代」并让任务立刻成功退出（不构建、不发布）。
 标签推送与手工触发不受影响；查询失败一律放行，宁可多跑一次也不把流水线卡死。注意它只能让**还没开始**的
 任务让路，已经在编译中的任务不会被打断。
+
+## macOS 交叉环境预制
+
+macOS 产物由 Linux worker 交叉构建，前提是套件 SDK 根目录里有一份 `macos-cross/`：
+
+```
+macos-cross/
+  osxcross/target/bin/oa64-clang, o64-clang, ...   # osxcross 包装器与 cctools
+  osxcross/target/SDK/MacOSX*.sdk                  # 构建目标用的 SDK
+  manifest.json                                    # 预制时间、SDK 版本、缺失的 std
+```
+
+Apple 的 SDK 不能随仓库或公开镜像分发，所以在联网准备机上自备后跑一次预制脚本：
+
+```bash
+# Xcode 里的 SDK 目录；也可以传它的 tar/tar.gz/tar.xz
+SDK="$HOME/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.5.sdk"
+
+packaging/gitea/prepare-macos-cross.sh --sdk "$SDK" \
+  --download \
+  --docker-image <与任务镜像同为 Ubuntu 18.04 基线的镜像> \
+  --tarball
+```
+
+- `--download` 用 `git clone --recurse-submodules` 拉 osxcross（默认 `master`，`OSXCROSS_REF` 换分支）：
+  GitHub 的源码归档不含 cctools 子模块，解包后 `./build.sh` 会找不到 cctools。已有源码或预编译树时
+  改用 `--osxcross-tar` / `--osxcross-dir`。
+- 脚本把 SDK 按 osxcross 的约定放进 `tarballs/` 并编译出 `target/bin` 与 `target/SDK`，再复制到
+  `$WUNDER_OFFLINE_ROOT/macos-cross`（默认取相邻的 `Rust-builder/*/offline`）。
+- `--docker-image` 建议显式给出与任务容器同 glibc 基线的镜像：osxcross 的 cctools 是本地编译产物，
+  在更新的发行版上编出来的二进制可能在 18.04 任务容器里起不来。不用容器时须保证准备机 glibc 不新于 worker。
+- 已编译好的 osxcross 可直接 `--osxcross-dir` 跳过构建；`--incremental` 复用输出目录已有结果。
+- Rust 侧没有交叉编译器，脚本会把 `x86_64-apple-darwin` 与 `aarch64-apple-darwin` 的 std 复制进套件的每个
+  Rust 工具链（`rust/toolchains/*/lib/rustlib/<triple>`）。准备机不能联网时，用
+  `--rust-std rust-std-<版本>-<target>.tar.xz` 逐个提供；`--no-rust-std` 完全不改工具链。
+- 预制完成后 `manifest.json` 会列出仍缺 std 的工具链；`ci/build-macos.sh` 只要求两个 clang 包装器存在，
+  工具链缺 std 时构建脚本会直接指出该重跑准备脚本，而不是给出晦涩的 linker 错误。
+- 部署时把 `macos-cross/` 放进套件 SDK 根目录（`/opt/offline-sdk/macos-cross`）即可；套件重导时随 SDK 卷一起走。
+  只单独转运这一份时用 `--tarball` 生成的 `macos-cross-<host>.tar.gz`。
 
 ## 离线边界与资源
 

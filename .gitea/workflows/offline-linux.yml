@@ -7,6 +7,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: "构建 macOS arm64（填 true 开启；日常推送不构建）"
+        required: false
+        default: "false"
 
 permissions:
   contents: write
@@ -18,7 +23,7 @@ env:
 # Gitea 的表达式引擎没有 runner 上下文，架构门禁一律放进脚本：
 # 任务容器自己按 uname -m 判断能不能干这活，不能就打印跳过原因并成功退出。
 # runner 单机多任务（容量见套件 runner.yaml 的 capacity），任务按这里的声明顺序排队：
-# Win7 两个任务最先跑，其次 Linux 双架构，安卓（含 Ubuntu 运行包）最后。
+# Win7 两个任务最先跑，其次 Linux 双架构，然后 macOS 交叉构建，安卓（含 Ubuntu 运行包）最后。
 jobs:
   win7:
     # Win7 32 位由 x86_64 宿主的 kylin-x86 MinGW 交叉构建；ARM64 worker 上脚本自行跳过。
@@ -121,6 +126,44 @@ jobs:
       - name: Publish build outputs to local Releases
         env:
           ARCH: ${{ matrix.arch }}
+          CI_REPOSITORY: ${{ github.repository }}
+          CI_COMMIT: ${{ github.sha }}
+          CI_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if find release-assets -maxdepth 1 -type f | grep -q .; then
+            python3 packaging/gitea/ci/publish.py release-assets
+            python3 packaging/gitea/ci/prune.py
+          else
+            echo 'nothing to publish from this worker'
+          fi
+
+  macos:
+    # macOS 桌面 .app 与 CLI：宿主仍是 Linux，靠套件预制的 osxcross 树交叉产出 Mach-O。
+    # 日常推送不构建，只在手动触发并填 build_macos=true 时跑；套件没预制交叉环境时
+    # 脚本打印跳过原因并成功退出，不拖累其它架构。产物只出 Apple Silicon。
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.build_macos == 'true'
+    runs-on: wunder-offline
+    timeout-minutes: 1440
+    steps:
+      - name: Checkout from local Gitea
+        env:
+          CI_REPOSITORY: ${{ github.repository }}
+          CI_COMMIT: ${{ github.sha }}
+          CI_REF: ${{ github.ref }}
+          CI_TOKEN: ${{ github.token }}
+        run: python3 /opt/offline-ci/checkout.py
+      - name: Cross build macOS desktop bundle and CLI
+        env:
+          ARCH: macos-arm64
+          CI_REPOSITORY: ${{ github.repository }}
+          CI_COMMIT: ${{ github.sha }}
+          CI_REF: ${{ github.ref }}
+          CI_TOKEN: ${{ github.token }}
+        run: bash packaging/gitea/ci/build-macos.sh
+      - name: Publish build outputs to local Releases
+        env:
+          ARCH: macos-arm64
           CI_REPOSITORY: ${{ github.repository }}
           CI_COMMIT: ${{ github.sha }}
           CI_TOKEN: ${{ github.token }}

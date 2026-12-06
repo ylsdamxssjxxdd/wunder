@@ -1,0 +1,42 @@
+{
+  "packageName": "wunder-supplement",
+  "platform": "macos-arm64",
+  "layout": {
+    "rgRoot": "opt/rg",
+    "browserRoot": "opt/browser"
+  },
+  "rg": {
+    "version": "14.1.1",
+    "flavor": "ripgrep official binary",
+    "source": "BurntSushi/ripgrep",
+    "archive": {
+      "fileName": "ripgrep-14.1.1-aarch64-apple-darwin.tar.gz",
+      "url": "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-aarch64-apple-darwin.tar.gz",
+      "sha256": "24ad76777745fbff131c8fbc466742b011f925bfa4fffa2ded6def23b5b937be",
+      "memberPrefix": "ripgrep-14.1.1-aarch64-apple-darwin/",
+      "member": "rg",
+      "stagePath": "opt/rg/bin/rg"
+    }
+  },
+  "browser": {
+    "name": "Playwright Chromium",
+    "source": "cdn.playwright.dev",
+    "revision": "1091",
+    "version": "120.0.6099.28",
+    "archive": {
+      "fileName": "chromium-mac-arm64.zip",
+      "url": "https://cdn.playwright.dev/builds/chromium/1091/chromium-mac-arm64.zip",
+      "sha256": "1b037ca5758a0f75abf3c29b9543d076ba66479b16207089d71623b81b19bcc7",
+      "stageDir": "opt/browser/chromium-1091"
+    },
+    "executable": "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+    "notes": [
+      "归档内层就是 chrome-mac/Chromium.app，与引擎 probe 的 macOS 候选布局一致，也是 Playwright 在 macOS 上默认解析的路径。",
+      "随包 revision 必须与 desktop 依赖里的 Playwright 驱动 browsers.json 对应，否则驱动会回落到用户缓存。"
+    ]
+  },
+  "install": {
+    "extractInto": "wunder-desktop.app/Contents/Resources",
+    "manifestName": "wunder-macos-supplement.json"
+  }
+}

@@ -11,6 +11,8 @@ import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * Writes the camera's output into the app's own cache directory.
@@ -22,9 +24,9 @@ import java.io.FileNotFoundException;
  * storage permission is involved. {@link UiBridge} then hands the staged file
  * to the engine, which moves it into the workspace.
  *
- * <p>Only the {@code <pkg>.camera} authority's {@code photo/<name>} paths are
- * served, and the name is resolved inside {@code cacheDir/wunder-camera}, so a
- * crafted URI cannot escape that directory.
+ * <p>Only the {@code <pkg>.camera} authority's {@code photo/<name>} and
+ * {@code video/<name>} paths are served, and the name is resolved inside
+ * {@code cacheDir/wunder-camera}, so a crafted URI cannot escape that directory.
  */
 public final class PhotoProvider extends ContentProvider {
     static final String AUTHORITY_SUFFIX = ".camera";
@@ -35,7 +37,7 @@ public final class PhotoProvider extends ContentProvider {
         return new Uri.Builder()
                 .scheme("content")
                 .authority(context.getPackageName() + AUTHORITY_SUFFIX)
-                .appendPath("photo")
+                .appendPath(isVideo(file.getName()) ? "video" : "photo")
                 .appendPath(file.getName())
                 .build();
     }
@@ -70,7 +72,8 @@ public final class PhotoProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return "image/jpeg";
+        File file = resolve(uri);
+        return file == null ? "image/jpeg" : mimeOf(file.getName());
     }
 
     /** Camera apps ask for the display name / size before writing. */
@@ -114,9 +117,9 @@ public final class PhotoProvider extends ContentProvider {
     }
 
     /**
-     * Map {@code content://<pkg>.camera/photo/<name>} to a cache file. Anything
-     * else (other authority, extra path segments, a name that is not a plain
-     * file name) resolves to null.
+     * Map {@code content://<pkg>.camera/{photo,video}/<name>} to a cache file.
+     * Anything else (other authority, extra path segments, a name that is not a
+     * plain file name) resolves to null.
      */
     private File resolve(Uri uri) {
         Context context = getContext();
@@ -126,14 +129,42 @@ public final class PhotoProvider extends ContentProvider {
         if (!(context.getPackageName() + AUTHORITY_SUFFIX).equals(uri.getAuthority())) {
             return null;
         }
-        if (uri.getPathSegments().size() != 2 || !"photo".equals(uri.getPathSegments().get(0))) {
+        List<String> segments = uri.getPathSegments();
+        if (segments.size() != 2
+                || (!"photo".equals(segments.get(0)) && !"video".equals(segments.get(0)))) {
             return null;
         }
-        String name = uri.getPathSegments().get(1);
+        String name = segments.get(1);
         if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\")
                 || name.equals(".") || name.equals("..")) {
             return null;
         }
         return new File(new File(context.getCacheDir(), DIRECTORY), name);
+    }
+
+    /** Whether a cache file name is a clip rather than a still. */
+    private static boolean isVideo(String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".mp4") || lower.endsWith(".3gp") || lower.endsWith(".webm");
+    }
+
+    private static String mimeOf(String name) {
+        if (name == null) {
+            return "image/jpeg";
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".mp4")) {
+            return "video/mp4";
+        }
+        if (lower.endsWith(".3gp")) {
+            return "video/3gpp";
+        }
+        if (lower.endsWith(".webm")) {
+            return "video/webm";
+        }
+        return "image/jpeg";
     }
 }

@@ -20,8 +20,8 @@
 ## 产物命名（构建脚本与 CI）
 
 - 程序名统一：`wunder-desktop`（桌面版可执行文件；包名仍为 `wunder-frontend-slint`，UI 目录为 `crates/wunder-desktop/frontend/`）、`wunder-cli`、`wunder-android`（APK）、`wunder-server`。
-- 发布物统一：`wunder-<形态>-<版本>-<os>-<arch>[.<变体>].<扩展名>`；版本取 `config/app_version.json`（不带 v 前缀），os 为 `linux` / `win7` / `android`，arch 为 `x86` / `x64` / `arm64`。
-  - 例：`wunder-desktop-0.4.0-linux-x64.tar.gz`、`wunder-desktop-0.4.0-linux-x64.run`、`wunder-desktop-0.4.0-linux-x64.portable`、`wunder-desktop-0.4.0-win7-x86.exe`、`wunder-desktop-0.4.0-win7-x86-setup.exe`、`wunder-cli-0.4.0-linux-x64`、`wunder-android-0.4.0-arm64.apk`。
+- 发布物统一：`wunder-<形态>-<版本>-<os>-<arch>[.<变体>].<扩展名>`；版本取 `config/app_version.json`（不带 v 前缀），os 为 `linux` / `win7` / `macos` / `android`，arch 为 `x86` / `x64` / `arm64`。
+  - 例：`wunder-desktop-0.4.0-linux-x64.tar.gz`、`wunder-desktop-0.4.0-linux-x64.run`、`wunder-desktop-0.4.0-linux-x64.portable`、`wunder-desktop-0.4.0-win7-x86.exe`、`wunder-desktop-0.4.0-win7-x86-setup.exe`、`wunder-desktop-0.4.0-macos-arm64.tar.gz`、`wunder-cli-0.4.0-linux-x64`、`wunder-cli-0.4.0-macos-arm64.tar.gz`、`wunder-android-0.4.0-arm64.apk`。
 - 更新清单的 `os`/`arch` 字段沿用 Rust `std::env::consts`（`windows`/`linux`、`x86`/`x86_64`/`aarch64`），与发布物文件名解耦；补充包产物名保持 `wunder-supplement-*`（已发布清单按文件名引用），不要改名。
 - Docker 镜像名保持不变：x86/x64 为 `wunder-x86`，arm64 为 `wunder-arm`，不要改成 `wunder-server:*`。
 - 对外图标统一使用 `images/eva01-head.{svg,png,ico}`：Windows exe/安装器、Linux 桌面图标与安装器、安卓 launcher、托盘/窗口图标、管理端与云端版 favicon 均引用该素材。

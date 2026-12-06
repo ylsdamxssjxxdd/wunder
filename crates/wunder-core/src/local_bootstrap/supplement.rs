@@ -31,6 +31,16 @@ pub enum Tool {
 /// importers must write to the home even when a legacy opt tree already exists.
 pub fn roots(home: &Path, app_dir: &Path, appimage_dir: Option<PathBuf>) -> Vec<PathBuf> {
     let mut roots = vec![home.to_path_buf()];
+    // macOS 的 .app 把资产放在 Contents/Resources，可执行文件所在的 Contents/MacOS
+    // 里没有 opt/；补充包随包分发时必须能从 Resources 这一层被找到。
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(resources) = app_dir.parent().map(|parent| parent.join("Resources")) {
+            if resources.is_dir() {
+                roots.push(resources);
+            }
+        }
+    }
     for root in std::iter::once(app_dir.to_path_buf()).chain(appimage_dir) {
         if !roots.contains(&root) {
             roots.push(root);

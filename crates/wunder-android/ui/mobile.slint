@@ -429,7 +429,7 @@ export component MobileWindow inherits Window {
     // ---- composer ----------------------------------------------------
     in-out property <string> draft: "";
     // 加号面板：触摸端没有桌面那套悬停级联，点加号在键盘上方弹一张小面板，
-    // 三个入口——预设问题 / 上传文件 / 拍照。第二页是预设问题列表。
+    // 四个入口——预设问题 / 上传文件 / 拍照 / 录像。第二页是预设问题列表。
     in-out property <bool> plus-sheet-open: false;
     in-out property <int> plus-sheet-page: 0;
     // 当前智能体的预设问题（engine 投影，最多 12 条）。
@@ -779,8 +779,9 @@ export component MobileWindow inherits Window {
     callback upload-workspace(string);
     // 聊天页「上传文件」：文件上传后还挂在输入框上，随下一条消息告知模型。
     callback attach-files();
-    // 拍照：照片落到工作区 temp/chat_media/source，同样挂在输入框上。
+    // 拍照 / 录像：成片落到工作区 temp/chat_media/source，同样挂在输入框上。
     callback take-photo();
+    callback record-video();
     callback download-workspace(string);
     callback load-more-workspace(string, int);
     callback workspace-rename(string, string);
@@ -1442,7 +1443,7 @@ export component MobileWindow inherits Window {
                     composer := Composer {
                         min-height: self.card-height;
                         mobile: true;
-                        // 手机上的加号是一个面板：预设问题 / 上传文件 / 拍照。
+                        // 手机上的加号是一个面板：预设问题 / 上传文件 / 拍照 / 录像。
                         mobile-plus-toggled() => { root.open-plus-sheet(); }
                         // 输入卡就是编辑区：点一下直接获得焦点、弹出键盘，卡片
                         // 随草稿行数长高，上限按键盘之上的剩余高度算。
@@ -2549,6 +2550,14 @@ export component MobileWindow inherits Window {
                             clicked => {
                                 root.close-plus-sheet();
                                 root.take-photo();
+                            }
+                        }
+                        SheetAction {
+                            icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/lc-video.svg");
+                            label: I18n.cp_record_video;
+                            clicked => {
+                                root.close-plus-sheet();
+                                root.record-video();
                             }
                         }
                     }

@@ -5,6 +5,11 @@ on:
     branches:
       - "**"
   workflow_dispatch:
+    inputs:
+      macos_x64:
+        description: "同时构建 macOS x64（默认只出 arm64）"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -23,6 +28,7 @@ jobs:
     outputs:
       build_date: ${{ steps.meta.outputs.build_date }}
       packaging_changed: ${{ steps.scope.outputs.packaging_changed }}
+      macos_matrix: ${{ steps.macos.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,6 +56,19 @@ jobs:
           else
             echo "packaging_changed=false" >> "$GITHUB_OUTPUT"
           fi
+      - id: macos
+        shell: bash
+        env:
+          MACOS_X64: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_x64 || 'false' }}
+        run: |
+          set -euo pipefail
+          # macOS 默认只出 Apple Silicon；Intel 版要手动触发并勾选 macos_x64。
+          # runner 与 target 都放在矩阵里，build-macos 只照矩阵跑，不再各自判断。
+          matrix='{"include":[{"arch":"arm64","runner":"macos-15","target":"aarch64-apple-darwin"}]}'
+          if [ "$MACOS_X64" = "true" ]; then
+            matrix='{"include":[{"arch":"arm64","runner":"macos-15","target":"aarch64-apple-darwin"},{"arch":"x64","runner":"macos-15-intel","target":"x86_64-apple-darwin"}]}'
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build-windows-win7-x86:
     needs: prepare
@@ -455,6 +474,80 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-macos:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      # prepare 决定矩阵：默认只有 arm64，手动触发勾选 macos_x64 才追加 Intel。
+      # macOS runner 是原生的：Xcode 命令行工具加 rustup target 就够，不需要
+      # osxcross 与 SDK 预制；arch 与 builders/build-macos-*.sh 的发布命名一致。
+      matrix: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+      - id: supplement
+        name: Download the macOS supplement
+        if: matrix.arch == 'arm64'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p supplement
+          # 补充包在隐藏草稿 release 里，GITHUB_TOKEN 读不到草稿，只能用 RELEASE_TOKEN。
+          if [ -n "${GH_TOKEN:-}" ] && gh release download supplement \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern 'wunder-supplement-macos-arm64.tar.gz' --dir supplement --clobber; then
+            echo "archive=supplement/wunder-supplement-macos-arm64.tar.gz" >> "$GITHUB_OUTPUT"
+          else
+            # 补充包尚未发布时不阻塞夜间构建：缺它时 .app 仍可用系统 Chrome 运行。
+            echo "::warning::macOS supplement is unavailable; packaging the bundle without it"
+          fi
+      - name: Build macOS desktop bundle binary
+        shell: bash
+        run: bash builders/build-macos-desktop.sh -a "${{ matrix.arch }}"
+      - name: Build macOS CLI
+        shell: bash
+        run: bash builders/build-macos-cli.sh -a "${{ matrix.arch }}"
+      - name: Assemble macOS archives
+        shell: bash
+        env:
+          SUPPLEMENT: ${{ steps.supplement.outputs.archive }}
+        run: |
+          set -euo pipefail
+          desktop="$(find "target/slint/dist/macos-${{ matrix.arch }}" -maxdepth 1 \
+            -name "wunder-desktop-*-macos-${{ matrix.arch }}" -print -quit)"
+          cli="$(find "target/cli/dist/macos-${{ matrix.arch }}" -maxdepth 1 \
+            -name "wunder-cli-*-macos-${{ matrix.arch }}" -print -quit)"
+          test -n "$desktop"
+          test -n "$cli"
+          # macOS 自带 bash 3.2：空数组在 set -u 下会报 unbound variable，用字符串拼参数。
+          extra=""
+          if [ -n "${SUPPLEMENT:-}" ]; then extra="--supplement $SUPPLEMENT"; fi
+          # codesign is present on macOS, so pack-macos.sh ad-hoc signs the
+          # bundle and the CLI: Apple Silicon refuses to launch unsigned code.
+          # shellcheck disable=SC2086 # 空串必须消失，不能变成空参数
+          bash build.sh pack-macos -a "macos-${{ matrix.arch }}" \
+            --desktop "$desktop" \
+            --cli "$cli" \
+            $extra \
+            --output-dir "$PWD/release-assets"
+          python3 packaging/gitea/ci/verify.py release-assets "macos-${{ matrix.arch }}"
+          ls -lh release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            release-assets/wunder-desktop-*-macos-${{ matrix.arch }}.tar.gz
+            release-assets/wunder-cli-*-macos-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   build-android-arm64:
     needs: prepare
     runs-on: ubuntu-latest
@@ -601,6 +694,7 @@ jobs:
       - prepare
       - build-windows-win7-x86
       - build-linux
+      - build-macos
       - build-android-arm64
     runs-on: ubuntu-latest
     steps:
@@ -611,32 +705,50 @@ jobs:
           pattern: installer-*
           path: installer-assets
           merge-multiple: true
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          path: macos-assets
+          merge-multiple: true
       - name: Download Android artifact
         uses: actions/download-artifact@v4
         with:
           name: android-arm64
           path: android-assets
-      - name: Verify three installers and one APK
+      - name: Verify three installers, macOS archives and one APK
         shell: bash
         run: |
           set -euo pipefail
           mapfile -t installers < <(find installer-assets -type f -maxdepth 2 | sort)
+          mapfile -t macos_archives < <(find macos-assets -type f -maxdepth 2 | sort)
           mapfile -t android_apks < <(find android-assets -type f -maxdepth 2 | sort)
           # List before asserting: a bare exit 1 cannot say which form drifted.
           printf 'installers (%d):\n' "${#installers[@]}"
           printf '%s\n' "${installers[@]}"
+          printf 'macOS archives (%d):\n' "${#macos_archives[@]}"
+          printf '%s\n' "${macos_archives[@]}"
           printf 'android APKs (%d):\n' "${#android_apks[@]}"
           printf '%s\n' "${android_apks[@]}"
           # 3+1 = Win7 setup and the .run for each Linux arch, plus the Android
-          # arm64 APK. Raw desktop programs, portable builds and supplements
-          # are CI inputs, not published assets.
+          # arm64 APK. macOS has no installer format: the .app and CLI archives
+          # are the distributables, a pair per architecture. Default is arm64
+          # only; a manual dispatch with macos_x64 adds the second pair. Raw
+          # desktop programs, portable builds and supplements are CI inputs,
+          # not published assets.
           test "${#installers[@]}" -eq 3
           test "${#android_apks[@]}" -eq 1
           mapfile -t win_setup < <(find installer-assets -maxdepth 1 -type f -name 'wunder-desktop-*-win7-x86-setup.exe')
           mapfile -t linux_runs < <(find installer-assets -maxdepth 1 -type f -name 'wunder-desktop-*.run')
+          mapfile -t macos_desktop < <(find macos-assets -maxdepth 1 -type f -name 'wunder-desktop-*-macos-*.tar.gz')
+          mapfile -t macos_cli < <(find macos-assets -maxdepth 1 -type f -name 'wunder-cli-*-macos-*.tar.gz')
           mapfile -t android_apk < <(find android-assets -maxdepth 1 -type f -name 'wunder-android-*-arm64.apk')
           test "${#win_setup[@]}" -eq 1
           test "${#linux_runs[@]}" -eq 2
+          test "${#macos_desktop[@]}" -ge 1
+          test "${#macos_desktop[@]}" -le 2
+          test "${#macos_cli[@]}" -eq "${#macos_desktop[@]}"
+          test "${#macos_archives[@]}" -eq $((${#macos_desktop[@]} * 2))
           test "${#android_apk[@]}" -eq 1
       - name: Reset nightly release
         shell: bash
@@ -651,7 +763,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -fa nightly -m "Desktop build ${GITHUB_SHA}" "${GITHUB_SHA}"
           git push origin refs/tags/nightly --force
-      - name: Publish three installers and one APK
+      - name: Publish installers, macOS archives and one APK
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -665,10 +777,10 @@ jobs:
           fi
           gh release create nightly \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "Wunder Desktop Installers（Win7 x86 / Ubuntu 18.04 x86_64 / Ubuntu 18.04 ARM64 / Android arm64）" \
-            --notes "从本页下载对应安装包：Windows 7 32 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run，以及 Android arm64 APK。安装包自带运行环境；${android_note}" \
+            --title "Wunder Desktop Installers（Win7 x86 / Ubuntu 18.04 x86_64 / Ubuntu 18.04 ARM64 / Android arm64 / macOS arm64）" \
+            --notes "从本页下载对应产物：Windows 7 32 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64 的桌面 .app 与命令行归档。安装包自带运行环境；macOS 的 .app 已内置补充包（Chromium 与 ripgrep），未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
             --prerelease --latest=false --target "${GITHUB_SHA}"
-          find installer-assets android-assets -type f -maxdepth 2 -print0 | while IFS= read -r -d '' asset; do
+          find installer-assets macos-assets android-assets -type f -maxdepth 2 -print0 | while IFS= read -r -d '' asset; do
             gh release upload nightly "$asset" --repo "${GITHUB_REPOSITORY}" --clobber
           done
 

@@ -49,6 +49,7 @@ PROFILES = {
                          "mingw-i686-windows-gnu", "web-wasm",
                          "cargo-home-slint", "cargo-home-slint-amd64",
                          "cargo-home-slint-win7", "cargo-home-slint-win32"],
+        "sdk_optional": ["macos-cross"],
         "squashfs_processors": "2",
         "runner_capacity": "1",
         "build_jobs": "4",
@@ -75,6 +76,9 @@ PROFILES = {
         "sdk_required": ["rust/toolchains", "cargo-vendor-slint", "linux-amd64-ubuntu18/root",
                          "linux-arm64-ubuntu18/root", "host-tools-amd64", "appimage-runtime",
                          "mingw-i686-windows-gnu"],
+        # macOS 交叉树（osxcross + MacOSX*.sdk + darwin std）含 Apple SDK，是否随套件由准备机决定：
+        # 存在就打包，不存在时 macOS 任务自行 SKIP，其余架构不受影响。
+        "sdk_optional": ["macos-cross"],
         "squashfs_processors": "3",
         # x86_64 构建机按 24 核 / 64G 量级配置：五个任务并行，每个 4 线程（20 道编译 ≤ 24 核）。
         "runner_capacity": "5",
@@ -398,9 +402,15 @@ def main():
         if "--start-group" not in (wrapper.read_text(encoding="utf-8", errors="replace") if wrapper.is_file() else ""):
             raise RuntimeError("SDK 的 MinGW 链接包装缺少静态 winpthread 组，先刷新 SDK: " + str(wrapper))
         print("Exporting separate Rust-builder archive (SDK is not part of any image)", flush=True)
+        sdk_members = list(profile["sdk_required"])
+        for relative in profile.get("sdk_optional", []):
+            if (sdk / relative).exists():
+                sdk_members.append(relative)
+            else:
+                print("Optional SDK directory %s is absent; macOS jobs will skip" % relative, flush=True)
         export_stream(["docker", "run", "--rm", "--platform", platform, "--network", "none",
                        "-v", str(sdk) + ":/payload/offline:ro", "--entrypoint", "tar", profile["builder_tag"],
-                       "-C", "/payload", "-cf", "-", *("offline/" + relative for relative in profile["sdk_required"])],
+                       "-C", "/payload", "-cf", "-", *("offline/" + relative for relative in sdk_members)],
                       sdk_archive)
     elif not sdk_archive.is_file():
         raise RuntimeError("no SDK archive to reuse")

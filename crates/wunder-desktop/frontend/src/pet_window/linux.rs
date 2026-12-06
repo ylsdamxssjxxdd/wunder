@@ -35,6 +35,15 @@ const MENU_TOGGLE_SHOW: u16 = 2;
 
 type ArcSheet = Arc<companion_sprite::Sheet>;
 
+/// 只有 Linux 的窗口管理器需要显式清 `_NET_WM_STATE_DEMANDS_ATTENTION`；
+/// macOS 等形态的 `available()` 恒为 false，这里保持空实现即可编译。
+fn clear_demands_attention(window: &slint::Window) {
+    #[cfg(target_os = "linux")]
+    crate::native_window::clear_demands_attention(window);
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+}
+
 /// One floating pet: the Slint window plus its frame clock.
 struct PetWindow {
     comp: PetOverlay,
@@ -223,7 +232,7 @@ impl PetWindow {
             let weak = self.comp.as_weak();
             slint::Timer::single_shot(Duration::from_millis(100), move || {
                 if let Some(comp) = weak.upgrade() {
-                    crate::native_window::clear_demands_attention(comp.window());
+                    clear_demands_attention(comp.window());
                 }
             });
         }

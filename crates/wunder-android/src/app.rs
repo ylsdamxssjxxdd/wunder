@@ -1041,6 +1041,11 @@ fn wire_callbacks(
         #[cfg(target_os = "android")]
         crate::android_host::take_photo(crate::engine::CHAT_MEDIA_SOURCE);
     });
+    // 录像：与拍照同一条链路，只是系统相机以录像模式打开，片段同样挂到对话上。
+    ui.on_record_video(move || {
+        #[cfg(target_os = "android")]
+        crate::android_host::record_video(crate::engine::CHAT_MEDIA_SOURCE);
+    });
     let sender = commands.clone();
     ui.on_remove_attachment(move |index| {
         let _ = sender.send(Command::RemoveUpload(index.max(0) as usize));
@@ -2919,11 +2924,12 @@ fn start_tick(
             if let Some(picked) = crate::android_host::take_picked() {
                 match picked {
                     crate::android_host::PickedFiles::Workspace { dir, files, attach } => {
-                        // 相机回来的是一张照片：走单独的入口，量词是「张」，
-                        // 也不刷新工作目录页（用户正在浏览的目录不该被切走）。
+                        // 相机回来的是一份成片（照片或视频）：走单独的入口，
+                        // 量词按后缀区分，也不刷新工作目录页（用户正在浏览的
+                        // 目录不该被切走）。
                         if attach && dir == crate::engine::CHAT_MEDIA_SOURCE {
                             for path in files {
-                                let _ = commands.send(Command::UploadPhoto { path });
+                                let _ = commands.send(Command::UploadCapture { path });
                             }
                         } else {
                             let _ = commands.send(Command::UploadWorkspace { dir, files, attach });

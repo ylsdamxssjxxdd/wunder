@@ -28,18 +28,26 @@ fn record(stop: Arc<AtomicBool>) -> Result<RecordedAudio, String> {
     #[cfg(target_os = "linux")]
     let pcm = record_linux(stop)?;
     #[cfg(not(any(windows, target_os = "linux")))]
-    return Err("当前平台暂不支持录音".to_string());
-
-    if pcm.is_empty() {
-        return Err("未检测到录音数据".to_string());
+    {
+        // 其他形态（macOS）没有原生采集路径，明确返回不支持而不是留空实现。
+        let _ = stop;
+        return Err("当前平台暂不支持录音".to_string());
     }
-    Ok(RecordedAudio {
-        bytes: pcm_to_wav(&pcm, 16_000, 1, 16),
-        filename: "wunder-voice.wav".to_string(),
-        content_type: "audio/wav".to_string(),
-    })
+
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        if pcm.is_empty() {
+            return Err("未检测到录音数据".to_string());
+        }
+        Ok(RecordedAudio {
+            bytes: pcm_to_wav(&pcm, 16_000, 1, 16),
+            filename: "wunder-voice.wav".to_string(),
+            content_type: "audio/wav".to_string(),
+        })
+    }
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 fn pcm_to_wav(pcm: &[u8], sample_rate: u32, channels: u16, bits_per_sample: u16) -> Vec<u8> {
     let byte_rate = sample_rate * u32::from(channels) * u32::from(bits_per_sample) / 8;
     let block_align = channels * bits_per_sample / 8;

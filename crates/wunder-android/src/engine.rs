@@ -161,9 +161,9 @@ pub enum Command {
         /// 随下一条消息一并告知模型；工作目录页的上传只落盘、不挂提示。
         attach: bool,
     },
-    /// 拍照：照片先落在应用缓存，这里把它搬进工作区的 temp 目录并挂到
+    /// 拍照 / 录像：成片先落在应用缓存，这里把它搬进工作区的 temp 目录并挂到
     /// 当前对话上，与「上传文件」同一条提示链路。
-    UploadPhoto {
+    UploadCapture {
         path: String,
     },
     /// 撤回一条还没随消息发出的待上传文件（输入框上的附件卡）。
@@ -1847,7 +1847,7 @@ fn run(
             Command::UploadWorkspace { dir, files, attach } => {
                 upload_workspace(&desktop, &shared, &dir, &files, attach);
             }
-            Command::UploadPhoto { path } => upload_photo(&desktop, &shared, &path),
+            Command::UploadCapture { path } => upload_capture(&desktop, &shared, &path),
             Command::RemoveUpload(index) => forget_upload(&shared, index),
             Command::SharedIntent { text, url, files } => {
                 let has_text = !text.trim().is_empty();
@@ -7801,10 +7801,10 @@ fn upload_workspace(
 /// 收进来的图片素材都落在工作区的 temp 下，不进用户自己的目录。
 pub const CHAT_MEDIA_SOURCE: &str = "temp/chat_media/source";
 
-/// 拍照回来的那张照片：先保证 `temp/chat_media/source` 存在，再走与上传
-/// 完全相同的「搬进工作区 + 挂到输入框」链路。不刷新工作目录页——用户正在
-/// 浏览的目录不该因为拍了一张照被切走。
-fn upload_photo(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, path: &str) {
+/// 拍照 / 录像回来的那个文件：先保证 `temp/chat_media/source` 存在，再走与
+/// 上传完全相同的「搬进工作区 + 挂到输入框」链路。不刷新工作目录页——用户
+/// 正在浏览的目录不该因为拍了一张照被切走。
+fn upload_capture(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, path: &str) {
     let root = match active_workspace_root(desktop, shared) {
         Ok(root) => root,
         Err(error) => {
@@ -7826,8 +7826,18 @@ fn upload_photo(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, path: &str
         &[path.to_string()],
         true,
         false,
-        "张照片",
+        capture_noun(path),
     );
+}
+
+/// 提示里的量词按文件后缀区分：同一张输入卡上可能是照片，也可能是一段视频。
+fn capture_noun(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".mp4") || lower.ends_with(".3gp") || lower.ends_with(".webm") {
+        "段视频"
+    } else {
+        "张照片"
+    }
 }
 
 /// Shared body of the two upload paths. `reload` keeps the working-directory

@@ -17,6 +17,8 @@ import zipfile
 
 
 LINUX_MACHINES = {"x64": 62, "arm64": 183}
+# Mach-O cputype for 64-bit little-endian images (MH_MAGIC_64).
+MACHO_CPU_TYPES = {"x64": 0x01000007, "arm64": 0x0100000C}
 RUN_MARKER = b"__WUNDER_PAYLOAD_BELOW__\n"
 PORTABLE_MARKER = b"__WUNDER_PORTABLE_PAYLOAD__\n"
 GZIP_MAGIC = b"\x1f\x8b\x08"
@@ -34,6 +36,16 @@ def check_elf(path, machine):
         header = stream.read(20)
     if header[:4] != b"\x7fELF" or struct.unpack("<H", header[18:20])[0] != machine:
         raise RuntimeError("ELF architecture mismatch: " + path.name)
+
+
+def check_macho(path, architecture, label=None):
+    label = label or path.name
+    with path.open("rb") as stream:
+        header = stream.read(8)
+    if len(header) < 8 or header[:4] != b"\xcf\xfa\xed\xfe":
+        raise RuntimeError("not a 64-bit little-endian Mach-O image: " + label)
+    if struct.unpack("<I", header[4:8])[0] != MACHO_CPU_TYPES[architecture]:
+        raise RuntimeError("Mach-O architecture mismatch: " + label)
 
 
 def check_pe_i386(path):
@@ -78,6 +90,73 @@ def check_desktop_archive(archive, architecture):
     try:
         check_elf(executable, LINUX_MACHINES[architecture])
         check_glibc(executable)
+    finally:
+        executable.unlink()
+
+
+def archive_member(archive, suffix):
+    """Stream one member out of a tar.gz by path suffix (the .app prefix varies)."""
+    normalized = suffix.lstrip("./")
+    with tarfile.open(str(archive), "r:gz") as stream:
+        for member in stream:
+            name = member.name.lstrip("./")
+            if member.isfile() and name.endswith(normalized):
+                temporary = tempfile.NamedTemporaryFile(prefix="wunder-ci-", suffix=".bin", delete=False)
+                with temporary:
+                    with stream.extractfile(member) as source:
+                        temporary.write(source.read())
+                return Path(temporary.name)
+    raise RuntimeError("%s is missing %s" % (archive.name, suffix))
+
+
+def check_macos_archive(archive, architecture):
+    with tarfile.open(str(archive), "r:gz") as stream:
+        names = {member.name.lstrip("./") for member in stream.getmembers()}
+    required = {
+        "wunder-desktop.app/Contents/MacOS/wunder-desktop",
+        "wunder-desktop.app/Contents/Info.plist",
+        "wunder-desktop.app/Contents/Resources/wunder.icns",
+        "wunder-desktop.app/Contents/Resources/config/wunder.yaml",
+    }
+    missing = sorted(required - names)
+    if missing:
+        raise RuntimeError("desktop bundle is not a .app layout: " + ", ".join(missing))
+    executable = archive_member(archive, "wunder-desktop.app/Contents/MacOS/wunder-desktop")
+    try:
+        check_macho(executable, architecture, "Contents/MacOS/wunder-desktop")
+    finally:
+        executable.unlink()
+    if "wunder-desktop.app/Contents/Resources/wunder-macos-supplement.json" in names:
+        check_macos_supplement(archive, names, architecture)
+
+
+def check_macos_supplement(archive, names, architecture):
+    """A bundled supplement must carry the complete opt/ layout, not just a manifest."""
+    required = {
+        "wunder-desktop.app/Contents/Resources/opt/rg/bin/rg",
+    }
+    browser = None
+    for name in names:
+        if name.endswith("/Chromium.app/Contents/MacOS/Chromium") and "/opt/browser/chromium-" in name:
+            browser = name
+            break
+    if browser is None:
+        raise RuntimeError("macOS supplement has no bundled Chromium")
+    missing = sorted(required - names)
+    if missing:
+        raise RuntimeError("macOS supplement is incomplete: " + ", ".join(missing))
+    for suffix in sorted(required) + [browser]:
+        binary = archive_member(archive, suffix)
+        try:
+            check_macho(binary, architecture, suffix.rsplit("/", 1)[-1])
+        finally:
+            binary.unlink()
+
+
+def check_macos_cli_archive(archive, architecture):
+    executable = archive_member(archive, "/wunder-cli")
+    try:
+        check_macho(executable, architecture, "wunder-cli")
     finally:
         executable.unlink()
 
@@ -146,6 +225,16 @@ def main():
             check_pe_i386(extra)
         reject_unexpected(directory, ["wunder-desktop-*-win7-x86.exe"])
         print("PASS: win7-x86 PE headers (i386)")
+        return
+    if architecture.startswith("macos-"):
+        mac_arch = architecture.split("-", 1)[1]
+        desktop = find_single(directory, "wunder-desktop-*-macos-" + mac_arch + ".tar.gz", "macOS desktop bundle")
+        cli = find_single(directory, "wunder-cli-*-macos-" + mac_arch + ".tar.gz", "macOS CLI archive")
+        check_macos_archive(desktop, mac_arch)
+        check_macos_cli_archive(cli, mac_arch)
+        reject_unexpected(directory, ["wunder-desktop-*-macos-" + mac_arch + ".tar.gz",
+                                      "wunder-cli-*-macos-" + mac_arch + ".tar.gz"])
+        print("PASS: " + mac_arch + " macOS .app bundle and CLI archive, Mach-O gates")
         return
     if architecture == "android-arm64":
         apk = find_single(directory, "wunder-android-*-arm64.apk", "Android APK")

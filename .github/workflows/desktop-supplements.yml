@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       force_rebuild:
-        description: '忽略缓存，强制重建三种补充包'
+        description: '忽略缓存，强制重建四种补充包'
         type: boolean
         default: false
   push:
@@ -13,7 +13,7 @@ on:
       - '.github/workflows/desktop-supplements.yml'
 
 # 补充包基本不变：构建输入（打包脚本/清单/requirements/Dockerfile）决定缓存键，
-# 输入未变时三个包直接命中缓存，仅把缓存产物重新上传到固定 release。
+# 输入未变时四个包直接命中缓存，仅把缓存产物重新上传到固定 release。
 permissions:
   contents: write
 
@@ -31,6 +31,7 @@ jobs:
       win7_key: ${{ steps.keys.outputs.win7_key }}
       linux_amd64_key: ${{ steps.keys.outputs.linux_amd64_key }}
       linux_arm64_key: ${{ steps.keys.outputs.linux_arm64_key }}
+      macos_arm64_key: ${{ steps.keys.outputs.macos_arm64_key }}
     steps:
       - uses: actions/checkout@v4
       - id: keys
@@ -48,6 +49,9 @@ jobs:
           echo "win7_key=wunder-supplement-win7-ia32-v5-${win7_hash}-${browser_pin}-${pwsh_pin}" >> "$GITHUB_OUTPUT"
           echo "linux_amd64_key=wunder-supplement-linux-amd64-v3-${linux_hash}" >> "$GITHUB_OUTPUT"
           echo "linux_arm64_key=wunder-supplement-linux-arm64-v3-${linux_hash}" >> "$GITHUB_OUTPUT"
+          # macOS 补充包只有 arm64：清单里的 Chromium/ripgrep pin 与构建脚本共同决定缓存。
+          macos_hash="${{ hashFiles('packaging/macos/scripts/build_macos_supplement.py', 'packaging/macos/scripts/macos-supplement-manifest.json') }}"
+          echo "macos_arm64_key=wunder-supplement-macos-arm64-v1-${macos_hash}" >> "$GITHUB_OUTPUT"
 
   build-win7-ia32:
     needs: [prepare]
@@ -372,11 +376,45 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-macos-arm64:
+    needs: [prepare]
+    # 构建脚本只做下载、解包和 Mach-O 头校验，不需要 macOS 宿主；
+    # 放在 Linux runner 上更快，也和 nightly 的纯下载式组包保持一致。
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Restore the cached macOS supplement
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: target/supplement/dist/wunder-supplement-macos-arm64.tar.gz
+          key: ${{ needs.prepare.outputs.macos_arm64_key }}
+      - name: Build macOS arm64 supplement
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 packaging/macos/scripts/build_macos_supplement.py \
+            --output-dir target/supplement/dist \
+            --downloads-dir target/supplement/downloads
+          ls -lh target/supplement/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: supplement-macos-arm64
+          path: target/supplement/dist/wunder-supplement-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   publish-supplements:
     needs:
       - prepare
       - build-win7-ia32
       - build-linux
+      - build-macos-arm64
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -386,16 +424,17 @@ jobs:
           pattern: supplement-*
           path: release-assets
           merge-multiple: true
-      - name: Verify exactly three supplement packs
+      - name: Verify exactly four supplement packs
         shell: bash
         run: |
           set -euo pipefail
           mapfile -t files < <(find release-assets -type f -maxdepth 2 | sort)
-          test "${#files[@]}" -eq 3 || { printf 'unexpected asset set:\n'; printf '%s\n' "${files[@]}"; exit 1; }
+          test "${#files[@]}" -eq 4 || { printf 'unexpected asset set:\n'; printf '%s\n' "${files[@]}"; exit 1; }
           for expected in \
             'wunder-supplement-win7-ia32-common.zip' \
             'wunder-supplement-linux-amd64.tar.gz' \
-            'wunder-supplement-linux-arm64.tar.gz'; do
+            'wunder-supplement-linux-arm64.tar.gz' \
+            'wunder-supplement-macos-arm64.tar.gz'; do
             test -f "release-assets/$expected" || { echo "missing $expected"; exit 1; }
           done
           printf '%s\n' "${files[@]}"

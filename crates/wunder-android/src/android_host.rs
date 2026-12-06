@@ -258,6 +258,17 @@ pub fn pick_attachment_files(dir: &str) {
 /// back through the pick queue so the engine copies it into the workspace
 /// exactly like an uploaded file (and attaches it to the thread).
 pub fn take_photo(dir: &str) {
+    open_camera(dir, "takePhoto");
+}
+
+/// Native video capture. Same staging contract as `take_photo`: the clip is
+/// written into the app cache by the system camera app, then the engine moves
+/// it into the workspace and attaches it to the thread.
+pub fn record_video(dir: &str) {
+    open_camera(dir, "recordVideo");
+}
+
+fn open_camera(dir: &str, method: &str) {
     if let Ok(mut pending) = PENDING_PICK.lock() {
         *pending = Some(PickTarget::Workspace {
             dir: dir.to_string(),
@@ -270,9 +281,9 @@ pub fn take_photo(dir: &str) {
     let Ok(mut env) = host.vm.attach_current_thread() else {
         return;
     };
-    if let Err(error) = env.call_static_method(&host.ui_bridge, "takePhoto", "()V", &[]) {
+    if let Err(error) = env.call_static_method(&host.ui_bridge, method, "()V", &[]) {
         clear_java_exception(&mut env);
-        log::error!("open the camera: {error}");
+        log::error!("open the camera ({method}): {error}");
     }
 }
 

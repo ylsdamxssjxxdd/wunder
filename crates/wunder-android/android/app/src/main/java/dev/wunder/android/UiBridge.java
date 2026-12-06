@@ -69,6 +69,7 @@ public final class UiBridge {
     private static final int REQUEST_SAVE_FILE = 0x5702;
     private static final int REQUEST_RECORD_AUDIO = 0x5703;
     private static final int REQUEST_TAKE_PHOTO = 0x5704;
+    private static final int REQUEST_RECORD_VIDEO = 0x5705;
     // 桌面版 caps one drop at twenty files; keep the same bound on the phone.
     private static final int MAX_PICKED = 20;
     // Same capture contract as the desktop recorder: 16 kHz mono PCM WAV,
@@ -81,7 +82,7 @@ public final class UiBridge {
     private static volatile Consumer<Boolean> handlesSuppression;
     private static String pendingSaveSource;
     private static String pendingSaveName;
-    /** Where the in-flight camera capture must write, or null. */
+    /** Where the in-flight camera capture (photo or clip) must write, or null. */
     private static File pendingCameraFile;
     // Results wait here until the engine's UI tick polls them. Java must not
     // call into the native library: NativeActivity loads it through the
@@ -837,6 +838,57 @@ public final class UiBridge {
     }
 
     /**
+     * 录像：与拍照走同一条暂存链路，只是系统相机以录像模式打开，成片写进
+     * 应用缓存（{@code video_<n>.mp4}），再由引擎搬进工作区并挂到输入框。
+     * 片段不进相册、不需要存储权限，录音由相机应用自己负责。
+     */
+    public static void recordVideo() {
+        Activity current = activity.get();
+        if (current == null) {
+            publishPick(new ArrayList<>());
+            return;
+        }
+        current.runOnUiThread(() -> {
+            // 拍照与录像共用一台相机：上一段还没回来时不能再占一个落盘目标。
+            if (pendingCameraFile != null) {
+                return;
+            }
+            File target;
+            Uri output;
+            try {
+                File root = new File(current.getCacheDir(), "wunder-camera");
+                //noinspection ResultOfMethodCallIgnored
+                root.mkdirs();
+                target = nextNumberedFile(root, "video", "mp4");
+                if (target == null) {
+                    throw new IOException("no free video name");
+                }
+                output = PhotoProvider.uriFor(current, target);
+            } catch (Exception error) {
+                publishPick(singlePath("!无法准备录像文件"));
+                return;
+            }
+            Intent intent = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, output);
+            // 1 = 高质量，由相机应用按设备能力决定实际分辨率与码率。
+            intent.putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // 与拍照一致：部分 ROM 只认 clip data 上携带的授权。
+            intent.setClipData(ClipData.newRawUri("wunder-video", output));
+            pendingCameraFile = target;
+            try {
+                current.startActivityForResult(intent, REQUEST_RECORD_VIDEO);
+            } catch (Exception error) {
+                pendingCameraFile = null;
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+                publishPick(singlePath("!没有可用的相机应用"));
+            }
+        });
+    }
+
+    /**
      * Reserve the next free {@code <prefix>_<n>.<extension>} in {@code directory}.
      *
      * <p>A serial keeps camera output readable and ordered: the model can say
@@ -1361,6 +1413,8 @@ public final class UiBridge {
             stagePickedDirectory(current, resultCode, data);
         } else if (requestCode == REQUEST_TAKE_PHOTO) {
             stageCameraPhoto();
+        } else if (requestCode == REQUEST_RECORD_VIDEO) {
+            stageCameraVideo(current, data);
         } else if (requestCode == REQUEST_SAVE_FILE) {
             finishSave(current, resultCode, data);
         }
@@ -1390,6 +1444,59 @@ public final class UiBridge {
         ArrayList<String> list = new ArrayList<>();
         list.add(value);
         return list;
+    }
+
+    /**
+     * 收下刚录好的片段。多数相机应用直接写进 {@code EXTRA_OUTPUT}；个别 ROM
+     * 忽略该参数，把成片放进自己的媒体库后只在返回 Intent 里给一个 URI，这种
+     * 情况在后台把内容复制回预定的缓存文件，保证引擎拿到的始终是本地路径。
+     */
+    private static void stageCameraVideo(Activity current, Intent data) {
+        File file = pendingCameraFile;
+        pendingCameraFile = null;
+        Uri saved = data == null ? null : data.getData();
+        if (file == null) {
+            publishPick(new ArrayList<>());
+            return;
+        }
+        Context context = current.getApplicationContext();
+        // 视频可能是几十上百 MB，复制不能压在主线程上。
+        new Thread(() -> {
+            // 少数相机应用在把结果交回之后才写完最后几帧，给它一点落盘时间。
+            for (int attempt = 0; attempt < 30 && file.length() == 0; attempt++) {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException interrupted) {
+                    break;
+                }
+            }
+            if (file.length() > 0) {
+                publishPick(singlePath(file.getAbsolutePath()));
+                return;
+            }
+            if (saved == null) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                publishPick(new ArrayList<>());
+                return;
+            }
+            boolean copied = false;
+            try (InputStream input = context.getContentResolver().openInputStream(saved);
+                 OutputStream output = new FileOutputStream(file)) {
+                if (input != null) {
+                    copy(input, output);
+                    copied = file.length() > 0;
+                }
+            } catch (Exception ignored) {
+            }
+            if (copied) {
+                publishPick(singlePath(file.getAbsolutePath()));
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                publishPick(new ArrayList<>());
+            }
+        }, "wunder-video").start();
     }
 
     private static void stagePickedDirectory(Activity current, int resultCode, Intent data) {
