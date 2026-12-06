@@ -8228,7 +8228,6 @@ dependencies = [
  "vt100",
  "windows 0.52.0",
  "windows-sys 0.52.0",
- "windows-sys 0.59.0",
  "winit",
  "wunder-desktop",
  "wunder-icon-builder",

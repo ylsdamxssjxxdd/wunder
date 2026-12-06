@@ -182,10 +182,12 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         let request = DIALOG_GENERATION.with(Cell::get);
         let weak = weak.clone();
         let api = api.clone();
-        // The native chooser blocks its thread; keep it off the UI thread.
-        std::thread::spawn(move || {
-            let picked = crate::file_dialog::pick_directory("选择工作区文件夹");
-            let _ = slint::invoke_from_event_loop(move || {
+        // The native chooser is modal; it owns the window and reports back on
+        // the event loop instead of blocking this callback.
+        crate::file_dialog::pick_directory_async(
+            &app.window(),
+            "选择工作区文件夹",
+            move |picked| {
                 let Some(app) = weak.upgrade() else { return };
                 PICKING_FOLDER.with(|slot| slot.set(false));
                 let state = app.global::<WorkspaceDialogState>();
@@ -210,8 +212,8 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
                     String::new()
                 };
                 spawn_validation(api, app.as_weak(), picked, id, invalidate_dialog());
-            });
-        });
+            },
+        );
     });
     let weak = app.as_weak();
     state.on_clear_folder(move || {

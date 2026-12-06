@@ -1,7 +1,9 @@
-//! Native single-file pickers for the desktop settings flow. Windows uses the
-//! classic common dialog through the already-linked windows-sys bindings; other
-//! desktop platforms fall back to the dialog helpers that ship with the desktop
-//! environment, and return None when none is available.
+//! Native file and folder pickers for the desktop settings flow. Windows uses
+//! the classic common dialog through the already-linked windows-sys bindings,
+//! except folder selection, which uses the modern IFileOpenDialog on a
+//! dedicated STA thread; other desktop platforms fall back to the dialog
+//! helpers that ship with the desktop environment, and return None when none is
+//! available.
 
 /// Pick one supplement archive; `None` means the user cancelled or no native
 /// picker is available on this platform.
@@ -563,58 +565,120 @@ fn pick_linux_attachments() -> Vec<String> {
         .collect()
 }
 
-/// Pick an existing directory for workspace binding; `None` means the user
-/// cancelled or no native picker is available on this platform.
-pub fn pick_directory(title: &str) -> Option<String> {
+/// Pick an existing directory for workspace binding or export. The native
+/// chooser pumps a modal message loop, so it never runs on the caller's thread:
+/// entering it from a Slint callback freezes the workbench and leaves the
+/// dialog without a responsive parent (the reported "export hangs, no folder
+/// window" failure on Windows). It owns `window`, runs on a dedicated STA
+/// thread, and reports the selection back on the Slint event loop.
+/// `None` means the user cancelled or no native picker is available.
+pub fn pick_directory_async(
+    window: &slint::Window,
+    title: &str,
+    on_done: impl FnOnce(Option<String>) + Send + 'static,
+) {
+    let title = title.to_owned();
+    let owner = window_owner(window);
+    std::thread::spawn(move || {
+        let picked = pick_directory_blocking(&title, owner);
+        let _ = slint::invoke_from_event_loop(move || on_done(picked));
+    });
+}
+
+/// Native top-level handle used as the dialog owner; 0 means "no owner", which
+/// is also what every non-Windows backend gets (the helper window there has no
+/// cross-process owner notion).
+#[cfg(windows)]
+fn window_owner(window: &slint::Window) -> isize {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    match window.window_handle().window_handle() {
+        Ok(handle) => match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => win32.hwnd.get(),
+            _ => 0,
+        },
+        Err(_) => 0,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_owner(_window: &slint::Window) -> isize {
+    0
+}
+
+fn pick_directory_blocking(title: &str, owner: isize) -> Option<String> {
     #[cfg(windows)]
     {
-        pick_windows_directory(title)
+        pick_windows_directory(title, owner)
     }
     #[cfg(not(windows))]
     {
+        let _ = owner;
         pick_linux_directory(title)
     }
 }
 
 #[cfg(windows)]
-fn pick_windows_directory(title: &str) -> Option<String> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys_dialog::Win32::System::Com::CoTaskMemFree;
-    use windows_sys_dialog::Win32::UI::Shell::{
-        SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
-        BROWSEINFOW,
+fn pick_windows_directory(title: &str, owner: isize) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
 
-    let mut display = [0u16; 260];
-    let mut title_wide: Vec<u16> = OsString::from(title).encode_wide().collect();
-    title_wide.push(0);
-    let mut dialog: BROWSEINFOW = unsafe { std::mem::zeroed() };
-    dialog.hwndOwner = std::ptr::null_mut();
-    dialog.pszDisplayName = display.as_mut_ptr();
-    dialog.lpszTitle = title_wide.as_ptr();
-    dialog.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    let pidl = unsafe { SHBrowseForFolderW(&dialog) };
-    if pidl.is_null() {
+    // The shell folder picker is an STA COM client. A worker thread starts with
+    // no apartment, and the legacy BIF_NEWDIALOGSTYLE picker silently refuses to
+    // display on such a thread, which is exactly the "clicked export, no
+    // directory window" symptom. Claim the STA for as long as the dialog lives;
+    // CoInitializeEx's S_FALSE (already initialized) still needs CoUninitialize.
+    if let Err(error) = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) } {
+        // 没有 STA 时 shell 选择器不会显示，只能静默取消；这条是排查
+        // 「点了导出没有窗口」时唯一的外部线索。
+        eprintln!("[file-dialog] 目录选择器 COM STA 初始化失败: {error}");
         return None;
     }
-    let mut path = [0u16; 260];
-    let ok = unsafe { SHGetPathFromIDListW(pidl, path.as_mut_ptr()) };
-    unsafe { CoTaskMemFree(pidl.cast()) };
-    if ok == 0 {
-        return None;
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
     }
-    let end = path
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(path.len());
-    let picked = OsString::from_wide(&path[..end])
-        .to_string_lossy()
-        .into_owned();
-    if picked.trim().is_empty() {
-        None
-    } else {
-        Some(picked)
+    let _apartment = Apartment;
+
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let dialog: IFileOpenDialog =
+        match unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) } {
+            Ok(dialog) => dialog,
+            Err(error) => {
+                eprintln!("[file-dialog] 目录选择器创建失败: {error}");
+                return None;
+            }
+        };
+    unsafe {
+        dialog
+            .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR)
+            .ok()?;
+        dialog.SetTitle(PCWSTR(title.as_ptr())).ok()?;
+        // Cancelling is the caller's normal "keep current value" path; every
+        // other failure means the dialog could not be shown at all.
+        if let Err(error) = dialog.Show(HWND(owner)) {
+            const ERROR_CANCELLED: i32 = 0x8007_04C7u32 as i32;
+            if error.code().0 != ERROR_CANCELLED {
+                eprintln!("[file-dialog] 目录选择器无法显示（owner={owner}）: {error}");
+            }
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let picked = name.to_string().ok();
+        CoTaskMemFree(Some(name.0.cast()));
+        let picked = picked?;
+        (!picked.trim().is_empty()).then_some(picked)
     }
 }
 

@@ -130,6 +130,56 @@ pub(crate) fn sync_tool_group_selection(app: &MainWindow) {
     }
 }
 
+/// Restore one archived thread, optionally rebinding it to a picked workspace
+/// folder. The folder chooser is asynchronous, so both the orphaned and the
+/// normal path converge here once the choice (or its cancellation) is known.
+fn restore_archived_thread(
+    weak: slint::Weak<MainWindow>,
+    api: Arc<NativeDesktop>,
+    id: String,
+    picked: Option<String>,
+) {
+    let Some(app) = weak.upgrade() else { return };
+    app.set_expert_saving(true);
+    let weak = app.as_weak();
+    std::thread::spawn(move || {
+        let result = api.restore_session(&id, picked.as_deref());
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            app.set_expert_saving(false);
+            match result {
+                Ok(restored) => {
+                    app.set_archive_detail_open(false);
+                    let name = restored.workspace_name.trim();
+                    if restored.workspace_restored && !name.is_empty() {
+                        crate::feedback::success(
+                            &app,
+                            &format!("线程已还原，工作区「{name}」已按原文件夹恢复"),
+                            &format!("Thread restored; workspace \"{name}\" re-created"),
+                        );
+                    } else if restored.rebound && !name.is_empty() {
+                        crate::feedback::success(
+                            &app,
+                            &format!("线程已还原到「{name}」"),
+                            &format!("Thread restored to \"{name}\""),
+                        );
+                    } else {
+                        crate::feedback::success(&app, "线程已还原", "Thread restored");
+                    }
+                    // The archive row is gone; the thread is back in the
+                    // tree. Leave the archive page and open it after the
+                    // catalogue read lands, so the restore is visible
+                    // instead of silent.
+                    app.set_settings_open(false);
+                    crate::navigation_ui::request_thread_reveal(&app, &id);
+                    app.invoke_refresh_expert();
+                    app.invoke_refresh_chat();
+                }
+                Err(error) => crate::feedback::failure(&app, error.to_string()),
+            }
+        });
+    });
+}
+
 pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
     let generation = Arc::new(AtomicU64::new(0));
     let busy = Arc::new(AtomicBool::new(false));
@@ -502,58 +552,26 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         // A thread whose workspace was deleted has no recorded folder left
         // (older archives predate the snapshot). Ask for it once, so the
         // restored thread lands back in its own folder; cancelling falls back
-        // to the default workspace inside the façade.
+        // to the default workspace inside the façade. The chooser runs off the
+        // UI thread, so the restore starts from its completion callback.
         let orphaned = app
             .get_expert_archives()
             .iter()
             .find(|card| card.id == id.as_str())
             .is_some_and(|card| card.workspace_orphaned);
-        let picked = orphaned
-            .then(|| {
-                crate::file_dialog::pick_directory(
-                    "选择原工作区的文件夹（取消则还原到默认工作区）",
-                )
-            })
-            .flatten();
-        app.set_expert_saving(true);
-        let api = restore_api.clone();
-        let weak = app.as_weak();
-        std::thread::spawn(move || {
-            let result = api.restore_session(&id, picked.as_deref());
-            let _ = weak.upgrade_in_event_loop(move |app| {
-                app.set_expert_saving(false);
-                match result {
-                    Ok(restored) => {
-                        app.set_archive_detail_open(false);
-                        let name = restored.workspace_name.trim();
-                        if restored.workspace_restored && !name.is_empty() {
-                            crate::feedback::success(
-                                &app,
-                                &format!("线程已还原，工作区「{name}」已按原文件夹恢复"),
-                                &format!("Thread restored; workspace \"{name}\" re-created"),
-                            );
-                        } else if restored.rebound && !name.is_empty() {
-                            crate::feedback::success(
-                                &app,
-                                &format!("线程已还原到「{name}」"),
-                                &format!("Thread restored to \"{name}\""),
-                            );
-                        } else {
-                            crate::feedback::success(&app, "线程已还原", "Thread restored");
-                        }
-                        // The archive row is gone; the thread is back in the
-                        // tree. Leave the archive page and open it after the
-                        // catalogue read lands, so the restore is visible
-                        // instead of silent.
-                        app.set_settings_open(false);
-                        crate::navigation_ui::request_thread_reveal(&app, &id);
-                        app.invoke_refresh_expert();
-                        app.invoke_refresh_chat();
-                    }
-                    Err(error) => crate::feedback::failure(&app, error.to_string()),
-                }
-            });
-        });
+        if orphaned {
+            // Block a second archive action while the chooser is open.
+            app.set_expert_saving(true);
+            let weak = weak.clone();
+            let api = restore_api.clone();
+            crate::file_dialog::pick_directory_async(
+                &app.window(),
+                "选择原工作区的文件夹（取消则还原到默认工作区）",
+                move |picked| restore_archived_thread(weak, api, id, picked),
+            );
+        } else {
+            restore_archived_thread(weak.clone(), restore_api.clone(), id, None);
+        }
     });
     let weak = app.as_weak();
     let delete_api = api.clone();

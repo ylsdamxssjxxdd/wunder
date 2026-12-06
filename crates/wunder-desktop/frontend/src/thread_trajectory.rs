@@ -11,6 +11,7 @@ use chrono::{Local, TimeZone};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -64,6 +65,11 @@ const CONTEXT_RAW_KINDS: [&str; 8] = [
 /// evaluated against this reference track width.  It only affects how many
 /// labels are generated, not the position of any span.
 const AXIS_WIDTH_PX: f64 = 1000.0;
+
+/// The export folder picker runs on its own thread, so a second click while it
+/// is open would stack dialogs (the Linux helper is not modal to the
+/// workbench). Only one export chooser may be in flight at a time.
+static EXPORT_PICKING: AtomicBool = AtomicBool::new(false);
 
 /// Return the same deterministic shape as the web export download:
 /// `<session-id>-<Date.now()>.jsonl`.
@@ -4388,44 +4394,64 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
     let (weak, current, backend) = (app.as_weak(), state.clone(), api.clone());
     app.on_traj_export(move || {
         let Some(app) = weak.upgrade() else { return };
-        let session = current.borrow().session.clone();
-        let cloud = current.borrow().cloud;
-        if session.is_empty() {
+        let (session, cloud) = {
+            let current = current.borrow();
+            (current.session.clone(), current.cloud)
+        };
+        if session.is_empty() || EXPORT_PICKING.swap(true, Ordering::AcqRel) {
             return;
         }
-        let Some(directory) = crate::file_dialog::pick_directory("导出线程日志") else {
-            return;
-        };
-        let path = std::path::Path::new(&directory)
-            .join(trajectory_export_filename_now(&session))
-            .to_string_lossy()
-            .into_owned();
-        let (tx, rx) = sync_channel(1);
+        let weak = weak.clone();
         let backend = backend.clone();
-        std::thread::spawn(move || {
-            let result = if cloud {
-                backend.cloud_export_thread_log(&session, std::path::Path::new(&path))
-            } else {
-                backend.export_thread_log(&session, std::path::Path::new(&path))
-            };
-            let _ = tx.send((path, result));
-        });
-        let weak_done = app.as_weak();
-        poll(move || {
-            let Ok((path, result)) = rx.try_recv() else {
-                return false;
-            };
-            if let Some(app) = weak_done.upgrade() {
-                match result {
-                    Ok(()) => {
-                        app.set_status(format!("线程日志已导出：{path}").into());
-                        crate::native_pages::show_toast(&app, format!("线程日志已导出：{path}"), 1);
+        // The shell chooser pumps a native modal loop; running it here froze the
+        // workbench before the dialog could paint. Let it own the window from a
+        // dedicated thread and continue on the event loop once a folder is
+        // picked.
+        crate::file_dialog::pick_directory_async(
+            &app.window(),
+            "导出线程日志",
+            move |directory| {
+                EXPORT_PICKING.store(false, Ordering::Release);
+                let Some(app) = weak.upgrade() else { return };
+                let Some(directory) = directory else { return };
+                let path = std::path::Path::new(&directory)
+                    .join(trajectory_export_filename_now(&session))
+                    .to_string_lossy()
+                    .into_owned();
+                let (tx, rx) = sync_channel(1);
+                let backend = backend.clone();
+                std::thread::spawn(move || {
+                    let result = if cloud {
+                        backend.cloud_export_thread_log(&session, std::path::Path::new(&path))
+                    } else {
+                        backend.export_thread_log(&session, std::path::Path::new(&path))
+                    };
+                    let _ = tx.send((path, result));
+                });
+                let weak_done = app.as_weak();
+                poll(move || {
+                    let Ok((path, result)) = rx.try_recv() else {
+                        return false;
+                    };
+                    if let Some(app) = weak_done.upgrade() {
+                        match result {
+                            Ok(()) => {
+                                app.set_status(format!("线程日志已导出：{path}").into());
+                                crate::native_pages::show_toast(
+                                    &app,
+                                    format!("线程日志已导出：{path}"),
+                                    1,
+                                );
+                            }
+                            Err(error) => {
+                                app.set_status(format!("导出线程日志失败：{error}").into())
+                            }
+                        }
                     }
-                    Err(error) => app.set_status(format!("导出线程日志失败：{error}").into()),
-                }
-            }
-            true
-        });
+                    true
+                });
+            },
+        );
     });
 
     let (weak, current) = (app.as_weak(), state.clone());

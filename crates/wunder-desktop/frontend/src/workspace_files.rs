@@ -22,6 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wunder_desktop::native::{CloudOpOutcome, NativeInterlinkEntry, NativeInterlinkListing};
@@ -184,6 +185,10 @@ static DESKTOP: RefCell<Option<Arc<NativeDesktop>>> = const { RefCell::new(None)
     static SEARCH_TIMER: RefCell<Timer> = RefCell::new(Timer::default());
     static SEARCH_SERIAL: Cell<u64> = const { Cell::new(0) };
 }
+
+/// The export chooser runs on its own thread, so the workbench stays
+/// interactive while it is open; one chooser at a time is enough.
+static DOWNLOAD_PICKING: AtomicBool = AtomicBool::new(false);
 
 /// Which workspace the file panel mirrors: the cloud account workspace
 /// (default) or one locally bound workspace folder, keyed by its root path.
@@ -1719,14 +1724,16 @@ fn batch_download(app: &MainWindow, api: Arc<NativeDesktop>) {
         run_batch_download(app, api, targets, String::new());
         return;
     }
+    if DOWNLOAD_PICKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let weak = app.as_weak();
-    std::thread::spawn(move || {
-        let picked = crate::file_dialog::pick_directory("选择导出位置");
-        let _ = weak.upgrade_in_event_loop(move |app| {
-            if let Some(destination) = picked {
-                run_batch_download(&app, api, targets, destination);
-            }
-        });
+    crate::file_dialog::pick_directory_async(&app.window(), "选择导出位置", move |picked| {
+        DOWNLOAD_PICKING.store(false, Ordering::Release);
+        let Some(app) = weak.upgrade() else { return };
+        if let Some(destination) = picked {
+            run_batch_download(&app, api, targets, destination);
+        }
     });
 }
 
