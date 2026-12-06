@@ -1471,6 +1471,17 @@ pub(crate) fn select_model_key(app: &MainWindow, key: &str) {
         .iter()
         .find(|model| model.key == key)
         .unwrap_or_default();
+    // `apply_settings` is the only catalogue projection, and it runs on its own
+    // worker: on a slow disk the opened thread's snapshot can land first, when
+    // the catalogue is still empty. The key is the composer label, so clearing
+    // it here made a pinned thread read as the inherited/default model until the
+    // user reopened it. Keep the pin while no catalogue is projected; the
+    // settings projection re-enters this helper with the same key and fills the
+    // remaining fields.
+    if model.key.is_empty() && !key.is_empty() && models.row_count() == 0 {
+        app.set_selected_model_key(key.into());
+        return;
+    }
     // This helper is used by the composer and session restore. Keep the
     // composer projection updated without routing through the settings
     // editor selection callback.
@@ -1686,6 +1697,18 @@ mod tests {
         assert_eq!(app.get_selected_model_key(), "extra-model");
         super::select_model_key(&app, "missing-model");
         assert!(app.get_selected_model_key().is_empty());
+        // 启动竞态：线程快照可能先于设置投影到达，此时目录还是空的。线程钉选
+        // 的 key 必须保留（它就是输入区标签），否则会先回落到默认模型，只有
+        // 重新打开线程才恢复。
+        super::model_catalogue().set(&app, Vec::new());
+        super::select_model_key(&app, "thread-pinned");
+        assert_eq!(app.get_selected_model_key(), "thread-pinned");
+        assert!(app.get_selected_model_name().is_empty());
+        // 目录补齐后，投影同一 key 会补全其余字段而不是继续显示缺失态。
+        super::model_catalogue().set(&app, vec![card("thread-pinned")]);
+        super::select_model_key(&app, "thread-pinned");
+        assert_eq!(app.get_selected_model_key(), "thread-pinned");
+        assert_eq!(app.get_selected_model_name(), "sample-model");
     }
 
     /// 模型页的提供方下拉按类型收敛（对齐 web/modules/llm.js 的

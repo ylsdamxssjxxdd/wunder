@@ -380,6 +380,39 @@ fn apply_thinking_budget(payload: &mut Value, config: &LlmModelConfig) {
     }
 }
 
+/// 提供方是否认识思考预算字段，与 `apply_thinking_budget` 的分支保持一致。
+fn provider_accepts_thinking_budget(config: &LlmModelConfig) -> bool {
+    matches!(
+        normalize_provider(config.provider.as_deref()).as_str(),
+        "openai_compatible"
+            | "vllm"
+            | "vllm_ascend"
+            | "vllm_omni"
+            | "wunder_cloud"
+            | "qwen"
+            | "siliconflow"
+            | "openrouter"
+    )
+}
+
+/// 端点是否在本机。本地引擎（gufo/llama.cpp）会把 reasoning effort 渲染进
+/// prompt 顶部，切换 effort 等于改写整条前缀，所以这类端点优先用服务端预算。
+fn is_loopback_url(url: &str) -> bool {
+    let authority = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
 /// Anthropic 的思考预算在 `thinking` 对象里，且要求 budget ≥ 1024、
 /// max_tokens > budget；开启扩展思考时 temperature 必须为 1。
 fn apply_anthropic_thinking(payload: &mut Value, config: &LlmModelConfig) {
@@ -1191,6 +1224,24 @@ impl LlmClient {
         next
     }
 
+    /// 触顶重试用：只补思考预算，不动 `reasoning_effort`，保住 prompt 前缀。
+    fn with_thinking_budget(&self, budget: u32) -> Self {
+        let mut next = self.clone();
+        next.config.thinking_token_budget = Some(budget);
+        next
+    }
+
+    /// 本地端点把 effort 写进 prompt，换 effort 会让整条前缀从第一个 token
+    /// 起失效；这类端点优先让服务端按预算收敛思考。
+    fn prefers_thinking_budget_retry(&self) -> bool {
+        if !provider_accepts_thinking_budget(&self.config) {
+            return false;
+        }
+        resolve_base_url(&self.config)
+            .map(|url| is_loopback_url(&url))
+            .unwrap_or(false)
+    }
+
     // Compute the degraded effort for one retry after the provider rejected
     // the configured effort; None means the failure is unrelated (no retry).
     fn reasoning_effort_retry_step(&self, status: u16, body: &str) -> Option<Option<String>> {
@@ -1552,29 +1603,53 @@ impl LlmClient {
                 usage,
             } => (partial_reasoning, None, usage),
         };
-        warn!("thinking budget exhausted; retrying once with thinking disabled");
-        let resend_client = self.with_reasoning_effort(Some("none".to_string()));
+        // 本地端点（gufo/llama.cpp）把 effort 渲染进 prompt，切成 none 会让整条
+        // 前缀从第一个 token 起失效；这类端点改用服务端预算收敛，effort 不变。
+        let budget_retry = (budget_tokens.is_none() && self.prefers_thinking_budget_retry())
+            .then(|| self.with_thinking_budget(DEFAULT_THINKING_TOKEN_BUDGET))
+            .and_then(|client| {
+                resolved_thinking_token_budget(&client.config).map(|budget| (client, budget))
+            });
+        let retried_with_budget = budget_retry.is_some();
+        let (resend_client, resend_budget) = match budget_retry {
+            Some((client, budget)) => {
+                warn!("thinking budget exhausted; retrying once with server budget {budget}");
+                (client, Some(budget))
+            }
+            None => {
+                warn!("thinking budget exhausted; retrying once with thinking disabled");
+                (
+                    self.with_reasoning_effort(Some("none".to_string())),
+                    budget_tokens,
+                )
+            }
+        };
         match resend_client
-            .stream_attempt(messages, tools, &mut on_delta, budget_tokens, false)
+            .stream_attempt(messages, tools, &mut on_delta, resend_budget, false)
             .await
         {
             Ok(StreamAttempt::Completed(response)) => Ok(merge_reasoning_capped_response(
                 base_usage,
                 partial_reasoning,
                 response,
-                budget_tokens,
+                resend_budget,
             )),
             Ok(StreamAttempt::BudgetAborted { .. }) => {
                 unreachable!("mask-mode attempt never aborts on the thinking budget")
             }
             Err(resend_err) => {
-                warn!("thinking-disabled resend failed: {resend_err:#}");
+                warn!("thinking retry failed: {resend_err:#}");
                 if let Some(response) = base_response {
                     return Ok(response);
                 }
-                // 提供方拒绝禁思考参数时的降级：按原配置重发一次，超限思考
-                // 只在本地遮蔽，保证仍能拿到回答。
-                let fallback = self
+                // 预算字段被拒时退回关思考；关思考也被拒时按原配置重发一次，
+                // 超限思考只在本地遮蔽，保证仍能拿到回答。
+                let fallback_client = if retried_with_budget {
+                    self.with_reasoning_effort(Some("none".to_string()))
+                } else {
+                    self.clone()
+                };
+                let fallback = fallback_client
                     .stream_attempt(messages, tools, &mut on_delta, budget_tokens, false)
                     .await?;
                 match fallback {
@@ -3095,6 +3170,47 @@ mod tests {
             thinking_token_budget: Some(2_048),
             model_type: Some("llm".to_string()),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn loopback_endpoints_retry_with_thinking_budget() {
+        let mut config = thinking_budget_config("openai_compatible", "chat_completions");
+        config.thinking_token_budget = None;
+        config.reasoning_effort = Some("high".to_string());
+        config.base_url = Some("http://127.0.0.1:18094/v1".to_string());
+        let client = LlmClient::new(Client::new(), config);
+        assert!(client.prefers_thinking_budget_retry());
+        let retry = client.with_thinking_budget(2_048);
+        assert_eq!(
+            retry.build_request_payload(&[], false)["thinking_budget_tokens"],
+            2_048
+        );
+        assert_eq!(retry.config.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn hosted_providers_keep_effort_switch_for_budget_retry() {
+        let mut config = thinking_budget_config("openai", "chat_completions");
+        config.thinking_token_budget = None;
+        config.base_url = Some("https://api.example.invalid/v1".to_string());
+        assert!(!LlmClient::new(Client::new(), config).prefers_thinking_budget_retry());
+    }
+
+    #[test]
+    fn loopback_url_detection_covers_local_forms() {
+        for url in [
+            "http://127.0.0.1:18094/v1",
+            "http://localhost:8080/v1",
+            "http://[::1]:9000/v1",
+        ] {
+            assert!(is_loopback_url(url), "{url}");
+        }
+        for url in [
+            "https://api.example.invalid/v1",
+            "http://192.168.1.9:18094/v1",
+        ] {
+            assert!(!is_loopback_url(url), "{url}");
         }
     }
 
@@ -5196,7 +5312,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stream_thinking_only_length_response_resends_without_thinking() {
+    async fn stream_thinking_only_length_response_resends_with_server_budget() {
         use axum::body::Body;
         use axum::http::StatusCode;
         use axum::response::Response;
@@ -5281,7 +5397,10 @@ mod tests {
 
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         let stored = payloads.lock().expect("lock payloads");
-        assert_eq!(stored[1]["reasoning_effort"], "none");
+        // 本地端点切 effort 会让 prompt 前缀整体失效，改用服务端预算收敛。
+        assert!(stored[1].get("reasoning_effort").is_none());
+        assert_eq!(stored[1]["thinking_budget_tokens"], 2_048);
+        assert_eq!(stored[1]["thinking_token_budget"], 2_048);
         assert_eq!(response.content, "rescued answer");
         assert_eq!(
             response.reasoning,
