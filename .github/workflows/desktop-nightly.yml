@@ -315,6 +315,159 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-windows-win10-x64:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-pc-windows-gnu
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          # windows-latest already ships MSYS2 at C:\msys64; reuse it instead of
+          # the flaky download. MINGW64 supplies the standard x64 GNU target.
+          location: C:\msys64
+          release: false
+          msystem: MINGW64
+          update: false
+          suppress-deprecation-warnings: msystem-mingw64
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+      - name: Build and validate native Win10 x64 executables
+        shell: pwsh
+        run: |
+          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & .\builders\build-win10-x64.ps1 `
+            -Toolchain '${{ env.RUST_TOOLCHAIN }}' `
+            -MingwBin (Join-Path $msysRoot 'mingw64\bin') `
+            -OutputDirectory $out `
+            -Jobs 8
+          if ($LASTEXITCODE -ne 0) { throw "Win10 x64 build failed: $LASTEXITCODE" }
+      - name: Free Win10 build caches
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:GITHUB_WORKSPACE 'target'
+          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+      - name: Wait for the matching supplement rebuild
+        if: needs.prepare.outputs.packaging_changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for attempt in $(seq 1 420); do
+            state="$(gh run list --repo "${GITHUB_REPOSITORY}" \
+              --workflow desktop-supplements.yml --commit "${GITHUB_SHA}" --limit 1 \
+              --json status,conclusion \
+              --jq '.[0] // {} | "\(.status // "") \(.conclusion // "")"' 2>/dev/null || true)"
+            status="${state%% *}"
+            conclusion="${state#* }"
+            if [ -z "$status" ]; then
+              missing=$((missing + 1))
+              if [ "$missing" -ge 40 ]; then
+                echo "no supplement workflow run appears for this commit; using the current supplement release" >&2
+                exit 0
+              fi
+              sleep 15
+              continue
+            fi
+            missing=0
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" != "success" ]; then
+                echo "supplement workflow concluded ${conclusion:-unknown}; refusing to package a stale supplement" >&2
+                exit 1
+              fi
+              echo "supplement workflow completed successfully"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "timed out waiting for the supplement workflow" >&2
+          exit 1
+      - name: Download Windows 10 supplement
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if (-not $env:GH_TOKEN) { throw 'RELEASE_TOKEN secret is not configured' }
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'supplement'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          gh release download supplement --repo $env:GITHUB_REPOSITORY `
+            --pattern 'wunder-supplement-win10-x64-common.zip' --dir $dir --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'failed to download the Win10 supplement release asset' }
+          Get-ChildItem -LiteralPath $dir | Format-Table Name, Length
+      - name: Verify Windows 10 supplement pins
+        shell: pwsh
+        run: |
+          $supplement = Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'supplement') -Filter 'wunder-supplement-win10-x64-common.zip' | Select-Object -First 1
+          if (-not $supplement) { throw 'Windows 10 supplement is missing' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($supplement.FullName)
+          try {
+            $metaEntry = $zip.GetEntry('wunder-win10-supplement.json')
+            if (-not $metaEntry) { throw 'supplement metadata is missing' }
+            $reader = New-Object IO.StreamReader($metaEntry.Open(), [Text.Encoding]::UTF8)
+            try { $meta = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+            if (-not ($meta.python.packages -contains 'playwright==1.65.3')) {
+              throw "supplement does not contain Playwright 1.65.3; rebuild the Desktop Supplements release"
+            }
+            if ($meta.node.bundled -ne $true -or $meta.node.version -ne '26.14.0') {
+              throw "supplement Node is $($meta.node.version); rebuild the Desktop Supplements release"
+            }
+            if ($meta.powershell.bundled -ne $true -or $meta.powershell.version -ne '7.7.0') {
+              throw "supplement PowerShell is $($meta.powershell.version); rebuild the Desktop Supplements release"
+            }
+            if ($meta.browser.bundled -ne $true) { throw 'supplement does not bundle Chromium' }
+            foreach ($entryName in @('opt/python/python.exe', 'opt/node/node.exe', 'opt/git/cmd/git.exe', 'opt/ffmpeg/bin/ffprobe.exe')) {
+              $entry = $zip.GetEntry($entryName)
+              if (-not $entry) { $entry = $zip.GetEntry(($entryName -replace '/', '\')) }
+              if (-not $entry) { throw "supplement does not contain $entryName; rebuild the Desktop Supplements release" }
+            }
+            $psEntry = $zip.GetEntry('opt/powershell/pwsh.exe')
+            if (-not $psEntry) { $psEntry = $zip.GetEntry('opt\powershell\pwsh.exe') }
+            if (-not $psEntry) { throw 'supplement does not contain opt/powershell/pwsh.exe' }
+            Write-Host "Win10 supplement: Playwright 1.65.3, Node 26.14.0, PowerShell 7.7.0, Chromium bundled"
+          } finally {
+            $zip.Dispose()
+          }
+      - name: Build Windows 10 installer
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
+          $desktop = Get-ChildItem -LiteralPath $out -Filter 'wunder-desktop-*-win10-x64.exe' | Select-Object -First 1
+          $cli = Get-ChildItem -LiteralPath $out -Filter 'wunder-cli-*-win10-x64.exe' | Select-Object -First 1
+          $supplement = Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'supplement') -Filter 'wunder-supplement-win10-x64-common.zip' | Select-Object -First 1
+          if (-not $desktop -or -not $cli -or -not $supplement) {
+            throw 'desktop, CLI, or supplement input is missing'
+          }
+          & .\builders\pack.ps1 `
+            -Arch win10-x64 `
+            -Desktop $desktop.FullName `
+            -Cli $cli.FullName `
+            -Supplement $supplement.FullName `
+            -OutputDir $out `
+            -Compression lzma2/normal
+          if ($LASTEXITCODE -ne 0) { throw "Windows installer pack failed: $LASTEXITCODE" }
+          $installer = Get-ChildItem -LiteralPath $out -Filter 'wunder-desktop-*-win10-x64-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Windows 10 installer was not produced' }
+          Write-Host "installer: $($installer.Name) ($([math]::Round($installer.Length / 1MB, 1)) MB)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-win10-x64
+          path: release-assets/wunder-desktop-*-win10-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
   build-linux:
     needs: prepare
     strategy:
@@ -693,6 +846,7 @@ jobs:
     needs:
       - prepare
       - build-windows-win7-x86
+      - build-windows-win10-x64
       - build-linux
       - build-macos
       - build-android-arm64
@@ -716,7 +870,7 @@ jobs:
         with:
           name: android-arm64
           path: android-assets
-      - name: Verify three installers, macOS archives and one APK
+      - name: Verify four installers, macOS archives and one APK
         shell: bash
         run: |
           set -euo pipefail
@@ -730,20 +884,22 @@ jobs:
           printf '%s\n' "${macos_archives[@]}"
           printf 'android APKs (%d):\n' "${#android_apks[@]}"
           printf '%s\n' "${android_apks[@]}"
-          # 3+1 = Win7 setup and the .run for each Linux arch, plus the Android
-          # arm64 APK. macOS has no installer format: the .app and CLI archives
-          # are the distributables, a pair per architecture. Default is arm64
-          # only; a manual dispatch with macos_x64 adds the second pair. Raw
-          # desktop programs, portable builds and supplements are CI inputs,
+          # 4+1 = Win7 and Win10 setup plus the .run for each Linux arch, plus the
+          # Android arm64 APK. macOS has no installer format: the .app and CLI
+          # archives are the distributables, a pair per architecture. Default is
+          # arm64 only; a manual dispatch with macos_x64 adds the second pair.
+          # Raw desktop programs, portable builds and supplements are CI inputs,
           # not published assets.
-          test "${#installers[@]}" -eq 3
+          test "${#installers[@]}" -eq 4
           test "${#android_apks[@]}" -eq 1
           mapfile -t win_setup < <(find installer-assets -maxdepth 1 -type f -name 'wunder-desktop-*-win7-x86-setup.exe')
+          mapfile -t win10_setup < <(find installer-assets -maxdepth 1 -type f -name 'wunder-desktop-*-win10-x64-setup.exe')
           mapfile -t linux_runs < <(find installer-assets -maxdepth 1 -type f -name 'wunder-desktop-*.run')
           mapfile -t macos_desktop < <(find macos-assets -maxdepth 1 -type f -name 'wunder-desktop-*-macos-*.tar.gz')
           mapfile -t macos_cli < <(find macos-assets -maxdepth 1 -type f -name 'wunder-cli-*-macos-*.tar.gz')
           mapfile -t android_apk < <(find android-assets -maxdepth 1 -type f -name 'wunder-android-*-arm64.apk')
           test "${#win_setup[@]}" -eq 1
+          test "${#win10_setup[@]}" -eq 1
           test "${#linux_runs[@]}" -eq 2
           test "${#macos_desktop[@]}" -ge 1
           test "${#macos_desktop[@]}" -le 2
@@ -777,8 +933,8 @@ jobs:
           fi
           gh release create nightly \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "Wunder Desktop Installers（Win7 x86 / Ubuntu 18.04 x86_64 / Ubuntu 18.04 ARM64 / Android arm64 / macOS arm64）" \
-            --notes "从本页下载对应产物：Windows 7 32 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64 的桌面 .app 与命令行归档。安装包自带运行环境；macOS 的 .app 已内置补充包（Chromium 与 ripgrep），未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
+            --title "Wunder Desktop Installers（Windows 7 x86 / Windows 10+ x64 / Ubuntu 18.04 x86_64 / Ubuntu 18.04 ARM64 / Android arm64 / macOS arm64）" \
+            --notes "从本页下载对应产物：Windows 7 32 位 setup、Windows 10/11 64 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64 的桌面 .app 与命令行归档。安装包自带运行环境（Win10 x64 包内置 Python 3.13、Node 26、Chromium、PowerShell 7.7 等现代组件）；macOS 的 .app 已内置补充包（Chromium 与 ripgrep），未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
             --prerelease --latest=false --target "${GITHUB_SHA}"
           find installer-assets macos-assets android-assets -type f -maxdepth 2 -print0 | while IFS= read -r -d '' asset; do
             gh release upload nightly "$asset" --repo "${GITHUB_REPOSITORY}" --clobber

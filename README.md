@@ -2,7 +2,7 @@
 
 wunder 是一个泛用型人工智能操作系统：**wunder = 拘束器 + 运行环境**，即模型之外的一切。
 
-- 多：支持多平台，32位win7/ubuntu18.04；支持多形态，网页版本/本地版本/移动版本
+- 多：支持多平台，32位win7/64位win10+/ubuntu18.04；支持多形态，网页版本/本地版本/移动版本
 - 快：启动速度快，秒开，响应速度快不卡顿
 - 好：稳定性强，可 7×24 运行，智能程度高；自带预制的智能体运行环境（浏览器、知识短片组件等）
 - 省：cpu/内存占用极低，上下文消耗极低
@@ -10,7 +10,7 @@ wunder 是一个泛用型人工智能操作系统：**wunder = 拘束器 + 运�
 ## 快速开始
 从 [Releases](https://github.com/ylsdamxssjxxdd/wunder/releases) 下载对应安装包：
 
-- Windows 7 32 位：下载 `wunder-desktop-*-win7-x86-setup.exe` 安装包，开箱即用。
+- Windows：Windows 7 32 位下载 `wunder-desktop-*-win7-x86-setup.exe`，Windows 10/11 64 位下载 `wunder-desktop-*-win10-x64-setup.exe`，开箱即用。
 - Linux x64 / arm64：下载 `wunder-desktop-*-linux-*.run` 安装包，开箱即用。
 - Android：下载 `wunder-android-*-arm64.apk` 安装包，开箱即用。
 
@@ -58,9 +58,9 @@ wunder 是一个泛用型人工智能操作系统：**wunder = 拘束器 + 运�
 | 🚀 | wunder 服务端 server | Rust + axum 0.8；PostgreSQL | 用户与智能体管理平台，所有用户共用一个沙盒，彼此没有隔阂| 服务端常驻进程，Docker 部署| Linux / Docker |
 | 🐉 | wunder 管理端 web | 原生 HTML + CSS + JavaScript（`web/`，无构建） | 服务端的治理后台（系统、智能体、调试、文档四组面板） | 浏览器访问，由服务端静态挂载于 `/` | 跨平台浏览器 |
 | 🐝 | wunder 云端版 web | Vue 3 + TypeScript（Vite 构建，`frontend/`） | 云端 AI 工作台（服务端的用户端） | 浏览器访问；构建产物 `frontend/dist` 由 nginx 容器只读挂载对外服务（默认端口 18001），**不由服务端托管** | 跨平台浏览器 |
-| 🍯 | wunder 桌面版 desktop | Rust + Slint 1.18（默认前端 `crates/wunder-desktop/frontend/`，原生界面、软件渲染）；SQLite | 本地 AI 工作台（主推形态，开箱即用） | 本地桌面进程，同进程原生直调引擎（不经本机网络）；Electron / Tauri 壳已停止维护 | Windows 7 x86 起；Linux（ubuntu18.04 基线）x64 / arm64，`.run` 安装包 |
+| 🍯 | wunder 桌面版 desktop | Rust + Slint 1.18（默认前端 `crates/wunder-desktop/frontend/`，原生界面、软件渲染）；SQLite | 本地 AI 工作台（主推形态，开箱即用） | 本地桌面进程，同进程原生直调引擎（不经本机网络）；Electron / Tauri 壳已停止维护 | Windows 7 x86 / Windows 10/11 x64；Linux（ubuntu18.04 基线）x64 / arm64，`.run` 安装包 |
 | 📱 | wunder 安卓版 android | Rust + Slint 1.18（`crates/wunder-android/` 单 Activity 原生壳，复用桌面版主题、时间线、输入组件；Skia 渲染）；SQLite | 桌面版的 Android 形态，本地 AI 工作台（手机端） | APK 原生 Activity，同进程直调共享引擎；默认内置 Ubuntu 运行环境（arm64） | Android 8.0（API 26）起；arm64-v8a（x86_64 切片仅用于模拟器验证） |
-| ⚙️ | wunder 命令行 cli | Rust 终端 TUI（ratatui + crossterm）；SQLite | 手工本地操作入口（终端、脚本化、自动化） | 本地终端进程，同进程直调引擎，支持 JSONL 输出 | Windows 7 起（GNU 工具链）；Linux amd64 / arm64（ubuntu18.04 sysroot） |
+| ⚙️ | wunder 命令行 cli | Rust 终端 TUI（ratatui + crossterm）；SQLite | 手工本地操作入口（终端、脚本化、自动化） | 本地终端进程，同进程直调引擎，支持 JSONL 输出 | Windows 7 x86 / Windows 10/11 x64（GNU 工具链）；Linux amd64 / arm64（ubuntu18.04 sysroot） |
 
 各形态共享同一引擎（wunder-runtime）与核心（wunder-core）：线程、工具、存储抽象、实时事件和权限语义是同一份代码，差异只在接入层。桌面版、安卓版与命令行不依赖服务端，可独立运行与分发。
 

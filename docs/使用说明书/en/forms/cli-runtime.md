@@ -2,7 +2,7 @@
 title: CLI Runtime
 nav_title: Runtime
 summary: What the CLI needs: a single binary, terminal and encoding requirements, the opt components it shares with Desktop, where its data lives, and the doctor check.
-updated_at: 2026-11-14
+updated_at: 2026-12-07
 ---
 
 # CLI Runtime
@@ -23,7 +23,7 @@ A standalone build (`cargo build --release -p wunder-cli`) starts with an empty 
 
 ## OS and terminal
 
-- Windows 7 and up (GNU toolchain); Linux x64 / arm64 on an ubuntu 18.04 baseline.
+- Windows 7 x86 / Windows 10/11 x64 (GNU toolchain); Linux x64 / arm64 on an ubuntu 18.04 baseline.
 - The terminal needs UTF-8 and wide-character support so Chinese and emoji stay aligned; a missing or minimal `TERM` degrades colors and borders to plain text.
 - TTY decides the mode: with stdin / stdout / stderr all TTYs you get the interactive UI; redirected or piped, it degrades to a one-shot run, which is what scripts and `curl … |` use.
 - No listening port and no background service; interlink tunnels and cloud subcommands are outbound connections.

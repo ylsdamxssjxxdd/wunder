@@ -36,10 +36,10 @@ done
 # Native and cross compilers plus all shared libraries remain available in the
 # offline Docker image. This tar is a second, relocatable filesystem export.
 echo '[sdk] export native and cross host tools'
-tar -C / -cf "$out/offline/archives/host-tools-amd64-ubuntu18.tar" usr/bin usr/lib usr/include usr/share usr/aarch64-linux-gnu usr/i686-w64-mingw32 lib lib64 bin etc/alternatives
+tar -C / -cf "$out/offline/archives/host-tools-amd64-ubuntu18.tar" usr/bin usr/lib usr/include usr/share usr/aarch64-linux-gnu usr/i686-w64-mingw32 usr/x86_64-w64-mingw32 lib lib64 bin etc/alternatives
 rustup run nightly-2026-03-14 rustc -Vv > "$out/metadata/rustc-version.txt"
 dpkg-query -W > "$out/metadata/packages.tsv"
 cat > "$out/metadata/profile.json" <<'EOF'
-{"schema":2,"profile":"kylin-x86","host":"x86_64-unknown-linux-gnu","build_os":"ubuntu:18.04","targets":["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","i686-win7-windows-gnu"],"toolchains":["1.95.0","nightly-2026-03-14"],"host_tools":"offline/archives/host-tools-amd64-ubuntu18.tar","image_archive":"offline/archives/builder-amd64-ubuntu18.docker.tar","validation":"metadata/smoke-test.txt"}
+{"schema":2,"profile":"kylin-x86","host":"x86_64-unknown-linux-gnu","build_os":"ubuntu:18.04","targets":["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","i686-win7-windows-gnu","x86_64-pc-windows-gnu"],"toolchains":["1.95.0","nightly-2026-03-14"],"host_tools":"offline/archives/host-tools-amd64-ubuntu18.tar","image_archive":"offline/archives/builder-amd64-ubuntu18.docker.tar","validation":"metadata/smoke-test.txt"}
 EOF
 printf '[sdk] export completed\n'

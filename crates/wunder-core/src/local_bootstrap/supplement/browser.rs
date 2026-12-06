@@ -43,17 +43,19 @@ pub fn bundled_browser_bin(roots: &[PathBuf]) -> Option<PathBuf> {
     })
 }
 
-/// Directory name Playwright's registry looks for inside a revision entry.
-/// Both names are what the pinned driver resolves from its `browsers.json`
-/// executable paths, so a pack that only ships the Chrome-for-Testing naming
-/// (`chrome-linux64`, `chrome-win64`) has to be exposed under this one.
-const PLAYWRIGHT_PLATFORM_DIR: &str = if cfg!(windows) {
-    "chrome-win"
+/// Directory names a Playwright registry entry may use for the browser tree.
+///
+/// Chrome 109-era packs used the archive naming (`chrome-win`/`chrome-linux`);
+/// Playwright 1.49+ resolves Chrome-for-Testing naming (`chrome-win64`,
+/// `chrome-linux64`, `chrome-linux-arm64`) from its `browsers.json`. Both are
+/// accepted so one runtime covers the Win7 pack and modern Windows packs.
+const PLAYWRIGHT_PLATFORM_DIRS: &[&str] = if cfg!(windows) {
+    &["chrome-win64", "chrome-win"]
 } else {
-    "chrome-linux"
+    &["chrome-linux64", "chrome-linux-arm64", "chrome-linux"]
 };
 
-/// Executable Playwright expects inside [`PLAYWRIGHT_PLATFORM_DIR`].
+/// Executable Playwright expects inside a platform directory above.
 const PLAYWRIGHT_BROWSER_EXE: &str = if cfg!(windows) {
     "chrome.exe"
 } else {
@@ -105,11 +107,12 @@ fn has_registry_browser(root: &Path) -> bool {
 /// any registry entry keeps the previous behaviour.
 fn registry_resolves_browser(root: &Path, revision: Option<&str>) -> bool {
     match revision {
-        Some(revision) => root
-            .join(format!("chromium-{revision}"))
-            .join(PLAYWRIGHT_PLATFORM_DIR)
-            .join(PLAYWRIGHT_BROWSER_EXE)
-            .is_file(),
+        Some(revision) => {
+            let entry = root.join(format!("chromium-{revision}"));
+            PLAYWRIGHT_PLATFORM_DIRS
+                .iter()
+                .any(|dir| entry.join(dir).join(PLAYWRIGHT_BROWSER_EXE).is_file())
+        }
         None => has_registry_browser(root),
     }
 }
@@ -125,14 +128,40 @@ fn linked_browser_registry(root: &Path, revision: Option<&str>) -> Option<PathBu
     let revision = revision?;
     let bundled = bundled_browser_dir(root)?;
     let entry = format!("chromium-{revision}");
-    [
+    // Link every platform name the two driver generations resolve: Chrome 109
+    // asks for `chrome-win`/`chrome-linux`, modern Chromium for
+    // `chrome-win64`/`chrome-linux64`. Preflight the whole set first so a
+    // conflict cannot leave a partial view that a later boot would trust.
+    let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let target = bundled.canonicalize().ok()?;
+    for view in [
         root.join("opt/python/ms-playwright"),
         root.join("temp/playwright-browsers"),
-    ]
-    .into_iter()
-    .find(|view| {
-        link_browser_dir(&bundled, &view.join(&entry).join(PLAYWRIGHT_PLATFORM_DIR)).is_ok()
-    })
+    ] {
+        links.clear();
+        let mut blocked = false;
+        for platform_dir in PLAYWRIGHT_PLATFORM_DIRS {
+            let link = view.join(&entry).join(platform_dir);
+            if link.exists() || link.symlink_metadata().is_ok() {
+                if link.canonicalize().ok().as_ref() == Some(&target) {
+                    continue;
+                }
+                blocked = true;
+                break;
+            }
+            links.push((target.clone(), link));
+        }
+        if blocked {
+            continue;
+        }
+        if links
+            .iter()
+            .all(|(target, link)| link_browser_dir(target, link).is_ok())
+        {
+            return Some(view);
+        }
+    }
+    None
 }
 
 /// Directory holding the bundled browser executable, in either the flat pack

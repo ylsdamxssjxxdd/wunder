@@ -63,7 +63,7 @@ ARM64 剖面同日未在 ARM 机器上重跑，见文末边界。
   都在同一任务的工作区里跑，补充包直接取套件预置包（先 `sha256sum --check --strict`）；
   裸 CLI 转存进缓存卷，只作架构与 glibc 样本，不再当附件。
 - Win7 安装包用第四个镜像（Ubuntu 22.04 + Wine + Inno Setup 6.7.3，版本与校验和同
-  `build_win7_installer.ps1` 一致）。`packaging/windows/scripts/build_win7_installer_linux.py` 按
+  `build_windows_installer.ps1` 一致）。`packaging/windows/scripts/build_windows_installer_linux.py` 按
   PowerShell 版逐条复刻 [Tasks]/[Files]/ISCC 参数；实测在套件镜像里以 root 跑完整包：
   六个组件全部识别（python/git/rg/ffmpeg/powershell/browser），21 秒组出
   `wunder-0.3.0-win7-x86-setup.exe`（335,613,621 字节），`verify.py` 判为 i386 PE + Inno 载荷。
@@ -98,7 +98,7 @@ ARM64 剖面同日未在 ARM 机器上重跑，见文末边界。
 ## ARM64 剖面重导出（2026-11-03）
 
 - arm64 剖面按本轮代际重新导出：三个标签（`wunder-offline`、`rcho-offline`、`wunder-offline-installer`
-  指回构建镜像）、四个 CI 脚本齐备（含 `is-latest.py`、`prune.py`、`build-win7-installer.sh`）、
+  指回构建镜像）、四个 CI 脚本齐备（含 `is-latest.py`、`prune.py`、`build-windows-installer.sh`）、
   `supplement-prebuilt.tar.gz` 随套件导出（amd64/arm64/win7-ia32 三份，导出前逐包复核 SHA256）。
 - 老 Docker 的兼容件保留并回到仓库里成为模板：`compose.v1.yaml`（`version: "2.4"` + 卷与网络 `external: true`，
   前缀由导出脚本渲染成真实键名）、`upgrade-docker.sh`（麒麟 V10 静态二进制升级，带 `--check`/`--rollback`）、

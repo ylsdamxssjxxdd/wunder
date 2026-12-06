@@ -1,34 +1,41 @@
 <#
 .SYNOPSIS
-Build the Wunder Desktop Windows supplement (bundled Python + Git + bash + ripgrep + ffmpeg + 7-Zip).
+Build the Wunder Desktop Windows supplement (Python + Node + Git + bash + ripgrep + ffmpeg + PowerShell + 7-Zip + browser).
 
 .DESCRIPTION
 Windows counterpart of packaging/linux/scripts/build_linux_supplement.sh.
-Reads packaging/windows/scripts/win7-supplement-manifest.json, downloads the
-pinned archives, stages the opt/ tree, optionally installs the Playwright
-Chromium (manifest python.installBrowser), and produces
-wunder-supplement-win7-<arch>[-<profile>].zip. With the default build root the
-zip lands in target\installer\payload\<win7-arch>\ (found by build.bat pack);
-an explicit -BuildRoot keeps dist\ inside that root.
+The manifest selected by -Target defines every component pin:
+  win7  -> win7-supplement-manifest.json  (32-bit Windows 7 component set)
+  win10 -> win10-supplement-manifest.json (64-bit Windows 10/11 modern set)
+The script downloads the pinned archives, stages the opt/ tree, installs the
+Playwright Chromium when the manifest asks for it, and produces
+wunder-supplement-<target>-<arch>[-<profile>].zip. With the default build root
+the zip lands in target\installer\payload\<target>-<arch>\ (found by
+build.bat pack); an explicit -BuildRoot keeps dist\ inside that root.
 
 The archive is imported into WUNDER_HOME (default: the user's .wunder
-directory); both local forms auto-detect opt/python, opt/git, opt/bash, opt/rg
-and opt/ffmpeg on startup, and probe opt/browser for a bundled browser.
+directory); both local forms auto-detect opt/python, opt/node, opt/git,
+opt/bash, opt/rg and opt/ffmpeg on startup, and probe opt/browser for a
+bundled browser.
 
 opt/bash carries the bash closure (usr/bin/bash.exe + sh.exe + msys-2.0.dll)
 taken from the same Git for Windows release as MinGit. MinGit ships no shell at
 all, so without this component the write receipt can only check .sh when the
 host already has Git for Windows or MSYS2 installed.
 
+.PARAMETER Target
+Component line: win7 (Windows 7, ia32 by default) or win10 (Windows 10/11 x64).
+
 .PARAMETER Arch
-Target architecture: ia32 (default, Windows 7) or x64.
+Target architecture. win10 only supports x64; win7 supports ia32 and x64.
 
 .PARAMETER PythonProfile
-Python package profile to install. Only 'common' (the pinned Win7-friendly
-package set) ships; profiles are defined in win7-supplement-manifest.json.
+Python package profile to install. Only 'common' ships; profiles and pins are
+defined in the selected manifest.
 
 .PARAMETER BuildRoot
-Build root. Defaults to the manifest defaultBuildRoot (temp_dir\win7-gnu-lab\win7-supplement).
+Build root. Defaults to the manifest defaultBuildRoot (temp_dir\win7-gnu-lab\win7-supplement
+or temp_dir\win10-supplement).
 
 .PARAMETER PythonPackageIndexUrl
 pip index URL. Defaults to the manifest defaultPackageIndexUrl (Tsinghua Tuna).
@@ -36,20 +43,15 @@ pip index URL. Defaults to the manifest defaultPackageIndexUrl (Tsinghua Tuna).
 .PARAMETER RefreshDownloads
 Redownload cached archives instead of reusing them.
 
-.PARAMETER PythonArchivePath / GitArchivePath / BashArchivePath / RgArchivePath / FfmpegArchivePath / SevenZipArchivePath / BrowserArchivePath / PowerShellArchivePath
+.PARAMETER PythonArchivePath / NodeArchivePath / GitArchivePath / BashArchivePath / RgArchivePath / FfmpegArchivePath / FfprobeArchivePath / SevenZipArchivePath / BrowserArchivePath / PowerShellArchivePath
 Use hand-prepared local archives instead of downloading. BrowserArchivePath
 overrides the automatic Chrome 109 cache/download flow and also accepts an
 unpacked browser directory staged into opt/browser. BashArchivePath accepts the
 pinned PortableGit archive or an already unpacked PortableGit tree, which is the
 escape hatch for a build host without 7-Zip.
 
-.PARAMETER SkipBash
-Leave opt/bash out of the pack. `.sh` checks then need a host Git for Windows /
-MSYS2 bash and are reported as skipped on a machine without one.
-
-.PARAMETER SkipPowerShell
-Leave the portable PowerShell 7 out of the pack. The command tool then falls
-back to the host's Windows PowerShell, which on a stock Windows 7 is 2.0.
+.PARAMETER SkipNode / SkipBash / SkipPowerShell
+Leave the component out of the pack.
 
 .PARAMETER BestEffort
 Install requirements package-by-package and continue past failures (records them).
@@ -61,20 +63,23 @@ files, MinGit extras), so the PowerShell delete-guard problem no longer applies;
 these switches are escape hatches for debugging a pack, and the PE architecture
 gate still runs afterwards. To prune an already staged tree:
 
-  python packaging/windows/scripts/prune-supplement-stage.py <build>/stage/package-root --arch ia32
+  python packaging/windows/scripts/prune-supplement-stage.py <build>/stage/package-root --arch x64
 
 .PARAMETER PruneOnly
 Skip staging and rebuild nothing: prune the existing stage, re-run the PE
 architecture and git smoke gates, and repack the zip. Two-step builds use it on
 hosts that refuse the bulk deletes a fresh build performs inside the stage:
 
-  build_win7_desktop_supplement.ps1 -SkipPrune        # stage everything
-  build_win7_desktop_supplement.ps1 -PruneOnly        # prune, gate, repack
+  build_windows_desktop_supplement.ps1 -Target win10 -SkipPrune        # stage everything
+  build_windows_desktop_supplement.ps1 -Target win10 -PruneOnly        # prune, gate, repack
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('ia32', 'x64')]
-  [string]$Arch = 'ia32',
+  [ValidateSet('win7', 'win10')]
+  [string]$Target = 'win7',
+
+  [ValidateSet('', 'ia32', 'x64')]
+  [string]$Arch = '',
 
   [ValidateSet('common')]
   [string]$PythonProfile = 'common',
@@ -87,6 +92,8 @@ param(
 
   [string]$PythonArchivePath = '',
 
+  [string]$NodeArchivePath = '',
+
   [string]$GitArchivePath = '',
 
   [string]$BashArchivePath = '',
@@ -94,6 +101,8 @@ param(
   [string]$RgArchivePath = '',
 
   [string]$FfmpegArchivePath = '',
+
+  [string]$FfprobeArchivePath = '',
 
   [string]$BrowserArchivePath = '',
 
@@ -114,6 +123,8 @@ param(
 
   [switch]$SkipSevenZip,
 
+  [switch]$SkipNode,
+
   [switch]$SkipBash,
 
   [switch]$BestEffort
@@ -126,17 +137,17 @@ $ScriptDir = $PSScriptRoot
 
 function Write-Step {
   param([string]$Message)
-  Write-Host "[win7-supplement] $Message"
+  Write-Host "[$($Target)-supplement] $Message"
 }
 
 function Write-Warn {
   param([string]$Message)
-  Write-Warning "[win7-supplement] $Message"
+  Write-Warning "[$($Target)-supplement] $Message"
 }
 
 function Fail {
   param([string]$Message)
-  throw "[win7-supplement] $Message"
+  throw "[$($Target)-supplement] $Message"
 }
 
 function Read-Manifest {
@@ -308,11 +319,16 @@ function Assert-SupplementPeArch {
   # numpy/.libs and scipy/.libs, so a foreign-architecture DLL there would pass
   # the release gate unnoticed.
   foreach ($file in @(Get-ChildItem -LiteralPath $PackageRoot -Recurse -File -Force -ErrorAction SilentlyContinue)) {
-    if ($suffixes -notcontains $file.Extension.ToLowerInvariant()) { continue }
+    $extension = $file.Extension.ToLowerInvariant()
+    if ($suffixes -notcontains $extension) { continue }
     $machine = Get-PeMachineHeader -Path $file.FullName
     if ($null -eq $machine) { continue }
     $total++
-    if ($allowed -notcontains $machine) {
+    # Python extension modules and Node addons are loaded into the target
+    # interpreter and must match its pointer width; only standalone .exe/.dll
+    # helpers may use WoW64 in an x64 pack.
+    $mustMatch = if ($Arch -eq 'x64' -and @('.pyd', '.node') -contains $extension) { @(0x8664) } else { $allowed }
+    if ($mustMatch -notcontains $machine) {
       $rel = $file.FullName.Substring($PackageRoot.Length).TrimStart('\', '/')
       $bad.Add(('0x{0:x4} {1}' -f $machine, $rel))
     }
@@ -894,13 +910,22 @@ function Invoke-Python {
 # ---------------------------------------------------------------------------
 $repoRoot = (Resolve-Path -LiteralPath $ScriptDir).Path
 for ($i = 0; $i -lt 3; $i++) { $repoRoot = Split-Path -Parent $repoRoot }
-$manifestPath = Join-Path $ScriptDir 'win7-supplement-manifest.json'
+
+if ([string]::IsNullOrWhiteSpace($Arch)) {
+  $Arch = if ($Target -eq 'win10') { 'x64' } else { 'ia32' }
+}
+if ($Target -eq 'win10' -and $Arch -ne 'x64') {
+  Fail "the win10 supplement is 64-bit only; use -Arch x64 (got $Arch)"
+}
+$manifestFile = if ($Target -eq 'win10') { 'win10-supplement-manifest.json' } else { 'win7-supplement-manifest.json' }
+$manifestPath = Join-Path $ScriptDir $manifestFile
 $manifest = Read-Manifest -Path $manifestPath
 
 $buildRootEffective = $BuildRoot
 $usingDefaultBuildRoot = [string]::IsNullOrWhiteSpace($buildRootEffective)
 if ($usingDefaultBuildRoot) {
-  $rel = [string](Get-PropertyValue -Object $manifest -Name 'defaultBuildRoot' -Default 'temp_dir\win7-gnu-lab\win7-supplement')
+  $defaultRoot = if ($Target -eq 'win10') { 'temp_dir\win10-supplement' } else { 'temp_dir\win7-gnu-lab\win7-supplement' }
+  $rel = [string](Get-PropertyValue -Object $manifest -Name 'defaultBuildRoot' -Default $defaultRoot)
   $buildRootEffective = Join-Path $repoRoot $rel
 } elseif (-not [System.IO.Path]::IsPathRooted($buildRootEffective)) {
   $buildRootEffective = Join-Path $repoRoot $buildRootEffective
@@ -912,8 +937,9 @@ $stageDir = Join-Path $buildRootEffective ([string](Get-PropertyValue -Object $m
 # directory: `build.bat pack` searches it directly and the artifacts survive
 # temp_dir cleanups. An explicit -BuildRoot (e.g. CI) keeps dist inside it.
 $distDirName = [string](Get-PropertyValue -Object $manifest -Name 'distDir' -Default 'dist')
+$archLabel = "$Target-$Arch"
 $distDir = if ($usingDefaultBuildRoot -and $distDirName -eq 'dist') {
-  Join-Path $repoRoot ('target\installer\payload\' + $(if ($Arch -eq 'ia32') { 'win7-x86' } else { 'win7-x64' }))
+  Join-Path $repoRoot ('target\installer\payload\' + $archLabel)
 } elseif ([System.IO.Path]::IsPathRooted($distDirName)) {
   $distDirName
 } else {
@@ -921,7 +947,6 @@ $distDir = if ($usingDefaultBuildRoot -and $distDirName -eq 'dist') {
 }
 $packRoot = Join-Path $stageDir 'package-root'
 
-$archLabel = 'win7-' + $Arch
 $zipName = 'wunder-supplement-' + $archLabel
 if ($PythonProfile -eq 'common') { $zipName = $zipName + '-common' }
 $zipName = $zipName + '.zip'
@@ -929,6 +954,7 @@ $zipPath = Join-Path $distDir $zipName
 
 $layout = Get-PropertyValue -Object $manifest -Name 'layout'
 $pythonRoot = Join-Path $packRoot ([string](Get-PropertyValue -Object $layout -Name 'pythonRoot' -Default 'opt\python'))
+$nodeRoot   = Join-Path $packRoot ([string](Get-PropertyValue -Object $layout -Name 'nodeRoot' -Default 'opt\node'))
 $gitRoot    = Join-Path $packRoot ([string](Get-PropertyValue -Object $layout -Name 'gitRoot' -Default 'opt\git'))
 $bashRoot   = Join-Path $packRoot ([string](Get-PropertyValue -Object $layout -Name 'bashRoot' -Default 'opt\bash'))
 $rgRoot     = Join-Path $packRoot ([string](Get-PropertyValue -Object $layout -Name 'rgRoot' -Default 'opt\rg'))
@@ -938,6 +964,7 @@ $sevenZipRoot = Join-Path $packRoot ([string](Get-PropertyValue -Object $layout 
 
 Write-Step "repo root : $repoRoot"
 Write-Step "build root: $buildRootEffective"
+Write-Step "target    : $Target"
 Write-Step "arch      : $Arch"
 Write-Step "profile   : $PythonProfile"
 
@@ -979,6 +1006,7 @@ $pyArchive = $PythonArchivePath
 if ([string]::IsNullOrWhiteSpace($pyArchive)) {
   $pyArchive = Join-Path $downDir ([string](Get-PropertyValue -Object $pyArchiveMeta -Name 'fileName' -Default 'python-embed.zip'))
   Get-DownloadedFile -Url ([string](Get-PropertyValue -Object $pyArchiveMeta -Name 'url')) -Destination $pyArchive -Force:$RefreshDownloads | Out-Null
+  Assert-FileSha256 -Path $pyArchive -Expected ([string](Get-PropertyValue -Object $pyArchiveMeta -Name 'sha256' -Default ''))
 } elseif (-not (Test-Path -LiteralPath $pyArchive)) { Fail "python archive not found: $pyArchive" }
 
 Write-Step "staging Python $pyVer into $pythonRoot"
@@ -1086,10 +1114,44 @@ if (-not (Test-Path -LiteralPath $playwrightDriverNode)) {
 }
 Assert-PeMachine -Path $playwrightDriverNode -Arch $Arch
 
-# Chrome 109 is staged in Playwright's browser-registry layout, so the directory
-# name has to match the revision the pinned driver resolves. A Playwright bump
-# that changes the revision must be reviewed together with the Chrome 109
-# pairing instead of silently shipping a path the driver never looks at.
+# ---------------------------------------------------------------------------
+# Node.js standalone runtime (modern packs; win7 keeps only the driver node)
+# ---------------------------------------------------------------------------
+$nodeMeta = Get-PropertyValue -Object $manifest -Name 'node'
+$nodeVersion = [string](Get-PropertyValue -Object $nodeMeta -Name 'version' -Default '')
+$nodeExeRel = [string](Get-PropertyValue -Object $nodeMeta -Name 'expectedExe' -Default 'node.exe')
+$nodeBundled = $false
+if ($null -ne $nodeMeta -and (-not $SkipNode)) {
+  $nodeArchiveMeta = Get-PropertyValue -Object (Get-PropertyValue -Object $nodeMeta -Name 'archives') -Name $Arch
+  if ($null -eq $nodeArchiveMeta) {
+    Fail "manifest has no node archive for arch $Arch; add it to the manifest or pass -SkipNode"
+  }
+  $nodeArchive = $NodeArchivePath
+  if ([string]::IsNullOrWhiteSpace($nodeArchive)) {
+    $nodeArchive = Join-Path $downDir ([string](Get-PropertyValue -Object $nodeArchiveMeta -Name 'fileName' -Default 'node.zip'))
+    Get-DownloadedFile -Url ([string](Get-PropertyValue -Object $nodeArchiveMeta -Name 'url')) -Destination $nodeArchive -Force:$RefreshDownloads | Out-Null
+    Assert-FileSha256 -Path $nodeArchive -Expected ([string](Get-PropertyValue -Object $nodeArchiveMeta -Name 'sha256' -Default ''))
+  } elseif (-not (Test-Path -LiteralPath $nodeArchive)) { Fail "node archive not found: $nodeArchive" }
+  Write-Step "staging Node $nodeVersion into $nodeRoot"
+  Expand-ZipFlatten -Archive $nodeArchive -Destination $nodeRoot
+  $nodeExe = Join-Path $nodeRoot $nodeExeRel
+  if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) { Fail "Node executable missing after staging: $nodeExe" }
+  Assert-PeMachine -Path $nodeExe -Arch $Arch
+  $nodeResult = Invoke-ProcessCapture -FilePath $nodeExe -Arguments @('--version')
+  $nodeText = (@($nodeResult.StdOut -split "`n") | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
+  if ($nodeResult.ExitCode -ne 0 -or -not ("$nodeText" -match ('^v' + [regex]::Escape($nodeVersion) + '(\.|$)'))) {
+    Fail "Node smoke failed: exit=$($nodeResult.ExitCode) out=$nodeText err=$($nodeResult.StdErr)"
+  }
+  Write-Step "Node smoke ok: $nodeText"
+  $nodeBundled = $true
+} elseif ($null -ne $nodeMeta) {
+  Write-Step 'skipping Node runtime (-SkipNode)'
+}
+
+# Windows packs stage Chromium in Playwright's browser-registry layout, so the
+# directory name has to match the revision the pinned driver resolves. A
+# Playwright bump that changes the revision must be reviewed together with the
+# browser pin instead of silently shipping a path the driver never looks at.
 $playwrightBrowsersJson = Join-Path $pythonRoot 'Lib\site-packages\playwright\driver\package\browsers.json'
 if (-not (Test-Path -LiteralPath $playwrightBrowsersJson)) {
   Fail "Playwright browsers.json missing: $playwrightBrowsersJson"
@@ -1100,13 +1162,18 @@ $playwrightChromiumRevision = [string]$playwrightChromium.revision
 if ([string]::IsNullOrWhiteSpace($playwrightChromiumRevision)) {
   Fail "Playwright browsers.json has no chromium revision: $playwrightBrowsersJson"
 }
-$playwrightBrowserExeRel = "chromium-$playwrightChromiumRevision/chrome-win/chrome.exe"
+# Chrome 109 / Playwright 1.40 resolve chrome-win; Playwright 1.49+ on win-x64
+# resolves the Chrome-for-Testing directory name chrome-win64.
+$playwrightBrowserPlatformDir = if ($Target -eq 'win10') { 'chrome-win64' } else { 'chrome-win' }
+$playwrightBrowserExeRel = "chromium-$playwrightChromiumRevision/$playwrightBrowserPlatformDir/chrome.exe"
 
 # ---------------------------------------------------------------------------
 # Playwright browsers (manifest-driven; off for the Win7 pack)
 # ---------------------------------------------------------------------------
 $installBrowser = [bool](Get-PropertyValue -Object $pythonMeta -Name 'installBrowser' -Default $false)
 $browserInstalled = $false
+$playwrightBrowserInstalledRel = ''
+$playwrightBrowserVersion = ''
 if ($installBrowser -and (-not $SkipBrowser)) {
   $browsersRel = [string](Get-PropertyValue -Object $pythonMeta -Name 'browsersPath' -Default '')
   if ([string]::IsNullOrWhiteSpace($browsersRel)) { $browsersPath = Join-Path $pythonRoot 'ms-playwright' } else { $browsersPath = Join-Path $packRoot $browsersRel }
@@ -1117,7 +1184,31 @@ if ($installBrowser -and (-not $SkipBrowser)) {
     Invoke-Python -PythonExe $pythonExe -Arguments @('-m', 'playwright', 'install', 'chromium')
     $browserInstalled = $true
   } catch {
-    Write-Warn "Playwright Chromium install failed (driver still bundled): $($_.Exception.Message)"
+    Fail "Playwright Chromium install failed: $($_.Exception.Message)"
+  }
+  if ($browserInstalled) {
+    $packPrefix = [System.IO.Path]::GetFullPath($packRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $chrome = @(
+      Get-ChildItem -LiteralPath $browsersPath -Recurse -File -Filter 'chrome.exe' |
+        Where-Object {
+          $_.FullName -match '[\\/]chromium-\d+[\\/]chrome-win(64)?[\\/]chrome\.exe$' -and
+          $_.FullName.StartsWith($packPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+        } |
+        Sort-Object FullName |
+        Select-Object -First 1
+    )[0]
+    if ($null -eq $chrome) {
+      Fail "playwright install chromium produced no opt/browser/chromium-*/chrome-win*/chrome.exe under $browsersPath"
+    }
+    $playwrightBrowserInstalledRel = $chrome.FullName.Substring($packRoot.Length).TrimStart('\', '/').Replace('\', '/')
+    if ($playwrightBrowserInstalledRel -ne $playwrightBrowserExeRel) {
+      Fail "installed Chromium path '$playwrightBrowserInstalledRel' does not match the pinned driver revision '$playwrightBrowserExeRel'"
+    }
+    $playwrightBrowserVersion = (Get-Item -LiteralPath $chrome.FullName).VersionInfo.ProductVersion
+    if ([string]::IsNullOrWhiteSpace($playwrightBrowserVersion)) {
+      $playwrightBrowserVersion = [string]$playwrightChromium.browserVersion
+    }
+    Write-Step "bundled Playwright Chromium: $playwrightBrowserInstalledRel ($playwrightBrowserVersion)"
   }
 } elseif ($installBrowser) {
   Write-Step 'skipping Playwright browsers (-SkipBrowser)'
@@ -1134,6 +1225,7 @@ if ($null -ne $gitArchiveMeta) {
   if ([string]::IsNullOrWhiteSpace($gitArchive)) {
     $gitArchive = Join-Path $downDir ([string](Get-PropertyValue -Object $gitArchiveMeta -Name 'fileName' -Default 'MinGit.zip'))
     Get-DownloadedFile -Url ([string](Get-PropertyValue -Object $gitArchiveMeta -Name 'url')) -Destination $gitArchive -Force:$RefreshDownloads | Out-Null
+    Assert-FileSha256 -Path $gitArchive -Expected ([string](Get-PropertyValue -Object $gitArchiveMeta -Name 'sha256' -Default ''))
   } elseif (-not (Test-Path -LiteralPath $gitArchive)) { Fail "git archive not found: $gitArchive" }
   Write-Step "staging Git $gitVersion into $gitRoot"
   Expand-ZipFlatten -Archive $gitArchive -Destination $gitRoot
@@ -1167,7 +1259,7 @@ if (-not $SkipBash) {
     # Without a shell the `.sh` check silently degrades to "skipped", which is
     # exactly the state this component exists to remove: a missing archive is a
     # packaging error, not something to discover on the target machine.
-    Fail "manifest has no bash archive for arch $Arch; add it to win7-supplement-manifest.json or pass -SkipBash"
+    Fail "manifest has no bash archive for arch $Arch; add it to the selected manifest or pass -SkipBash"
   }
   $bashSource = $BashArchivePath
   if ([string]::IsNullOrWhiteSpace($bashSource)) {
@@ -1213,7 +1305,7 @@ if (-not $SkipBash) {
 
   $bashExe = Join-Path $bashBinDir $bashExeRel
   if (-not (Test-Path -LiteralPath $bashExe -PathType Leaf)) { Fail "bash executable missing after staging: $bashExe" }
-  Assert-Win7PeImports -Path $bashExe
+  if ($Target -eq 'win7') { Assert-Win7PeImports -Path $bashExe }
   Assert-BashDllClosure -Directory $bashBinDir
   Invoke-BashSmoke -BashExe $bashExe
   if ($bashSourceRoot -ne $bashSource) { Remove-TreeQuiet $bashSourceRoot }
@@ -1244,7 +1336,7 @@ if ($null -ne $rgArchiveMeta) {
   $rgExe = Join-Path $rgRoot 'rg.exe'
   if (-not (Test-Path -LiteralPath $rgExe -PathType Leaf)) { Fail "ripgrep executable missing after staging: $rgExe" }
   Assert-PeMachine -Path $rgExe -Arch $Arch
-  Assert-Win7PeImports -Path $rgExe
+  if ($Target -eq 'win7') { Assert-Win7PeImports -Path $rgExe }
   $rgResult = Invoke-ProcessCapture -FilePath $rgExe -Arguments @('--version')
   $rgSmoke = $rgResult.StdOut
   if ($rgResult.ExitCode -ne 0 -or -not ("$rgSmoke" -match ('^ripgrep\s+' + [regex]::Escape($rgVersion)))) {
@@ -1259,6 +1351,7 @@ if ($null -ne $rgArchiveMeta) {
 $ffMeta = Get-PropertyValue -Object $manifest -Name 'ffmpeg'
 $ffVersion = [string](Get-PropertyValue -Object $ffMeta -Name 'version' -Default '')
 $ffmpegBundled = $false
+$ffprobeBundled = $false
 if (-not $SkipFfmpeg) {
   $ffArchiveMeta = Get-PropertyValue -Object (Get-PropertyValue -Object $ffMeta -Name 'archives') -Name $Arch
   if ($null -ne $ffArchiveMeta) {
@@ -1266,10 +1359,29 @@ if (-not $SkipFfmpeg) {
     if ([string]::IsNullOrWhiteSpace($ffArchive)) {
       $ffArchive = Join-Path $downDir ([string](Get-PropertyValue -Object $ffArchiveMeta -Name 'fileName' -Default 'ffmpeg.gz'))
       Get-DownloadedFile -Url ([string](Get-PropertyValue -Object $ffArchiveMeta -Name 'url')) -Destination $ffArchive -Force:$RefreshDownloads | Out-Null
+      Assert-FileSha256 -Path $ffArchive -Expected ([string](Get-PropertyValue -Object $ffArchiveMeta -Name 'sha256' -Default ''))
     } elseif (-not (Test-Path -LiteralPath $ffArchive)) { Fail "ffmpeg archive not found: $ffArchive" }
     Write-Step "staging ffmpeg $ffVersion into $ffmpegRoot\bin"
     Expand-GzipFile -Archive $ffArchive -DestinationFile (Join-Path $ffmpegRoot 'bin\ffmpeg.exe')
     $ffmpegBundled = $true
+  }
+  $ffprobeArchiveMeta = Get-PropertyValue -Object (Get-PropertyValue -Object $ffMeta -Name 'ffprobeArchives') -Name $Arch
+  if ($null -ne $ffprobeArchiveMeta) {
+    $ffprobeArchive = $FfprobeArchivePath
+    if ([string]::IsNullOrWhiteSpace($ffprobeArchive)) {
+      $ffprobeArchive = Join-Path $downDir ([string](Get-PropertyValue -Object $ffprobeArchiveMeta -Name 'fileName' -Default 'ffprobe.gz'))
+      Get-DownloadedFile -Url ([string](Get-PropertyValue -Object $ffprobeArchiveMeta -Name 'url')) -Destination $ffprobeArchive -Force:$RefreshDownloads | Out-Null
+      Assert-FileSha256 -Path $ffprobeArchive -Expected ([string](Get-PropertyValue -Object $ffprobeArchiveMeta -Name 'sha256' -Default ''))
+    } elseif (-not (Test-Path -LiteralPath $ffprobeArchive)) { Fail "ffprobe archive not found: $ffprobeArchive" }
+    $ffprobeExe = Join-Path $ffmpegRoot 'bin\ffprobe.exe'
+    Expand-GzipFile -Archive $ffprobeArchive -DestinationFile $ffprobeExe
+    Assert-PeMachine -Path $ffprobeExe -Arch $Arch
+    $ffprobeResult = Invoke-ProcessCapture -FilePath $ffprobeExe -Arguments @('-version')
+    if ($ffprobeResult.ExitCode -ne 0 -or -not ("$($ffprobeResult.StdOut)" -match ('^ffprobe version\s+' + [regex]::Escape($ffVersion)))) {
+      Fail "ffprobe smoke failed: exit=$($ffprobeResult.ExitCode) out=$($ffprobeResult.StdOut) err=$($ffprobeResult.StdErr)"
+    }
+    Write-Step ("ffprobe smoke ok: {0}" -f (@($ffprobeResult.StdOut -split "`n") | Select-Object -First 1).Trim())
+    $ffprobeBundled = $true
   }
 }
 
@@ -1290,7 +1402,7 @@ if (-not $SkipPowerShell) {
   if ($null -eq $psArchiveMeta) {
     # The command tool must run the bundled pwsh, so a missing archive for the
     # selected architecture is a packaging error, not a silent omission.
-    Fail "manifest has no powershell archive for arch $Arch; add it to win7-supplement-manifest.json or pass -SkipPowerShell"
+    Fail "manifest has no powershell archive for arch $Arch; add it to the selected manifest or pass -SkipPowerShell"
   }
   if ($null -ne $psArchiveMeta) {
     $psArchive = $PowerShellArchivePath
@@ -1355,8 +1467,10 @@ if (-not $SkipSevenZip) {
     Assert-PeMachine -Path $szExe -Arch $Arch
     # A 7z.exe that starts but cannot load its codec DLL fails at first use, so
     # the DLL gets the same two gates as the executable.
-    Assert-Win7PeImports -Path $szExe
-    Assert-Win7PeImports -Path (Join-Path $sevenZipRoot '7z.dll')
+    if ($Target -eq 'win7') {
+      Assert-Win7PeImports -Path $szExe
+      Assert-Win7PeImports -Path (Join-Path $sevenZipRoot '7z.dll')
+    }
     $szResult = Invoke-ProcessCapture -FilePath $szExe -Arguments @('i')
     if ($szResult.ExitCode -ne 0 -or -not ("$($szResult.StdOut)" -match '7-Zip')) {
       Fail "7-Zip smoke failed: exit=$($szResult.ExitCode) out=$($szResult.StdOut) err=$($szResult.StdErr)"
@@ -1369,19 +1483,25 @@ if (-not $SkipSevenZip) {
 
 
 # ---------------------------------------------------------------------------
-# Bundled browser (Chrome 109 win32; explicit source, cache, or manifest download)
+# Bundled browser: Playwright-installed Chromium (modern packs) or an explicit
+# Chrome 109 payload (Win7 pack; explicit source, cache, or manifest download)
 # ---------------------------------------------------------------------------
 $browserMeta = Get-PropertyValue -Object $manifest -Name 'browser'
 $browserEnabled = [bool](Get-PropertyValue -Object $browserMeta -Name 'enabled' -Default $false) -and (-not $SkipBrowser)
 $browserVersion = [string](Get-PropertyValue -Object $browserMeta -Name 'version' -Default '')
 $browserExeRel = [string](Get-PropertyValue -Object $browserMeta -Name 'expectedExe' -Default 'chrome-win/chrome.exe')
 $browserDestRel = [string](Get-PropertyValue -Object $browserMeta -Name 'dest' -Default 'opt\browser')
-if ($browserEnabled -and $browserExeRel -ne $playwrightBrowserExeRel) {
-  Fail "browser.expectedExe must be '$playwrightBrowserExeRel' so the pinned Playwright driver resolves the bundled browser (got '$browserExeRel')"
-}
 $browserBundled = $false
 $browserSourceLeaf = ''
-if ($browserEnabled) {
+if (-not [string]::IsNullOrWhiteSpace($playwrightBrowserInstalledRel)) {
+  $browserBundled = $true
+  $browserExeRel = $playwrightBrowserInstalledRel
+  $browserVersion = $playwrightBrowserVersion
+  $browserSourceLeaf = 'playwright install chromium'
+} elseif ($browserEnabled) {
+  if ($browserExeRel -ne $playwrightBrowserExeRel) {
+    Fail "browser.expectedExe must be '$playwrightBrowserExeRel' so the pinned Playwright driver resolves the bundled browser (got '$browserExeRel')"
+  }
   $browserSrc = $BrowserArchivePath
   if ([string]::IsNullOrWhiteSpace($browserSrc)) { $browserSrc = [string](Get-PropertyValue -Object $browserMeta -Name 'archivePath' -Default '') }
   if ([string]::IsNullOrWhiteSpace($browserSrc)) {
@@ -1460,48 +1580,53 @@ foreach ($mod in $validate) {
 # ---------------------------------------------------------------------------
 # Metadata + archive
 # ---------------------------------------------------------------------------
-$browserNote = if ($browserBundled) { "bundled Chrome $browserVersion at opt/browser/$browserExeRel (win32, Playwright registry layout); the browser_* tools and plain playwright.chromium.launch() resolve it automatically" } elseif ($browserInstalled) { 'Playwright Chromium in opt/python/ms-playwright' } else { 'not bundled; the browser_* tools reuse a locally installed browser' }
+$browserNote = if ($browserBundled) { "bundled Chromium $browserVersion at opt/browser/$browserExeRel (Playwright registry layout); the browser_* tools and plain playwright.chromium.launch() resolve it automatically" } elseif ($browserInstalled) { 'Playwright Chromium in opt/python/ms-playwright' } else { 'not bundled; the browser_* tools reuse a locally installed browser' }
 $readmeText = @'
 Wunder Desktop Windows supplement (__ARCH__, profile: __PROFILE__)
 
 Contents:
   opt/python   Python __PYVER__ (embeddable) + pinned packages
+  opt/node     Node.js __NODEVER__ (when bundled)
   opt/git      MinGit __GITVER__
   opt/bash     PortableGit __BASHVER__ bash closure (usr/bin/bash.exe + sh.exe + msys-2.0.dll, __BASHSTATE__)
   opt/rg       ripgrep __RGVER__
   opt/powershell  PowerShell __PSVER__ portable (pwsh.exe; command tool default shell, __PSSTATE__)
-  opt/ffmpeg   ffmpeg __FFVER__ (when bundled)
+  opt/ffmpeg   ffmpeg __FFVER__ (when bundled; includes ffprobe when bundled)
   opt/7zip     7-Zip __SZVER__ console (7z.exe + 7z.dll, when bundled)
-  opt/browser  Chrome __BROWSERVER__ win32 at __BROWSEREXE__ (when bundled)
+  opt/browser  Chromium __BROWSERVER__ at __BROWSEREXE__ (when bundled)
 
 Use Import supplement in the wunder Desktop settings to install into WUNDER_HOME.
 For manual installation, close processes using this runtime and unpack into
 WUNDER_HOME (default: .wunder in your user home). wunder Desktop and wunder CLI share
-opt/python, opt/git, opt/bash, opt/rg, opt/ffmpeg, opt/powershell and opt/7zip,
-and prepend their bins to PATH.
+opt/python, opt/node, opt/git, opt/bash, opt/rg, opt/ffmpeg, opt/powershell and
+opt/7zip, and prepend their bins to PATH.
 
 Shell: when opt/powershell/pwsh.exe starts, the command tool runs it as the
 default shell and falls back to the system Windows PowerShell only if the
-probe fails. Windows 7 needs the Universal CRT (KB2999226) and the Visual C++
-2015-2019 runtime for the bundled .NET 5 host; without them the tool keeps
-working on the system shell instead of failing every command.
+probe fails. __SHELLNOTE__
 
 Syntax checks: the write tool validates scripts before reporting back. Node for
-.js/.ts comes from the Playwright driver (opt/python/Lib/site-packages/
-playwright/driver/node.exe), whose directory is prepended to PATH; .sh uses
-opt/bash/bin/bash.exe (__BASHSTATE__); .ps1 uses pwsh (or the system Windows
-PowerShell). Missing interpreters only downgrade the check to "skipped", files
-are still written.
+.js/.ts comes from __NODENOTE__; .sh uses opt/bash/bin/bash.exe
+(__BASHSTATE__); .ps1 uses pwsh (or the system Windows PowerShell). Missing
+interpreters only downgrade the check to "skipped", files are still written.
 
 Browsers: __BROWSER__
 '@
 $psState = if ($psBundled) { 'bundled' } else { 'not bundled; the system Windows PowerShell is used' }
 $bashState = if ($bashBundled) { 'bundled; no host Git Bash needed' } else { 'not bundled; .sh checks need a host Git for Windows / MSYS2 bash' }
-$readmeText = $readmeText.Replace('__ARCH__', $archLabel).Replace('__PROFILE__', $PythonProfile).Replace('__PYVER__', $pyVer).Replace('__GITVER__', $gitVersion).Replace('__BASHVER__', $bashVersion).Replace('__BASHSTATE__', $bashState).Replace('__RGVER__', $rgVersion).Replace('__FFVER__', $ffVersion).Replace('__SZVER__', $szVersion).Replace('__PSVER__', $psVersion).Replace('__PSSTATE__', $psState).Replace('__BROWSERVER__', $browserVersion).Replace('__BROWSEREXE__', $browserExeRel).Replace('__BROWSER__', $browserNote)
-Write-Utf8NoBom -Path (Join-Path $packRoot 'README-win7-supplement.txt') -Content $readmeText
+$shellNote = if ($Target -eq 'win7') {
+  'Windows 7 needs the Universal CRT (KB2999226) and the Visual C++ 2015-2019 runtime for the bundled .NET 5 host; without them the tool keeps working on the system shell instead of failing every command.'
+} else {
+  'Windows 10/11 already carries the .NET and UCRT prerequisites for the portable PowerShell.'
+}
+$nodeNote = if ($nodeBundled) { 'opt/node/node.exe, whose directory is prepended to PATH' } else { 'the Playwright driver (opt/python/Lib/site-packages/playwright/driver/node.exe), whose directory is prepended to PATH' }
+$readmeText = $readmeText.Replace('__ARCH__', $archLabel).Replace('__PROFILE__', $PythonProfile).Replace('__PYVER__', $pyVer).Replace('__NODEVER__', $nodeVersion).Replace('__GITVER__', $gitVersion).Replace('__BASHVER__', $bashVersion).Replace('__BASHSTATE__', $bashState).Replace('__RGVER__', $rgVersion).Replace('__FFVER__', $ffVersion).Replace('__SZVER__', $szVersion).Replace('__PSVER__', $psVersion).Replace('__PSSTATE__', $psState).Replace('__SHELLNOTE__', $shellNote).Replace('__NODENOTE__', $nodeNote).Replace('__BROWSERVER__', $browserVersion).Replace('__BROWSEREXE__', $browserExeRel).Replace('__BROWSER__', $browserNote)
+Write-Utf8NoBom -Path (Join-Path $packRoot "README-$Target-supplement.txt") -Content $readmeText
 
+$machineLabel = if ($Arch -eq 'ia32') { 'i386' } else { 'x86_64' }
 $metaObj = [ordered]@{
   packageName   = [string](Get-PropertyValue -Object $manifest -Name 'packageName' -Default 'wunder-supplement')
+  target        = $Target
   arch          = $Arch
   profile       = $PythonProfile
   generatedAt   = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -1510,8 +1635,13 @@ $metaObj = [ordered]@{
     packages = [string[]]$installedPackages
     playwrightDriverNode = [ordered]@{
       path = 'opt/python/Lib/site-packages/playwright/driver/node.exe'
-      machine = if ($Arch -eq 'ia32') { 'i386' } else { 'x86_64' }
+      machine = $machineLabel
     }
+  }
+  node          = [ordered]@{
+    version = $nodeVersion
+    bundled = $nodeBundled
+    expectedExe = ('opt/node/' + $nodeExeRel)
   }
   git           = [ordered]@{ version = $gitVersion }
   bash          = [ordered]@{
@@ -1526,14 +1656,14 @@ $metaObj = [ordered]@{
     version = $psVersion
     bundled = $psBundled
     expectedExe = ('opt/powershell/' + $psExeRel)
-    source = 'PowerShell/PowerShell 7.1.7 win-x86 portable zip'
+    source = "PowerShell/PowerShell $psVersion win-$Arch portable zip"
   }
-  ffmpeg        = [ordered]@{ version = $ffVersion; bundled = $ffmpegBundled }
+  ffmpeg        = [ordered]@{ version = $ffVersion; bundled = $ffmpegBundled; ffprobeBundled = $ffprobeBundled }
   '7zip'        = [ordered]@{
     version = $szVersion
     bundled = $szBundled
     expectedExe = ('opt/7zip/' + $szExeRel)
-    source = '7-Zip 25.01 official console installer (7z.exe + 7z.dll)'
+    source = "7-Zip $szVersion official console installer (7z.exe + 7z.dll)"
   }
   browser       = [ordered]@{
     installBrowser = $installBrowser
@@ -1546,7 +1676,7 @@ $metaObj = [ordered]@{
   failedPackages = [string[]]$failedPackages
   missingImports = [string[]]$missingImports
 }
-Write-Utf8NoBom -Path (Join-Path $packRoot 'wunder-win7-supplement.json') -Content (ConvertTo-Json -InputObject $metaObj -Depth 6)
+Write-Utf8NoBom -Path (Join-Path $packRoot "wunder-$Target-supplement.json") -Content (ConvertTo-Json -InputObject $metaObj -Depth 6)
 
 # Final release gate: nothing in the staged tree may be built for another
 # architecture. Runs after every component and the prune step so a rerun with

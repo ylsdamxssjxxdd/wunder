@@ -66,7 +66,8 @@ PROFILES = {
         # 基镜像是 builders/build-kylin-x86-sdk-docker.sh 产出的 x86_64 SDK 镜像，
         # 已带 gcc/cmake/ninja/nasm/clang 与交叉工具链，套件只补 git 和 CI 脚本。
         "builder_dockerfile": "Dockerfile.builder-amd64",
-        "builder_tag": "wunder-offline-builder:20261102-amd64-mounted",
+        # 2026-12-07 起基镜像带 x86_64-w64-mingw32 工具链（Win10 x64 交叉）。
+        "builder_tag": "wunder-offline-builder:20261207-amd64-mounted",
         # Win7 安装包要在 Wine 下跑 ISCC.exe 组，交给独立的第四个镜像（Ubuntu 22.04 基线）。
         "installer_dockerfile": "Dockerfile.installer-amd64",
         "installer_tag": "wunder-offline-installer:20261103-amd64-wine",
@@ -93,6 +94,7 @@ SUPPLEMENT_PACKS = {
     "amd64": "wunder-supplement-linux-amd64.tar.gz",
     "arm64": "wunder-supplement-linux-arm64.tar.gz",
     "win7-ia32": "wunder-supplement-win7-ia32-common.zip",
+    "win10-x64": "wunder-supplement-win10-x64-common.zip",
 }
 SUPPLEMENT_REQUIRED = ("amd64", "arm64")
 

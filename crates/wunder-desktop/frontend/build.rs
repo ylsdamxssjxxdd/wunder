@@ -125,17 +125,19 @@ fn avatar_key(file_name: &str) -> String {
 /// Embed the app icon (`images/eva01-head.ico`, multi-size BMP-style entries
 /// that old binutils windres handles) as the exe's icon resource plus a
 /// VERSIONINFO block built from the crate version so Explorer's file
-/// properties show the release number. Resource-only COFF objects from
-/// windres link cleanly into the GNU (Win7 i686) binary. This must key off
-/// the *target* OS, not the host: cross builds (ARM64 Linux -> i686 Win7) run
-/// this build script on Linux. If windres is unavailable the build continues
-/// without file resources; the runtime window icon from app-icon.rgba still
-/// covers the title bar and taskbar.
+/// properties show the release number. Modern Windows targets additionally
+/// embed an application manifest: Windows 10 compatibility, PerMonitorV2 DPI,
+/// long-path awareness and the segment heap. Resource-only COFF objects from
+/// windres link cleanly into the GNU binaries. This must key off the *target*
+/// OS, not the host: cross builds run this build script on Linux. If windres
+/// is unavailable the build continues without file resources; the runtime
+/// window icon from app-icon.rgba still covers the title bar and taskbar.
 fn embed_windows_exe_icon() {
     let target = std::env::var("TARGET").unwrap_or_default();
     if !target.contains("windows") {
         return;
     }
+    println!("cargo:rerun-if-env-changed=WUNDER_WINDOWS_MINGW_BIN");
     println!("cargo:rerun-if-env-changed=WUNDER_WIN7_MINGW_BIN");
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
     let ico = std::path::Path::new(&manifest_dir)
@@ -170,7 +172,7 @@ fn embed_windows_exe_icon() {
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0)
     );
-    let rc = format!(
+    let mut rc = format!(
         "1 ICON \"{icon}\"\r\n\
          1 VERSIONINFO\r\n\
          FILEVERSION {version_commas}\r\n\
@@ -200,13 +202,27 @@ fn embed_windows_exe_icon() {
         version_commas = version_commas,
         version = version
     );
+    // Win7 must keep its existing resource set. Modern Windows targets get the
+    // manifest that unlocks the Windows 10+ DPI, long-path and heap behavior.
+    if target.contains("windows-gnu") && !target.contains("win7") {
+        let manifest_path = std::path::Path::new(&out_dir).join("app.manifest");
+        std::fs::write(&manifest_path, WINDOWS_10_MANIFEST).expect("write app manifest");
+        rc.push_str(&format!(
+            "1 24 \"{}\"\r\n",
+            manifest_path.display().to_string().replace('\\', "/")
+        ));
+    }
     std::fs::write(&rc_path, rc).expect("write resource rc");
 
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(mingw) = std::env::var("WUNDER_WINDOWS_MINGW_BIN") {
+        push_windres_candidates(&mut candidates, std::path::Path::new(&mingw), &target);
+    }
     if let Ok(mingw) = std::env::var("WUNDER_WIN7_MINGW_BIN") {
-        candidates.push(std::path::Path::new(&mingw).join("windres.exe"));
-        // The Linux cross SDK installs this wrapper name (no .exe suffix).
-        candidates.push(std::path::Path::new(&mingw).join("i686-w64-mingw32-windres"));
+        push_windres_candidates(&mut candidates, std::path::Path::new(&mingw), &target);
+    }
+    if target.contains("x86_64") {
+        candidates.push(std::path::PathBuf::from("x86_64-w64-mingw32-windres"));
     }
     candidates.push(std::path::PathBuf::from("i686-w64-mingw32-windres"));
     candidates.push(std::path::PathBuf::from("windres"));
@@ -240,3 +256,44 @@ fn embed_windows_exe_icon() {
     }
     println!("cargo:rustc-link-arg={}", obj_path.display());
 }
+
+fn push_windres_candidates(
+    candidates: &mut Vec<std::path::PathBuf>,
+    mingw: &std::path::Path,
+    target: &str,
+) {
+    candidates.push(mingw.join("windres.exe"));
+    // Cross SDKs install a target-prefixed wrapper without the .exe suffix.
+    if target.contains("x86_64") {
+        candidates.push(mingw.join("x86_64-w64-mingw32-windres"));
+    }
+    candidates.push(mingw.join("i686-w64-mingw32-windres"));
+}
+
+/// Windows 10+ application manifest: OS compatibility, per-monitor v2 DPI
+/// (winit otherwise falls back to a blurry DPI-unaware window when the
+/// manifest is missing), long-path awareness and the segment heap.
+const WINDOWS_10_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="wunder.desktop" version="1.0.0.0"/>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2,PerMonitor</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;

@@ -1,10 +1,13 @@
-"""Assemble the Win7 x86 installer on a Linux host with Wine + Inno Setup 6.
+"""Assemble a Windows installer on a Linux host with Wine + Inno Setup 6.
 
-`build_win7_installer.ps1` 的 Linux 对应实现，输入与产物名完全相同：桌面 exe、CLI exe、
-win7 补充包 zip → `wunder-desktop-<版本>-win7-x86-setup.exe`。ISCC.exe 在 Wine 下以控制台模式运行，
-不需要 X 服务；所有绝对路径先经 `winepath -w` 换成 Z: 形式再交给 ISCC，避免 Windows 侧
-解析 Linux 路径。任务与文件区块的语义（默认勾选、组件顺序、按 MB 取整的容量标注）与
-PowerShell 版逐条对齐，两个入口共用同一份 `payload.generated.iss` 契约。
+`build_windows_installer.ps1` 的 Linux 对应实现，输入与产物名完全相同：
+`--arch win7-x86` 用 i386 桌面/CLI 与 win7 补充包产出
+`wunder-desktop-<版本>-win7-x86-setup.exe`；`--arch win10-x64` 用 x86-64 桌面/CLI
+与 win10 补充包产出 `wunder-desktop-<版本>-win10-x64-setup.exe`。ISCC.exe 在 Wine 下
+以控制台模式运行，不需要 X 服务；所有绝对路径先经 `winepath -w` 换成 Z: 形式再交给
+ISCC，避免 Windows 侧解析 Linux 路径。任务与文件区块的语义（默认勾选、组件顺序、按
+MB 取整的容量标注）与 PowerShell 版逐条对齐，两个入口共用同一份
+`payload.generated.iss` 契约。
 """
 
 import argparse
@@ -21,7 +24,7 @@ import zipfile
 from pathlib import Path
 
 
-COMPONENT_ORDER = ("python", "git", "bash", "rg", "ffmpeg", "7zip", "powershell", "browser")
+COMPONENT_ORDER = ("python", "node", "git", "bash", "rg", "ffmpeg", "7zip", "powershell", "browser")
 TASK_NAMES = ("desktop", "cli")
 # Inno parses task names as expressions, so a name may not start with a digit.
 COMPONENT_TASK_NAMES = {"7zip": "sevenzip"}
@@ -108,7 +111,7 @@ class Wine(object):
         return subprocess.call([self.command] + list(arguments), env=environment)
 
 
-def supplement_info(archive):
+def supplement_info(archive, metadata_name):
     sizes = dict((name, 0) for name in COMPONENT_ORDER)
     files = dict((name, 0) for name in COMPONENT_ORDER)
     unknown = set()
@@ -126,7 +129,7 @@ def supplement_info(archive):
                 if not name.endswith("/"):
                     files[parts[1]] += 1
                 sizes[parts[1]] += entry.file_size
-            if name == "wunder-win7-supplement.json":
+            if name == metadata_name:
                 metadata = json.loads(stream.read(entry).decode("utf-8"))
     if unknown:
         fail("补充包含有安装器未声明的组件（会静默漏装）: " + ", ".join(sorted(unknown)))
@@ -247,8 +250,27 @@ def wine_path(path):
     return WINE.topath(path) if WINE else str(path)
 
 
+ARCH_SETTINGS = {
+    "win7-x86": {
+        "machine": 0x014C,
+        "machine_label": "i386",
+        "metadata": "wunder-win7-supplement.json",
+        "min_windows": "6.1sp1",
+        "architectures": "x86compatible",
+    },
+    "win10-x64": {
+        "machine": 0x8664,
+        "machine_label": "x86-64",
+        "metadata": "wunder-win10-supplement.json",
+        "min_windows": "10.0",
+        "architectures": "x64compatible",
+    },
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=sorted(ARCH_SETTINGS), default="win7-x86")
     parser.add_argument("--desktop", type=Path, required=True)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--supplement", type=Path, required=True)
@@ -262,7 +284,8 @@ def main():
     global WINE
     repo_root = Path(__file__).resolve().parents[3]
     installer_root = repo_root / "packaging" / "windows" / "installer"
-    stage_root = repo_root / "temp_dir" / "installer" / "win7-x86-linux"
+    arch_settings = ARCH_SETTINGS[args.arch]
+    stage_root = repo_root / "temp_dir" / "installer" / (args.arch + "-linux")
 
     prefix = Path(os.environ.get("WINEPREFIX", str(Path.home() / ".wine")))
     if not shutil.which(args.wine):
@@ -281,8 +304,8 @@ def main():
     for path, label in ((args.desktop, "desktop"), (args.cli, "cli")):
         if not path.is_file():
             fail(label + " 输入缺失: " + str(path))
-        if pe_machine(path) != 0x014C:
-            fail(label + " 必须是 i386 PE: " + str(path))
+        if pe_machine(path) != arch_settings["machine"]:
+            fail(label + " 必须是 %s PE: %s" % (arch_settings["machine_label"], path))
 
     core = stage_root / "core"
     if core.exists():
@@ -292,7 +315,7 @@ def main():
     shutil.copy2(str(args.cli), str(core / "wunder-cli.exe"))
     (core / ".wunder-home").write_text("portable\r\n", encoding="utf-8")
 
-    sizes, files, metadata = supplement_info(args.supplement)
+    sizes, files, metadata = supplement_info(args.supplement, arch_settings["metadata"])
     if ((metadata or {}).get("7zip") or {}).get("bundled") and files["7zip"] == 0:
         fail("补充包元数据声明 7-Zip 已打包，但归档里缺少 opt/7zip/7z.exe: " + str(args.supplement))
     available = [name for name in COMPONENT_ORDER if files[name] > 0]
@@ -311,7 +334,7 @@ def main():
                          ("wizard-banner.png", "wizard-banner.png")):
         shutil.copy2(str(repo_root / "images" / name), str(stage_root / target))
 
-    output_base = "wunder-desktop-%s-win7-x86-setup" % version
+    output_base = "wunder-desktop-%s-%s-setup" % (version, args.arch)
     arguments = [str(iscc), "/Qp",
                  "/O" + wine_path(args.output_dir),
                  "/F" + output_base,
@@ -320,6 +343,8 @@ def main():
                  "/DOutputBaseFilename=" + output_base,
                  "/DPackCompression=" + args.compression,
                  "/DComponentsShown=%d" % len(available),
+                 "/DMinWindowsVersion=" + arch_settings["min_windows"],
+                 "/DArchitecturesAllowed=" + arch_settings["architectures"],
                  wine_path(stage_root / "wunder.iss")]
     print("[wunder-pack] components: " + ", ".join(available))
     print("[wunder-pack] iscc: " + str(iscc))

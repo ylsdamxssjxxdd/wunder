@@ -1,0 +1,213 @@
+{
+  "packageName": "wunder-supplement",
+  "defaultBuildRoot": "temp_dir\\win10-supplement",
+  "downloadsDir": "downloads",
+  "stageDir": "stage",
+  "distDir": "dist",
+  "layout": {
+    "pythonRoot": "opt\\python",
+    "nodeRoot": "opt\\node",
+    "gitRoot": "opt\\git",
+    "bashRoot": "opt\\bash",
+    "rgRoot": "opt\\rg",
+    "ffmpegRoot": "opt\\ffmpeg",
+    "powershellRoot": "opt\\powershell",
+    "sevenZipRoot": "opt\\7zip"
+  },
+  "browser": {
+    "enabled": false,
+    "version": "",
+    "dest": "opt\\browser",
+    "expectedExe": "",
+    "note": "Win10 包不投喂固定 Chrome；python.installBrowser 用内置 Playwright 驱动安装同一版本配对的 Chrome for Testing（chromium-<revision>/chrome-win64/chrome.exe），构建脚本会从实际安装目录回填版本与路径。"
+  },
+  "node": {
+    "version": "26.14.0",
+    "flavor": "Node.js official Windows x64 zip (LTS)",
+    "source": "nodejs.org",
+    "dest": "opt\\node",
+    "expectedExe": "node.exe",
+    "notes": [
+      "独立opt/node 是补充包的现代 Node 运行时，排在 Playwright 驱动自带 node 之前进入 PATH，裸 node/npm 脚本不再依赖 Playwright 的内部目录。",
+      "Node 26 为当前 LTS，支持 Windows 10/11 x64；Playwright 1.65 的 driver 自带兼容 Node，两套互不替换。"
+    ],
+    "archives": {
+      "x64": {
+        "fileName": "node-v26.14.0-win-x64.zip",
+        "url": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip",
+        "sha256": "3A86E25CDDBF8D669289F91130C59BA6B0D4A0F4726A5A1D85F26EA50806920C"
+      }
+    }
+  },
+  "python": {
+    "version": "3.13.7",
+    "source": "python.org embeddable package (last 3.13 bugfix build with Windows binaries)",
+    "defaultPackageIndexUrl": "https://pypi.tuna.tsinghua.edu.cn/simple",
+    "installBrowser": true,
+    "browsersPath": "opt\\browser",
+    "bootstrap": {
+      "getPipUrl": "https://bootstrap.pypa.io/get-pip.py",
+      "pipSpec": "pip",
+      "setuptoolsSpec": "setuptools",
+      "wheelSpec": "wheel"
+    },
+    "profiles": {
+      "common": {
+        "description": "Modern Windows 10/11 x64 package set: networking, dataframes, office documents, image/video IO, databases and plotting.",
+        "requirementsPath": "packaging/python/requirements-win10-common.txt",
+        "validateImports": [
+          "requests",
+          "numpy",
+          "pandas",
+          "openpyxl",
+          "matplotlib",
+          "tabulate",
+          "PIL",
+          "docx",
+          "pptx",
+          "pypdf",
+          "xlrd",
+          "xlsxwriter",
+          "sqlalchemy",
+          "pymysql",
+          "aiosqlite",
+          "lxml.etree",
+          "ffmpeg",
+          "imageio",
+          "cv2",
+          "h5py",
+          "seaborn",
+          "pyecharts",
+          "playwright",
+          "pefile"
+        ],
+        "plotProbe": true
+      }
+    },
+    "notes": [
+      "Python 3.13.7 是 3.13 线上最后一个带官方 Windows 二进制的版本（之后的 3.13.x 只有源码），也是 Win10/11 x64 的现代基线。",
+      "embeddable 包解压即用；构建脚本打开 python313._pth 的 import site 并把 Lib/site-packages 加入搜索路径。",
+      "Playwright 1.65.3 的 win_amd64 wheel 自带现代 Node driver；浏览器由 playwright install chromium 安装到 opt/browser，与驱动版本严格配对。"
+    ],
+    "archives": {
+      "x64": {
+        "fileName": "python-3.13.7-embed-amd64.zip",
+        "url": "https://www.python.org/ftp/python/3.13.7/python-3.13.7-embed-amd64.zip",
+        "sha256": "F6CCA216A359BE84797CABB54149CE5E062AFB16CC7567EB7FC51CACB2D86B65"
+      }
+    }
+  },
+  "git": {
+    "version": "2.56.1.2",
+    "flavor": "MinGit",
+    "source": "git-for-windows",
+    "notes": [
+      "MinGit 2.56.1.2 为现代 Git for Windows 发行版，面向 Windows 10/11 x64；保持非交互、无 Git Bash 的精简形态。",
+      "剪裁会移除 Git Credential Manager、scalar、tig、vim/perl 与 Tcl/Tk；etc/gitconfig 的 credential.helper 改为 wincred。"
+    ],
+    "archives": {
+      "x64": {
+        "fileName": "MinGit-2.56.1.2-64-bit.zip",
+        "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+        "sha256": "E9A9CAD9BE796C049D2BF709AADB728D85615011675B8E0C67548BDA66F30D28"
+      }
+    }
+  },
+  "bash": {
+    "version": "2.56.1.2",
+    "flavor": "PortableGit bash closure",
+    "source": "git-for-windows PortableGit",
+    "dest": "opt\\bash\\bin",
+    "expectedExe": "bash.exe",
+    "files": [
+      "usr/bin/bash.exe",
+      "usr/bin/sh.exe"
+    ],
+    "globs": [
+      "usr/bin/msys-2.0.dll"
+    ],
+    "notes": [
+      "MinGit 不带 bash；从同版本 PortableGit 只抽 usr/bin/bash.exe、usr/bin/sh.exe 与 usr/bin/msys-2.0.dll 三件闭包，供 .sh 语法校验。",
+      "PortableGit 是 7z 自解压包，构建机需要 7-Zip；-BashArchivePath 可指向已解开的树。"
+    ],
+    "archives": {
+      "x64": {
+        "fileName": "PortableGit-2.56.1.2-64-bit.7z.exe",
+        "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe",
+        "sha256": "61C3B2828A05E801C8B0F70ABFD6DF3D8AF8C25DFD117D96AADB28F6F326F391"
+      }
+    }
+  },
+  "rg": {
+    "version": "16.0.0",
+    "flavor": "ripgrep official binary",
+    "source": "BurntSushi/ripgrep",
+    "notes": [
+      "ripgrep 16.0.0 官方 x86_64-pc-windows-msvc 构建直接面向现代 Windows，不再受 Win7 导入表限制。"
+    ],
+    "archives": {
+      "x64": {
+        "fileName": "ripgrep-16.0.0-x86_64-pc-windows-msvc.zip",
+        "url": "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip",
+        "sha256": "F418AE83E63046A94A7B5F3A44BF3A169F66E689164856ECEE02547131C73931"
+      }
+    }
+  },
+  "powershell": {
+    "version": "7.7.0",
+    "flavor": "PowerShell 7 portable (zip, self-contained)",
+    "source": "PowerShell/PowerShell",
+    "dest": "opt\\powershell",
+    "expectedExe": "pwsh.exe",
+    "notes": [
+      "PowerShell 7.7.0 自包含 win-x64 zip，解压即用；它是命令工具的默认 shell，由 WUNDER_POWERSHELL_EXE 绝对路径发布。",
+      "剪裁移除非 en-US/zh-Hans/zh-Hant 语言资源与 ref/ 引用程序集。"
+    ],
+    "archives": {
+      "x64": {
+        "fileName": "PowerShell-7.7.0-win-x64.zip",
+        "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip",
+        "sha256": "7C74E03B20A75B59715847439D046A6214B1863EE79B187872980F139BB4A05F"
+      }
+    }
+  },
+  "7zip": {
+    "version": "26.06",
+    "flavor": "official 7-Zip console (7z.exe + 7z.dll)",
+    "source": "ip7z/7zip (mirrors 7-zip.org)",
+    "dest": "opt\\7zip",
+    "expectedExe": "7z.exe",
+    "notes": [
+      "7-Zip 26.06 x64 官方安装器（自身为 7z SFX），构建机解包后只带 7z.exe + 7z.dll；完整解码器覆盖 7z/zip/tar/gzip/xz 与 Rar。"
+    ],
+    "archives": {
+      "x64": {
+        "fileName": "7z2606-x64.exe",
+        "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe",
+        "sha256": "9B697F65ECC2D9B0152F5EE96D72DDE522A7827690349D9307935DACF40F42EC"
+      }
+    }
+  },
+  "ffmpeg": {
+    "version": "6.1.1",
+    "flavor": "static ffmpeg + ffprobe (ffmpeg-static)",
+    "source": "eugeneware/ffmpeg-static",
+    "notes": [
+      "ffmpeg-static b6.1.1 附带 FFmpeg/FFprobe 6.1.1 x64 静态构建；ffmpeg 与 ffprobe 一并放进 opt/ffmpeg/bin，媒体探测不再依赖系统组件。"
+    ],
+    "archives": {
+      "x64": {
+        "fileName": "ffmpeg-win32-x64.gz",
+        "url": "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64.gz",
+        "sha256": "8883A3DFFBD0A16CF4EF95206EA05283F78908DBFB118F73C83F4951DCC06D77"
+      }
+    },
+    "ffprobeArchives": {
+      "x64": {
+        "fileName": "ffprobe-win32-x64.gz",
+        "url": "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-win32-x64.gz",
+        "sha256": "F309E6223AD89D2FE54BCCD420A7709B66FD27540674E92309578ED491A43C8D"
+      }
+    }
+  }
+}

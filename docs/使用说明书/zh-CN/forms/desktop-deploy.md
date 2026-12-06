@@ -2,7 +2,7 @@
 title: 桌面版部署
 nav_title: 部署
 summary: 桌面版部署：系统要求、安装包、安装根与本地数据位置。
-updated_at: 2026-11-14
+updated_at: 2026-12-07
 ---
 
 # 桌面版部署
@@ -11,8 +11,8 @@ updated_at: 2026-11-14
 
 ### 系统与安装包
 
-- 系统：Windows 7 x86 起；Linux（ubuntu 18.04 基线）x64 / arm64；现代 Windows / Linux 同样可运行。
-- Windows：下载 `wunder-desktop-*-win7-x86-setup.exe`，向导默认全选，本机已有的组件可以取消。
+- 系统：Windows 7 x86（老设备）与 Windows 10/11 x64（现代设备）；Linux（ubuntu 18.04 基线）x64 / arm64。
+- Windows：Windows 7 下载 `wunder-desktop-*-win7-x86-setup.exe`，Windows 10/11 64 位下载 `wunder-desktop-*-win10-x64-setup.exe`；向导默认全选，本机已有的组件可以取消。
 - Linux：下载 `wunder-desktop-*-linux-*.run`，全程没有提问，桌面版、命令行与补充组件（Python / Git / rg / ffmpeg 等）一次装好，并自动创建应用菜单项与桌面图标，不需要 FUSE 或管理员权限。
 - 另提供 `.tar.gz` 与 `.portable` 产物。
 - 安装根默认 `~/.wunder`，Linux 可用 `--home=PATH` 改到任意可写目录；装好后可执行文件在 `bin/wunder-desktop`，安装器会把 `bin` 加入 PATH（Windows）或在 `~/.local/bin` 建命令链接（Linux）。

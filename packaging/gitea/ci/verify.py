@@ -48,7 +48,7 @@ def check_macho(path, architecture, label=None):
         raise RuntimeError("Mach-O architecture mismatch: " + label)
 
 
-def check_pe_i386(path):
+def check_pe_machine(path, expected, label):
     with path.open("rb") as stream:
         image = stream.read(4096)
     if image[:2] != b"MZ":
@@ -56,8 +56,17 @@ def check_pe_i386(path):
     header_offset = struct.unpack("<I", image[60:64])[0]
     if image[header_offset:header_offset + 4] != b"PE\x00\x00":
         raise RuntimeError("missing PE signature: " + path.name)
-    if struct.unpack("<H", image[header_offset + 4:header_offset + 6])[0] != 0x14C:
-        raise RuntimeError("PE architecture is not i386: " + path.name)
+    machine = struct.unpack("<H", image[header_offset + 4:header_offset + 6])[0]
+    if machine != expected:
+        raise RuntimeError("PE architecture is not %s: %s" % (label, path.name))
+
+
+def check_pe_i386(path):
+    check_pe_machine(path, 0x14C, "i386")
+
+
+def check_pe_x64(path):
+    check_pe_machine(path, 0x8664, "x86-64")
 
 
 def check_glibc(executable):
@@ -211,20 +220,27 @@ def main():
     directory = Path(sys.argv[1])
     architecture = sys.argv[2]
     extra = Path(sys.argv[3]) if len(sys.argv) > 3 else None
-    if architecture == "win7-installer":
-        installer = find_single(directory, "wunder-desktop-*-win7-x86-setup.exe", "Win7 installer")
+    if architecture in ("win7-installer", "win10-installer"):
+        target = "win7-x86" if architecture == "win7-installer" else "win10-x64"
+        # Inno Setup 6.7 only emits a 32-bit setup loader (the 64-bit loader is
+        # an Inno Setup 7 feature), even when the payload and MinVersion target
+        # x64. Gate the stub as i386; the desktop/CLI inputs were already
+        # checked as x86-64 by the compile job.
+        installer = find_single(directory, "wunder-desktop-*-%s-setup.exe" % target, "Windows installer")
         check_pe_i386(installer)
         check_inno_payload(installer)
-        reject_unexpected(directory, ["wunder-desktop-*-win7-x86-setup.exe"])
-        print("PASS: win7-x86 setup installer is an i386 PE with an Inno Setup payload")
+        reject_unexpected(directory, ["wunder-desktop-*-%s-setup.exe" % target])
+        print("PASS: %s setup installer is an i386 PE with an Inno Setup payload" % target)
         return
-    if architecture == "win7-x86":
-        desktop = find_single(directory, "wunder-desktop-*-win7-x86.exe", "Win32 desktop executable")
-        check_pe_i386(desktop)
+    if architecture in ("win7-x86", "win10-x64"):
+        check = check_pe_i386 if architecture == "win7-x86" else check_pe_x64
+        label = "i386" if architecture == "win7-x86" else "x86-64"
+        desktop = find_single(directory, "wunder-desktop-*-%s.exe" % architecture, "Windows desktop executable")
+        check(desktop)
         if extra is not None and extra.is_file():
-            check_pe_i386(extra)
-        reject_unexpected(directory, ["wunder-desktop-*-win7-x86.exe"])
-        print("PASS: win7-x86 PE headers (i386)")
+            check(extra)
+        reject_unexpected(directory, ["wunder-desktop-*-%s.exe" % architecture])
+        print("PASS: %s PE headers (%s)" % (architecture, label))
         return
     if architecture.startswith("macos-"):
         mac_arch = architecture.split("-", 1)[1]

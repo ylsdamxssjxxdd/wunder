@@ -2,7 +2,7 @@
 title: Desktop Deployment
 nav_title: Deployment
 summary: Desktop deployment: OS requirements, installer packages, install root and local data.
-updated_at: 2026-11-14
+updated_at: 2026-12-07
 ---
 
 # Desktop Deployment
@@ -11,8 +11,8 @@ updated_at: 2026-11-14
 
 ### OS and installer
 
-- **OS**: Windows 7 x86 and up; Linux (ubuntu 18.04 baseline) x64 / arm64; modern Windows / Linux works too.
-- **Packages**: `wunder-desktop-*-win7-x86-setup.exe`, `wunder-desktop-*-linux-*.run` (Desktop, `wunder-cli` and the runtime in one pass, no FUSE or admin rights needed), plus `.tar.gz` and `.portable`.
+- **OS**: Windows 7 x86 (legacy devices) and Windows 10/11 x64 (modern devices); Linux (ubuntu 18.04 baseline) x64 / arm64.
+- **Packages**: `wunder-desktop-*-win7-x86-setup.exe` for Windows 7, `wunder-desktop-*-win10-x64-setup.exe` for Windows 10/11 x64, `wunder-desktop-*-linux-*.run` (Desktop, `wunder-cli` and the runtime in one pass, no FUSE or admin rights needed), plus `.tar.gz` and `.portable`.
 - **Install root**: `~/.wunder` by default (Linux `--home=PATH`, changeable in the Windows wizard); the executable lands in `bin/wunder-desktop`.
 - **Menu and commands**: the installer adds `bin` to PATH on Windows or links it into `~/.local/bin` on Linux, so `wunder-cli` and `wunder-desktop` work from a new terminal.
 - No port and no required arguments; the bundled supplement installs the browser, Python 3, Git, rg and ffmpeg.

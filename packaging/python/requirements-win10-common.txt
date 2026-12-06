@@ -1,0 +1,34 @@
+# Modern Windows 10/11 x64 supplement package set for wunder Desktop/CLI.
+# Focus matches the Win7 surface (networking, tables/dataframes, office
+# documents, image/video IO, databases, plotting) on current wheel lines.
+# The build installs with --only-binary=:all:; major-version bounds keep the
+# familiar APIs while pip resolves the newest compatible x64 wheel. The exact
+# resolved set is recorded in wunder-win10-supplement.json.
+
+aiosqlite>=0.20,<1
+ffmpeg-python==0.2.0
+h5py>=3.12,<4
+imageio>=2.35,<3
+lxml>=5.3,<7
+matplotlib>=3.10,<4
+numpy>=2.2,<3
+opencv-python-headless>=4.11,<5
+openpyxl>=3.1,<4
+pandas>=2.3.3,<3
+pefile>=2024.8.26
+pillow>=11,<14
+# Playwright is pinned: its driver version, browsers.json chromium revision and
+# the staged Chrome for Testing build are one unit. Bumping it changes the
+# browser pin and the supplement cache key.
+playwright==1.65.3
+pymysql>=1.1,<2
+pypdf>=5,<8
+pyecharts>=2.0,<3
+python-docx>=1.1,<2
+python-pptx>=1.0,<2
+requests>=2.32,<3
+seaborn>=0.13,<1
+sqlalchemy>=2.0,<3
+tabulate>=0.9,<1
+xlrd>=2.0,<3
+xlsxwriter>=3.2,<4

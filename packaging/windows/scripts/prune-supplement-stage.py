@@ -1,10 +1,10 @@
-"""Prune the staged Win7 supplement (single source of truth for both builders).
+"""Prune a staged Windows supplement (single source of truth for both targets).
 
 The PowerShell build host wraps Remove-Item in a delete guard that routes every
 call through the Recycle Bin, so pruning hundreds of nested directories fails
 closed and aborts the build. This script performs the same deletions directly
-with shutil/os, and is invoked by build_win7_desktop_supplement.ps1 so the two
-never drift apart.
+with shutil/os, and is invoked by build_windows_desktop_supplement.ps1 so the
+two never drift apart.
 
 Usage: python prune-supplement-stage.py <package-root> [--arch ia32|x64]
 
@@ -45,27 +45,36 @@ PE_SUFFIXES = ('.exe', '.dll', '.pyd', '.node')
 
 PY_NAMES = ('tests', 'testdata')
 
+# MinGit keeps its native tree under mingw32 on the old 32-bit build and under
+# mingw64 on modern x64 releases; both names are pruned with the same list.
 GIT_DIRS = [
     'usr/share/vim', 'usr/share/doc', 'usr/share/man', 'usr/share/gtk-doc',
-    'usr/lib/perl5', 'usr/share/perl5', 'mingw32/share/doc', 'mingw32/share/perl5',
-    'mingw32/share/git-gui', 'mingw32/lib/tcl8.6', 'mingw32/lib/tk8.6',
+    'usr/lib/perl5', 'usr/share/perl5',
 ]
+for _dir in ('mingw32', 'mingw64'):
+    GIT_DIRS.extend([
+        _dir + '/share/doc', _dir + '/share/perl5',
+        _dir + '/share/git-gui', _dir + '/lib/tcl8.6', _dir + '/lib/tk8.6',
+    ])
 
 GIT_FILES = [
     # Perl/vim are only reachable through git add -p, git svn and the editor
     # integrations; the agent edits files through its own tools instead.
     'usr/bin/vim.exe', 'usr/bin/vimdiff.exe', 'usr/bin/view.exe', 'usr/bin/rvim.exe',
-    'usr/bin/rview.exe', 'usr/bin/ex.exe', 'usr/bin/perl.exe', 'usr/bin/perl5.38.2.exe',
-    'usr/bin/msys-perl5_38.dll', 'usr/bin/msys-svn_swig_perl-1-0.dll',
+    'usr/bin/rview.exe', 'usr/bin/ex.exe', 'usr/bin/perl.exe',
+    'usr/bin/msys-svn_swig_perl-1-0.dll',
     # GUI/TUI front ends and the repo scaler (11 MB on its own).
-    'mingw32/bin/scalar.exe', 'mingw32/bin/tig.exe', 'mingw32/bin/gitk',
     'cmd/scalar.exe', 'cmd/tig.exe',
-    'mingw32/libexec/git-core/scalar.exe', 'mingw32/libexec/git-core/git-gui.exe',
-    'mingw32/libexec/git-core/git-gui--askpass.exe', 'mingw32/libexec/git-core/gitk.exe',
-    'mingw32/libexec/git-core/tcl86.dll', 'mingw32/libexec/git-core/tk86.dll',
-    # Small standalone helpers that duplicate a library the DLL already carries.
-    'mingw32/bin/brotli.exe', 'mingw32/bin/psl.exe',
 ]
+for _dir in ('mingw32', 'mingw64'):
+    GIT_FILES.extend([
+        _dir + '/bin/scalar.exe', _dir + '/bin/tig.exe', _dir + '/bin/gitk',
+        _dir + '/libexec/git-core/scalar.exe', _dir + '/libexec/git-core/git-gui.exe',
+        _dir + '/libexec/git-core/git-gui--askpass.exe', _dir + '/libexec/git-core/gitk.exe',
+        _dir + '/libexec/git-core/tcl86.dll', _dir + '/libexec/git-core/tk86.dll',
+        # Small standalone helpers that duplicate a library the DLL already carries.
+        _dir + '/bin/brotli.exe', _dir + '/bin/psl.exe',
+    ])
 
 # Git Credential Manager ships a full .NET/Avalonia UI (about 25 MB) that the
 # supplement never shows. git-credential-wincred.exe stays and becomes the
@@ -296,11 +305,19 @@ def main():
             target = git / rel.replace('/', os.sep)
             if target.is_file():
                 drop_file(target)
-        git_bin = git / 'mingw32' / 'bin'
-        for pattern in GIT_GCM_GLOBS:
-            for target in sorted(git_bin.glob(pattern)):
+        # Perl's versioned interpreter/DLL names move with each Git release, so
+        # match them instead of pinning perl5.38 (the 2.56 x64 tree uses 5.42).
+        perl_bin = git / 'usr' / 'bin'
+        for pattern in ('perl5*.exe', 'msys-perl*.dll'):
+            for target in sorted(perl_bin.glob(pattern)):
                 if target.is_file():
                     drop_file(target)
+        for native in ('mingw32', 'mingw64'):
+            git_bin = git / native / 'bin'
+            for pattern in GIT_GCM_GLOBS:
+                for target in sorted(git_bin.glob(pattern)):
+                    if target.is_file():
+                        drop_file(target)
 
         config = git / 'etc' / 'gitconfig'
         if config.is_file():

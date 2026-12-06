@@ -34,7 +34,7 @@ docker compose logs --tail=100 gitea bootstrap runner
 
 qemu-user 在 64K 页 + 老内核（4.19）宿主上无法加载 x86 guest：4K 对齐的文件映射返回
 EFAULT/SIGBUS，6.2→11 全版本实测失败（见 docs/经验教训.md 2026-11-12），android 与
-win7-installer 两个 qemu 依赖任务受影响；原生任务（linux 双架构、win7 桌面/CLI）不受影响。
+win7-installer 与 win10-installer 两个 qemu 依赖任务受影响；原生任务（linux 双架构、Win7/Win10 桌面与 CLI）不受影响。
 社区答案是换 4K 内核（鲲鹏官方 FAQ、openEuler 共识），用户态无现成修复：
 
 - 准备机：`bash builders/build-kylin-4k-kernel.sh --sdk-root <kit-x86>/rust-builder/offline --out <dir>`
@@ -89,7 +89,7 @@ win7-installer 两个 qemu 依赖任务受影响；原生任务（linux 双架�
 `GITEA_REQUIRE_SIGNIN_VIEW`（套件默认关闭自助注册并要求登录，个人机器可置 false 放开）。
 
 Runner 注册三个标签，前两个指向同一个任务镜像，只是给两个仓库各留一条路由：
-- `wunder-offline` → 任务镜像（Ubuntu 18.04 + Rust/Slint 交叉工具链 + git + `/opt/offline-ci`），构建 Linux 桌面/CLI、Win7 32 位交叉，并复用预制补充包。
+- `wunder-offline` → 任务镜像（Ubuntu 18.04 + Rust/Slint 交叉工具链 + git + `/opt/offline-ci`），构建 Linux 桌面/CLI、Win7 32 位与 Win10 64 位交叉，并复用预制补充包。
 - `rcho-offline` → 同一个镜像，供 rcho 的离线流水线使用。rcho 仓库自带 `.gitea/workflows/offline.yml` 与 `packaging/gitea/ci/`，推到同一实例即可构建 Linux x64/arm64 与 Win7 x86；检出前只能调用镜像里烘焙的 `/opt/offline-ci/checkout.py`，检出后一律改用仓库内脚本。因为 rcho 的构建器会往 SDK 的 `cargo-home-*` 写配置，它的 `prepare-view.sh` 把只读 SDK 组织成 `/ci-cache` 下的可写视图（只读内容用符号链接引用），任何情况下都不向 `/opt/offline-sdk` 写入。
 - `wunder-offline-installer` → 两个剖面都指向 amd64 的 Wine + Inno Setup 镜像；x86_64 原生运行，arm64 由宿主 binfmt（qemu-x86_64/i386）模拟运行，ARM Release 里同样有 setup.exe。标签名必须留着，否则 `runs-on: wunder-offline-installer` 排不到 runner、任务永久排队。
 
@@ -111,7 +111,7 @@ git push gitea main
 ```
 
 `Offline Linux Release` 在每次分支推送、`v*` 标签推送或手工触发时执行，交付物与 GitHub 的
-`nightly` 发布同形——三个桌面程序 + 三个安装包，补充包不进 Release：
+`nightly` 发布同形——四个安装包，补充包不进 Release：
 
 - `linux`：矩阵 arm64/x64。桌面 `wunder-desktop-<版本>-linux-<x64|arm64>.tar.gz`、便携包 `wunder-desktop-<版本>-linux-<x64|arm64>.portable`、
   安装包 `wunder-desktop-<版本>-linux-<x64|arm64>.run`；裸 CLI 只作架构与 glibc 门禁的样本，组完包转存到缓存卷，不当附件发布。
@@ -124,6 +124,11 @@ git push gitea main
 - `win7-installer`（`needs: win7`）：在带 Wine + Inno Setup 的第四个镜像里跑 `ISCC.exe`，用交接 PE 与预置的
   `wunder-supplement-win7-ia32-common.zip` 组出 `wunder-desktop-<版本>-win7-x86-setup.exe`。x86_64 宿主原生运行
   该镜像；ARM 宿主由随包的 qemu-x86_64/i386 binfmt 模拟运行同一个 amd64 镜像，两个剖面的 Release 都带这一附件。
+- `win10`（仅 x86_64 worker）：`wunder-desktop-<版本>-win10-x64.exe`，用 SDK 的 `x86_64-w64-mingw32` 交叉工具链与
+  nightly rust-src 走 `-Z build-std` 构建标准 `x86_64-pc-windows-gnu` 目标；`verify.py` 校验 PE x86-64 头。ARM worker
+  上任务打印 SKIP 并成功退出。桌面与 CLI 两个 PE 以提交为单位写进 `win10-x64/installer-inputs/<提交>` 交接。
+- `win10-installer`（`needs: win10`）：同一套 Wine + Inno Setup 镜像，用交接 PE 与预置的
+  `wunder-supplement-win10-x64-common.zip` 组出 `wunder-desktop-<版本>-win10-x64-setup.exe`。
 - `macos`（矩阵 macos-arm64/macos-x64）：`wunder-desktop-<版本>-macos-<x64|arm64>.tar.gz`（内含
   `wunder-desktop.app`）与 `wunder-cli-<版本>-macos-<x64|arm64>.tar.gz`。宿主仍是 Linux worker，
   Mach-O 由套件 `macos-cross/` 里预制的 osxcross 交叉产出；`verify.py` 校验 Mach-O 魔数、cputype、
@@ -227,15 +232,15 @@ packaging/gitea/prepare-macos-cross.sh --sdk "$SDK" \
   `android/ndk-libcxx/arm64-v8a/libc++_shared.so`。`ci/build-android.sh` 会把它作为
   `WUNDER_ANDROID_LIBCXX` 交给构建脚本，构建脚本再逐个候选验证符号闭合，不闭合就拒绝出包
   （否则 APK 装上后一打开就死在 dlopen）。
-  补充包（Linux 的 opt/python、opt/git、opt/rg、opt/ffmpeg、opt/browser 与 Win7 的 ia32 同名组件）
+  补充包（Linux 的 opt/python、opt/git、opt/rg、opt/ffmpeg、opt/browser，Win7 的 ia32 组件与 Win10 的 x64 组件）
   **不在离线端构建**：它要在目标 libc 上编译 git 并铺 Python 运行时，离线机没有这些上游归档与 wheel 索引，
-  所以在联网准备机上产好后随套件导出，放在 `supplement-prebuilt/<arch>/`（`amd64`、`arm64`、`win7-ia32` 三份，
-  各带 `.sha256`）。离线端只把它们当输入：Linux 的 `.run` 用对应架构的 tar.gz，Win7 安装包用那份 zip；
+  所以在联网准备机上产好后随套件导出，放在 `supplement-prebuilt/<arch>/`（`amd64`、`arm64`、`win7-ia32`、`win10-x64` 四份，
+  各带 `.sha256`）。离线端只把它们当输入：Linux 的 `.run` 用对应架构的 tar.gz，Windows 安装包用对应目标的 zip；
   用前先复核 SHA256，不匹配就失败，补充包本身不作为 Release 附件。
   准备方法与目录说明见 `cache/`（准备机侧，不进套件）。
-- Win7 安装包的镜像是套件里唯一的非 18.04 基线镜像（Ubuntu 22.04 + Wine + Inno Setup 6.7.3）：它不编译 Rust，
+- Windows 安装包（Win7/Win10）的镜像是套件里唯一的非 18.04 基线镜像（Ubuntu 22.04 + Wine + Inno Setup 6.7.3）：它不编译 Rust，
   只跑 `ISCC.exe`，所以可以用新发行版；bionic 自带的 Wine 3.0 跑不动 Inno Setup 6.7。Inno 的下载版本与
-  SHA256 和 `build_win7_installer.ps1` 固定一致，镜像在准备机上构建、以离线归档交付。
+  SHA256 和 `build_windows_installer.ps1` 固定一致，镜像在准备机上构建、以离线归档交付。
 - 流程不使用 `actions/checkout`、`upload-artifact`、`rustup`、`apt`、`npm install` 或任何公网源。
   任务容器只加入 `internal` 网络，无外网出口；仅 Runner 持有 Docker socket。
 - 新增/升级依赖超出 vendor 或 wheel 索引时离线构建会明确失败，需在联网准备机刷新

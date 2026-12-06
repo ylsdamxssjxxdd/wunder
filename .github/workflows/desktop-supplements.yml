@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       win7_key: ${{ steps.keys.outputs.win7_key }}
+      win10_key: ${{ steps.keys.outputs.win10_key }}
       linux_amd64_key: ${{ steps.keys.outputs.linux_amd64_key }}
       linux_arm64_key: ${{ steps.keys.outputs.linux_arm64_key }}
       macos_arm64_key: ${{ steps.keys.outputs.macos_arm64_key }}
@@ -39,7 +40,7 @@ jobs:
         run: |
           # prune-supplement-stage.py 决定包内保留哪些文件（wheel 测试目录、异架构 PE、
           # MinGit 多余组件），它的内容变化同样必须触发重建。
-          win7_hash="${{ hashFiles('packaging/windows/scripts/build_win7_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win7-supplement-manifest.json', 'packaging/python/requirements-win7-common.txt', 'config/matplotlibrc') }}"
+          win7_hash="${{ hashFiles('packaging/windows/scripts/build_windows_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win7-supplement-manifest.json', 'packaging/python/requirements-win7-common.txt', 'config/matplotlibrc') }}"
           linux_hash="${{ hashFiles('packaging/linux/scripts/build_linux_supplement.sh', 'packaging/linux/scripts/linux-supplement-manifest.json', 'packaging/python/requirements-linux-common.txt', 'packaging/docker/Dockerfile.ubuntu18-supplement', 'packaging/docker/Dockerfile.rust-builder-kylin-x86', 'config/matplotlibrc') }}"
           # 浏览器 pin（版本+SHA256 字面量）参与 win7 缓存键：来源变更即触发重建
           browser_pin='chromium-109.0.5414.120-r1070088-hibbiki-mini_installer.sync.exe-sha256-C1AABD6EEF38D759BBD92CA9516353D88C463A1E8389A875B4D12D53DB467F98'
@@ -47,6 +48,10 @@ jobs:
           # 同时是最后一个提供自包含 win-x86 zip 的版本；清单里的 SHA256 变更即触发重建。
           pwsh_pin='powershell-7.1.7-win-x86.zip-sha256-D10F8EE270E94ABD45892DC56765EA5FA6BF84A2D8E5B37EC40B78D195A8F65F'
           echo "win7_key=wunder-supplement-win7-ia32-v5-${win7_hash}-${browser_pin}-${pwsh_pin}" >> "$GITHUB_OUTPUT"
+          # Win10 包的输入全部由清单与 requirements 固定；Playwright 版本同时决定
+          # 内置 Chromium 的 revision，清单一变更即触发重建。
+          win10_hash="${{ hashFiles('packaging/windows/scripts/build_windows_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win10-supplement-manifest.json', 'packaging/python/requirements-win10-common.txt', 'config/matplotlibrc') }}"
+          echo "win10_key=wunder-supplement-win10-x64-v1-${win10_hash}" >> "$GITHUB_OUTPUT"
           echo "linux_amd64_key=wunder-supplement-linux-amd64-v3-${linux_hash}" >> "$GITHUB_OUTPUT"
           echo "linux_arm64_key=wunder-supplement-linux-arm64-v3-${linux_hash}" >> "$GITHUB_OUTPUT"
           # macOS 补充包只有 arm64：清单里的 Chromium/ripgrep pin 与构建脚本共同决定缓存。
@@ -116,7 +121,8 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item -Path supplement-dist\* -Force -ErrorAction SilentlyContinue
-          & .\packaging\windows\scripts\build_win7_desktop_supplement.ps1 `
+          & .\packaging\windows\scripts\build_windows_desktop_supplement.ps1 `
+            -Target win7 `
             -Arch ia32 `
             -PythonProfile common `
             -BuildRoot (Join-Path (Get-Location) 'supplement-build') `
@@ -191,6 +197,139 @@ jobs:
         with:
           name: supplement-win7-ia32
           path: supplement-dist/wunder-supplement-win7-*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build-win10-x64:
+    needs: [prepare]
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python (prune step)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore cached supplement
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: supplement-dist
+          key: ${{ needs.prepare.outputs.win10_key }}
+      - name: Check cached pack
+        id: pack
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path supplement-dist | Out-Null
+          $zip = Get-ChildItem -Path supplement-dist -Filter 'wunder-supplement-win10-*.zip' -ErrorAction SilentlyContinue | Select-Object -First 1
+          $cached = ($null -ne $zip) -and ('true' -eq '${{ steps.cache.outputs.cache-hit }}')
+          if ($zip) { Write-Host "cached pack: $($zip.Name)" } else { Write-Host 'no cached pack' }
+          "cached=$cached" >> $env:GITHUB_OUTPUT
+      - name: Build Win10 x64 supplement
+        if: steps.pack.outputs.cached != 'true' || github.event.inputs.force_rebuild == 'true'
+        shell: pwsh
+        run: |
+          Remove-Item -Path supplement-dist\* -Force -ErrorAction SilentlyContinue
+          & .\packaging\windows\scripts\build_windows_desktop_supplement.ps1 `
+            -Target win10 `
+            -Arch x64 `
+            -PythonProfile common `
+            -BuildRoot (Join-Path (Get-Location) 'supplement-build-win10') `
+            -PythonPackageIndexUrl https://pypi.org/simple
+          Copy-Item -Path (Join-Path (Get-Location) 'supplement-build-win10\dist\*.zip') -Destination supplement-dist -Force
+      - name: Verify pack exists
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-ChildItem -Path supplement-dist -Filter 'wunder-supplement-win10-*.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'no Win10 supplement zip produced or restored' }
+          Write-Host "pack: $($zip.Name) ($([math]::Round($zip.Length / 1MB, 1)) MB)"
+          $work = 'verify-win10'
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $work -Force
+          $meta = Get-Content -LiteralPath "$work\wunder-win10-supplement.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($meta.target -ne 'win10' -or $meta.arch -ne 'x64') { throw "unexpected supplement target: $($meta.target)/$($meta.arch)" }
+          if ($meta.python.version -ne '3.13.7') { throw "unexpected Python version: $($meta.python.version)" }
+          if (-not ($meta.python.packages -contains 'playwright==1.65.3')) {
+            throw "supplement does not contain Playwright 1.65.3: $($meta.python.packages -join ', ')"
+          }
+          if ($meta.node.bundled -ne $true -or $meta.node.version -ne '26.14.0') { throw "unexpected Node: $($meta.node.version) bundled=$($meta.node.bundled)" }
+          if ($meta.powershell.bundled -ne $true -or $meta.powershell.version -ne '7.7.0') { throw "unexpected PowerShell: $($meta.powershell.version)" }
+          if ($meta.browser.bundled -ne $true) { throw 'supplement metadata says the Playwright browser is not bundled' }
+          if ($meta.browser.expectedExe -notmatch '^opt/browser/chromium-\d+/chrome-win64/chrome\.exe$') {
+            throw "browser is not staged in the modern Playwright registry layout: $($meta.browser.expectedExe)"
+          }
+          if ($meta.ffmpeg.ffprobeBundled -ne $true) { throw 'supplement metadata says ffprobe is not bundled' }
+          $required = @(
+            'opt\python\python.exe',
+            'opt\node\node.exe',
+            'opt\git\cmd\git.exe',
+            'opt\bash\bin\bash.exe',
+            'opt\rg\rg.exe',
+            'opt\ffmpeg\bin\ffmpeg.exe',
+            'opt\ffmpeg\bin\ffprobe.exe',
+            'opt\7zip\7z.exe',
+            'opt\powershell\pwsh.exe'
+          )
+          foreach ($rel in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path $work $rel) -PathType Leaf)) { throw "supplement entry missing: $rel" }
+          }
+          # Smoke the freshly unpacked runtimes (the runner is x64 Windows).
+          $nodeVersion = & (Join-Path $work 'opt\node\node.exe') --version
+          if ("$nodeVersion".Trim() -ne 'v26.14.0') { throw "node smoke reported '$nodeVersion'" }
+          $psVersion = & (Join-Path $work 'opt\powershell\pwsh.exe') -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+          if ("$psVersion".Trim() -ne '7.7.0') { throw "pwsh smoke reported '$psVersion'" }
+          $rgVersion = & (Join-Path $work 'opt\rg\rg.exe') --version
+          if ("$rgVersion" -notmatch '^ripgrep 16\.0\.0') { throw "rg smoke reported '$rgVersion'" }
+          $ffprobe = & (Join-Path $work 'opt\ffmpeg\bin\ffprobe.exe') -version
+          if ("$ffprobe" -notmatch '^ffprobe version 6\.1\.1') { throw "ffprobe smoke reported '$ffprobe'" }
+          $sevenZip = & (Join-Path $work 'opt\7zip\7z.exe') i
+          if ("$sevenZip" -notmatch '7-Zip') { throw "7z smoke reported '$sevenZip'" }
+          # Architecture gate: every PE must be x64, or at least never a 32-bit
+          # Python/Node extension module inside an x64 interpreter.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          $foreign = New-Object System.Collections.Generic.List[string]
+          $peCount = 0
+          try {
+            foreach ($entry in $archive.Entries) {
+              if ($entry.FullName -notmatch '\.(exe|dll|pyd|node)$') { continue }
+              $stream = $entry.Open()
+              try {
+                $head = New-Object byte[] 8192
+                $read = 0
+                while ($read -lt $head.Length) {
+                  $chunk = $stream.Read($head, $read, $head.Length - $read)
+                  if ($chunk -le 0) { break }
+                  $read += $chunk
+                }
+              } finally { $stream.Dispose() }
+              if ($read -lt 64 -or $head[0] -ne 0x4d -or $head[1] -ne 0x5a) { continue }
+              $peOffset = [BitConverter]::ToInt32($head, 0x3c)
+              if ($peOffset -le 0 -or ($peOffset + 6) -gt $read) { continue }
+              if ($head[$peOffset] -ne 0x50 -or $head[$peOffset + 1] -ne 0x45) { continue }
+              $peCount++
+              $machine = [BitConverter]::ToUInt16($head, $peOffset + 4)
+              $extension = [IO.Path]::GetExtension($entry.FullName).ToLowerInvariant()
+              if ($machine -eq 0x8664) { continue }
+              if (@('.pyd', '.node') -contains $extension) {
+                # Loaded by the x64 interpreter: 32-bit is unloadable.
+                $foreign.Add(('0x{0:x4} {1}' -f $machine, $entry.FullName))
+              } elseif ($machine -eq 0x014c) {
+                Write-Host "32-bit helper: $($entry.FullName)"
+              } else {
+                $foreign.Add(('0x{0:x4} {1}' -f $machine, $entry.FullName))
+              }
+            }
+          } finally { $archive.Dispose() }
+          if ($foreign.Count -gt 0) {
+            throw "supplement has $($foreign.Count) foreign-architecture PE file(s): $($foreign -join '; ')"
+          }
+          Write-Host "Win10 supplement verified: $peCount PE files, Playwright browser $($meta.browser.version)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: supplement-win10-x64
+          path: supplement-dist/wunder-supplement-win10-*.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -413,6 +552,7 @@ jobs:
     needs:
       - prepare
       - build-win7-ia32
+      - build-win10-x64
       - build-linux
       - build-macos-arm64
     runs-on: ubuntu-latest
@@ -424,14 +564,15 @@ jobs:
           pattern: supplement-*
           path: release-assets
           merge-multiple: true
-      - name: Verify exactly four supplement packs
+      - name: Verify exactly five supplement packs
         shell: bash
         run: |
           set -euo pipefail
           mapfile -t files < <(find release-assets -type f -maxdepth 2 | sort)
-          test "${#files[@]}" -eq 4 || { printf 'unexpected asset set:\n'; printf '%s\n' "${files[@]}"; exit 1; }
+          test "${#files[@]}" -eq 5 || { printf 'unexpected asset set:\n'; printf '%s\n' "${files[@]}"; exit 1; }
           for expected in \
             'wunder-supplement-win7-ia32-common.zip' \
+            'wunder-supplement-win10-x64-common.zip' \
             'wunder-supplement-linux-amd64.tar.gz' \
             'wunder-supplement-linux-arm64.tar.gz' \
             'wunder-supplement-macos-arm64.tar.gz'; do

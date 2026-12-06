@@ -21,6 +21,12 @@
 #ifndef ComponentsShown
   #define ComponentsShown 0
 #endif
+#ifndef MinWindowsVersion
+  #define MinWindowsVersion "6.1sp1"
+#endif
+#ifndef ArchitecturesAllowed
+  #define ArchitecturesAllowed "x86compatible"
+#endif
 
 [Setup]
 AppId={{6F1B0C8D-3A7E-4B5A-9C2D-7E8F1A3B5C90}
@@ -58,8 +64,8 @@ WizardImageFile=wizard-banner.png
 ; "none" rather than the default "window": a rounding gap between the panel and
 ; the image area then shows the page itself instead of a white seam.
 WizardImageBackColor=none
-MinVersion=6.1sp1
-ArchitecturesAllowed=x86compatible
+MinVersion={#MinWindowsVersion}
+ArchitecturesAllowed={#ArchitecturesAllowed}
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
@@ -100,10 +106,10 @@ Type: filesandordirs; Name: "{app}\bin\resources"
 ; Older local builds created an empty sessions folder; sessions now live in
 ; SQLite. Only remove it when the user has not put anything there.
 Type: dirifempty; Name: "{app}\sessions"
-; The Remotion component (opt/node + opt/remotion) left the supplement matrix,
-; so upgrades must not keep the old Node DLLs around: nothing in the runtime
-; resolves them any more, and a stale 64-bit Node library inside a 32-bit pack
-; only shows up when something tries to load it.
+; opt/node is a real component on modern Windows packs; clearing it here lets
+; an upgrade replace (or a deselected component remove) the old tree before
+; [Files] writes the new one. opt/remotion left the supplement matrix and must
+; never survive an upgrade.
 Type: filesandordirs; Name: "{app}\opt\node"
 Type: filesandordirs; Name: "{app}\opt\remotion"
 
@@ -113,50 +119,53 @@ Filename: "{app}\bin\wunder-desktop.exe"; Description: "启动桌面版"; Flags:
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\bin"
 Type: files; Name: "{app}\.wunder-home"
-; Same retired component tree as in [InstallDelete]: installers that wrote it
-; never recorded it in the component list, so uninstall would leave it behind.
+; opt/node is also removed here for installs upgraded from packs that shipped
+; it without recording it in the component list; opt/remotion must never remain.
 Type: filesandordirs; Name: "{app}\opt\node"
 Type: filesandordirs; Name: "{app}\opt\remotion"
 
 #include "payload.generated.iss"
 
 [Code]
-// Keep the component list in sync with build_win7_installer.ps1 and
-// build_win7_installer_linux.py: the task names below must cover every
-// supplement component those scripts can emit (currently python, git, bash, rg,
-// ffmpeg, 7zip, powershell, browser, fonts). Inno parses these names as expressions,
-// so a component whose directory starts with a digit gets a letter-prefixed
-// task name (7zip -> sevenzip); ComponentDirAt maps it back to the opt dir.
+// Keep the component list in sync with build_windows_installer.ps1 and
+// build_windows_installer_linux.py: the task names below must cover every
+// supplement component those scripts can emit (currently python, node, git,
+// bash, rg, ffmpeg, 7zip, powershell, browser, fonts). Inno parses these names
+// as expressions, so a component whose directory starts with a digit gets a
+// letter-prefixed task name (7zip -> sevenzip); ComponentDirAt maps it back to
+// the opt dir.
 const
-  ComponentCount = 9;
+  ComponentCount = 10;
   CComponentsShown = {#ComponentsShown};
 
 var
-  ComponentTasks: array[0..8] of String;
-  ComponentLabels: array[0..8] of String;
+  ComponentTasks: array[0..9] of String;
+  ComponentLabels: array[0..9] of String;
   SelectAllCheckBox: TNewCheckBox;
   UpdatingSelectAll: Boolean;
 
 function InitializeSetup(): Boolean;
 begin
   ComponentTasks[0] := 'python';
-  ComponentTasks[1] := 'git';
-  ComponentTasks[2] := 'bash';
-  ComponentTasks[3] := 'rg';
-  ComponentTasks[4] := 'ffmpeg';
-  ComponentTasks[5] := 'sevenzip';
-  ComponentTasks[6] := 'powershell';
-  ComponentTasks[7] := 'browser';
-  ComponentTasks[8] := 'fonts';
+  ComponentTasks[1] := 'node';
+  ComponentTasks[2] := 'git';
+  ComponentTasks[3] := 'bash';
+  ComponentTasks[4] := 'rg';
+  ComponentTasks[5] := 'ffmpeg';
+  ComponentTasks[6] := 'sevenzip';
+  ComponentTasks[7] := 'powershell';
+  ComponentTasks[8] := 'browser';
+  ComponentTasks[9] := 'fonts';
   ComponentLabels[0] := 'Python';
-  ComponentLabels[1] := 'Git';
-  ComponentLabels[2] := 'Bash';
-  ComponentLabels[3] := 'ripgrep';
-  ComponentLabels[4] := 'FFmpeg';
-  ComponentLabels[5] := '7-Zip';
-  ComponentLabels[6] := 'PowerShell';
-  ComponentLabels[7] := '内置浏览器';
-  ComponentLabels[8] := '字体';
+  ComponentLabels[1] := 'Node.js';
+  ComponentLabels[2] := 'Git';
+  ComponentLabels[3] := 'Bash';
+  ComponentLabels[4] := 'ripgrep';
+  ComponentLabels[5] := 'FFmpeg';
+  ComponentLabels[6] := '7-Zip';
+  ComponentLabels[7] := 'PowerShell';
+  ComponentLabels[8] := '内置浏览器';
+  ComponentLabels[9] := '字体';
   Result := True;
 end;
 

@@ -24,7 +24,7 @@ mode=native
 usage() {
   cat <<'EOF'
 Usage:
-  build.sh -t desktop|cli -a linux-arm64|linux-x64|win7-x86|macos-x64|macos-arm64 [--native|--docker]
+  build.sh -t desktop|cli -a linux-arm64|linux-x64|win7-x86|win10-x64|macos-x64|macos-arm64 [--native|--docker]
   build.sh -all [--native|--docker]
 
 Options:
@@ -34,6 +34,8 @@ Options:
                          linux-x64: Desktop AppDir archive or CLI ELF.
                          win7-x86:    Win7-compatible Desktop or CLI PE
                                       (i686-win7-windows-gnu with -Z build-std).
+                         win10-x64:   Windows 10/11 x64 Desktop or CLI PE
+                                      (x86_64-pc-windows-gnu, x86_64 host only).
                          macos-x64 / macos-arm64:
                                       Mach-O Desktop bundle input or CLI binary,
                                       packaged with build.sh pack-macos.
@@ -48,7 +50,7 @@ Options:
 Host profiles (chosen from uname -m, override the SDK with WUNDER_BUILDER_ROOT):
   aarch64  Rust-builder/kylin-arm builds every target natively.
   x86_64   Rust-builder/kylin-x86 builds Linux x64 natively and cross-builds
-           Linux ARM64 and Win7 x86 with the SDK toolchains.
+           Linux ARM64, Win7 x86 and Win10 x64 with the SDK toolchains.
 
 macOS targets use the Xcode command line tools on Darwin, and the osxcross tree
 from the offline SDK on Linux; neither path needs Rosetta or a Mac in CI.
@@ -62,6 +64,7 @@ normalize_arch() {
     linux-arm64|arm64) printf '%s\n' linux-arm64 ;;
     linux-x64|x64|linux-x86_64) printf '%s\n' linux-x64 ;;
     win7-x86|win7|win32-x86|win32|windows-x86) printf '%s\n' win7-x86 ;;
+    win10-x64|win10|windows-x64) printf '%s\n' win10-x64 ;;
     macos-x64|macos-x86_64|macos64) printf '%s\n' macos-x64 ;;
     macos-arm64|macos-aarch64|macosm1) printf '%s\n' macos-arm64 ;;
     *) return 1 ;;
@@ -215,6 +218,12 @@ build_one() {
         run_builder "$repo_root/builders/build-cli-win7-arm64-offline.sh" env
       fi
       ;;
+    win10-x64:desktop)
+      run_builder "$repo_root/builders/build-win10-x64-offline.sh" env
+      ;;
+    win10-x64:cli)
+      run_builder "$repo_root/builders/build-cli-win10-x64-offline.sh" env
+      ;;
     macos-x64:desktop)
       run_macos_builder "$repo_root/builders/build-macos-desktop.sh" x64
       ;;
@@ -238,6 +247,12 @@ if [[ "$build_all" == 1 ]]; then
   build_one cli linux-x64
   build_one desktop win7-x86
   build_one cli win7-x86
+  if [[ "$host_arch" == x86_64 ]] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    build_one desktop win10-x64
+    build_one cli win10-x64
+  else
+    echo "[wunder-build] MinGW64 cross compiler is absent; skipping win10-x64 (x86_64 host with gcc-mingw-w64-x86-64 required)"
+  fi
   # macOS 默认只出 Apple Silicon；Intel 版留作显式 `-a macos-x64` 的按需构建。
   # 双架构只在准备好的宿主上追加，且永远是最后两项：-all 的失败点不应该落在
   # 没有预制的 Linux 套件上。

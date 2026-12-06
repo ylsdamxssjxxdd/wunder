@@ -109,6 +109,8 @@ pub fn path_entries(roots: &[PathBuf]) -> Vec<PathBuf> {
         "opt/venv",
         "opt/venv/Scripts",
         "opt/venv/bin",
+        "opt/node",
+        "opt/node/bin",
         "opt/git/cmd",
         "opt/git/bin",
         // 打包的 bash 闭包（bash.exe + sh.exe + msys-2.0.dll）：进了 PATH，
@@ -318,8 +320,9 @@ pub fn configure_runtime_env(roots: &[PathBuf]) {
     // replaces the x64 driver runtime with a 32-bit Node 16 that is outside
     // Node's supported OS matrix, so every child that imports Playwright (the
     // browser bridge and skill scripts alike) needs this gate in its
-    // environment or Node refuses to start.
-    if cfg!(windows) {
+    // environment or Node refuses to start. Modern Windows packs ship a
+    // supported Node and keep the check enabled.
+    if cfg!(target_vendor = "win7") {
         std::env::set_var("NODE_SKIP_PLATFORM_CHECK", "1");
     }
     // Skills and ad-hoc Python scripts launch Playwright directly, and without
@@ -331,11 +334,14 @@ pub fn configure_runtime_env(roots: &[PathBuf]) {
         std::env::set_var("PLAYWRIGHT_BROWSERS_PATH", &browsers_root);
     }
     if let Some(browser) = bundled_browser_bin(roots) {
-        if cfg!(windows) && std::env::var_os("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS").is_none()
+        if cfg!(target_vendor = "win7")
+            && std::env::var_os("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS").is_none()
         {
             // The Win7 pack registers Chrome 109 under a Playwright revision
             // directory. That build predates the host-dependency gate run on
             // x64 Windows, so skip it; a missing DLL still fails at launch.
+            // Modern Windows packs ship the driver's own Chromium build and
+            // keep Playwright's validation.
             std::env::set_var("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS", "1");
         }
         if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
@@ -592,6 +598,28 @@ mod tests {
             "opt/browser/chromium-1091/chrome-win/chrome.exe"
         } else {
             "opt/browser/chromium-1091/chrome-linux/chrome"
+        };
+        std::fs::create_dir_all(home.join(exe).parent().unwrap()).unwrap();
+        std::fs::write(home.join(exe), b"fixture").unwrap();
+        let roots = roots(&home, &home, None);
+        assert_eq!(bundled_browser_bin(&roots), Some(home.join(exe)));
+        assert_eq!(
+            playwright_browsers_root(&roots),
+            Some(home.join("opt/browser"))
+        );
+    }
+
+    #[test]
+    fn modern_chrome_for_testing_layout_is_resolved_too() {
+        // Playwright 1.49+ resolves the Chrome-for-Testing tree names
+        // (chrome-win64 / chrome-linux64); the registry probe accepts both
+        // naming schemes so one runtime covers Win7 and modern Windows packs.
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("profile");
+        let exe = if cfg!(windows) {
+            "opt/browser/chromium-1255/chrome-win64/chrome.exe"
+        } else {
+            "opt/browser/chromium-1255/chrome-linux64/chrome"
         };
         std::fs::create_dir_all(home.join(exe).parent().unwrap()).unwrap();
         std::fs::write(home.join(exe), b"fixture").unwrap();

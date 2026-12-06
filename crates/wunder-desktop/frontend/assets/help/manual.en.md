@@ -80,8 +80,8 @@ The interface sets its copy in MiSans, a free-for-commercial-use typeface from X
 
 ### OS and installer
 
-- **OS**: Windows 7 x86 and up; Linux (ubuntu 18.04 baseline) x64 / arm64; modern Windows / Linux works too.
-- **Packages**: `wunder-desktop-*-win7-x86-setup.exe`, `wunder-desktop-*-linux-*.run` (Desktop, `wunder-cli` and the runtime in one pass, no FUSE or admin rights needed), plus `.tar.gz` and `.portable`.
+- **OS**: Windows 7 x86 (legacy devices) and Windows 10/11 x64 (modern devices); Linux (ubuntu 18.04 baseline) x64 / arm64.
+- **Packages**: `wunder-desktop-*-win7-x86-setup.exe` for Windows 7, `wunder-desktop-*-win10-x64-setup.exe` for Windows 10/11 x64, `wunder-desktop-*-linux-*.run` (Desktop, `wunder-cli` and the runtime in one pass, no FUSE or admin rights needed), plus `.tar.gz` and `.portable`.
 - **Install root**: `~/.wunder` by default (Linux `--home=PATH`, changeable in the Windows wizard); the executable lands in `bin/wunder-desktop`.
 - **Menu and commands**: the installer adds `bin` to PATH on Windows or links it into `~/.local/bin` on Linux, so `wunder-cli` and `wunder-desktop` work from a new terminal.
 - No port and no required arguments; the bundled supplement installs the browser, Python 3, Git, rg and ffmpeg.
@@ -108,7 +108,7 @@ Desktop puts the engine in the same process: UI, agent scheduling and tool execu
 | --- | --- | --- |
 | Program | `/app/desktop` | Slint UI plus engine, with its own runtime libraries |
 | Launcher | `/bin/wunder-desktop` | Exports `WUNDER_HOME` and starts the program |
-| Bundled components | `/opt/` | Python, Git, ripgrep, FFmpeg, 7-Zip, browser |
+| Bundled components | `/opt/` | Python, Node, Git, ripgrep, FFmpeg, 7-Zip, browser |
 | Local state | `/cli/WUNDER_TEMP/` | Sessions, tool logs and SQLite |
 
 ## Bundled components
@@ -117,20 +117,21 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 
 | Component | Version | Used for |
 | --- | --- | --- |
-| `opt/python` | 3.8.10 (Windows); 3.8.18 (Linux) | Agent-written scripts and Python tools |
-| `opt/git` | MinGit 2.46.2 (Windows) / 2.46.2 built from source (Linux) | Clone, patches, repository work |
-| `opt/bash` | 2.46.2 bash closure (Windows only, from the same PortableGit release) | `.sh` syntax checks when writing files |
-| `opt/rg` | 14.1.0 (Windows); 14.1.1 (Linux) | Content search and terminal search |
-| `opt/ffmpeg` | static 4.4.1 | Frame and audio extraction, transcoding (no `ffprobe`) |
-| `opt/7zip` | 25.01 | Archive packing and unpacking |
-| `opt/browser` | bundled Chrome 109 (win32) on Windows; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool |
-| `opt/powershell` | PowerShell 7 (Windows only) | Command execution |
+| `opt/python` | 3.8.10 (Windows 7); 3.13.7 (Windows 10+); 3.8.18 (Linux) | Agent-written scripts and Python tools |
+| `opt/node` | Node.js 26 LTS on Windows 10+ (the Win7 pack has no standalone Node) | `.js`/`.ts` scripts and npm tools |
+| `opt/git` | MinGit 2.46.2 (Windows 7); MinGit 2.56.1 (Windows 10+); 2.46.2 built from source (Linux) | Clone, patches, repository work |
+| `opt/bash` | 2.46.2 (Windows 7) / 2.56.1 (Windows 10+) bash closure from the same PortableGit release | `.sh` syntax checks when writing files |
+| `opt/rg` | 14.1.0 (Windows 7); 16.0.0 (Windows 10+); 14.1.1 (Linux) | Content search and terminal search |
+| `opt/ffmpeg` | static 4.4.1 (Windows 7, no `ffprobe`); static 6.1.1 (Windows 10+, includes `ffprobe`) | Frame and audio extraction, transcoding |
+| `opt/7zip` | 25.01 (Windows 7); 26.06 (Windows 10+) | Archive packing and unpacking |
+| `opt/browser` | Chrome 109 (win32) on Windows 7; Playwright-paired Chrome for Testing / Chromium 159 on Windows 10+; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool; it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
+| `opt/powershell` | PowerShell 7.1.7 (Windows 7); PowerShell 7.7.0 (Windows 10+) | Command execution |
 
 Components follow the supplement, not the app version. Moving machines means copying the whole install root; `opt/` travels with it.
 
 ## System dependencies
 
-- Windows 7 x86 and up; Linux with ubuntu 18.04 as the baseline (glibc 2.27). Older glibc will not do; newer distributions are fine.
+- Windows 7 x86 or Windows 10/11 x64; Linux with ubuntu 18.04 as the baseline (glibc 2.27). Older glibc will not do; newer distributions are fine.
 - The UI and its libraries ship inside `app/desktop`; the system needs no GTK, Python or browser of its own.
 - Installing the `.run` needs `xz` (present by default on ubuntu 18.04 and later; minimal images need `xz-utils`). Running afterwards does not.
 
@@ -177,6 +178,8 @@ The screenshot shortcuts only apply while the workbench window has focus, so `F1
 
 The confirmed region drops into the composer as an attachment and is copied to the system clipboard as well. The tray menu and the composer's `+` → Screenshot entry are the same as `F1`.
 
+The selection stays editable after you release the mouse: drag inside it to move, drag any of the eight corner/edge handles to resize, nudge with the arrow keys (1 screen pixel, 10 with `Shift`), then press `Enter` to confirm or `Esc`/right-click to cancel. Moving the pointer no longer outlines windows continuously; press `Space` to snap. It uses the real cursor position from when the selector opened, snaps to the window under it, then UI Automation refines the rectangle to a button, tab, list row or similar control in the background. Detection runs only on the key press, so opening the selector itself no longer enumerates windows or probes controls; pressing `Space` again re-detects at the new pointer position, and a failed refinement keeps the window rectangle. `F1` no longer waits a fixed settle: it hides the window, captures immediately and re-checks the frame, so the selector opens as quickly as with `F2`.
+
 ## Desktop-only capabilities
 
 | Capability | What it is |
@@ -194,6 +197,7 @@ The confirmed region drops into the composer as an attachment and is copied to t
 - **No TTS playback**: voice input works and TTS models can be configured, but nothing plays; use [Cloud](topic:forms-cloud-ui) for spoken output.
 - **No UI entry for resetting the working state**: call `POST /wunder/auth/me/reset_work_state`; it stops running sessions, clears queued tasks and locks, and keeps skills, knowledge base, long-term memory, configuration and history.
 - **A compatibility bridge port** (18123 by default) serves legacy clients only.
+- **Smart selection is on demand**: window/control detection runs only when `Space` is pressed. The first press builds the window tree lazily, then UI Automation refines it. Self-drawn apps or apps with accessibility disabled may only resolve to the window; a cross-process timeout or failed refinement keeps the window rectangle and never blocks dragging or confirming.
 - **Electron / Tauri shells are no longer maintained**; that does not affect the engine or the native desktop app.
 
 <!-- topic id="forms-cloud-ui" block="forms" title="Interface" group="Cloud" keywords="Cloud Interface" -->
@@ -305,7 +309,7 @@ The manual local entry point: terminal-driven, scriptable and pipeline-friendly.
 
 ## Deployment
 
-- **OS**: Windows 7 and up (GNU toolchain); Linux x64 / arm64 (ubuntu 18.04 sysroot).
+- **OS**: Windows 7 x86 / Windows 10/11 x64 (GNU toolchain); Linux x64 / arm64 (ubuntu 18.04 sysroot).
 - **Getting it**: installed together with the Desktop package, or build it with `cargo build --release -p wunder-cli`.
 - **Startup**: no required arguments. A **TTY** (stdin, stdout and stderr all TTYs) opens the interactive interface; anything else falls back to a one-shot run, which is what pipes and scripts get.
 - **Working directory**: the directory you start it in; `-C/--cd` points elsewhere.
@@ -330,7 +334,7 @@ A standalone build (`cargo build --release -p wunder-cli`) starts with an empty 
 
 ## OS and terminal
 
-- Windows 7 and up (GNU toolchain); Linux x64 / arm64 on an ubuntu 18.04 baseline.
+- Windows 7 x86 / Windows 10/11 x64 (GNU toolchain); Linux x64 / arm64 on an ubuntu 18.04 baseline.
 - The terminal needs UTF-8 and wide-character support so Chinese and emoji stay aligned; a missing or minimal `TERM` degrades colors and borders to plain text.
 - TTY decides the mode: with stdin / stdout / stderr all TTYs you get the interactive UI; redirected or piped, it degrades to a one-shot run, which is what scripts and `curl … |` use.
 - No listening port and no background service; interlink tunnels and cloud subcommands are outbound connections.
@@ -911,7 +915,7 @@ Enable both the browser-tool switch and the browser runtime. `browser` registers
 
 | action | Purpose | Key rule |
 | --- | --- | --- |
-| `navigate` / `back` | Open a URL or go back | `navigate` requires an http(s) URL and does not include page text by default |
+| `navigate` / `back` | Open a URL or go back | `navigate` takes an http(s) `url`, or a workspace `path` (relative, or absolute inside the workspace) to preview; page text is not included by default |
 | `tabs_list` / `tabs_new` / `tabs_select` / `tabs_close` | List, create, select, or close tabs | select/close requires `target_id` or `index` |
 | `observe_refs` | Read the accessibility snapshot | Returns element refs for later interaction; refs are re-resolved by selector across same-page re-renders and refreshes |
 | `observe_text` | Read current-page text by page | Reuse `next_cursor` only on the unchanged page |
@@ -919,17 +923,19 @@ Enable both the browser-tool switch and the browser runtime. `browser` registers
 | `click` / `type` / `hover` / `select` / `drag` / `press` | Interact with the page | Element actions provide exactly one of `ref` or `selector`; drag provides complete source and target pairs |
 | `wait` | Wait for load, selector, text, URL, or bounded time | Prefer a known success condition to a fixed delay |
 | `resize` | Set the logical viewport in CSS pixels | Requires `width` and `height` within 240–3840; returns the effective viewport so responsive layouts can be checked at desktop sizes |
-| `file_upload` | Submit uploaded files | Click the upload control and answer its `filechooser`, or point `ref`/`selector` at an `input[type=file]`; `files` holds 1–16 workspace-relative paths |
-| `dialog` | Answer an alert/confirm/prompt | The page dialog stays pending; `accept` accepts or dismisses it and `prompt_text` fills a prompt |
+| `file_upload` | Submit uploaded files | Click the upload control and answer its `filechooser`, or point `ref`/`selector` at an `input[type=file]`; `files` holds 1–16 workspace file paths (relative, or absolute inside the workspace) |
+| `dialog` | Answer an alert/confirm/prompt | With Playwright, arm one answer before triggering the dialog; unarmed dialogs are dismissed. On Android WebView, answer after the dialog opens. Use `prompt_text` for a prompt value |
 | `console` | Read console output and page errors | Bounded buffer; `clear` empties it after reading |
 | `network` | Read request, response and failure events | Bounded buffer; `clear` empties it after reading; response bodies are not included |
 | `batch` | Run 1–10 dependent steps in order | Steps use strict kind schemas and cannot nest batch |
 
 A common flow is `navigate` → `observe_refs` → interaction or `batch` → `wait` → `observe_text`. Ordinary DOM updates, SPA re-renders and same-URL refreshes do not kill a ref: the action re-resolves it from the recorded selector and waits up to about 0.8 s for a refreshed page to render it again. Re-observe only after a real navigation to another document where the selector is also gone.
 
+`navigate`'s `path` and `file_upload`'s `files` follow one rule: a workspace-relative path or an absolute path inside the workspace is accepted and validated against the workspace root first (preview receives a relative path, upload receives an absolute path inside the workspace). Paths outside the workspace are rejected, including `..` segments, sibling directories that only share a string prefix, and symlinks that point outside; preview and upload errors start with `browser navigate path` and `browser file_upload file` respectively so the failing action is unambiguous.
+
 The observation text skips links and icon buttons with no accessible name and merges repeated controls with the same role, name and state (for example the same navigation link twenty times). The omitted count is reported as `stats.duplicates` instead of listing every copy.
 
-`resize` changes the page's logical viewport independently of the device screen. The Android system WebView lays out that viewport off-screen without showing a floating window, so `window.innerWidth/innerHeight` match the tool viewport. On Android, `network` records request-level events only (no response status or body); `console`, `dialog` and `file_upload` behave like desktop and cloud.
+`resize` changes the page's logical viewport independently of the device screen. The Android system WebView lays out that viewport off-screen without showing a floating window, so `window.innerWidth/innerHeight` match the tool viewport. On Android, `network` records request-level events only (no response status or body); `console` and `file_upload` behave like desktop and cloud.
 
 ## Batch
 
@@ -1168,7 +1174,7 @@ One call needs an **action**; pointer actions also need a **position**:
 - Position uses normalized coordinates: either an `[x1,y1,x2,y2]` tuple or a two-value center point. Coordinates are based on a default `1000×1000` normalized grid; at run time the center is taken and mapped linearly onto real screen pixels.
 - There are 17 actions: `left_click`, `left_double_click`, `right_click`, `middle_click`; `left_hold` / `right_hold` / `middle_hold` and their matching `left_release` / `right_release` / `middle_release`; `scroll_down` / `scroll_up`; `press_key`, `type_text`, `wait`, `move_mouse`, `drag_drop`.
 - Related arguments: a key uses `key`, typed text uses `text`, a wait uses `delay_ms`, drag duration uses `duration_ms` (about 400 ms when omitted), scroll steps use `scroll_steps`, and a drag destination uses `to_bbox`.
-- `type_text` may omit `bbox`: it then types into the control that already has focus and does not click again, which fits the usual "click the field, then type" flow. With `bbox`, the pointer is placed there first. Newlines become Enter and tabs become Tab; CRLF counts as one Enter.
+- `type_text` may omit `bbox`: it then types into the control that already has focus and does not click again, which fits the usual "click the field, then type" flow. With `bbox`, the pointer is placed there first. Newlines become Enter and tabs become Tab; CRLF counts as one Enter. Chinese, emoji and other non-ASCII characters do not depend on an input method: on X11 an idle keycode is borrowed and mapped to the character, then restored afterwards, with about 12 ms between keystrokes so clients do not reorder or drop them. If the target app has a CJK input method active, keystrokes enter its pre-edit first, so switch it to English.
 - Every action accepts only its own fields; extra or cross-action fields are rejected. Coordinates are bounded to `0..10000`, and text and key lengths are bounded too.
 
 ## Waiting and observing
@@ -1221,7 +1227,7 @@ When no target is given, the current session is treated as the parent thread by 
 
 When dispatching, you can also specify:
 
-- `label`: a recognizable name for the child thread.
+- `session_name`: the child thread's name. It is persisted as the child session title and shown in the subagent list, timeline and detail header, so name the work (for example "Input format check") rather than the role. When omitted, the first line of `task` is used; `label` is still accepted as the historical alias.
 - `agent_id`, `model`: override the subagent or the model it uses; both are checked against the current user's agent ownership.
 - `run_timeout_seconds`: the time limit of a single run; it no longer doubles as the parent's synchronous wait duration.
 - `run_in_background`: `true` by default — the call returns `accepted` immediately and completion auto-wakes the parent thread; set it to `false` only when this turn's next step needs the result, which blocks the turn until the child finishes.
@@ -1245,6 +1251,15 @@ A wait subscribes to the completion signal first, and when there is no signal it
 When a child thread is running its current turn and its mailbox is open, a message sent to it goes straight into that turn; otherwise it starts a new one, and sending a message to itself raises an error. When a child reports back while the parent is running a turn, the report is injected into the next model round of that turn as a hidden observation instead of creating a user bubble; an idle parent is woken with a new turn. Background dispatch completions use the same path and carry a "report to the user, do not poll again" hint in the wake payload. Submitting the same message again does not enqueue it a second time.
 
 An interrupt only requests cancellation of the run and does not change session state; a close sets the session state to closed and cancels the run along with it, and can also cascade to its descendants; a resume sets the state back to active.
+
+## Subagent models and concurrency caps
+
+Desktop puts it under Settings → Models → Advanced → Subagents, Admin in the LLM section of the model form, and Android in the model editor; every conversational model exposes two capabilities:
+
+- Set as default subagent: off by default. Checking it makes that model the single default subagent model (checking another one clears the previous mark); when nothing is checked, subagents use the global default chat model.
+- Max subagents: how many subagents may run at once under one parent thread, 4 by default, editable from 1 to 64. Queued, running, and waiting child threads all occupy a slot, and a dispatch beyond the cap is rejected outright without leaving an empty session behind.
+
+Passing `model` explicitly at dispatch time overrides the default subagent, and the cap then comes from that model's own configuration. Non-conversational models (embedding, speech recognition, speech synthesis, image, video) do not offer this group.
 
 ## Target resolution and caps
 
@@ -1357,7 +1372,6 @@ A call specifies the action and the job's content. The model schema is action-sp
 ```json
 {
   "action": "add",
-  "job_id": "job_daily_report",
   "name": "Daily report reminder",
   "schedule_text": "every 5 minutes",
   "message": "Please generate the daily report",
@@ -1371,7 +1385,6 @@ For precise control over timing, use a nested time rule, which takes a cron expr
 ```json
 {
   "action": "add",
-  "job_id": "job_cron_demo",
   "schedule": { "kind": "cron", "cron": "*/5 * * * *", "tz": "Asia/Shanghai" },
   "message": "Run the inspection",
   "session": "isolated"
@@ -1383,7 +1396,7 @@ Supported actions: `add` (create), `update` (change), `remove` (delete), `enable
 Common fields:
 
 - `action`: the action to perform.
-- `job_id`: the job's identifier, used for changing, deleting, enabling or disabling, running right away, and querying.
+- `job_id`: omit it on creation. Use `job.job_id` from the result for changing, deleting, enabling or disabling, running right away, and querying.
 - `name`: the job's display name.
 - `schedule_text`: the time rule, written in natural language or cron text.
 - `schedule`: used only when you need to express precisely "at a moment / every so often / cron".
@@ -1488,6 +1501,8 @@ The allow list is checked on every call, packed or not: a tool that is not allow
 
 wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`, authenticated by a dedicated sync token generated on the page. While disabled the endpoint returns 404.
 
+The tool surface covers the whole management system:
+
 | Tool | What it does |
 | --- | --- |
 | `system_overview` | Version, runtime form, storage backend, and organization / people / preset counts |
@@ -1495,7 +1510,7 @@ wunder no longer exposes MCP by default. After an administrator enables it under
 | `admin_api_call` | Call any `/wunder/admin/**` endpoint: organizations, people, presets, tools, models, skills, knowledge, threads and system settings |
 | High-frequency tools | Dedicated wrappers for org units, user accounts, preset agents, built-in tools, external MCP servers, system settings, skills and knowledge |
 
-The page copies a complete MCP client config (endpoint plus `Authorization: Bearer <token>`). The token can be rotated at any time and is independent of the system API key. Address and verification details are on [MCP Endpoint](topic:capabilities-mcp-endpoint).
+The page copies a complete MCP client config (endpoint plus `Authorization: Bearer `). The token can be rotated at any time and is independent of the system API key. Address and verification details are on [MCP Endpoint](topic:capabilities-mcp-endpoint).
 
 ## Common failures
 
@@ -1503,6 +1518,7 @@ The page copies a complete MCP client config (endpoint plus `Authorization: Bear
 | --- | --- |
 | Server configured, no tools | Whether it is enabled, whether the allow list blocks it, whether the transport value is stale |
 | "Old transport type no longer supported" | Switch to streamable-http |
+| Sync interface unreachable | Whether it is enabled, whether the token was rotated, whether the public base URL is reachable |
 | "Unknown built-in tool" | The name is not a canonical name or alias, has no `@`, is not a skill, and is not a knowledge base |
 | A user tool "took over" a built-in name | Alias routing wins over built-in dispatch; this is expected |
 
@@ -2022,16 +2038,17 @@ Sessions, tasks, workspaces, tools, and channel bindings are all isolated by use
 | System | Approach |
 | --- | --- |
 | Windows 7, 32-bit | A dedicated `i686-win7-windows-gnu` Tier 3 target plus a build-std offline toolchain |
+| Windows 10/11, 64-bit | The standard `x86_64-pc-windows-gnu` target with a modern Rust toolchain (PerMonitorV2 DPI, long-path and Segment Heap manifest) |
 | Ubuntu 18.04 x64 / arm64 | An offline build chain and sysroot |
 
 ## Runtime constraints
 
 - **The interface does not depend on a GPU**: Slint uses software rendering.
-- **Building does not depend on network access**: both the Windows 7 32-bit and the Ubuntu 18.04 chains are offline toolchains, and the Ubuntu side carries a sysroot as well.
+- **Building does not depend on network access**: the Windows 7 32-bit, Windows 10/11 64-bit and Ubuntu 18.04 chains are all offline toolchains, and the Ubuntu side carries a sysroot as well.
 - **Command sessions adapt to old terminals**: command sessions are carried over winpty, and output is decoded as GBK.
 - **Startup checks**: a recovery scan and self-check run at startup.
 
-Both chains work offline, the interface needs no GPU, and command sessions adapt to legacy terminals — Windows 7 32-bit and Ubuntu 18.04 (x64 / arm64) can run the Desktop and the CLI directly.
+All build chains work offline, the interface needs no GPU, and command sessions adapt to legacy terminals — Windows 7 32-bit, Windows 10/11 64-bit and Ubuntu 18.04 (x64 / arm64) can run the Desktop and the CLI directly.
 
 ## Limits
 
@@ -2902,19 +2919,23 @@ The server replies with `ready`, `event`, `error`, `pong`. `turn_terminal` is th
 - Only approvals delivered over this connection are handled on it.
 - After a drop, reconnect to the same URL and send `resume` or `watch`. The desktop reconnects automatically.
 
-<!-- topic id="capabilities-mcp-endpoint" block="capabilities" title="MCP Endpoint" group="Integration" keywords="MCP Endpoint,Exposing wunder,Connecting an external service" -->
+<!-- topic id="capabilities-mcp-endpoint" block="capabilities" title="MCP Endpoint" group="Integration" keywords="MCP Endpoint,Exposing wunder (sync interface),Connecting an external service" -->
 
-wunder can expose itself as an MCP service and act as an MCP client for external services. The two directions have different entry points and settings; tool-level registration, packing and routing are on [MCP](topic:tools-mcp).
+wunder can expose a system MCP on demand and act as an MCP client for external services. The two directions have different entry points and settings; tool-level registration, packing and routing are on [MCP](topic:tools-mcp).
 
-## Exposing wunder
+## Exposing wunder (sync interface)
 
-wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`, authenticated by a dedicated sync token generated on the page. While disabled the endpoint returns 404.
+wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`:
 
-1. Enable the sync interface on the page; a dedicated token is generated and can be rotated.
-2. Copy the connection config shown there — endpoint plus `Authorization: Bearer <token>`.
-3. External agents maintain the whole system through `system_overview`, `admin_api_list`, `admin_api_call`, and higher-level tools for organizations, people, presets, tools and more.
+1. Enable the sync interface from the top-right of the page; wunder generates a dedicated sync token.
+2. Copy the connection config shown on the page — endpoint plus `Authorization: Bearer `.
+3. External agents maintain the whole system through this MCP: organizations, people, preset agents, tools, models, skills, knowledge bases, threads and system settings.
 
-The token is independent of the system API key; rotate it if it leaks.
+While disabled the endpoint returns 404. The token is independent of the system API key; rotate it with `rotate_token` on `POST /wunder/admin/sync` if it leaks. The endpoint derives from the address you are using; for reverse-proxy setups set `public_base_url` through the same API.
+
+The tool surface has three layers: `system_overview` for the current state, `admin_api_list` to search management endpoints, and `admin_api_call` to call any `/wunder/admin/**` endpoint. Higher-level tools cover organizations, people, preset agents, built-in tools, external MCP servers, system settings, skills and knowledge.
+
+To keep agent context small, list tools return slim fields by default; ask for the tree, full fields or tool schemas explicitly. `preset_agents_update` and `mcp_servers_update` merge by name by default, leaving omitted fields untouched, and only overwrite everything with an explicit `mode=replace`; `builtin_tools_update` accepts `enable` / `disable` for incremental changes.
 
 ## Connecting an external service
 
@@ -2926,7 +2947,7 @@ External services usually carry database queries, exports, or knowledge retrieva
 
 ## Debug order
 
-If the tool list will not load, check the address and transport first, then whether the service is enabled and whether an allow-list blocks it. If the list loads but the model cannot call the tools, check ability selection and model capability filtering.
+If the tool list will not load, check the address and transport first, then whether the service is enabled and whether an allow-list blocks it. If the list loads but the model cannot call the tools, check ability selection and model capability filtering. For the sync interface, first confirm it is enabled and the token in the client config is current, then check that the reverse-proxy address is reachable.
 
 <!-- topic id="capabilities-weixin-channel" block="capabilities" title="WeChat iLink Channel" group="Integration" keywords="WeChat iLink Channel,Choosing,QR onboarding" -->
 

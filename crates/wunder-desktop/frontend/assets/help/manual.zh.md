@@ -82,8 +82,8 @@ wunder = 模型 + 拘束器 + 运行环境
 
 ### 系统与安装包
 
-- 系统：Windows 7 x86 起；Linux（ubuntu 18.04 基线）x64 / arm64；现代 Windows / Linux 同样可运行。
-- Windows：下载 `wunder-desktop-*-win7-x86-setup.exe`，向导默认全选，本机已有的组件可以取消。
+- 系统：Windows 7 x86（老设备）与 Windows 10/11 x64（现代设备）；Linux（ubuntu 18.04 基线）x64 / arm64。
+- Windows：Windows 7 下载 `wunder-desktop-*-win7-x86-setup.exe`，Windows 10/11 64 位下载 `wunder-desktop-*-win10-x64-setup.exe`；向导默认全选，本机已有的组件可以取消。
 - Linux：下载 `wunder-desktop-*-linux-*.run`，全程没有提问，桌面版、命令行与补充组件（Python / Git / rg / ffmpeg 等）一次装好，并自动创建应用菜单项与桌面图标，不需要 FUSE 或管理员权限。
 - 另提供 `.tar.gz` 与 `.portable` 产物。
 - 安装根默认 `~/.wunder`，Linux 可用 `--home=PATH` 改到任意可写目录；装好后可执行文件在 `bin/wunder-desktop`，安装器会把 `bin` 加入 PATH（Windows）或在 `~/.local/bin` 建命令链接（Linux）。
@@ -110,7 +110,7 @@ wunder = 模型 + 拘束器 + 运行环境
 | --- | --- | --- |
 | 程序本体 | `/app/desktop` | 界面（Slint）与引擎，自带所需运行库 |
 | 启动器 | `/bin/wunder-desktop` | 导出 `WUNDER_HOME` 后拉起本体 |
-| 预置组件 | `/opt/` | Python、Git、ripgrep、FFmpeg、7-Zip、浏览器 |
+| 预置组件 | `/opt/` | Python、Node、Git、ripgrep、FFmpeg、7-Zip、浏览器 |
 | 本地状态 | `/cli/WUNDER_TEMP/` | 会话、工具日志与 SQLite |
 
 ## 预置组件
@@ -119,20 +119,21 @@ wunder = 模型 + 拘束器 + 运行环境
 
 | 组件 | 版本 | 给谁用 |
 | --- | --- | --- |
-| `opt/python` | Windows 3.8.10；Linux 3.8.18 | 智能体写脚本、跑 Python 工具 |
-| `opt/git` | MinGit 2.46.2（Windows）/ 2.46.2 源码编译（Linux） | clone、补丁、仓库操作 |
-| `opt/bash` | 2.46.2 bash 闭包（仅 Windows，取自同版本 PortableGit） | 写文件的 `.sh` 语法校验 |
-| `opt/rg` | Windows 14.1.0；Linux 14.1.1 | 搜索内容与命令行检索 |
-| `opt/ffmpeg` | 静态 4.4.1 | 抽帧、抽音轨、转码（不含 `ffprobe`） |
-| `opt/7zip` | 25.01 | 压缩包打包与解压 |
-| `opt/browser` | Windows 内置 Chrome 109（win32）；Linux amd64 为 Chrome for Testing 122，arm64 为 Chromium 120 | 浏览器工具的离线内核 |
-| `opt/powershell` | PowerShell 7（仅 Windows） | 命令执行 |
+| `opt/python` | Windows 7 为 3.8.10；Windows 10+ 为 3.13.7；Linux 3.8.18 | 智能体写脚本、跑 Python 工具 |
+| `opt/node` | Windows 10+ 为 Node.js 26 LTS（Windows 7 无独立 Node） | `.js`/`.ts` 脚本与 npm 工具 |
+| `opt/git` | Windows 7 为 MinGit 2.46.2；Windows 10+ 为 MinGit 2.56.1；Linux 为 2.46.2 源码编译 | clone、补丁、仓库操作 |
+| `opt/bash` | Windows 7 为 2.46.2、Windows 10+ 为 2.56.1 的 bash 闭包（取自同版本 PortableGit） | 写文件的 `.sh` 语法校验 |
+| `opt/rg` | Windows 7 为 14.1.0；Windows 10+ 为 16.0.0；Linux 14.1.1 | 搜索内容与命令行检索 |
+| `opt/ffmpeg` | Windows 7 为静态 4.4.1（不含 `ffprobe`）；Windows 10+ 为静态 6.1.1（含 `ffprobe`） | 抽帧、抽音轨、转码 |
+| `opt/7zip` | Windows 7 为 25.01；Windows 10+ 为 26.06 | 压缩包打包与解压 |
+| `opt/browser` | Windows 7 内置 Chrome 109；Windows 10+ 内置 Playwright 配对的 Chrome for Testing（Chromium 159）；Linux amd64 为 Chrome for Testing 122，arm64 为 Chromium 120 | 浏览器工具的离线内核；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向，`chromium.launch()` 无需指定路径也不会下载 |
+| `opt/powershell` | Windows 7 为 PowerShell 7.1.7；Windows 10+ 为 7.7.0 | 命令执行 |
 
 组件版本跟随补充包走，不随程序本体升级；换机器时整个安装根一起复制即可，`opt/` 会跟过去。
 
 ## 系统依赖
 
-- Windows 7 x86 起；Linux 以 ubuntu 18.04 为基线（glibc 2.27），更老的 glibc 不行，更新的发行版可用。
+- Windows 7 x86 或 Windows 10/11 x64；Linux 以 ubuntu 18.04 为基线（glibc 2.27），更老的 glibc 不行，更新的发行版可用。
 - 界面与运行库都打进 `app/desktop`，系统不需要另装 GTK、Python 或浏览器。
 - 安装 `.run` 时需要系统有 `xz`（Ubuntu 18.04 及更新版本默认自带；最小化系统补 `xz-utils`）。装好之后运行不再依赖它。
 
@@ -190,6 +191,8 @@ wunder = 模型 + 拘束器 + 运行环境
 
 确认选区后图片回填输入区，桌面版同时复制到系统剪贴板。托盘菜单与输入区「+」里的「截图」等价于 `F1`。
 
+选区不是一次性的：松开后仍可拖动选区内部移动位置，拖动四角与四边的八个控制点缩放；方向键每次移动 1 像素，按住 `Shift` 移动 10 像素，`Enter` 确认，`Esc` 或右键取消。移动指针不会再持续描边；需要自动吸附时按 `空格`，以当前指针位置（打开选区时的真实光标位置）吸附窗口，再由 UI Automation 在后台细化到按钮、标签页、列表项等控件。检测只在按键时执行，打开选区本身不枚举窗口或探测控件；同一帧内再次按 `空格` 可按新位置重新检测，识别不到控件时保留窗口矩形。`F1` 隐藏窗口后直接抓帧并复检画面，不再固定等待，进入选区的速度与 `F2` 一致。
+
 ## 独有能力
 
 以下能力云端版、管理端与命令行上都没有：
@@ -207,6 +210,7 @@ wunder = 模型 + 拘束器 + 运行环境
 - **不能播放语音（TTS）**：语音输入可用，设置里也能配 TTS 模型，但没有播放；要听语音输出请用[云端版](topic:forms-cloud-ui)。
 - **重置工作状态没有界面入口**：调用 `POST /wunder/auth/me/reset_work_state`，它会停止运行中的会话、清空排队任务、清理会话锁，保留技能、知识库、长期记忆、配置与会话历史。
 - **另有一个兼容端口**（默认 18123），只给少数既有客户端用，日常使用不涉及。
+- **智能选区按需触发**：按 `空格` 才做窗口/控件识别；首次按键懒加载窗口树，随后由 UI Automation 细化。自绘或未开启无障碍的应用可能只识别到窗口级；跨进程探测超时或失败时保留窗口矩形，不影响继续拖动和确认。
 
 <!-- topic id="forms-cloud-ui" block="forms" title="界面" group="云端版" keywords="云端版界面" -->
 
@@ -317,7 +321,7 @@ docker compose -f docker-compose-arm.yml up -d
 
 ## 部署
 
-- **系统**：Windows 7 起（GNU 工具链）；Linux x64 / arm64（ubuntu 18.04 sysroot）。
+- **系统**：Windows 7 x86 / Windows 10/11 x64（GNU 工具链）；Linux x64 / arm64（ubuntu 18.04 sysroot）。
 - **获取**：随桌面版安装包一起装好；也可用 `cargo build --release -p wunder-cli` 自行构建。
 - **启动**：无必需参数，直接运行 `wunder-cli`；工作区默认是启动命令时所在的目录，`-C/--cd` 可指定其他目录。
 - **数据**：`WUNDER_HOME` → `~/.wunder`；运行时配置与 SQLite 状态在 `~/.wunder/cli/WUNDER_TEMP/`，用户配置 `~/.wunder/config.toml`，引擎配置与桌面版共用同一份。
@@ -342,7 +346,7 @@ docker compose -f docker-compose-arm.yml up -d
 
 ## 系统与终端
 
-- Windows 7 起（GNU 工具链）；Linux x64 / arm64，ubuntu 18.04 为基线。
+- Windows 7 x86 / Windows 10/11 x64（GNU 工具链）；Linux x64 / arm64，ubuntu 18.04 为基线。
 - 终端要有 UTF-8 与宽字符支持，中文与 emoji 才不错位；`TERM` 缺失或过简时颜色与边框会退化成纯文本。
 - 运行形态由 TTY 决定：stdin / stdout / stderr 都是 TTY 时进交互界面；被重定向或进管道时自动降级为一次性执行，脚本与 `curl … |` 这类调用走这条。
 - 不监听端口，也没有常驻后台服务；互通隧道与云端相关子命令是出站连接。
@@ -930,7 +934,7 @@ wunder-cli
 
 | action | 用途 | 要点 |
 | --- | --- | --- |
-| `navigate` / `back` | 打开 URL 或后退 | `navigate` 需要 http(s) URL；默认不附页面正文 |
+| `navigate` / `back` | 打开 URL 或后退 | `navigate` 用 http(s) `url`，或用工作区 `path`（相对路径，或工作区内绝对路径）预览；默认不附页面正文 |
 | `tabs_list` / `tabs_new` / `tabs_select` / `tabs_close` | 列出、创建、选择或关闭标签页 | select/close 需要 `target_id` 或 `index` |
 | `observe_refs` | 读取可访问性快照 | 返回后续点击和输入使用的 element ref；同页重渲染或刷新后仍会按 selector 自动恢复 |
 | `observe_text` | 分页读取当前页正文 | 可使用同一未变化页面返回的 `next_cursor` |
@@ -938,17 +942,19 @@ wunder-cli
 | `click` / `type` / `hover` / `select` / `drag` / `press` | 页面交互 | 元素动作提供且只提供一种 `ref` 或 `selector`；`drag` 提供完整来源和目标；type/select/press 有专属必填字段 |
 | `wait` | 等加载、选择器、文本、URL 或有界时间 | 已知成功条件优先于固定等待 |
 | `resize` | 设置逻辑视口（CSS 像素） | 需要 240–3840 的 `width` 与 `height`；返回实际视口，便于按桌面尺寸验证响应式页面 |
-| `file_upload` | 提交文件上传 | 先点击上传控件并处理 `filechooser`，或提供 `ref`/`selector` 指向 `input[type=file]`；`files` 为 1–16 个工作区相对路径 |
-| `dialog` | 处理页面 alert/confirm/prompt | 页面弹窗会保持待处理；`accept` 决定接受或取消，`prompt_text` 作为 prompt 的输入 |
+| `file_upload` | 提交文件上传 | 先点击上传控件并处理 `filechooser`，或提供 `ref`/`selector` 指向 `input[type=file]`；`files` 为 1–16 个工作区文件路径（相对路径，或工作区内绝对路径） |
+| `dialog` | 处理页面 alert/confirm/prompt | Playwright 在触发前用 `dialog` 预设一次应答；未预设会自动取消。安卓系统 WebView 在弹窗出现后应答。`prompt_text` 可填写输入值 |
 | `console` | 读取控制台与页面错误 | 有界缓存，`clear` 可在读取后清空 |
 | `network` | 读取请求、响应与失败事件 | 有界缓存，`clear` 可在读取后清空；不含响应体 |
 | `batch` | 顺序执行 1–10 个依赖步骤 | 每步使用严格 kind schema，不能嵌套 batch；步骤末尾可用 `back` / `observe_text` 直接取证 |
 
 典型流程：`navigate` → `observe_refs` → 交互或 `batch` → `wait` → `observe_text` 验证。普通 DOM 更新、SPA 重渲染或同 URL 自刷新不会让 ref 直接失效：动作会按 ref 记录的 selector 重新定位，页面短暂刷新时最多等待约 0.8 秒。只有真正导航到另一个文档、且 selector 也找不到时，才需要重新观察。
 
+`navigate` 的 `path` 与 `file_upload` 的 `files` 使用同一套规则：接受工作区相对路径，也接受工作区内绝对路径，先按工作区根做路径级校验与归一（预览交给浏览器相对路径，上传交给浏览器工作区内绝对路径）。工作区外路径（包括 `..` 片段、仅字符串前缀相同的相邻目录，以及指向工作区外的符号链接）会被拒绝；预览与上传的错误文案分别以 `browser navigate path` 和 `browser file_upload file` 开头，便于按动作修正。
+
 `observe_refs` 的文本会跳过没有可访问名称的链接/图标按钮，并合并同角色、同名称、同状态的重复控件（如导航栏里重复 20 次的同一个链接），重复数量只记在 `stats.duplicates`，不再逐条输出。
 
-`resize` 改变的是页面逻辑视口，与设备屏幕尺寸解耦；安卓系统 WebView 在后台按逻辑视口离屏布局，不显示悬浮窗口，页面 `window.innerWidth/innerHeight` 与工具视口一致。安卓端 `network` 只能记录请求级事件（无响应状态与响应体），`console`、`dialog`、`file_upload` 与桌面/云端语义一致。
+`resize` 改变的是页面逻辑视口，与设备屏幕尺寸解耦；安卓系统 WebView 在后台按逻辑视口离屏布局，不显示悬浮窗口，页面 `window.innerWidth/innerHeight` 与工具视口一致。安卓端 `network` 只能记录请求级事件（无响应状态与响应体），`console`、`file_upload` 与桌面/云端语义一致。
 
 ## 批处理
 
@@ -1184,7 +1190,7 @@ GIF 之间也能比：主图用 `frame` 取帧，对照图是动图时用 `compa
 - 位置用归一化坐标：可以是 `[x1,y1,x2,y2]` 四元组，也可以是中心点的二元组。坐标基于默认 `1000×1000` 的归一网格，运行时取中心后线性映射到真实屏幕像素。
 - 动作有 17 个：`left_click`、`left_double_click`、`right_click`、`middle_click`，`left_hold` / `right_hold` / `middle_hold` 与其对应的 `left_release` / `right_release` / `middle_release`，`scroll_down` / `scroll_up`，`press_key`、`type_text`、`wait`、`move_mouse`、`drag_drop`。
 - 相关参数：按键用 `key`，输入文本用 `text`，等待用 `delay_ms`，拖动时长用 `duration_ms`（不给时按约 400 毫秒平滑拖动），滚动步数用 `scroll_steps`，拖动终点用 `to_bbox`。
-- `type_text` 可以省略 `bbox`：省略时直接输入到当前已获得焦点的控件，不会再自动点一次鼠标，适合“先点击输入框、再输入”的两步流程；只有给了 `bbox` 才会先把光标移到该点再输入。`text` 中的换行按 Enter、制表符按 Tab 发送，CRLF 只算一次回车。
+- `type_text` 可以省略 `bbox`：省略时直接输入到当前已获得焦点的控件，不会再自动点一次鼠标，适合“先点击输入框、再输入”的两步流程；只有给了 `bbox` 才会先把光标移到该点再输入。`text` 中的换行按 Enter、制表符按 Tab 发送，CRLF 只算一次回车。中文、emoji 等非 ASCII 字符不依赖输入法：X11 下会临时借用空闲键位映射为对应字符，发完原样还原；按键之间留约 12 毫秒间隔，避免客户端乱序或丢字。目标应用若正处在输入法中文态，按键会先被输入法收进预编辑，需先切到英文态。
 - 每个动作只接受自己的字段；多余或交叉字段会直接拒绝。坐标范围为 `0..10000`，文本和按键长度也有上限。
 
 ## 等待与观察
@@ -1237,7 +1243,7 @@ GIF 之间也能比：主图用 `frame` 取帧，对照图是动图时用 `compa
 
 派生时可以顺带指定：
 
-- `label`：给子线程起个便于辨认的名字。
+- `session_name`：给子线程起的名字，写进子会话标题，也是子智能体列表、时间线与详情标题显示的名字；按任务命名（如「输入格式核对」），不要按角色命名。不传时取 `task` 首句，`label` 仍作为旧别名接受。
 - `agent_id`、`model`：覆盖子智能体或它使用的模型，两者都受当前用户的智能体归属校验。
 - `run_timeout_seconds`：单次运行的时长上限；不再兼任父线程的同步等待时长。
 - `run_in_background`：默认 `true`，派出后立即返回 `accepted`，完成时自动唤醒父线程；置 `false` 才在本轮阻塞到子任务结束（只有下一步依赖结果时这样做）。
@@ -1261,6 +1267,15 @@ GIF 之间也能比：主图用 `frame` 取帧，对照图是动图时用 `compa
 子线程正在跑当前轮且信箱开着时，发给它的消息会直接进当前轮，否则另起一轮；把消息发给它自己会报错。子线程回报时，父线程正在跑一轮就注入当前轮的下一个模型轮次（隐藏观测，不额外产生用户气泡），父线程空闲才唤醒一条新轮次；同一条消息重复提交不会重复入箱。后台派出的子任务完成时走同一条链路，并在唤醒载荷里带上「向用户汇报、不要再次轮询」的提示。
 
 打断只请求取消运行，不改会话状态；关闭会把会话状态置为已关闭并顺带取消运行，还可以级联处理它的后代；恢复把状态改回活跃。
+
+## 子智能体模型与并发上限
+
+桌面版在「设置 → 模型 → 高级设置 → 子智能体」，管理端在模型表单的 LLM 参数区，安卓版在模型编辑页：每个对话模型都可以配置两项能力：
+
+- 设为默认子智能体：默认不勾选。勾选后这个模型成为唯一的默认子智能体模型（勾选另一个会自动取消前一个）；不勾选时，子智能体沿用全局默认对话模型。
+- 子智能体最大数目：同一个父线程下能同时运行的子智能体数，默认 4，可填 1–64。排队中、运行中、等待中的子线程都占名额，超过上限的派发直接被拒绝，不会留下空会话。
+
+派发时显式传 `model` 会覆盖默认子智能体，并发上限改按该模型自己的配置计算。向量、语音识别、语音合成、图像、视频这类非对话模型没有这一组选项。
 
 ## 目标解析与上限
 
@@ -1373,7 +1388,6 @@ GIF 之间也能比：主图用 `frame` 取帧，对照图是动图时用 `compa
 ```json
 {
   "action": "add",
-  "job_id": "job_daily_report",
   "name": "日报提醒",
   "schedule_text": "every 5 minutes",
   "message": "请生成日报",
@@ -1387,7 +1401,6 @@ GIF 之间也能比：主图用 `frame` 取帧，对照图是动图时用 `compa
 ```json
 {
   "action": "add",
-  "job_id": "job_cron_demo",
   "schedule": { "kind": "cron", "cron": "*/5 * * * *", "tz": "Asia/Shanghai" },
   "message": "执行巡检",
   "session": "isolated"
@@ -1399,7 +1412,7 @@ GIF 之间也能比：主图用 `frame` 取帧，对照图是动图时用 `compa
 常用字段：
 
 - `action`：要做的动作。
-- `job_id`：任务标识，修改、删除、启停、立即执行、查询时都用它。
+- `job_id`：创建时不传，由调度器分配。修改、删除、启停、立即执行或查询时，使用创建结果中的 `job.job_id`。
 - `name`：任务的展示名称。
 - `schedule_text`：时间规则，写自然语言或 cron 文本都行。
 - `schedule`：只在需要精确表达「某时刻 / 每隔多久 / cron」时用。
@@ -1504,6 +1517,8 @@ MCP 是 wunder 与外部工具服务之间的通用协议。它有两个方向�
 
 wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口」开启后，服务端在 `/wunder/sync/mcp` 提供 Streamable HTTP 的系统 MCP，并用页面生成的专用同步令牌鉴权；关闭时端点返回 404。
 
+工具面覆盖整个管理系统：
+
 | 工具 | 作用 |
 | --- | --- |
 | `system_overview` | 查看版本、运行形态、存储后端与组织 / 人员 / 预设规模 |
@@ -1511,7 +1526,7 @@ wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口�
 | `admin_api_call` | 调用任意 `/wunder/admin/**` 接口，覆盖组织、人员、预设、工具、模型、技能、知识库、线程与系统设置 |
 | 高频工具 | 组织单元、用户账号、预设智能体、内置工具、外部 MCP、系统设置、技能与知识库的专用封装 |
 
-页面可复制完整的 MCP 客户端配置（端点 + `Authorization: Bearer <令牌>`），令牌可随时轮换，且与系统 API Key 相互独立。对外接入的具体地址与验证方式见[MCP 入口](topic:capabilities-mcp-endpoint)。
+页面可复制完整的 MCP 客户端配置（端点 + `Authorization: Bearer `），令牌可随时轮换；它与系统 API Key 相互独立。具体地址与验证方式见[MCP 入口](topic:capabilities-mcp-endpoint)。
 
 ## 常见失败
 
@@ -1519,6 +1534,7 @@ wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口�
 | --- | --- |
 | 配了服务却没有工具 | 服务是否启用、放行名单是否拦截、传输类型是否为旧值 |
 | 提示不再支持旧版传输类型 | 改成 streamable-http |
+| 同步接口连不上 | 页面是否已开启、令牌是否被轮换、公网根地址是否可达 |
 | 调用报未知内置工具 | 名字既不是规范名 / 别名，也不带 `@`、不是技能名、不是库名 |
 | 用户工具「抢」了内置名 | 别名路由优先于内置分派，属预期行为 |
 
@@ -1631,7 +1647,7 @@ wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口�
 | 网关 | **不是 HTTP 网关**，而是接入注册表 + 定向 RPC + 在线状态广播；唯一传输层是 `/wunder/gateway/ws` |
 | 渠道 | 适配器注册制；入站有界队列，出站持久发件箱 + 退避重发 |
 | 互通 | 本地节点只出不入；一条隧道承载三个平面；能力分 L0–L3，默认设备能力集不含 L3 |
-| MCP | 管理端「系统 → 同步接口」开启后提供系统 MCP 端点 `/wunder/sync/mcp`（streamable-http，专用令牌）；外部 MCP 客户端在配置里登记 |
+| MCP | 管理端「同步接口」开启后提供系统 MCP 端点 `/wunder/sync/mcp`（streamable-http，专用令牌）；外部 MCP 客户端在配置里登记 |
 
 ## 运行默认值
 
@@ -2036,16 +2052,17 @@ wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口�
 | 系统 | 做法 |
 | --- | --- |
 | Windows 7 32 位 | 专用 `i686-win7-windows-gnu` Tier 3 目标 + build-std 离线工具链 |
+| Windows 10/11 64 位 | 标准 `x86_64-pc-windows-gnu` 目标 + 现代 Rust 工具链（PerMonitorV2 DPI、长路径、Segment Heap 清单） |
 | Ubuntu 18.04 x64 / arm64 | 离线构建链与 sysroot |
 
 ## 运行环境约束
 
 - **界面不依赖 GPU**：Slint 走软件渲染。
-- **构建不依赖联网**：Windows 7 32 位与 Ubuntu 18.04 两条链都是离线工具链，Ubuntu 侧另配 sysroot。
+- **构建不依赖联网**：Windows 7 32 位、Windows 10+ 64 位与 Ubuntu 18.04 三条链都有离线构建脚本，Ubuntu 侧另配 sysroot。
 - **命令会话适配旧终端**：命令会话用 winpty 承载，输出按 GBK 解码。
 - **启动检查**：启动时做恢复扫描与自检。
 
-两条链离线可用，界面不依赖 GPU，命令会话适配旧终端——Windows 7 32 位与 Ubuntu 18.04（x64 / arm64）上可以直接安装运行桌面版与命令行。
+各条构建链离线可用，界面不依赖 GPU，命令会话适配旧终端——Windows 7 32 位、Windows 10/11 64 位与 Ubuntu 18.04（x64 / arm64）上都可以直接安装运行桌面版与命令行。
 
 ## 限制
 
@@ -2916,19 +2933,23 @@ Token 用量用来观察模型的输入、输出、思考以及上下文大小�
 - 这条连接上的审批只处理经它下发的审批项。
 - 断线后重新连同一个地址，再按场景发 `resume` 或 `watch`；桌面版断线由前端自动重连，不需要用户干预。
 
-<!-- topic id="capabilities-mcp-endpoint" block="capabilities" title="MCP 入口" group="接入与集成" keywords="MCP 入口,对外暴露,接入外部服务" -->
+<!-- topic id="capabilities-mcp-endpoint" block="capabilities" title="MCP 入口" group="接入与集成" keywords="MCP 入口,对外暴露（同步接口）,接入外部服务" -->
 
-wunder 既能把自己暴露成 MCP 服务，也能作为 MCP 客户端接入外部服务。两个方向的入口和配置互不相同；工具层面的注册、打包与路由规则在[MCP](topic:tools-mcp)。
+wunder 既能按需暴露系统 MCP，也能作为 MCP 客户端接入外部服务。两个方向的入口和配置互不相同；工具层面的注册、打包与路由规则在[MCP](topic:tools-mcp)。
 
-## 对外暴露
+## 对外暴露（同步接口）
 
-wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口」开启后，服务端在 `/wunder/sync/mcp` 提供 Streamable HTTP 的系统 MCP，用页面生成的专用同步令牌鉴权；关闭时端点返回 404。
+wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口」手动开启后，服务端在 `/wunder/sync/mcp` 提供 Streamable HTTP 的系统 MCP：
 
-1. 页面开启同步接口，生成专用令牌（可轮换）；
-2. 复制页面上的接入配置，包含端点与 `Authorization: Bearer <令牌>`；
-3. 外部智能体通过 `system_overview`、`admin_api_list`、`admin_api_call` 及组织 / 人员 / 预设 / 工具等高频工具维护整个系统。
+1. 在页面右上角开启同步接口，系统生成专用同步令牌；
+2. 复制页面上的接入配置，其中包含端点地址与 `Authorization: Bearer `；
+3. 外部智能体通过该 MCP 维护整个系统：组织架构、人员、预设智能体、工具、模型、技能、知识库、线程与系统设置等。
 
-令牌与系统 API Key 相互独立，泄露只需轮换令牌。
+关闭后端点直接返回 404；令牌与系统 API Key 相互独立，泄露可用 `POST /wunder/admin/sync` 的 `rotate_token` 轮换。接入地址默认按当前访问地址推导，反向代理场景可通过该接口的 `public_base_url` 显式指定。
+
+工具面由三部分组成：`system_overview` 查看系统现状；`admin_api_list` 检索管理接口；`admin_api_call` 直接调用任意 `/wunder/admin/**` 接口。另有组织、人员、预设智能体、内置工具、外部 MCP、系统设置、技能与知识库等高频专用工具。
+
+为节省智能体上下文，列表默认只返回精简字段，需要树结构、完整字段或工具参数 schema 时再显式打开；`preset_agents_update`、`mcp_servers_update` 默认按名称合并，未传字段保持原值，只有显式 `mode=replace` 才全量覆盖；`builtin_tools_update` 可只传 `enable` / `disable` 做增量调整。
 
 ## 接入外部服务
 
@@ -2940,7 +2961,7 @@ wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口�
 
 ## 排错顺序
 
-拉不到工具清单，先看地址与传输方式，再看服务是否开启、放行名单是否拦截；能拉到但模型调不到，看能力选择与模型可用性过滤是否把这批工具挡在外面。
+拉不到工具清单，先看地址与传输方式，再看服务是否开启、放行名单是否拦截；能拉到但模型调不到，看能力选择与模型可用性过滤是否把这批工具挡在外面。同步接口连不上，先确认页面已开启、客户端配置里的令牌是否最新，再看反向代理地址是否可达。
 
 <!-- topic id="capabilities-weixin-channel" block="capabilities" title="微信 iLink 渠道" group="接入与集成" keywords="微信 iLink 渠道,选型,扫码接入" -->
 

@@ -1,4 +1,6 @@
 param(
+  [ValidateSet("win7-x86", "win10-x64")]
+  [string]$Arch = "win7-x86",
   [string]$Version = "",
   [string]$DesktopExe = "",
   [string]$CliExe = "",
@@ -15,12 +17,18 @@ param(
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $installerRoot = Join-Path $repoRoot "packaging\windows\installer"
-$stageRoot = Join-Path $repoRoot "temp_dir\installer\win7-x86"
+$stageRoot = Join-Path $repoRoot "temp_dir\installer\$Arch"
+$isWin10 = $Arch -eq "win10-x64"
+$expectedMachine = if ($isWin10) { 0x8664 } else { 0x014C }
+$expectedMachineLabel = if ($isWin10) { "x86-64 (64-bit)" } else { "i386 (32-bit)" }
+$supplementMetadataName = if ($isWin10) { "wunder-win10-supplement.json" } else { "wunder-win7-supplement.json" }
+$minWindowsVersion = if ($isWin10) { "10.0" } else { "6.1sp1" }
+$architecturesAllowed = if ($isWin10) { "x64compatible" } else { "x86compatible" }
 # Single source of truth for the supplement component order. The [Code] section
 # of wunder.iss indexes its ComponentTasks/ComponentLabels arrays in exactly
 # this order, so a component added here must also bump ComponentCount and the
 # array bounds there.
-$ComponentOrder = @("python", "git", "bash", "rg", "ffmpeg", "7zip", "powershell", "browser")
+$ComponentOrder = @("python", "node", "git", "bash", "rg", "ffmpeg", "7zip", "powershell", "browser")
 # Inno parses task names as expressions, so a name may not start with a digit.
 $ComponentTaskNames = @{ "7zip" = "sevenzip" }
 
@@ -97,15 +105,21 @@ function Get-NumericVersion([string]$VersionText) {
 
 function Find-Supplement([string]$Root) {
   $directories = @(
-    (Join-Path $Root "dist\win7-x86"),
-    (Join-Path $Root "target\installer\payload\win7-x86"),
-    (Join-Path $Root "temp_dir\win7-gnu-lab\win7-supplement\dist"),
-    (Join-Path $Root "temp_dir\win7-supplement\dist")
+    (Join-Path $Root "dist\$Arch"),
+    (Join-Path $Root "target\installer\payload\$Arch")
   )
+  if ($isWin10) {
+    $directories += (Join-Path $Root "temp_dir\win10-supplement\dist")
+  } else {
+    $directories += @(
+      (Join-Path $Root "temp_dir\win7-gnu-lab\win7-supplement\dist"),
+      (Join-Path $Root "temp_dir\win7-supplement\dist")
+    )
+  }
   $found = @()
   foreach ($directory in $directories) {
     if (-not (Test-Path -LiteralPath $directory -PathType Container)) { continue }
-    $found += @(Get-ChildItem -LiteralPath $directory -Filter "wunder-supplement-win7-*.zip" -File -ErrorAction SilentlyContinue)
+    $found += @(Get-ChildItem -LiteralPath $directory -Filter "wunder-supplement-$Arch-*.zip" -File -ErrorAction SilentlyContinue)
   }
   $found = @($found | Sort-Object -Property FullName -Unique)
   if ($found.Count -eq 0) { return "" }
@@ -141,7 +155,7 @@ function Get-ZipSupplementInfo([string]$Path) {
         if (-not $name.EndsWith('/')) { $files[$component] += 1 }
         $bytes[$component] += [int64]$entry.Length
       }
-      if ($name -eq 'wunder-win7-supplement.json') {
+      if ($name -eq $supplementMetadataName) {
         $reader = New-Object IO.StreamReader($entry.Open(), [Text.Encoding]::UTF8)
         try { $meta = ($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
       }
@@ -182,7 +196,7 @@ function Get-DirectorySupplementInfo([string]$Path) {
     foreach ($item in $items) { $bytes[$name] += $item.Length }
   }
   $meta = $null
-  $metaPath = Join-Path $Path "wunder-win7-supplement.json"
+  $metaPath = Join-Path $Path $supplementMetadataName
   if (Test-Path -LiteralPath $metaPath) {
     $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
   }
@@ -320,20 +334,20 @@ if ($workspaceVersion -ne $version -or $frontendVersion -ne $version) {
   throw "Version mismatch: app_version=$version workspace=$workspaceVersion crates/wunder-desktop/frontend=$frontendVersion. Run scripts/sync_app_version.py and rebuild both artifacts from one revision."
 }
 $numericVersion = Get-NumericVersion $version
-$outputBase = "wunder-desktop-$version-win7-x86-setup"
+$outputBase = "wunder-desktop-$version-$Arch-setup"
 
 $desktopPath = if ($DesktopExe) { Resolve-RepoPath $DesktopExe } else {
-  Join-Path $repoRoot "target\frontend-slint\dist\win7-x86\wunder-desktop-$version-win7-x86.exe"
+  Join-Path $repoRoot "target\frontend-slint\dist\$Arch\wunder-desktop-$version-$Arch.exe"
 }
 $cliPath = if ($CliExe) { Resolve-RepoPath $CliExe } else {
-  Join-Path $repoRoot "target\cli\dist\win7-x86\wunder-cli-$version-win7-x86.exe"
+  Join-Path $repoRoot "target\cli\dist\$Arch\wunder-cli-$version-$Arch.exe"
 }
 $supplementPath = if ($Supplement) { Resolve-RepoPath $Supplement } elseif ($CoreOnly) { "" } else { Find-Supplement $repoRoot }
 
 Require-Path $desktopPath "Desktop executable"
 Require-Path $cliPath "CLI executable"
-if ((Get-PeMachine $desktopPath) -ne 0x014C) { throw "Desktop executable must be a 32-bit i386 PE: $desktopPath" }
-if ((Get-PeMachine $cliPath) -ne 0x014C) { throw "CLI executable must be a 32-bit i386 PE: $cliPath" }
+if ((Get-PeMachine $desktopPath) -ne $expectedMachine) { throw "Desktop executable must be a $expectedMachineLabel PE: $desktopPath" }
+if ((Get-PeMachine $cliPath) -ne $expectedMachine) { throw "CLI executable must be a $expectedMachineLabel PE: $cliPath" }
 if (-not $CoreOnly) {
   if (-not $supplementPath) {
     throw "Supplement archive was not found. Build it or pass -Supplement, or use -CoreOnly for a core-only installer."
@@ -341,7 +355,7 @@ if (-not $CoreOnly) {
   Require-Path $supplementPath "Supplement archive"
 }
 
-if (-not $OutputDir) { $OutputDir = Join-Path $repoRoot "target\installer\dist\win7-x86" }
+if (-not $OutputDir) { $OutputDir = Join-Path $repoRoot "target\installer\dist\$Arch" }
 $OutputDir = Resolve-RepoPath $OutputDir
 New-Item -ItemType Directory -Force -Path $OutputDir, $stageRoot | Out-Null
 
@@ -500,6 +514,8 @@ $isccArgs = @(
   "/DOutputBaseFilename=$outputBase",
   "/DPackCompression=$Compression",
   "/DComponentsShown=$($available.Count)",
+  "/DMinWindowsVersion=$minWindowsVersion",
+  "/DArchitecturesAllowed=$architecturesAllowed",
   (Join-Path $stageRoot "wunder.iss")
 )
 # Start-Process instead of `&`: when this script is launched from a wrapper shell
@@ -563,7 +579,7 @@ foreach ($input in @(
 $manifest = [ordered]@{
   product = "wunder"
   version = $version
-  target = "win7-x86"
+  target = $Arch
   installer = [ordered]@{
     file = $installer.Name
     bytes = $installer.Length

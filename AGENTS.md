@@ -20,8 +20,9 @@
 ## 产物命名（构建脚本与 CI）
 
 - 程序名统一：`wunder-desktop`（桌面版可执行文件；包名仍为 `wunder-frontend-slint`，UI 目录为 `crates/wunder-desktop/frontend/`）、`wunder-cli`、`wunder-android`（APK）、`wunder-server`。
-- 发布物统一：`wunder-<形态>-<版本>-<os>-<arch>[.<变体>].<扩展名>`；版本取 `config/app_version.json`（不带 v 前缀），os 为 `linux` / `win7` / `macos` / `android`，arch 为 `x86` / `x64` / `arm64`。
-  - 例：`wunder-desktop-0.4.0-linux-x64.tar.gz`、`wunder-desktop-0.4.0-linux-x64.run`、`wunder-desktop-0.4.0-linux-x64.portable`、`wunder-desktop-0.4.0-win7-x86.exe`、`wunder-desktop-0.4.0-win7-x86-setup.exe`、`wunder-desktop-0.4.0-macos-arm64.tar.gz`、`wunder-cli-0.4.0-linux-x64`、`wunder-cli-0.4.0-macos-arm64.tar.gz`、`wunder-android-0.4.0-arm64.apk`。
+- 发布物统一：`wunder-<形态>-<版本>-<os>-<arch>[.<变体>].<扩展名>`；版本取 `config/app_version.json`（不带 v 前缀），os 为 `linux` / `win7` / `win10` / `macos` / `android`，arch 为 `x86` / `x64` / `arm64`。
+  - 例：`wunder-desktop-0.4.0-linux-x64.tar.gz`、`wunder-desktop-0.4.0-linux-x64.run`、`wunder-desktop-0.4.0-linux-x64.portable`、`wunder-desktop-0.4.0-win7-x86.exe`、`wunder-desktop-0.4.0-win7-x86-setup.exe`、`wunder-desktop-0.4.0-win10-x64-setup.exe`、`wunder-desktop-0.4.0-macos-arm64.tar.gz`、`wunder-cli-0.4.0-linux-x64`、`wunder-cli-0.4.0-win10-x64.exe`、`wunder-cli-0.4.0-macos-arm64.tar.gz`、`wunder-android-0.4.0-arm64.apk`。
+  - Windows 两个版本同名补充包规则：`wunder-supplement-win7-ia32-common.zip`（老设备 32 位）与 `wunder-supplement-win10-x64-common.zip`（Win10/11 64 位现代组件）。
 - 更新清单的 `os`/`arch` 字段沿用 Rust `std::env::consts`（`windows`/`linux`、`x86`/`x86_64`/`aarch64`），与发布物文件名解耦；补充包产物名保持 `wunder-supplement-*`（已发布清单按文件名引用），不要改名。
 - Docker 镜像名保持不变：x86/x64 为 `wunder-x86`，arm64 为 `wunder-arm`，不要改成 `wunder-server:*`。
 - 对外图标统一使用 `images/eva01-head.{svg,png,ico}`：Windows exe/安装器、Linux 桌面图标与安装器、安卓 launcher、托盘/窗口图标、管理端与云端版 favicon 均引用该素材。
@@ -31,7 +32,7 @@
 - wunder (心舰) 是一个面向组织或用户的**泛用型人工智能操作系统**：模型之外的一切都由它提供——**驾驭框架**（模型的拘束器，提供工具与连接外部世界的接口，驱动模型行动、治理权限与上下文）+ **运行环境**（浏览器、命令、文件、Python、文档等预制能力）；也就是 wunder = 模型 + 拘束器 + 运行环境。把目标交给智能体，它拆解任务、调用工具、交付结果。各形态定位见上表。各形态可独立运行或分发，共享同一引擎（wunder-runtime）与核心（wunder-core），桌面版与命令行不依赖服务端。
 - 代码分层：`wunder-core`（核心：配置、鉴权、存储契约、执行策略）→ `wunder-runtime`（引擎：orchestrator、线程运行时、工具、渠道、网关）；服务端（server）、桌面版（desktop）、命令行（cli）三种可执行形态都构建在引擎之上，云端版（web）随服务端提供、无独立进程，桌面版与命令行不依赖服务端。
 - 核心理念是对开发者来说一切都是接口，对大模型来说一切皆工具，对用户来说一切都是智能体线程
-- 桌面版和命令行主要面向 32位win7系统和ubuntu18.04
+- 桌面版和命令行主要面向 32 位 win7、64 位 win10/11 和 ubuntu18.04：两个 Windows 版本都是正式桌面形态，Win7 保旧设备，Win10+ x64 用现代工具链与补充包（Python 3.13 / Node LTS / 现代 Chromium / PowerShell 7.5+）
 - 注意保持优雅的项目结构和模块组成，始终要考虑系统的运行效率，速度要快，内存占用要低
 - 不要再往单个巨型代码文件中塞东西了，每个文件最好不要超过1000行，合理设计
 - 每次完成任务，将实现内容（极简50字以内，前面一个凝练的标题）写入 `docs/功能迭代.md` 的分类区块，使用 `python scripts/update_feature_log.py --type <类型> --scope <范围> ...`；类型仅限：新增/变更/修复/性能/文档/重构/安全/工程/测试/移除/弃用。

@@ -1,28 +1,29 @@
-# Windows 7 补充包打包说明
+# Windows 补充包打包说明
 
-本目录用于构建给 `wunder-desktop` Windows 7 试包配套的补充包（压缩包名 `wunder-supplement-…`），提供：
+本目录用于构建给 `wunder-desktop` Windows 试包配套的补充包（压缩包名 `wunder-supplement-…`）。两条目标线共用同一套脚本：`win7`（32 位，兼容老设备）与 `win10`（64 位，面向 Windows 10/11 现代设备）。提供：
 
-- `opt/python`：给智能体、本地脚本与 Python 工具调用使用的内置 Python
+- `opt/python`：给智能体、本地脚本与 Python 工具调用使用的内置 Python（Win7 为 3.8.10，Win10+ 为 3.13.7）
+- `opt/node`：Win10+ 包内的独立 Node.js 26 LTS；Win7 包没有独立 Node，沿用 Playwright 驱动自带的 x86 桥接
 - `opt/git`：给 `git clone`、`git status`、补丁应用与仓库操作使用的内置 Git
 - `opt/bash`：给写文件的 `.sh` 语法校验使用的 bash 闭包（`bash.exe` + `sh.exe` + `msys-2.0.dll`，约 5.6 MB）；可用 `-SkipBash` 跳过
 - `opt/rg`：给 `search_content` 与命令行检索使用的内置 ripgrep
-- `opt/ffmpeg`：随包附带的静态 ffmpeg（`opt/ffmpeg/bin` 已由桌面运行时自动接入 `PATH`）
-- `opt/7zip`：随包附带的 7-Zip 25.01 命令行版（`7z.exe` + `7z.dll`），压缩包归档工具（含 `.7z`/`.rar` 解压）由它提供；可用 `-SkipSevenZip` 跳过
-- `opt/powershell`：随包附带的便携 PowerShell 7.1.7（`pwsh.exe`），是 `执行命令` 工具的默认 shell；可用 `-SkipPowerShell` 跳过，详见「版本选择」
-- `opt/browser`：默认内置 Chrome 109 win32 浏览器，供 `browser_*` 工具开箱使用；可用 `-SkipBrowser` 跳过，详见「内置浏览器」
+- `opt/ffmpeg`：随包附带的静态 ffmpeg（`opt/ffmpeg/bin` 已由桌面运行时自动接入 `PATH`；Win10+ 同时带 `ffprobe`）
+- `opt/7zip`：随包附带的 7-Zip 命令行版（`7z.exe` + `7z.dll`），压缩包归档工具（含 `.7z`/`.rar` 解压）由它提供；Win7 为 25.01，Win10+ 为 26.06；可用 `-SkipSevenZip` 跳过
+- `opt/powershell`：随包附带的便携 PowerShell（`pwsh.exe`），是 `执行命令` 工具的默认 shell；Win7 为 7.1.7，Win10+ 为 7.7.0；可用 `-SkipPowerShell` 跳过，详见「版本选择」
+- `opt/browser`：内置浏览器，供 `browser_*` 工具开箱使用；Win7 为 Chrome 109 win32，Win10+ 为 Playwright 1.65 配对的 Chromium x64；可用 `-SkipBrowser` 跳过，详见「内置浏览器」
 
 补充包设计目标：**统一安装到 `WUNDER_HOME/opt`，桌面版与命令行共用一份运行环境**。
 
 当前约定：
 
-- `build.bat pack -a win7-x86` 生成单文件 `wunder-desktop-<版本>-win7-x86-setup.exe`；安装向导把程序本体也作为可勾选项：wunder 桌面版与 wunder 命令行默认勾选，不勾则不安装对应的 `wunder-desktop.exe`/`wunder-cli.exe`，因此可以只装补充组件。补充组件（Python/Git/ripgrep/ffmpeg/7-Zip/PowerShell 7/内置浏览器）默认全部勾选，一次安装即得完整运行环境；不需要的项可逐条取消。勾选桌面版即自动创建开始菜单与桌面快捷方式（不再单列“桌面快捷方式”任务）。页面提供“全选”一键恢复全部勾选，任一项取消会自动回退全选状态。
+- `build.bat pack -a win7-x86` / `-a win10-x64` 分别生成单文件 `wunder-desktop-<版本>-win7-x86-setup.exe` 与 `wunder-desktop-<版本>-win10-x64-setup.exe`；安装向导把程序本体也作为可勾选项：wunder 桌面版与 wunder 命令行默认勾选，不勾则不安装对应的 `wunder-desktop.exe`/`wunder-cli.exe`，因此可以只装补充组件。补充组件（Python/Node/Git/Bash/ripgrep/FFmpeg/7-Zip/PowerShell/内置浏览器）默认全部勾选，一次安装即得完整运行环境；不需要的项可逐条取消。勾选桌面版即自动创建开始菜单与桌面快捷方式（不再单列“桌面快捷方式”任务）。页面提供“全选”一键恢复全部勾选，任一项取消会自动回退全选状态。
 - 安装向导允许改安装目录，默认 `%USERPROFILE%\.wunder`。安装根会写入 `.wunder-home`，桌面版和命令行启动时以该根作为 `WUNDER_HOME`；显式设置的非空 `WUNDER_HOME` 优先。
 - 安装目录同时保存配置、会话、工作区、日志和 `opt/` 补充组件；迁移时复制整个安装根。
 - 选中已存在的组件时，安装器先清空对应 `opt/<component>`，再写入新版本；`config`、`data`、`workspace`、`logs` 等用户数据不会删除。
 - 勾选命令行时，安装完成后 `{安装根}\bin` 会加入当前用户 `PATH`（重复安装不重复追加，卸载时只移除这一项）。新开终端可直接运行 `wunder-cli`；`desktop` 启动桌面版，`wunder-desktop` 也可直接运行。
 - 开始菜单使用统一名称：wunder 桌面版与 wunder 命令行；桌面快捷方式随勾选“桌面版”自动创建；卸载入口仍为“卸载心舰”。
 - 卸载器移除 `bin`、`.wunder-home`、安装时选择的组件目录和安装器写入的用户 `PATH` 项，保留用户数据。
-- 补充包仍可单独导入：在桌面版设置中选择“导入补充包”，或手动解压到 `WUNDER_HOME`。两端自动识别共享 home 中的 `opt/python`、`opt/git`、`opt/bash`、`opt/rg`、`opt/ffmpeg`、`opt/7zip`、`opt/powershell` 与 `opt/browser`。
+- 补充包仍可单独导入：在桌面版设置中选择“导入补充包”，或手动解压到 `WUNDER_HOME`。两端自动识别共享 home 中的 `opt/python`、`opt/node`、`opt/git`、`opt/bash`、`opt/rg`、`opt/ffmpeg`、`opt/7zip`、`opt/powershell` 与 `opt/browser`。
 
 ## 安装后的终端命令
 
@@ -41,11 +42,11 @@ desktop
 安装器基于 Inno Setup，原生支持无人值守模式，脚本化部署示例：
 
 ```bat
-wunder-desktop-<版本>-win7-x86-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\wunder"
+wunder-desktop-<版本>-win10-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\wunder"
 ```
 
 - `/SILENT` 只显示进度，`/VERYSILENT` 完全无界面；两者都会跳过全部向导页。
-- 组件用 `/TASKS=` 指定，任务名与向导勾选项一致（`desktop`、`cli`、`python`、`git`、`rg`、`ffmpeg`、`sevenzip`、`powershell`、`browser`），例如 `/TASKS="desktop,cli,powershell,sevenzip"`；不传时按向导默认勾选（桌面版、命令行与全部补充组件）。`7zip` 的目录名不能直接当任务名——Inno 把任务名按表达式解析，数字开头会报 `Invalid token '7'`，所以任务名固定为 `sevenzip`，安装目录仍是 `opt/7zip`。
+- 组件用 `/TASKS=` 指定，任务名与向导勾选项一致（`desktop`、`cli`、`python`、`node`、`git`、`rg`、`ffmpeg`、`sevenzip`、`powershell`、`browser`），例如 `/TASKS="desktop,cli,powershell,sevenzip"`；不传时按向导默认勾选（桌面版、命令行与全部补充组件）。`7zip` 的目录名不能直接当任务名——Inno 把任务名按表达式解析，数字开头会报 `Invalid token '7'`，所以任务名固定为 `sevenzip`，安装目录仍是 `opt/7zip`。
 - 检测到已安装组件时的确认弹窗在静默模式下自动跳过（直接按“清空组件目录后继续”执行）；只有组件目录被占用这类致命错误会中止安装（非零退出码），`/SUPPRESSMSGBOXES` 连错误弹窗也不再显示。
 - 卸载器同样支持静默：`unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
 
@@ -55,9 +56,10 @@ wunder-desktop-<版本>-win7-x86-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NOREST
 
 ```bat
 build.bat pack -a win7-x86
+build.bat pack -a win10-x64
 ```
 
-输入默认从 `target/frontend-slint/dist/win7-x86`、`target/cli/dist/win7-x86`、`dist/win7-x86`、`target/installer/payload/win7-x86` 和补充包构建目录查找；也可以用 `-Desktop`、`-Cli`、`-Supplement` 显式指定。产物在 `target/installer/dist/win7-x86/`，同时生成 `.sha256` 和 `.manifest.json`。`-CoreOnly` 用于快速验证核心安装器。
+输入默认从 `target/frontend-slint/dist/<target>`（或 `target/slint/dist/<target>`）、`target/cli/dist/<target>`、`dist/<target>`、`target/installer/payload/<target>` 和补充包构建目录查找；也可以用 `-Desktop`、`-Cli`、`-Supplement` 显式指定。产物在 `target/installer/dist/<target>/`，同时生成 `.sha256` 和 `.manifest.json`。`-CoreOnly` 用于快速验证核心安装器。
 
 Windows 安装包优先使用离线 SDK 的 `Rust-builder/win7/offline/tools/inno-setup/app/ISCC.exe`（Inno Setup 6.7.3，版本与 SHA256 见同目录 `VERSION.txt`）。也可以用 `-Iscc` 或 `WUNDER_ISCC` 指定已有编译器，`-NoDownload` 禁止联网；只有离线编译器缺失且允许下载时才会准备到 `temp_dir/tools/inno-setup`。SDK 根目录可用 `WUNDER_WIN7_BUILDER_ROOT` 或 `WUNDER_BUILDER_ROOT` 覆盖。
 
@@ -65,7 +67,18 @@ Inno Setup 的 `Source: ...\*` 不会展开以点开头的目录和文件，直�
 
 补充包的版本与下载说明见下文。
 
-## 版本选择
+## 版本选择（Win10/11 x64 现代线）
+
+- Python：`3.13.7 embeddable package`。3.13.7 是 3.13 线上最后一个带官方 Windows 二进制的版本（之后的 3.13.x 只发源码），解压即用；脚本打开 `python313._pth` 的 `import site` 并接入 `Lib/site-packages`。
+- Playwright：`1.65.3`，与 `playwright install chromium` 安装的 Chromium 159（revision 1255）严格配对；浏览器落 `opt/browser/chromium-1255/chrome-win64/chrome.exe`，运行时同时接受 `chrome-win64` 与旧 `chrome-win` 布局。
+- Node.js：`26.14.0` 官方 Windows x64 LTS zip，落 `opt/node`；独立节点排在 Playwright 驱动自带 node 之前进入 `PATH`，裸 `node`/`npm` 不再依赖内部目录。
+- Git：`MinGit 2.56.1.2`（64 位），同样是精简非交互发行版；剪裁规则与 Win7 包一致（去掉凭据管理器 UI、scalar、tig、vim/perl、Tcl/Tk）。bash 闭包取自同版本 `PortableGit 2.56.1.2`，注意新版目录是 `mingw64` 而非 `mingw32`。
+- ripgrep：`16.0.0` 官方 `x86_64-pc-windows-msvc` 构建。
+- 7-Zip：`26.06` x64 命令行版。PowerShell：`7.7.0` 自包含 win-x64 zip。
+- ffmpeg：ffmpeg-static `b6.1.1` 的 `ffmpeg-win32-x64.gz` 与 `ffprobe-win32-x64.gz`，两条静态二进制一并落 `opt/ffmpeg/bin`。
+- 清单：[`win10-supplement-manifest.json`](scripts/win10-supplement-manifest.json)，所有下载项都带 SHA256；Python 依赖见 [`packaging/python/requirements-win10-common.txt`](../python/requirements-win10-common.txt)。
+
+## 版本选择（Win7 x86）
 
 - Python：`3.8.10 embeddable package`
   - Python 官方从 `3.9` 开始要求 Windows `8.1+`，因此 Win7 路线固定使用 `3.8`。
@@ -107,21 +120,26 @@ Inno Setup 的 `Source: ...\*` 不会展开以点开头的目录和文件，直�
 在仓库根目录执行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_win7_desktop_supplement.ps1 -Arch ia32
+# Windows 7 32 位（兼容老设备）
+powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_windows_desktop_supplement.ps1 -Target win7 -Arch ia32
+# Windows 10/11 x64（现代补充包）
+powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_windows_desktop_supplement.ps1 -Target win10
 ```
 
-- 该默认入口会产出 `common` 档位补充包（当前唯一档位），并默认通过清华 Tuna 简单索引安装 `packaging/python/requirements-win7-common.txt` 中的依赖。
+- `-Target` 选择组件清单：`win7` 默认 `ia32`（也支持显式 `-Arch x64`），`win10` 只支持 `x64`。
+- 默认入口产出 `common` 档位补充包（当前唯一档位），并默认通过清华 Tuna 简单索引安装对应目标清单里的依赖。
 
 如需重新下载官方压缩包：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_win7_desktop_supplement.ps1 -Arch ia32 -RefreshDownloads
+powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_windows_desktop_supplement.ps1 -Target win7 -Arch ia32 -RefreshDownloads
 ```
 
 如需切回官方 PyPI：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_win7_desktop_supplement.ps1 `
+powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_windows_desktop_supplement.ps1 `
+  -Target win7 `
   -Arch ia32 `
   -PythonPackageIndexUrl https://pypi.org/simple
 ```
@@ -129,7 +147,8 @@ powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_win7_de
 如果外网波动导致官方包下载不稳定，也可以先手工准备两个压缩包，再直接喂给脚本：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_win7_desktop_supplement.ps1 `
+powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_windows_desktop_supplement.ps1 `
+  -Target win7 `
   -Arch ia32 `
   -PythonArchivePath C:\cache\python-3.8.10-embed-win32.zip `
   -GitArchivePath C:\cache\MinGit-2.46.2-32-bit.zip `
@@ -148,61 +167,67 @@ powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_win7_de
 
 ```powershell
 # 第一步：只做落位，跳过剪裁（末尾 PE 门禁会失败并提示下一步）
-...build_win7_desktop_supplement.ps1 -Arch ia32 -SkipPrune
+...build_windows_desktop_supplement.ps1 -Target win7 -Arch ia32 -SkipPrune
 # 第二步：仅剪裁 + 冒烟 + 门禁 + 重新打包
-...build_win7_desktop_supplement.ps1 -Arch ia32 -PruneOnly
+...build_windows_desktop_supplement.ps1 -Target win7 -Arch ia32 -PruneOnly
 ```
 
 `-PruneOnly` 不重新下载、不重装 Python 包，直接用现有 stage，几十秒即可产出干净的压缩包。
 
 ## 默认输出目录
 
-- 下载缓存：`temp_dir/win7-gnu-lab/win7-supplement/downloads/`
-- 展开目录：`temp_dir/win7-gnu-lab/win7-supplement/stage/package-root/`
-- 默认压缩包：`target/installer/payload/win7-x86/wunder-supplement-win7-ia32-common.zip`（`build.bat pack` 直接检索该目录；显式传 `-BuildRoot` 时产物留在该构建根的 `dist/` 下）
+- Win7：缓存与展开目录在 `temp_dir/win7-gnu-lab/win7-supplement/`，默认压缩包 `target/installer/payload/win7-x86/wunder-supplement-win7-ia32-common.zip`。
+- Win10：缓存与展开目录在 `temp_dir/win10-supplement/`，默认压缩包 `target/installer/payload/win10-x64/wunder-supplement-win10-x64-common.zip`。
+- `build.bat pack` 直接检索上述目录；显式传 `-BuildRoot` 时产物留在该构建根的 `dist/` 下。
 
 压缩包内部目录结构是：
 
 ```text
 opt/
-  python/
+  python/         （Win7 3.8.10 / Win10+ 3.13.7）
+  node/           （仅 Win10+：Node.js 26 LTS；可用 `-SkipNode` 跳过）
   git/
   rg/
-  ffmpeg/
-  7zip/           （7-Zip 25.01 命令行版，7z.exe + 7z.dll；可用 `-SkipSevenZip` 跳过）
-  powershell/     （便携 PowerShell 7.1.7，pwsh.exe；可用 `-SkipPowerShell` 跳过）
-  browser/        （默认自动准备 Chrome 109；可用 `-SkipBrowser` 跳过）
-README-win7-supplement.txt
-wunder-win7-supplement.json
+  ffmpeg/         （Win10+ 同时包含 ffprobe.exe）
+  7zip/           （Win7 25.01 / Win10+ 26.06，7z.exe + 7z.dll；可用 `-SkipSevenZip` 跳过）
+  powershell/     （Win7 7.1.7 / Win10+ 7.7.0，pwsh.exe；可用 `-SkipPowerShell` 跳过）
+  browser/        （Win7 Chrome 109 / Win10+ Playwright Chromium；可用 `-SkipBrowser` 跳过）
+README-<target>-supplement.txt
+wunder-<target>-supplement.json
 ```
 
 ## 内置浏览器
 
-Win7 最高只支持到 Chrome 109（`109.0.5414.x`，最后一个支持 Windows 7 的 Chrome 版本）。补充包默认自动准备 Chrome 109 win32 浏览器，导入后桌面版的 `browser_*` 工具和普通 `playwright.chromium.launch()` 脚本都开箱可用。
+**Win10/11 x64**：清单把 `python.installBrowser` 设为 `true`，构建脚本直接调用包内 Playwright 的驱动执行 `playwright install chromium`，装到 `opt/browser` 并回填实际版本与路径；随后强校验 `opt/browser/chromium-*/chrome-win64/chrome.exe` 存在且 ProductVersion 与清单一致。Playwright 1.65.3 与 Chromium 159（revision 1255）配对，运行时同时识别 `chrome-win64` 与 Win7 包的 `chrome-win` 布局。
+
+**Win7 x86**：Win7 最高只支持到 Chrome 109（`109.0.5414.x`，最后一个支持 Windows 7 的 Chrome 版本）。补充包默认自动准备 Chrome 109 win32 浏览器，导入后桌面版的 `browser_*` 工具和普通 `playwright.chromium.launch()` 脚本都开箱可用。
+
+以下投喂方式针对 Win7 包：
 
 - 布局：浏览器解到补充包的 `opt/browser/`，并使用 Playwright 1.40 的浏览器注册表布局 `opt/browser/chromium-1091/chrome-win/chrome.exe`（`chromium-1091` 由内置 Playwright 的 `browsers.json` 决定，构建脚本会校验 revision 与清单 `browser.expectedExe` 一致）；旧的 `opt/browser/chrome-win/chrome.exe` 仍是运行时回退探测位置。若投喂的压缩包顶层只有一层包裹目录（如 `chrome-win/` 或 `chrome-win32/`），脚本会保留其结构并重排到清单要求的注册表路径；若解开后找不到 `chrome.exe`，会在解包结果中递归定位并重排，仍找不到则报错退出。ia32 档还会校验 `chrome.exe` 的 PE 架构必须是 32 位。
 - 浏览器来源优先级：`-BrowserArchivePath` 显式路径、清单 `browser.archivePath`、仓库中已有的 Chrome 109 缓存；都找不到时，构建脚本自动下载清单中固定版本并校验 SHA-256，再用 7-Zip 解包。若本机没有 7-Zip，请安装 7-Zip 或显式传入已解开的浏览器目录。
 - 投喂方式（二选一）：
   - 命令行参数（优先级更高）：
     ```powershell
-    powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_win7_desktop_supplement.ps1 `
-      -Arch ia32 `
+    powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_windows_desktop_supplement.ps1 `
+      -Target win7 -Arch ia32 `
       -BrowserArchivePath <本地目录>\chrome-109-win32.zip
     ```
   - 或在 `packaging/windows/scripts/win7-supplement-manifest.json` 的顶层 `browser.archivePath` 填入压缩包路径。
   - `-BrowserArchivePath` 既接受 `.zip` 压缩包，也接受已解开的浏览器目录；`-SkipBrowser` 可跳过内置浏览器。
 - 获取途径：Chrome 官方旧版离线安装包（win32 的 109.0.5414.x）或可信镜像；解出安装包内的 `chrome.7z`/`chrome-win` 目录即可投喂。浏览器二进制是否允许再分发由投喂者自行确认，本仓库不替使用者做合规结论。
 - CI 构建：`.github/workflows/desktop-supplements.yml` 的 build-win7-ia32 已默认投喂 Chromium 109.0.5414.120 win32（Hibbiki/chromium-win32 发布页 `v109.0.5414.120-r1070088` 的 `mini_installer.sync.exe`，pin 死 URL 并强制 SHA256 校验，浏览器 pin 以字面量并入 win7 缓存键，变更即触发重建）；本地默认构建也使用同一份清单 URL/SHA-256 自动准备浏览器。
-- 运行时如何被发现：在桌面版设置中导入补充包后，运行时会自动把 `PLAYWRIGHT_BROWSERS_PATH` 指向 `WUNDER_HOME/opt/browser`（旧包则探测 `opt/browser/chrome-win/chrome.exe`，回退 `opt/browser/chrome.exe`），并把浏览器路径发布为 `WUNDER_BROWSER_BIN`；`browser_*` 工具、技能脚本和普通 Playwright 脚本都直接使用，无需手工修改 `wunder.yaml`。
+- 运行时如何被发现：在桌面版设置中导入补充包后，运行时会自动把 `PLAYWRIGHT_BROWSERS_PATH` 指向 `WUNDER_HOME/opt/browser`，按 `chrome-win64`/`chrome-win`（Windows）或 `chrome-linux64`/`chrome-linux-arm64`/`chrome-linux` 探测可执行文件，并把浏览器路径发布为 `WUNDER_BROWSER_BIN`；`browser_*` 工具、技能脚本和普通 Playwright 脚本都直接使用，无需手工修改 `wunder.yaml`。
 
 ## 使用方式
 
 推荐在桌面版设置中选择“导入补充包”，导入后新启动的工具立即生效。手动安装步骤：
 
 1. 关闭使用该补充包的桌面版、命令行及工具进程。
-2. 将 `wunder-supplement-win7-ia32-common.zip` 解压到 `WUNDER_HOME`（默认用户主目录的 `.wunder`）。
+2. 将对应目标的补充包（Win7 为 `wunder-supplement-win7-ia32-common.zip`，Win10+ 为 `wunder-supplement-win10-x64-common.zip`）解压到 `WUNDER_HOME`（默认用户主目录的 `.wunder`）。
 3. 解压后确认共享 home 下出现：
    - `opt/python`
+   - `opt/node`（Win10+ 包）
    - `opt/git`
    - `opt/bash`（若打包时未用 `-SkipBash` 跳过）
    - `opt/rg`
@@ -215,8 +240,8 @@ Win7 最高只支持到 Chrome 109（`109.0.5414.x`，最后一个支持 Windows
 两端启动时会自动：
 
 - 从共享 home 探测补充包，不受程序安装目录和启动目录影响
-- 将共享 home 下的 `opt/python`、`opt/python/Scripts`、`opt/git/cmd`、`opt/git/bin`、`opt/bash/bin`、`opt/rg`、`opt/rg/bin`、`opt/ffmpeg/bin`、`opt/7zip`、`opt/powershell` 接入 `PATH`，重复导入不会重复累加
-- 把 `opt/python/Lib/site-packages/playwright/driver`（Playwright 自带的 `node.exe`，也是补充包里唯一的 Node）一并接入 `PATH`，`.js`/`.ts` 校验、技能脚本里的裸 `node` 才能解析到
+- 将共享 home 下的 `opt/python`、`opt/python/Scripts`、`opt/node`、`opt/node/bin`、`opt/git/cmd`、`opt/git/bin`、`opt/bash/bin`、`opt/rg`、`opt/rg/bin`、`opt/ffmpeg/bin`、`opt/7zip`、`opt/powershell` 接入 `PATH`，重复导入不会重复累加
+- 把 `opt/python/Lib/site-packages/playwright/driver`（Playwright 自带的 `node.exe`）接入 `PATH`；Win10+ 包另有 `opt/node` 排在它前面，裸 `node` 直接命中现代 Node，`.js`/`.ts` 校验与技能脚本不依赖驱动内部目录
 - 把 `opt/powershell/pwsh.exe` 的绝对路径发布为 `WUNDER_POWERSHELL_EXE`，执行命令工具探测成功后即以它为默认 shell
 - 把补充包浏览器路径发布为 `WUNDER_BROWSER_BIN`，并在未显式配置时把 `PLAYWRIGHT_BROWSERS_PATH` 指向补充包浏览器注册表根（Windows 7 同时跳过 Playwright 的 x64 宿主依赖检查），避免脚本再去查找或安装浏览器
 
@@ -225,9 +250,9 @@ Win7 最高只支持到 Chrome 109（`109.0.5414.x`，最后一个支持 Windows
 ## 兼容性提示
 
 - Python 3.8 embeddable package 在 Win7 上建议配合 `KB2533623` 与 Universal CRT 更新使用。
-- 便携 PowerShell 7 的 .NET 5 宿主依赖 Universal CRT（`KB2999226`）与 Visual C++ 2015-2019 运行库；缺失时执行命令工具自动回退系统 Windows PowerShell，命令不会失败，只是回到旧语法。
-- `opt/ffmpeg` 仅内置 `ffmpeg`（eugeneware/ffmpeg-static `b4.4.1`），不含 `ffprobe`；
-  依赖 `WUNDER_FFPROBE_BIN`/`ffprobe` 的音视频探测接口仍需系统或用户侧提供 ffprobe。
-- `common` 档位（当前唯一档位）会额外内置 `pip / setuptools / wheel`，并按 `packaging/python/requirements-win7-common.txt` 预装办公文档、数据库、轻量视频、地图/雷达与绘图库。
+- 便携 PowerShell 7 在 Win7 上依赖 Universal CRT（`KB2999226`）与 Visual C++ 2015-2019 运行库；缺失时执行命令工具自动回退系统 Windows PowerShell，命令不会失败，只是回到旧语法。
+- Win7 的 `opt/ffmpeg` 仅内置 `ffmpeg`（eugeneware/ffmpeg-static `b4.4.1`），不含 `ffprobe`；依赖 `WUNDER_FFPROBE_BIN`/`ffprobe` 的音视频探测接口仍需系统或用户侧提供。Win10+ 包同时内置 `ffmpeg` 与 `ffprobe`（6.1.1），无需系统组件。
+- Win10+ 包使用标准 `x86_64-pc-windows-gnu` 构建，产物带现代 Windows 的 Segment Heap、长路径与 PerMonitorV2 DPI 清单；Win7 包仍是自有 `i686-win7-windows-gnu` 目标。
+- `common` 档位（当前唯一档位）会额外内置 `pip / setuptools / wheel`，并按 `packaging/python/requirements-win7-common.txt`（Win7）或 `requirements-win10-common.txt`（Win10+）预装办公文档、数据库、图像视频与绘图库。
 - 默认 Python 包索引为清华 Tuna：`https://pypi.tuna.tsinghua.edu.cn/simple`；如需切回官方源，可使用 `-PythonPackageIndexUrl https://pypi.org/simple`。
-- 两个档位都保持 Win7 友好，优先使用二进制 wheel，避免现场编译依赖。
+- 两条目标线都优先使用二进制 wheel，避免现场编译依赖；Win7 档位保持 Win7 友好。

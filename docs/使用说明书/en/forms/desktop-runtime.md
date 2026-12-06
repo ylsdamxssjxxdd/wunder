@@ -2,7 +2,7 @@
 title: Desktop Runtime
 nav_title: Runtime
 summary: What the desktop needs to run: an in-process engine, the opt components under the install root with their versions, system dependencies, storage and ports.
-updated_at: 2026-11-14
+updated_at: 2026-12-07
 ---
 
 # Desktop Runtime
@@ -15,7 +15,7 @@ Desktop puts the engine in the same process: UI, agent scheduling and tool execu
 | --- | --- | --- |
 | Program | `<install root>/app/desktop` | Slint UI plus engine, with its own runtime libraries |
 | Launcher | `<install root>/bin/wunder-desktop` | Exports `WUNDER_HOME` and starts the program |
-| Bundled components | `<install root>/opt/` | Python, Git, ripgrep, FFmpeg, 7-Zip, browser |
+| Bundled components | `<install root>/opt/` | Python, Node, Git, ripgrep, FFmpeg, 7-Zip, browser |
 | Local state | `<install root>/cli/WUNDER_TEMP/` | Sessions, tool logs and SQLite |
 
 ## Bundled components
@@ -24,20 +24,21 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 
 | Component | Version | Used for |
 | --- | --- | --- |
-| `opt/python` | 3.8.10 (Windows); 3.8.18 (Linux) | Agent-written scripts and Python tools |
-| `opt/git` | MinGit 2.46.2 (Windows) / 2.46.2 built from source (Linux) | Clone, patches, repository work |
-| `opt/bash` | 2.46.2 bash closure (Windows only, from the same PortableGit release) | `.sh` syntax checks when writing files |
-| `opt/rg` | 14.1.0 (Windows); 14.1.1 (Linux) | Content search and terminal search |
-| `opt/ffmpeg` | static 4.4.1 | Frame and audio extraction, transcoding (no `ffprobe`) |
-| `opt/7zip` | 25.01 | Archive packing and unpacking |
-| `opt/browser` | bundled Chrome 109 (win32) on Windows; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool; it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
-| `opt/powershell` | PowerShell 7 (Windows only) | Command execution |
+| `opt/python` | 3.8.10 (Windows 7); 3.13.7 (Windows 10+); 3.8.18 (Linux) | Agent-written scripts and Python tools |
+| `opt/node` | Node.js 26 LTS on Windows 10+ (the Win7 pack has no standalone Node) | `.js`/`.ts` scripts and npm tools |
+| `opt/git` | MinGit 2.46.2 (Windows 7); MinGit 2.56.1 (Windows 10+); 2.46.2 built from source (Linux) | Clone, patches, repository work |
+| `opt/bash` | 2.46.2 (Windows 7) / 2.56.1 (Windows 10+) bash closure from the same PortableGit release | `.sh` syntax checks when writing files |
+| `opt/rg` | 14.1.0 (Windows 7); 16.0.0 (Windows 10+); 14.1.1 (Linux) | Content search and terminal search |
+| `opt/ffmpeg` | static 4.4.1 (Windows 7, no `ffprobe`); static 6.1.1 (Windows 10+, includes `ffprobe`) | Frame and audio extraction, transcoding |
+| `opt/7zip` | 25.01 (Windows 7); 26.06 (Windows 10+) | Archive packing and unpacking |
+| `opt/browser` | Chrome 109 (win32) on Windows 7; Playwright-paired Chrome for Testing / Chromium 159 on Windows 10+; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool; it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
+| `opt/powershell` | PowerShell 7.1.7 (Windows 7); PowerShell 7.7.0 (Windows 10+) | Command execution |
 
 Components follow the supplement, not the app version. Moving machines means copying the whole install root; `opt/` travels with it.
 
 ## System dependencies
 
-- Windows 7 x86 and up; Linux with ubuntu 18.04 as the baseline (glibc 2.27). Older glibc will not do; newer distributions are fine.
+- Windows 7 x86 or Windows 10/11 x64; Linux with ubuntu 18.04 as the baseline (glibc 2.27). Older glibc will not do; newer distributions are fine.
 - The UI and its libraries ship inside `app/desktop`; the system needs no GTK, Python or browser of its own.
 - Installing the `.run` needs `xz` (present by default on ubuntu 18.04 and later; minimal images need `xz-utils`). Running afterwards does not.
 

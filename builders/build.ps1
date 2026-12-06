@@ -1,9 +1,10 @@
 param(
   [Alias("t")][ValidateSet("desktop", "cli")][string]$Target = "",
-  [Alias("a")][ValidateSet("linux-arm64", "linux-x64", "win7-x86")][string]$Arch = "",
+  [Alias("a")][ValidateSet("linux-arm64", "linux-x64", "win7-x86", "win10-x64")][string]$Arch = "",
   [switch]$All,
   [string]$KylinBuilderRoot = "",
   [string]$Win7BuilderRoot = "",
+  [string]$Win10MingwBin = $(if ($env:WUNDER_WIN10_MINGW_BIN) { $env:WUNDER_WIN10_MINGW_BIN } else { "C:\msys64\mingw64\bin" }),
   [string]$Image = "rcho-slint-arm64-ubuntu18:latest",
   [ValidateRange(1, 8)][int]$Jobs = 8,
   [switch]$Check
@@ -23,7 +24,7 @@ $Win7BuilderRoot = [IO.Path]::GetFullPath($Win7BuilderRoot)
 if ($All) {
   if ($Target -or $Arch) { throw "-All selects every distribution; do not combine it with -Target or -Arch." }
 } elseif (-not $Target -or -not $Arch) {
-  throw "Specify both -t desktop|cli and -a linux-arm64|linux-x64|win7-x86, or use -All."
+  throw "Specify both -t desktop|cli and -a linux-arm64|linux-x64|win7-x86|win10-x64, or use -All."
 }
 
 function Invoke-LinuxBuild {
@@ -65,6 +66,14 @@ function Invoke-Win7Build {
   if ($LASTEXITCODE -ne 0) { throw "Win7 $SelectedTarget build failed with exit code $LASTEXITCODE" }
 }
 
+function Invoke-Win10Build {
+  param([ValidateSet("desktop", "cli")][string]$SelectedTarget)
+
+  & (Join-Path $PSScriptRoot "build-win10-x64.ps1") `
+    -Target $SelectedTarget -MingwBin $Win10MingwBin -Jobs $Jobs -Check:$Check
+  if ($LASTEXITCODE -ne 0) { throw "Win10 x64 $SelectedTarget build failed with exit code $LASTEXITCODE" }
+}
+
 if ($All) {
   foreach ($selectedArch in @("linux-arm64", "linux-x64")) {
     Invoke-LinuxBuild -SelectedTarget desktop -SelectedArch $selectedArch
@@ -72,11 +81,19 @@ if ($All) {
   }
   Invoke-Win7Build -SelectedTarget desktop
   Invoke-Win7Build -SelectedTarget cli
+  if (Test-Path (Join-Path $Win10MingwBin "x86_64-w64-mingw32-gcc.exe")) {
+    Invoke-Win10Build -SelectedTarget desktop
+    Invoke-Win10Build -SelectedTarget cli
+  } else {
+    Write-Host "[wunder-build] MinGW64 not found at $Win10MingwBin; skipping win10-x64 (use -Win10MingwBin to point at MSYS2 mingw64\bin)"
+  }
   return
 }
 
 if ($Arch -eq "win7-x86") {
   Invoke-Win7Build -SelectedTarget $Target
+} elseif ($Arch -eq "win10-x64") {
+  Invoke-Win10Build -SelectedTarget $Target
 } else {
   Invoke-LinuxBuild -SelectedTarget $Target -SelectedArch $Arch
 }

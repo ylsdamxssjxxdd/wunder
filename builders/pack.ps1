@@ -1,6 +1,6 @@
 param(
   [Parameter(Position = 0)][ValidateSet("pack")][string]$Action = "pack",
-  [Alias("a")][ValidateSet("win7-x86", "linux-x64", "linux-arm64")][string]$Arch = "",
+  [Alias("a")][ValidateSet("win7-x86", "win10-x64", "linux-x64", "linux-arm64")][string]$Arch = "",
   [string]$Desktop = "",
   [string]$Cli = "",
   [string]$Supplement = "",
@@ -56,10 +56,11 @@ function Find-Python {
 
 if (-not $Arch) { $Arch = "win7-x86" }
 
-if ($Arch -eq "win7-x86") {
-  $script = Join-Path $repoRoot "packaging\windows\scripts\build_win7_installer.ps1"
+if ($Arch -in @("win7-x86", "win10-x64")) {
+  $script = Join-Path $repoRoot "packaging\windows\scripts\build_windows_installer.ps1"
   try {
     & $script `
+      -Arch $Arch `
       -DesktopExe $Desktop `
       -CliExe $Cli `
       -Supplement $Supplement `

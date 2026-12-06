@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 在套件的任务容器里离线构建桌面版（wunder）的 Linux 桌面/命令行与 Win7 32 位产物。
+# 在套件的任务容器里离线构建桌面版（wunder）的 Linux 桌面/命令行与 Win7 32 位、Win10 64 位产物。
 # 宿主可以是 x86_64 或 ARM64：交叉目标由 SDK 里的交叉工具链完成，不需要 QEMU。
 ci_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 case "${ARCH:?ARCH is required}" in
-    arm64|x64|win7-x86) ;;
-    *) echo 'Only arm64, x64 and win7-x86 are supported.' >&2; exit 2 ;;
+    arm64|x64|win7-x86|win10-x64) ;;
+    *) echo 'Only arm64, x64, win7-x86 and win10-x64 are supported.' >&2; exit 2 ;;
 esac
 host_arch="$(uname -m)"
 case "$host_arch" in
@@ -19,6 +19,14 @@ if [[ "$ARCH" == win7-x86 && "$host_arch" != x86_64 && "$host_arch" != aarch64 ]
     # 同一条工作流要服务多种 worker：Gitea 表达式里没有 runner 上下文，架构门禁只能放在这里。
     # win7 是 Tier 3 目标，两种宿主都靠 SDK 内的 MinGW 便携包 + build-std 交叉，不需要 QEMU。
     echo "SKIP: win7-x86 需要 x86_64 或 aarch64 worker（SDK 内的 MinGW 便携包），当前 worker 是 $host_arch。"
+    mkdir -p release-assets
+    find release-assets -maxdepth 1 -type f -delete
+    exit 0
+fi
+if [[ "$ARCH" == win10-x64 && "$host_arch" != x86_64 ]]; then
+    # Win10 x64 交叉依赖任务镜像里的 x86_64-w64-mingw32 工具链；ARM 套件暂未预制
+    # x86_64 目标 MinGW，打印跳过原因并成功退出，不拖累其它架构。
+    echo "SKIP: win10-x64 需要 x86_64 worker（x86_64-w64-mingw32 交叉工具链），当前 worker 是 $host_arch。"
     mkdir -p release-assets
     find release-assets -maxdepth 1 -type f -delete
     exit 0
@@ -52,7 +60,14 @@ export WUNDER_CLI_OUTPUT_DIR="$PWD/release-assets"
 export CARGO_BUILD_JOBS="${WUNDER_BUILD_JOBS:-4}"
 chmod +x builders/linux_arm64_sysroot_cc.sh builders/linux-x64-cross-cc.sh 2>/dev/null || true
 
-if [[ "$ARCH" == win7-x86 ]]; then
+if [[ "$ARCH" == win10-x64 ]]; then
+    # 标准 x86_64-pc-windows-gnu 目标：nightly 的 rust-src 走 build-std，
+    # x86_64-w64-mingw32 交叉工具链来自任务镜像（SDK 只提供 vendored crates）。
+    CARGO_HOME="$cache/desktop-home" CARGO_TARGET_DIR="$cache/desktop" \
+        bash "builders/build-win10-x64-offline.sh"
+    CARGO_HOME="$cache/cli-home" CARGO_TARGET_DIR="$cache/cli" \
+        bash "builders/build-cli-win10-x64-offline.sh"
+elif [[ "$ARCH" == win7-x86 ]]; then
     # Tier 3 目标：Desktop 与 CLI 都用 build-std 从 SDK 内的 rust-src 重建标准库。
     # 宿主架构决定用哪套 MinGW 便携包与 nightly：x86_64 走 kylin-x86 那套，aarch64 走 arm 便携包，
     # 两条通道的产物名、imports.txt 与 PE 门禁完全一致。
@@ -74,10 +89,10 @@ else
         bash "builders/build-cli-linux-$ARCH-offline.sh"
 fi
 
-# win7 构建会把 PE 导入门禁的审计转储写进输出目录；留档但不该进 Release 附件。
+# Windows 构建会把 PE 导入门禁的审计转储写进输出目录；留档但不该进 Release 附件。
 mv -f release-assets/imports.txt "$cache/imports-$ARCH.txt" 2>/dev/null || true
 
-if [[ "$ARCH" != win7-x86 ]]; then
+if [[ "$ARCH" != win7-x86 && "$ARCH" != win10-x64 ]]; then
     # 与 GitHub 发布同形：Linux 每架构交桌面归档 + .portable + .run 三件，
     # 裸 CLI 与组包留下的校验件不进 Release（GitHub 的产物通配也收不到它们）。
     # 补充包是 .run 的必需输入，离线端只复用套件预置包，先复核 SHA256 再用。
@@ -107,22 +122,22 @@ if [[ "$ARCH" != win7-x86 ]]; then
     find release-assets -maxdepth 1 -type f \( -name '*.sha256' -o -name '*.manifest.json' \) \
         -exec mv -f -- {} "$cache/" \;
 else
-    sample="$cache/wunder-cli-win7-x86.exe"
-    cli="$(find release-assets -maxdepth 1 -name 'wunder-cli-*-win7-x86.exe' -print -quit)"
+    sample="$cache/wunder-cli-$ARCH.exe"
+    cli="$(find release-assets -maxdepth 1 -name "wunder-cli-*-$ARCH.exe" -print -quit)"
     if [[ -n "$cli" ]]; then
         mv -f -- "$cli" "$sample"
     fi
-    # 交接给安装包任务：Inno Setup 组包要在同一缓存卷里拿到两个 i386 PE（桌面与 CLI），
+    # 交接给安装包任务：Inno Setup 组包要在同一缓存卷里拿到桌面与 CLI 两个 PE，
     # 那个任务跑在带 Wine 的独立镜像里，不共享本次任务的工作区。
     # 交接目录按提交分家：组包任务要等编译结束后才启动，这中间新提交可能已经在写自己的输入，
     # 共用一个目录会互相覆盖（旧 release 混进新 exe，或刚写好的被 rm 掉）。
     inputs="$cache/installer-inputs/${CI_COMMIT:?CI_COMMIT is required}"
     rm -rf "$inputs"
     mkdir -p "$inputs"
-    find release-assets -maxdepth 1 -name 'wunder-desktop-*-win7-x86.exe' \
+    find release-assets -maxdepth 1 -name "wunder-desktop-*-$ARCH.exe" \
         -exec cp -f -- {} "$inputs/" \;
     if [[ -f "$sample" ]]; then
-        cp -f -- "$sample" "$inputs/wunder-cli-win7-x86.exe"
+        cp -f -- "$sample" "$inputs/wunder-cli-$ARCH.exe"
     fi
     # 组包成功后会删掉自己的交接目录，这里只兜底清理一天前的残留（失败重试仍在窗口内）。
     find "$cache/installer-inputs" -mindepth 1 -maxdepth 1 -type d -mtime +0 \
