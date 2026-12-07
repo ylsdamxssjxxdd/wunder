@@ -1138,7 +1138,9 @@ if ($null -ne $nodeMeta -and (-not $SkipNode)) {
   if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) { Fail "Node executable missing after staging: $nodeExe" }
   Assert-PeMachine -Path $nodeExe -Arch $Arch
   $nodeResult = Invoke-ProcessCapture -FilePath $nodeExe -Arguments @('--version')
-  $nodeText = (@($nodeResult.StdOut -split "`n") | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
+  # node --version 输出以 CRLF 结尾，只按 `n 切分会留下 \r，末尾的 $ 锚点匹配不上；
+  # 这里按 CRLF 切分，行内容不带 \r，避免版本正确却报 smoke 失败。
+  $nodeText = (@($nodeResult.StdOut -split "`r?`n") | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
   if ($nodeResult.ExitCode -ne 0 -or -not ("$nodeText" -match ('^v' + [regex]::Escape($nodeVersion) + '(\.|$)'))) {
     Fail "Node smoke failed: exit=$($nodeResult.ExitCode) out=$nodeText err=$($nodeResult.StdErr)"
   }
