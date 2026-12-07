@@ -18,7 +18,7 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $frontendManifest = Join-Path $repoRoot "crates/wunder-desktop/frontend/Cargo.toml"
 $workspaceManifest = Join-Path $repoRoot "Cargo.toml"
-$target = "x86_64-pc-windows-msvc"
+$targetTriple = "x86_64-pc-windows-msvc"
 
 function Require-Path([string]$Path, [string]$Label) {
   if (-not (Test-Path -LiteralPath $Path)) { throw "$Label is missing: $Path" }
@@ -79,7 +79,7 @@ try {
   # otherwise the final link mixes libcmt with msvcrt.
   $env:CFLAGS = if ($previousCFlags) { "$previousCFlags /MT" } else { "/MT" }
   $env:CXXFLAGS = if ($previousCxxFlags) { "$previousCxxFlags /MT" } else { "/MT" }
-  Write-Host "Win10 x64 build: target=$target, toolchain=$Toolchain, jobs=$Jobs, CRT=static"
+  Write-Host "Win10 x64 build: target=$targetTriple, toolchain=$Toolchain, jobs=$Jobs, CRT=static"
 
   if ($Target -in @("all", "desktop")) {
     $desktopArgs = @(
@@ -87,7 +87,7 @@ try {
       "--bin", "wunder-desktop",
       "--jobs", "$Jobs",
       "--manifest-path", $frontendManifest,
-      "--target", $target
+      "--target", $targetTriple
     )
     if ($Check) { $desktopArgs[$desktopArgs.IndexOf("build")] = "check" }
     & cargo @desktopArgs
@@ -100,7 +100,7 @@ try {
       "-p", "wunder-cli", "--bin", "wunder-cli",
       "--jobs", "$Jobs",
       "--manifest-path", $workspaceManifest,
-      "--target", $target
+      "--target", $targetTriple
     )
     if ($Check) { $cliArgs[$cliArgs.IndexOf("build")] = "check" }
     & cargo @cliArgs
@@ -145,7 +145,7 @@ function Test-PeX64([string]$Path, [string]$Label) {
 }
 
 if ($Target -in @("all", "desktop")) {
-  $desktopExe = Join-Path $env:CARGO_TARGET_DIR "$target\release\wunder-desktop.exe"
+  $desktopExe = Join-Path $env:CARGO_TARGET_DIR "$targetTriple\release\wunder-desktop.exe"
   Require-Path $desktopExe "Win10 x64 desktop executable"
   Test-PeX64 $desktopExe "Win10 x64 desktop"
   $desktopRelease = Join-Path $desktopOut "wunder-desktop-$packageVersion-win10-x64.exe"
@@ -154,7 +154,7 @@ if ($Target -in @("all", "desktop")) {
 }
 
 if ($Target -in @("all", "cli")) {
-  $cliExe = Join-Path $env:CARGO_TARGET_DIR "$target\release\wunder-cli.exe"
+  $cliExe = Join-Path $env:CARGO_TARGET_DIR "$targetTriple\release\wunder-cli.exe"
   Require-Path $cliExe "Win10 x64 CLI executable"
   Test-PeX64 $cliExe "Win10 x64 CLI"
   $cliRelease = Join-Path $cliOut "wunder-cli-$packageVersion-win10-x64.exe"
