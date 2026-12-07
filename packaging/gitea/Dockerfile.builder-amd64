@@ -1,19 +1,66 @@
 # x86_64 宿主的离线 CI 任务镜像：在 rcho/wunder 共用的 kylin-x86 SDK 构建镜像上
-# 补齐 CI 需要的 git 与套件脚本，供 act_runner 按 wunder-offline 标签直接起容器。
-# 与 Dockerfile.builder-arm64 对应；两者的差异只有宿主工具链架构与 PATH 里的工具链名。
-FROM wunder-rust-builder-kylin-x86:ubuntu18
+# 补齐 CI 需要的 git、Win10 x64 的 MSVC 交叉链（cargo-xwin + LLVM 18）与套件脚本，
+# 供 act_runner 按 wunder-offline 标签直接起容器。与 Dockerfile.builder-arm64 对应；
+# 两者的差异只有宿主工具链架构与 PATH 里的工具链名。
+ARG WUNDER_BUILDER_BASE=wunder-rust-builder-kylin-x86:ubuntu18
+FROM ${WUNDER_BUILDER_BASE}
 
 ENV DEBIAN_FRONTEND=noninteractive
-# 基镜像的 sources.list 已指向清华 bionic 源，这里只补 git。
+# 基镜像的 sources.list 已指向清华 bionic 源。Win10 x64 使用标准 MSVC 目标：
+# clang-cl/lld-link 从 apt.llvm.org 的 LLVM 18 取得，元数据/CRT/SDK 由 cargo-xwin
+# 在镜像构建期预下载并缓存；构建任务全程离线，不再依赖 x86_64-w64-mingw32。
 RUN apt-get -o Acquire::Retries=3 update \
-    && apt-get install -y --no-install-recommends git \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl gnupg git libssl-dev \
+    && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+        | gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg \
+    && echo 'deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] http://apt.llvm.org/bionic/ llvm-toolchain-bionic-18 main' \
+        > /etc/apt/sources.list.d/llvm-18.list \
+    && apt-get -o Acquire::Retries=3 update \
+    && apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/clang-18 /usr/local/bin/clang \
+    && ln -sf /usr/bin/clang-18 /usr/local/bin/clang-cl \
+    && ln -sf /usr/bin/lld-link-18 /usr/local/bin/lld-link \
+    && for tool in llvm-ar llvm-ranlib llvm-lib llvm-dlltool llvm-rc llvm-cvtres llvm-objdump llvm-strip; do \
+         ln -sf "/usr/bin/$tool-18" "/usr/local/bin/$tool"; \
+       done \
+    && test -x /usr/bin/llvm-rc-18 \
+    && test -x /usr/bin/llvm-cvtres-18 \
+    && clang-cl --version >/dev/null \
+    && lld-link --version >/dev/null
+
+# 固定 cargo-xwin 版本；CLI/MSVC 缓存只装 x86_64，避免默认把 aarch64 也拖进来。
+# 镜像构建阶段在联网准备机执行；cargo-xwin 直接从 crates.io 取，不走 SDK 的离线 vendor。
+ENV PATH=/opt/cargo-xwin/bin:$PATH \
+    XWIN_CACHE_DIR=/opt/xwin-cache \
+    XWIN_ARCH=x86_64 \
+    XWIN_VERSION=17
+RUN env -u CARGO_NET_OFFLINE /root/.cargo/bin/cargo +1.92.0 install cargo-xwin --version 0.24.2 --locked --registry crates-io --root /opt/cargo-xwin \
+    && mkdir -p /opt/xwin-cache \
+    && env -u CARGO_NET_OFFLINE /root/.cargo/bin/cargo +1.92.0 xwin cache xwin --xwin-arch x86_64 --xwin-version 17 \
+    && /root/.cargo/bin/cargo +1.92.0 xwin env --target x86_64-pc-windows-msvc >/dev/null
+
+# bionic 自带的 NASM 2.13 要求 -I 目录带尾部斜杠，aws-lc-sys 的 win64 汇编
+# 走的是无斜杠路径，会在 cargo-xwin 构建时找不到 generated-include。装 2.16。
+RUN curl -fsSL https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz \
+        -o /tmp/nasm.tar.xz \
+    && echo '1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148  /tmp/nasm.tar.xz' \
+        | sha256sum -c - \
+    && tar -xJf /tmp/nasm.tar.xz -C /tmp \
+    && cd /tmp/nasm-2.16.03 \
+    && ./configure --prefix=/usr/local >/dev/null \
+    && make -j"$(nproc)" >/dev/null \
+    && make install >/dev/null \
+    && cd / \
+    && rm -rf /tmp/nasm-2.16.03 /tmp/nasm.tar.xz \
+    && /usr/local/bin/nasm -v
 
 COPY ci /opt/offline-ci
 RUN mkdir -p /opt/offline-sdk /ci-cache /workspace
 
 ENV WUNDER_OFFLINE_ROOT=/opt/offline-sdk \
     CARGO_NET_OFFLINE=true \
-    PATH=/opt/offline-sdk/rust/toolchains/1.92.0-x86_64-unknown-linux-gnu/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/opt/cargo-xwin/bin:/opt/offline-sdk/rust/toolchains/1.92.0-x86_64-unknown-linux-gnu/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /workspace
 CMD ["bash"]

@@ -11,7 +11,7 @@ updated_at: 2026-12-07
 | 系统 | 做法 |
 | --- | --- |
 | Windows 7 32 位 | 专用 `i686-win7-windows-gnu` Tier 3 目标 + build-std 离线工具链 |
-| Windows 10/11 64 位 | 标准 `x86_64-pc-windows-gnu` 目标 + 现代 Rust 工具链（PerMonitorV2 DPI、长路径、Segment Heap 清单） |
+| Windows 10/11 64 位 | 标准 `x86_64-pc-windows-msvc` 目标 + 现代 Rust 工具链（静态 CRT、PerMonitorV2 DPI、长路径、Segment Heap 清单） |
 | Ubuntu 18.04 x64 / arm64 | 离线构建链与 sysroot |
 
 ## 运行环境约束

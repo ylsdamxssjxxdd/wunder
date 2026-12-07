@@ -71,7 +71,7 @@ bash build.sh pack-macos -a macos-arm64 \
   `codesign --force --sign - wunder-desktop.app`。两种来源都未做公证，首次打开需
   `xattr -dr com.apple.quarantine wunder-desktop.app`，或右键“打开”一次放行。
 
-Windows 使用同一套目标/架构名称。Windows 上的 Linux 目标通过 Docker 使用 `kylin-arm`；`win7-x86` 在 Windows 上通过 `win7` SDK 本地构建，Linux 宿主用 `build.sh` 交叉生成（ARM64 与 x86_64 均可，Desktop 与 CLI 同一 `i686-win7-windows-gnu` 目标，build-std 方式）。`win10-x64` 是标准 Tier 1 `x86_64-pc-windows-gnu`：Windows 上用 `build-win10-x64.ps1` + MSYS2 MinGW64，Linux x86_64 宿主用 `build.sh`，要求宿主或任务镜像安装 `gcc-mingw-w64-x86-64`（Gitea 构建镜像已内置；build-std 仅因离线 SDK 不带目标 std）。旧的 `win32-x86` 名称已并入 `win7-x86`（Win7 兼容构建覆盖全部 32 位 Windows 场景）：
+Windows 使用同一套目标/架构名称。Windows 上的 Linux 目标通过 Docker 使用 `kylin-arm`；`win7-x86` 在 Windows 上通过 `win7` SDK 本地构建，Linux 宿主用 `build.sh` 交叉生成（ARM64 与 x86_64 均可，Desktop 与 CLI 同一 `i686-win7-windows-gnu` 目标，build-std 方式）。`win10-x64` 是标准 Tier 1 `x86_64-pc-windows-msvc`：Windows 上用 `build-win10-x64.ps1`（Visual Studio Developer PowerShell，普通 MSVC 工具链），Linux x86_64 宿主用 `build.sh` / `cargo-xwin`（Gitea 任务镜像已内置 LLVM 18、cargo-xwin 与 MSVC CRT/SDK 缓存；build-std 仅因离线 SDK 不带目标 std）。旧的 `win32-x86` 名称已并入 `win7-x86`（Win7 兼容构建覆盖全部 32 位 Windows 场景）：
 
 ```bat
 build.bat -t desktop -a win7-x86
@@ -79,6 +79,8 @@ build.bat -t cli -a linux-x64
 build.bat -t desktop -a win10-x64
 build.bat -All
 ```
+
+Windows 本机 `win10-x64` 需要在 Visual Studio Developer PowerShell / cmd 中运行（`cl.exe`、`link.exe`、`rc.exe`、`cvtres.exe`、`dumpbin.exe` 都在 PATH）；普通终端会直接报缺 MSVC 工具链。
 
 ## 打包安装器（pack）
 
@@ -131,11 +133,11 @@ APK 使用仓库内 `packaging/android/debug.keystore`（标准调试密钥，st
 
 CI 使用的构建入口：
 
-- Windows：`builders/build-win7-cli.ps1 -Toolchain <rustup工具链> -MingwBin <mingw32/bin> -HostMingwBin <mingw64/bin> -OutputDirectory <目录>`；不传 `-Toolchain` 时仍使用相邻离线 SDK。Win10 x64 用 `builders/build-win10-x64.ps1 -Toolchain <rustup工具链> -MingwBin <msys64/mingw64/bin> -Target all|desktop|cli`，走标准目标、不需要 build-std。
+- Windows：`builders/build-win7-cli.ps1 -Toolchain <rustup工具链> -MingwBin <mingw32/bin> -HostMingwBin <mingw64/bin> -OutputDirectory <目录>`；不传 `-Toolchain` 时仍使用相邻离线 SDK。Win10 x64 用 `builders/build-win10-x64.ps1 -Toolchain <rustup工具链> -Target all|desktop|cli`，在 Visual Studio Developer PowerShell 里走标准 `x86_64-pc-windows-msvc`、静态 CRT，不需要 build-std。
 - Linux：`builders/build-linux-cli-native.sh`，在 `packaging/docker/Dockerfile.ubuntu18-desktop` 容器内原生构建 x64 或交叉构建 arm64；输出到 `target/cli/dist/linux-<arch>/`，可用 `WUNDER_CLI_OUTPUT_DIR` 覆盖。
 - macOS：`build-macos` 任务跑在原生 runner 上（`macos-15-intel` 出 x64、`macos-15` 出 arm64），只需 `rustup target add`，不需要 osxcross 与 SDK 预制；先 `builders/build-macos-desktop.sh -a <arch>` 与 `builders/build-macos-cli.sh -a <arch>` 出裸 Mach-O，再 `build.sh pack-macos` 组归档并 `packaging/gitea/ci/verify.py release-assets macos-<arch>` 校验。runner 自带 `codesign`，arm64 产物在其中完成 ad-hoc 签名。
 
-`-all` 为完整发布构建 Linux ARM64、Linux x64、Win7 x86 与 Win10 x64 的 Desktop/CLI（Win10 仅在 x86_64 宿主且找到 MinGW64 时执行）；Linux Desktop 产物为 AppDir 目录归档，`.run` 与 `-portable` 都从它解压，目标机不需要 FUSE；CLI 在所有目标都只产生普通 ELF/EXE。Windows 的 `-All` 默认分别使用相邻的 `Rust-builder/kylin-arm` 和 `Rust-builder/win7`；如需覆盖，使用 `-KylinBuilderRoot` 与 `-Win7BuilderRoot`，不要把两套 SDK 指到同一目录。
+`-all` 为完整发布构建 Linux ARM64、Linux x64、Win7 x86 与 Win10 x64 的 Desktop/CLI（Win10 仅在 x86_64 宿主且 MSVC 工具链或 `cargo-xwin`/`clang-cl` 就绪时执行）；Linux Desktop 产物为 AppDir 目录归档，`.run` 与 `-portable` 都从它解压，目标机不需要 FUSE；CLI 在所有目标都只产生普通 ELF/EXE。Windows 的 `-All` 默认分别使用相邻的 `Rust-builder/kylin-arm` 和 `Rust-builder/win7`；如需覆盖，使用 `-KylinBuilderRoot` 与 `-Win7BuilderRoot`，不要把两套 SDK 指到同一目录。
 
 底层实现包括 `build-linux-*-*.sh`、`build-cli-*.sh`、`build-win7-*.ps1`、`build-win7-arm64-offline.sh`、`build-cli-win7-arm64-offline.sh`、`build-win10-x64.ps1`、`build-win10-x64-offline.sh`、`build-cli-win10-x64-offline.sh` 和链接器辅助脚本。其中 `build-linux-desktop-native.sh` 是 CI 专用入口：在已预装 Ubuntu 18.04 工具链的容器内在线原生构建并打包 AppDir 归档，不依赖 kylin-arm 离线 SDK，打包语义与 `build-linux-arm64-desktop.sh` 保持同步。Win7 Windows 本机构建固定使用相邻的 `Rust-builder/win7/offline`；Linux ARM64 开发机与 Windows Docker 的 Linux 交叉构建固定使用相邻的 `Rust-builder/kylin-arm/offline`（Win7 交叉使用其中的 `nightly-2026-03-14-aarch64-unknown-linux-gnu` 工具链 + rust-src，-Z build-std 重编 std，MinGW 链接与导入库由 `mingw-i686-windows-gnu` 提供，sdk-version 戳接受 wunder/rcho 两种印记）。Linux 可通过 `WUNDER_BUILDER_ROOT` 覆盖 kylin-arm 根目录；Windows 分别通过 `-KylinBuilderRoot`、`-Win7BuilderRoot` 覆盖两套 SDK。脚本不探测或回退到旧 SDK 目录。
 
@@ -220,7 +222,7 @@ libisl/libmpc/libmpfr/libgmp）剔除 `-lgcc_eh/-lgcc` 后追加 DW2 存档和
 GNU 目标会请求它，Win7 下相关符号由 kernel32 提供，空存档即可通过链接且不引入
 `api-ms-win-*` 导入。产物仍需通过 PE 导入表门禁。
 
-Win10 交叉需要 SDK 构建镜像里同时装好 `gcc-mingw-w64-x86-64` / `g++-mingw-w64-x86-64` / `binutils-mingw-w64-x86-64`（`x86_64-w64-mingw32-*`，含 windres），并给 nightly 与 1.92 工具链安装 `x86_64-pc-windows-gnu` 目标；准备完成后，`linux-amd64-ubuntu18/root` 必须包含 `libX11.so.6`、`libXtst.so.6`、`libasound.so.2`、`libasound.so`、`libxcb.so.1`、`libxcb-xkb.so.1`、`libxkbcommon.so.0` 和 `libxkbcommon-x11.so.0`；其中 `libasound.so` 只用于交叉链接，打包脚本验证其余运行库。
+Win10 x64 交叉不依赖 MinGW：任务镜像安装 LLVM 18（`clang-cl`/`lld-link`/`llvm-rc`/`llvm-cvtres`/`llvm-objdump`）与固定版本 `cargo-xwin`，并在镜像构建期用 `cargo xwin cache xwin --xwin-arch x86_64 --xwin-version 17` 预缓存 MSVC CRT + Windows SDK；SDK 仍只提供 nightly 的 rust-src 与 vendored crates。离线构建时 `XWIN_CACHE_DIR` 指向镜像内的 `/opt/xwin-cache`，全程不访问网络；直接在宿主跑这两个脚本时，需在宿主装同版本 cargo-xwin、LLVM 18，并让 `XWIN_CACHE_DIR` 指向已缓存的 CRT/SDK。产物是标准 `x86_64-pc-windows-msvc`，静态 CRT，仍需过 PE x64、Windows 10 清单和运行时 DLL 导入门禁。准备完成后，`linux-amd64-ubuntu18/root` 仍须包含 `libX11.so.6`、`libXtst.so.6`、`libasound.so.2`、`libasound.so`、`libxcb.so.1`、`libxcb-xkb.so.1`、`libxkbcommon.so.0` 和 `libxkbcommon-x11.so.0`；其中 `libasound.so` 只用于交叉链接，打包脚本验证其余运行库。
 
 `prepare-linux-arm64-runtime-sysroot.sh` 是 arm64 侧的同类一次性维护脚本，把 bionic arm64 的 X11/XCB/XKB/ALSA 运行库闭包和 `squashfs-tools`（含压缩依赖）装进 `linux-arm64-ubuntu18/root`；必须在 **aarch64 Ubuntu 18.04** 环境（如 `rcho-slint-arm64-ubuntu18` 镜像）执行并将 SDK 挂载为可写。准备完成后，ARM64 Desktop 构建的运行库和 `mksquashfs` 都可完全来自 SDK，不再要求主机安装这些包。
 
@@ -264,7 +266,7 @@ bash builders/build-kylin-x86-sdk-docker.sh
 
 生成目录包含固定 Rust 工具链、Cargo vendor、两架构 sysroot tar、宿主工具 tar 和 Docker 镜像归档。Linux 符号链接与权限保存在 tar 中，不能把 Windows 解压结果当成同等 SDK。
 
-离线机器先执行 `docker load -i offline/archives/builder-amd64-ubuntu18.docker.tar`，再用 `--network none` 运行镜像。ARM64 sysroot 从 `offline/archives/linux-arm64-ubuntu18.tar` 解压到 Linux 文件系统；编译器使用镜像的 `aarch64-linux-gnu-gcc`，不能运行 ARM 宿主 sysroot 中的 GCC。Win7 使用 nightly 的 `-Z build-std=std,panic_abort` 与 `i686-w64-mingw32-gcc`，不能用普通 Windows target 替代 Win7 验收；Win10 x64 用同一 nightly 的 build-std 与 `x86_64-w64-mingw32-gcc`，产物是标准 `x86_64-pc-windows-gnu`，仍需过 PE x64 与 MinGW 运行库 DLL 门禁。
+离线机器先执行 `docker load -i offline/archives/builder-amd64-ubuntu18.docker.tar`，再用 `--network none` 运行镜像。ARM64 sysroot 从 `offline/archives/linux-arm64-ubuntu18.tar` 解压到 Linux 文件系统；编译器使用镜像的 `aarch64-linux-gnu-gcc`，不能运行 ARM 宿主 sysroot 中的 GCC。Win7 使用 nightly 的 `-Z build-std=std,panic_abort` 与 `i686-w64-mingw32-gcc`，不能用普通 Windows target 替代 Win7 验收；Win10 x64 用同一 nightly 的 build-std，但目标改为标准 `x86_64-pc-windows-msvc`，由 `cargo-xwin` 的 clang-cl/lld-link 与预缓存的 MSVC CRT/SDK 链接，产物仍需过 PE x64、Windows 10 清单与运行时 DLL 导入门禁。
 
 `metadata/smoke-test.txt` 保存实际禁网工具链验证，`metadata/packages.tsv` 保存系统工具版本，`manifest.json` / `SHA256SUMS` 保存最终文件校验信息。小程序验证不替代完整桌面应用与真实系统运行验收。
 

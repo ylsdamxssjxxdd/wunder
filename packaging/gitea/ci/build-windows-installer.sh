@@ -50,7 +50,9 @@ if [[ ! -d "$inputs" ]]; then
 fi
 
 desktop="$(find "$inputs" -maxdepth 1 -name "wunder-desktop-*-$ARCH.exe" -print -quit 2>/dev/null)"
-cli="$(find "$inputs" -maxdepth 1 -name "wunder-cli-*-$ARCH.exe" -print -quit 2>/dev/null)"
+# 编译任务把 CLI 以 wunder-cli-<arch>.exe 交接，发布件本身是带版本号的名字；
+# 两种都要接受，避免安装包任务在已经产出裸 exe 后误判缺输入。
+cli="$(find "$inputs" -maxdepth 1 \( -name "wunder-cli-*-$ARCH.exe" -o -name "wunder-cli-$ARCH.exe" \) -print -quit 2>/dev/null)"
 pack="$WUNDER_OFFLINE_ROOT/supplement-prebuilt/$supplement_dir/$supplement_name"
 [[ -n "$desktop" ]] || { echo "交接目录缺少桌面 exe: $inputs" >&2; exit 2; }
 [[ -n "$cli" ]] || { echo "交接目录缺少 CLI exe: $inputs" >&2; exit 2; }
@@ -69,7 +71,11 @@ python3 -u packaging/windows/scripts/build_windows_installer_linux.py \
     --desktop "$desktop" --cli "$cli" --supplement "$pack" \
     --output-dir release-assets --compression "${WUNDER_INNO_COMPRESSION:-lzma2/normal}"
 
-python3 "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/verify.py" release-assets "$ARCH-installer"
+case "$ARCH" in
+    win7-x86) verify_target=win7-installer ;;
+    win10-x64) verify_target=win10-installer ;;
+esac
+python3 "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/verify.py" release-assets "$verify_target"
 (cd release-assets; find . -maxdepth 1 -type f ! -name 'SHA256SUMS-*' -print0 | sort -z | xargs -0 sha256sum > "SHA256SUMS-$ARCH-setup.txt")
 printf '\n%s installer ready (host %s)\n' "$ARCH" "$host_arch"
 ls -l release-assets

@@ -4,7 +4,6 @@ param(
   [switch]$All,
   [string]$KylinBuilderRoot = "",
   [string]$Win7BuilderRoot = "",
-  [string]$Win10MingwBin = $(if ($env:WUNDER_WIN10_MINGW_BIN) { $env:WUNDER_WIN10_MINGW_BIN } else { "C:\msys64\mingw64\bin" }),
   [string]$Image = "rcho-slint-arm64-ubuntu18:latest",
   [ValidateRange(1, 8)][int]$Jobs = 8,
   [switch]$Check
@@ -70,7 +69,7 @@ function Invoke-Win10Build {
   param([ValidateSet("desktop", "cli")][string]$SelectedTarget)
 
   & (Join-Path $PSScriptRoot "build-win10-x64.ps1") `
-    -Target $SelectedTarget -MingwBin $Win10MingwBin -Jobs $Jobs -Check:$Check
+    -Target $SelectedTarget -Jobs $Jobs -Check:$Check
   if ($LASTEXITCODE -ne 0) { throw "Win10 x64 $SelectedTarget build failed with exit code $LASTEXITCODE" }
 }
 
@@ -81,11 +80,11 @@ if ($All) {
   }
   Invoke-Win7Build -SelectedTarget desktop
   Invoke-Win7Build -SelectedTarget cli
-  if (Test-Path (Join-Path $Win10MingwBin "x86_64-w64-mingw32-gcc.exe")) {
+  if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
     Invoke-Win10Build -SelectedTarget desktop
     Invoke-Win10Build -SelectedTarget cli
   } else {
-    Write-Host "[wunder-build] MinGW64 not found at $Win10MingwBin; skipping win10-x64 (use -Win10MingwBin to point at MSYS2 mingw64\bin)"
+    Write-Host "[wunder-build] MSVC is not on PATH; skipping win10-x64 (run from a Visual Studio Developer PowerShell)"
   }
   return
 }

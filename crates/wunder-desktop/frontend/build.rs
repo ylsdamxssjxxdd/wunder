@@ -127,11 +127,11 @@ fn avatar_key(file_name: &str) -> String {
 /// VERSIONINFO block built from the crate version so Explorer's file
 /// properties show the release number. Modern Windows targets additionally
 /// embed an application manifest: Windows 10 compatibility, PerMonitorV2 DPI,
-/// long-path awareness and the segment heap. Resource-only COFF objects from
-/// windres link cleanly into the GNU binaries. This must key off the *target*
-/// OS, not the host: cross builds run this build script on Linux. If windres
-/// is unavailable the build continues without file resources; the runtime
-/// window icon from app-icon.rgba still covers the title bar and taskbar.
+/// long-path awareness and the segment heap. GNU targets use windres; MSVC
+/// targets use rc.exe + cvtres (native) or llvm-rc + llvm-cvtres (cross).
+/// This must key off the *target* OS, not the host: cross builds run this
+/// build script on Linux. If windres is unavailable the GNU build continues
+/// without file resources; MSVC builds fail because the manifest is required.
 fn embed_windows_exe_icon() {
     let target = std::env::var("TARGET").unwrap_or_default();
     if !target.contains("windows") {
@@ -139,6 +139,7 @@ fn embed_windows_exe_icon() {
     }
     println!("cargo:rerun-if-env-changed=WUNDER_WINDOWS_MINGW_BIN");
     println!("cargo:rerun-if-env-changed=WUNDER_WIN7_MINGW_BIN");
+    println!("cargo:rerun-if-env-changed=WUNDER_WINDOWS_MSVC_BIN");
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
     let ico = std::path::Path::new(&manifest_dir)
         .join("..")
@@ -204,7 +205,7 @@ fn embed_windows_exe_icon() {
     );
     // Win7 must keep its existing resource set. Modern Windows targets get the
     // manifest that unlocks the Windows 10+ DPI, long-path and heap behavior.
-    if target.contains("windows-gnu") && !target.contains("win7") {
+    if !target.contains("win7") {
         let manifest_path = std::path::Path::new(&out_dir).join("app.manifest");
         std::fs::write(&manifest_path, WINDOWS_10_MANIFEST).expect("write app manifest");
         rc.push_str(&format!(
@@ -213,6 +214,12 @@ fn embed_windows_exe_icon() {
         ));
     }
     std::fs::write(&rc_path, rc).expect("write resource rc");
+
+    if target.contains("msvc") {
+        compile_msvc_resource(&rc_path, &obj_path, &target);
+        println!("cargo:rustc-link-arg={}", obj_path.display());
+        return;
+    }
 
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(mingw) = std::env::var("WUNDER_WINDOWS_MINGW_BIN") {
@@ -255,6 +262,81 @@ fn embed_windows_exe_icon() {
         return;
     }
     println!("cargo:rustc-link-arg={}", obj_path.display());
+}
+
+fn compile_msvc_resource(rc_path: &std::path::Path, obj_path: &std::path::Path, target: &str) {
+    let (rc_tool, cvtres_tool) = find_msvc_resource_tools().unwrap_or_else(|| {
+        panic!(
+            "no MSVC resource compiler found for {target}; run from a Visual Studio developer \
+             shell or install LLVM (llvm-rc/llvm-cvtres), or set WUNDER_WINDOWS_MSVC_BIN"
+        )
+    });
+    let res_path = obj_path.with_extension("res");
+    // llvm-rc treats a leading "/" on Unix as an option prefix, so an absolute
+    // .rc path would be rejected as an unknown flag; run it from the file's
+    // directory with a bare filename instead.
+    let rc_dir = rc_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let rc_file = rc_path.file_name().expect("resource script file name");
+    let rc_status = std::process::Command::new(&rc_tool)
+        .current_dir(rc_dir)
+        .arg("/nologo")
+        .arg("/fo")
+        .arg(&res_path)
+        .arg(rc_file)
+        .status()
+        .unwrap_or_else(|error| panic!("run {}: {error}", rc_tool.display()));
+    if !rc_status.success() {
+        panic!("{} failed with {rc_status}", rc_tool.display());
+    }
+    let machine = if target.contains("x86_64") {
+        "x64"
+    } else if target.contains("i686") {
+        "x86"
+    } else if target.contains("aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    let cvtres_status = std::process::Command::new(&cvtres_tool)
+        .arg("/nologo")
+        .arg(format!("/machine:{machine}"))
+        .arg(format!("/out:{}", obj_path.display()))
+        .arg(&res_path)
+        .status()
+        .unwrap_or_else(|error| panic!("run {}: {error}", cvtres_tool.display()));
+    if !cvtres_status.success() {
+        panic!("{} failed with {cvtres_status}", cvtres_tool.display());
+    }
+}
+
+fn find_msvc_resource_tools() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let mut candidates = Vec::new();
+    if let Some(bin) = std::env::var_os("WUNDER_WINDOWS_MSVC_BIN") {
+        let bin = std::path::Path::new(&bin);
+        candidates.push((bin.join("rc.exe"), bin.join("cvtres.exe")));
+    }
+    for (rc, cvtres) in [
+        ("rc.exe", "cvtres.exe"),
+        ("llvm-rc", "llvm-cvtres"),
+        ("llvm-rc.exe", "llvm-cvtres.exe"),
+    ] {
+        candidates.push((
+            std::path::PathBuf::from(rc),
+            std::path::PathBuf::from(cvtres),
+        ));
+    }
+    candidates
+        .into_iter()
+        .find(|(rc, cvtres)| tool_spawns(rc) && tool_spawns(cvtres))
+}
+
+fn tool_spawns(tool: &std::path::Path) -> bool {
+    std::process::Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok()
 }
 
 fn push_windres_candidates(

@@ -99,8 +99,9 @@ jobs:
           fi
 
   win10:
-    # Win10/11 x64 用标准 x86_64-pc-windows-gnu 目标交叉；只有 x86_64 worker 装有
-    # x86_64-w64-mingw32 工具链，ARM 套件上 build.sh 会打印跳过原因并成功退出。
+    # Win10/11 x64 用标准 x86_64-pc-windows-msvc 目标交叉；只有 x86_64 worker
+    # 装有 cargo-xwin + LLVM 18 + MSVC CRT/SDK 缓存，ARM 套件上 build.sh 会打印
+    # 跳过原因并成功退出。
     runs-on: wunder-offline
     timeout-minutes: 1440
     steps:

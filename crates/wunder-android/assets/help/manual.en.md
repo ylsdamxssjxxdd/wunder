@@ -309,7 +309,7 @@ The manual local entry point: terminal-driven, scriptable and pipeline-friendly.
 
 ## Deployment
 
-- **OS**: Windows 7 x86 / Windows 10/11 x64 (GNU toolchain); Linux x64 / arm64 (ubuntu 18.04 sysroot).
+- **OS**: Windows 7 x86 (GNU) / Windows 10/11 x64 (MSVC); Linux x64 / arm64 (ubuntu 18.04 sysroot).
 - **Getting it**: installed together with the Desktop package, or build it with `cargo build --release -p wunder-cli`.
 - **Startup**: no required arguments. A **TTY** (stdin, stdout and stderr all TTYs) opens the interactive interface; anything else falls back to a one-shot run, which is what pipes and scripts get.
 - **Working directory**: the directory you start it in; `-C/--cd` points elsewhere.
@@ -334,7 +334,7 @@ A standalone build (`cargo build --release -p wunder-cli`) starts with an empty 
 
 ## OS and terminal
 
-- Windows 7 x86 / Windows 10/11 x64 (GNU toolchain); Linux x64 / arm64 on an ubuntu 18.04 baseline.
+- Windows 7 x86 (GNU) / Windows 10/11 x64 (MSVC); Linux x64 / arm64 on an ubuntu 18.04 baseline.
 - The terminal needs UTF-8 and wide-character support so Chinese and emoji stay aligned; a missing or minimal `TERM` degrades colors and borders to plain text.
 - TTY decides the mode: with stdin / stdout / stderr all TTYs you get the interactive UI; redirected or piped, it degrades to a one-shot run, which is what scripts and `curl … |` use.
 - No listening port and no background service; interlink tunnels and cloud subcommands are outbound connections.
@@ -2038,7 +2038,7 @@ Sessions, tasks, workspaces, tools, and channel bindings are all isolated by use
 | System | Approach |
 | --- | --- |
 | Windows 7, 32-bit | A dedicated `i686-win7-windows-gnu` Tier 3 target plus a build-std offline toolchain |
-| Windows 10/11, 64-bit | The standard `x86_64-pc-windows-gnu` target with a modern Rust toolchain (PerMonitorV2 DPI, long-path and Segment Heap manifest) |
+| Windows 10/11, 64-bit | The standard `x86_64-pc-windows-msvc` target with a modern Rust toolchain (static CRT, PerMonitorV2 DPI, long-path and Segment Heap manifest) |
 | Ubuntu 18.04 x64 / arm64 | An offline build chain and sysroot |
 
 ## Runtime constraints

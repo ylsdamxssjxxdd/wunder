@@ -89,7 +89,7 @@ win7-installer 与 win10-installer 两个 qemu 依赖任务受影响；原生任
 `GITEA_REQUIRE_SIGNIN_VIEW`（套件默认关闭自助注册并要求登录，个人机器可置 false 放开）。
 
 Runner 注册三个标签，前两个指向同一个任务镜像，只是给两个仓库各留一条路由：
-- `wunder-offline` → 任务镜像（Ubuntu 18.04 + Rust/Slint 交叉工具链 + git + `/opt/offline-ci`），构建 Linux 桌面/CLI、Win7 32 位与 Win10 64 位交叉，并复用预制补充包。
+- `wunder-offline` → 任务镜像（Ubuntu 18.04 + Rust/Slint 交叉工具链 + MSVC cargo-xwin/LLVM 18 + NASM 2.16 + git + `/opt/offline-ci`），构建 Linux 桌面/CLI、Win7 32 位与 Win10 64 位交叉，并复用预制补充包。
 - `rcho-offline` → 同一个镜像，供 rcho 的离线流水线使用。rcho 仓库自带 `.gitea/workflows/offline.yml` 与 `packaging/gitea/ci/`，推到同一实例即可构建 Linux x64/arm64 与 Win7 x86；检出前只能调用镜像里烘焙的 `/opt/offline-ci/checkout.py`，检出后一律改用仓库内脚本。因为 rcho 的构建器会往 SDK 的 `cargo-home-*` 写配置，它的 `prepare-view.sh` 把只读 SDK 组织成 `/ci-cache` 下的可写视图（只读内容用符号链接引用），任何情况下都不向 `/opt/offline-sdk` 写入。
 - `wunder-offline-installer` → 两个剖面都指向 amd64 的 Wine + Inno Setup 镜像；x86_64 原生运行，arm64 由宿主 binfmt（qemu-x86_64/i386）模拟运行，ARM Release 里同样有 setup.exe。标签名必须留着，否则 `runs-on: wunder-offline-installer` 排不到 runner、任务永久排队。
 
@@ -124,9 +124,10 @@ git push gitea main
 - `win7-installer`（`needs: win7`）：在带 Wine + Inno Setup 的第四个镜像里跑 `ISCC.exe`，用交接 PE 与预置的
   `wunder-supplement-win7-ia32-common.zip` 组出 `wunder-desktop-<版本>-win7-x86-setup.exe`。x86_64 宿主原生运行
   该镜像；ARM 宿主由随包的 qemu-x86_64/i386 binfmt 模拟运行同一个 amd64 镜像，两个剖面的 Release 都带这一附件。
-- `win10`（仅 x86_64 worker）：`wunder-desktop-<版本>-win10-x64.exe`，用 SDK 的 `x86_64-w64-mingw32` 交叉工具链与
-  nightly rust-src 走 `-Z build-std` 构建标准 `x86_64-pc-windows-gnu` 目标；`verify.py` 校验 PE x86-64 头。ARM worker
-  上任务打印 SKIP 并成功退出。桌面与 CLI 两个 PE 以提交为单位写进 `win10-x64/installer-inputs/<提交>` 交接。
+- `win10`（仅 x86_64 worker）：`wunder-desktop-<版本>-win10-x64.exe`，用任务镜像里的 `cargo-xwin` + LLVM 18
+  交叉构建标准 `x86_64-pc-windows-msvc` 目标；nightly rust-src 走 `-Z build-std`，MSVC CRT/SDK 来自镜像内预缓存，
+  静态 CRT 不依赖 VC++ 运行库；`verify.py` 校验 PE x86-64 头。ARM worker 上任务打印 SKIP 并成功退出。桌面与 CLI
+  两个 PE 以提交为单位写进 `win10-x64/installer-inputs/<提交>` 交接。
 - `win10-installer`（`needs: win10`）：同一套 Wine + Inno Setup 镜像，用交接 PE 与预置的
   `wunder-supplement-win10-x64-common.zip` 组出 `wunder-desktop-<版本>-win10-x64-setup.exe`。
 - `macos`（矩阵 macos-arm64/macos-x64）：`wunder-desktop-<版本>-macos-<x64|arm64>.tar.gz`（内含

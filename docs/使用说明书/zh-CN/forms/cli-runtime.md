@@ -23,7 +23,7 @@ updated_at: 2026-12-07
 
 ## 系统与终端
 
-- Windows 7 x86 / Windows 10/11 x64（GNU 工具链）；Linux x64 / arm64，ubuntu 18.04 为基线。
+- Windows 7 x86（GNU）/ Windows 10/11 x64（MSVC）；Linux x64 / arm64，ubuntu 18.04 为基线。
 - 终端要有 UTF-8 与宽字符支持，中文与 emoji 才不错位；`TERM` 缺失或过简时颜色与边框会退化成纯文本。
 - 运行形态由 TTY 决定：stdin / stdout / stderr 都是 TTY 时进交互界面；被重定向或进管道时自动降级为一次性执行，脚本与 `curl … |` 这类调用走这条。
 - 不监听端口，也没有常驻后台服务；互通隧道与云端相关子命令是出站连接。

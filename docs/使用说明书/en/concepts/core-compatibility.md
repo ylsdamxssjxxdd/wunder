@@ -11,7 +11,7 @@ updated_at: 2026-12-07
 | System | Approach |
 | --- | --- |
 | Windows 7, 32-bit | A dedicated `i686-win7-windows-gnu` Tier 3 target plus a build-std offline toolchain |
-| Windows 10/11, 64-bit | The standard `x86_64-pc-windows-gnu` target with a modern Rust toolchain (PerMonitorV2 DPI, long-path and Segment Heap manifest) |
+| Windows 10/11, 64-bit | The standard `x86_64-pc-windows-msvc` target with a modern Rust toolchain (static CRT, PerMonitorV2 DPI, long-path and Segment Heap manifest) |
 | Ubuntu 18.04 x64 / arm64 | An offline build chain and sysroot |
 
 ## Runtime constraints

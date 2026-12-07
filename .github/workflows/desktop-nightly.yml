@@ -326,29 +326,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: x86_64-pc-windows-gnu
-      - uses: msys2/setup-msys2@v2
-        id: msys2
-        with:
-          # windows-latest already ships MSYS2 at C:\msys64; reuse it instead of
-          # the flaky download. MINGW64 supplies the standard x64 GNU target.
-          location: C:\msys64
-          release: false
-          msystem: MINGW64
-          update: false
-          suppress-deprecation-warnings: msystem-mingw64
-          install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-binutils
+          targets: x86_64-pc-windows-msvc
+      - uses: ilammy/msvc-dev-cmd@v1
       - name: Build and validate native Win10 x64 executables
         shell: pwsh
         run: |
-          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
           $out = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           & .\builders\build-win10-x64.ps1 `
             -Toolchain '${{ env.RUST_TOOLCHAIN }}' `
-            -MingwBin (Join-Path $msysRoot 'mingw64\bin') `
             -OutputDirectory $out `
             -Jobs 8
           if ($LASTEXITCODE -ne 0) { throw "Win10 x64 build failed: $LASTEXITCODE" }

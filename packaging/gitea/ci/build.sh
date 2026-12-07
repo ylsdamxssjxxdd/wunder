@@ -24,12 +24,24 @@ if [[ "$ARCH" == win7-x86 && "$host_arch" != x86_64 && "$host_arch" != aarch64 ]
     exit 0
 fi
 if [[ "$ARCH" == win10-x64 && "$host_arch" != x86_64 ]]; then
-    # Win10 x64 交叉依赖任务镜像里的 x86_64-w64-mingw32 工具链；ARM 套件暂未预制
-    # x86_64 目标 MinGW，打印跳过原因并成功退出，不拖累其它架构。
-    echo "SKIP: win10-x64 需要 x86_64 worker（x86_64-w64-mingw32 交叉工具链），当前 worker 是 $host_arch。"
+    # Win10 x64 交叉依赖任务镜像里的 cargo-xwin/clang-cl/lld-link 与 MSVC
+    # CRT/SDK 缓存；ARM 套件没有这组工具，打印跳过原因并成功退出。
+    echo "SKIP: win10-x64 需要 x86_64 worker（cargo-xwin + LLVM/MSVC SDK 缓存），当前 worker 是 $host_arch。"
     mkdir -p release-assets
     find release-assets -maxdepth 1 -type f -delete
     exit 0
+fi
+if [[ "$ARCH" == win10-x64 ]]; then
+    for tool in cargo-xwin clang-cl lld-link llvm-rc llvm-cvtres llvm-objdump; do
+        command -v "$tool" >/dev/null || {
+            echo "win10-x64 构建工具缺失: $tool（重建带 MSVC 交叉链的 wunder-offline-builder 镜像）" >&2
+            exit 2
+        }
+    done
+    [[ -s "${XWIN_CACHE_DIR:?XWIN_CACHE_DIR is not set}/xwin/DONE" ]] || {
+        echo "cargo-xwin MSVC CRT/SDK 缓存缺失: ${XWIN_CACHE_DIR}/xwin" >&2
+        exit 2
+    }
 fi
 export WUNDER_OFFLINE_ROOT="${WUNDER_OFFLINE_ROOT:-/opt/offline-sdk}"
 [[ -d "$WUNDER_OFFLINE_ROOT/cargo-vendor-slint" \
@@ -61,8 +73,8 @@ export CARGO_BUILD_JOBS="${WUNDER_BUILD_JOBS:-4}"
 chmod +x builders/linux_arm64_sysroot_cc.sh builders/linux-x64-cross-cc.sh 2>/dev/null || true
 
 if [[ "$ARCH" == win10-x64 ]]; then
-    # 标准 x86_64-pc-windows-gnu 目标：nightly 的 rust-src 走 build-std，
-    # x86_64-w64-mingw32 交叉工具链来自任务镜像（SDK 只提供 vendored crates）。
+    # 标准 x86_64-pc-windows-msvc 目标：nightly 的 rust-src 走 build-std，
+    # cargo-xwin 用任务镜像里预缓存的 MSVC CRT/SDK 与 clang-cl/lld-link 链接。
     CARGO_HOME="$cache/desktop-home" CARGO_TARGET_DIR="$cache/desktop" \
         bash "builders/build-win10-x64-offline.sh"
     CARGO_HOME="$cache/cli-home" CARGO_TARGET_DIR="$cache/cli" \

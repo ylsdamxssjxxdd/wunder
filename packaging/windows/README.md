@@ -252,7 +252,7 @@ wunder-<target>-supplement.json
 - Python 3.8 embeddable package 在 Win7 上建议配合 `KB2533623` 与 Universal CRT 更新使用。
 - 便携 PowerShell 7 在 Win7 上依赖 Universal CRT（`KB2999226`）与 Visual C++ 2015-2019 运行库；缺失时执行命令工具自动回退系统 Windows PowerShell，命令不会失败，只是回到旧语法。
 - Win7 的 `opt/ffmpeg` 仅内置 `ffmpeg`（eugeneware/ffmpeg-static `b4.4.1`），不含 `ffprobe`；依赖 `WUNDER_FFPROBE_BIN`/`ffprobe` 的音视频探测接口仍需系统或用户侧提供。Win10+ 包同时内置 `ffmpeg` 与 `ffprobe`（6.1.1），无需系统组件。
-- Win10+ 包使用标准 `x86_64-pc-windows-gnu` 构建，产物带现代 Windows 的 Segment Heap、长路径与 PerMonitorV2 DPI 清单；Win7 包仍是自有 `i686-win7-windows-gnu` 目标。
+- Win10+ 包使用标准 `x86_64-pc-windows-msvc`（静态 CRT）构建，产物带现代 Windows 的 Segment Heap、长路径与 PerMonitorV2 DPI 清单；Win7 包仍是自有 `i686-win7-windows-gnu` 目标。
 - `common` 档位（当前唯一档位）会额外内置 `pip / setuptools / wheel`，并按 `packaging/python/requirements-win7-common.txt`（Win7）或 `requirements-win10-common.txt`（Win10+）预装办公文档、数据库、图像视频与绘图库。
 - 默认 Python 包索引为清华 Tuna：`https://pypi.tuna.tsinghua.edu.cn/simple`；如需切回官方源，可使用 `-PythonPackageIndexUrl https://pypi.org/simple`。
 - 两条目标线都优先使用二进制 wheel，避免现场编译依赖；Win7 档位保持 Win7 友好。

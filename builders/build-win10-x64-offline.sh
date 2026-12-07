@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Cross-build the Windows 10/11 x64 Slint desktop executable from an x86_64
-# Linux host with the kylin-x86 offline SDK. The standard x86_64-pc-windows-gnu
-# target is used with -Z build-std because the SDK's nightly toolchain carries
-# rust-src but no prebuilt target std; the host MinGW64 (installed next to the
-# i686 kit in the builder image) supplies linker, CRT, import libraries and
-# windres.
+# Linux host with the kylin-x86 offline SDK. The standard x86_64-pc-windows-msvc
+# target is built with cargo-xwin: clang-cl/lld-link compile and link against
+# the pre-cached MSVC CRT + Windows SDK, while nightly's rust-src supplies std
+# through -Z build-std. The CRT is static so the exe does not need VC++ runtime
+# DLLs on the target machine.
 set -euo pipefail
 
 repo_root="${WUNDER_REPO_ROOT:-$(cd -- "$(dirname -- "$0")/.." && pwd)}"
@@ -13,34 +13,35 @@ offline_root="$(cd "$offline_root" && pwd -P)"
 toolchain="$offline_root/rust/toolchains/nightly-2026-03-14-x86_64-unknown-linux-gnu"
 vendor_root="${WUNDER_CARGO_VENDOR:-$offline_root/cargo-vendor-slint}"
 manifest="$repo_root/crates/wunder-desktop/frontend/Cargo.toml"
-target="x86_64-pc-windows-gnu"
+target="x86_64-pc-windows-msvc"
 target_dir="${CARGO_TARGET_DIR:-$repo_root/target/win10-x64/cargo}"
 cargo_home="${CARGO_HOME:-$repo_root/target/win10-x64/cargo-home}"
 output_dir="${WUNDER_OUTPUT_DIR:-$repo_root/target/slint/dist/win10-x64}"
+xwin_cache="${WUNDER_XWIN_CACHE:-${XWIN_CACHE_DIR:-$HOME/.cache/cargo-xwin}}"
 
 fail() { echo "[wunder-desktop-win10-x64] $*" >&2; exit 2; }
 require_file() { [[ -f "$1" ]] || fail "required file is missing: $1"; }
 
-[[ "$(uname -m)" == x86_64 ]] || fail "x86_64 Linux host required (MinGW64 cross compiler)"
-command -v x86_64-w64-mingw32-gcc >/dev/null || fail "x86_64-w64-mingw32-gcc is missing (install gcc-mingw-w64-x86-64 in the builder image)"
-command -v x86_64-w64-mingw32-windres >/dev/null || fail "x86_64-w64-mingw32-windres is missing (binutils-mingw-w64-x86-64)"
+[[ "$(uname -m)" == x86_64 ]] || fail "x86_64 Linux host required (MSVC cross compiler)"
+for tool in cargo-xwin clang-cl lld-link llvm-rc llvm-cvtres llvm-objdump python3; do
+    command -v "$tool" >/dev/null || fail "$tool is missing (install cargo-xwin and LLVM 18 in the builder image)"
+done
 require_file "$manifest"
 [[ -x "$toolchain/bin/cargo" && -x "$toolchain/bin/rustc" ]] || fail "Rust toolchain missing: $toolchain/bin"
 [[ -d "$toolchain/lib/rustlib/src/rust" ]] || fail "rust-src component missing (required by -Z build-std): $toolchain"
 [[ -d "$vendor_root" ]] || fail "shared offline Cargo vendor is missing: $vendor_root"
+[[ -s "$xwin_cache/xwin/DONE" ]] || fail "cargo-xwin cache is missing: $xwin_cache/xwin (run cargo xwin cache xwin --xwin-arch x86_64 on the preparation host)"
+grep -qw x86_64 "$xwin_cache/xwin/DONE" || fail "cargo-xwin cache has no x86_64 CRT/SDK: $xwin_cache/xwin/DONE"
 
-mingw_bin="$(dirname "$(command -v x86_64-w64-mingw32-gcc)")"
 export RUSTC="$toolchain/bin/rustc"
 export PATH="$toolchain/bin:$PATH"
-export WUNDER_WINDOWS_MINGW_BIN="$mingw_bin"
 export CARGO_HOME="$cargo_home"
 export CARGO_TARGET_DIR="$target_dir"
 export CARGO_NET_OFFLINE=true
-export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
-export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++
-export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
-export RANLIB_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ranlib
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+export XWIN_CACHE_DIR="$xwin_cache"
+export XWIN_ARCH=x86_64
+export XWIN_VERSION=17
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static"
 export RAYON_NUM_THREADS="${WUNDER_BUILD_JOBS:-2}"
 unset GCC_EXEC_PREFIX COMPILER_PATH LIBRARY_PATH
 # CLI --config outranks every config file: cargo >=1.96 resolves its config
@@ -55,27 +56,32 @@ cat > "$cargo_home/config.toml" <<EOF
 replace-with = "vendored-sources"
 [source.vendored-sources]
 directory = "$vendor_root"
-[target.$target]
-linker = "x86_64-w64-mingw32-gcc"
-ar = "x86_64-w64-mingw32-ar"
 [net]
 offline = true
 EOF
 
 echo "[wunder-desktop-win10-x64] cargo: $(cargo --version)"
 cd "$repo_root"
-cargo "${WUNDER_VENDORED_CONFIG[@]}" -Z build-std=std,panic_abort build --locked --offline --release \
+cargo xwin build "${WUNDER_VENDORED_CONFIG[@]}" --xwin-arch x86_64 --xwin-version 17 \
+  -Z build-std=std,panic_abort --locked --offline --release \
   --manifest-path "$manifest" --bin wunder-desktop \
   --target "$target" -j "${WUNDER_BUILD_JOBS:-2}"
 
 exe="$target_dir/$target/release/wunder-desktop.exe"
 require_file "$exe"
-x86_64-w64-mingw32-objdump -f "$exe" > "$target_dir/pe-headers.txt"
-grep -q 'pei-x86-64' "$target_dir/pe-headers.txt" || fail 'expected a 64-bit x86-64 Windows PE'
-imports="$(x86_64-w64-mingw32-objdump -p "$exe")"
-blocked="$(printf '%s\n' "$imports" | grep -Ei 'libwinpthread[-_.0-9a-zA-Z]*\.dll|libgcc_s[-_.0-9a-zA-Z]*\.dll|libstdc\+\+[-_.0-9a-zA-Z]*\.dll' | sort -u || true)"
-[[ -z "$blocked" ]] || fail "Win10 产物引入了未随包的 MinGW 运行库 DLL: $(printf '%s' "$blocked" | tr '\n' ' ')"
-x86_64-w64-mingw32-strip --strip-all "$exe"
+machine="$(python3 - "$exe" <<'PY'
+import struct, sys
+with open(sys.argv[1], "rb") as stream:
+    data = stream.read(0x400)
+pe = struct.unpack_from("<I", data, 0x3C)[0]
+print(hex(struct.unpack_from("<H", data, pe + 4)[0]))
+PY
+)"
+[[ "$machine" == "0x8664" ]] || fail "expected a 64-bit x86-64 Windows PE, got machine $machine"
+grep -aq 'PerMonitorV2' "$exe" || fail 'Windows 10 manifest (PerMonitorV2) is missing from the desktop exe'
+imports="$(llvm-objdump -p "$exe")" || fail 'llvm-objdump failed to inspect PE imports'
+blocked="$(printf '%s\n' "$imports" | grep -Ei 'DLL Name: (vcruntime|msvcp|ucrtbase|api-ms-win-crt|libwinpthread|libgcc_s|libstdc\+\+)' | sort -u || true)"
+[[ -z "$blocked" ]] || fail "Win10 产物引入了未随包的运行时 DLL: $(printf '%s' "$blocked" | tr '\n' ' ')"
 version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$repo_root/config/app_version.json" | head -n 1)"
 [[ "$version" =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || fail 'invalid package version'
 release="$output_dir/wunder-desktop-$version-win10-x64.exe"

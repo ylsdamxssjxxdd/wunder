@@ -1,6 +1,5 @@
 param(
   [string]$Toolchain = "1.95.0",
-  [string]$MingwBin = $(if ($env:WUNDER_WIN10_MINGW_BIN) { $env:WUNDER_WIN10_MINGW_BIN } else { "C:\msys64\mingw64\bin" }),
   [ValidateSet("all", "desktop", "cli")][string]$Target = "all",
   [string]$DesktopOutputDirectory = "",
   [string]$CliOutputDirectory = "",
@@ -9,20 +8,26 @@ param(
   [switch]$Check
 )
 
-# Native Windows 10/11 x64 build on the standard Tier 1 x86_64-pc-windows-gnu
-# target. Unlike the Win7 builders this needs no custom target or build-std:
-# the prebuilt std in the rustup toolchain and an MSYS2 MinGW64 linker are
-# enough, and the modern target unlocks the Windows 10 imports and the
-# application manifest embedded by the frontend build script.
+# Native Windows 10/11 x64 build on the standard Tier 1 x86_64-pc-windows-msvc
+# target. This must run inside a Visual Studio developer environment (cl.exe,
+# link.exe, rc.exe, cvtres.exe and dumpbin.exe on PATH), either from a Developer
+# PowerShell or after ilammy/msvc-dev-cmd in GitHub Actions. The static CRT keeps
+# the release exe independent of the host's VC++ runtime DLLs.
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $frontendManifest = Join-Path $repoRoot "crates/wunder-desktop/frontend/Cargo.toml"
 $workspaceManifest = Join-Path $repoRoot "Cargo.toml"
-$target = "x86_64-pc-windows-gnu"
+$target = "x86_64-pc-windows-msvc"
 
 function Require-Path([string]$Path, [string]$Label) {
   if (-not (Test-Path -LiteralPath $Path)) { throw "$Label is missing: $Path" }
+}
+
+function Require-Command([string]$Name, [string]$Label) {
+  if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
+    throw "$Label is missing from PATH: $Name (run from a Visual Studio Developer PowerShell or set up MSVC first)"
+  }
 }
 
 function Resolve-OutputDirectory([string]$Path, [string]$DefaultRelative) {
@@ -43,10 +48,16 @@ if ($OutputDirectory) {
 
 Require-Path $frontendManifest "Frontend manifest"
 Require-Path $workspaceManifest "Workspace manifest"
-Require-Path (Join-Path $MingwBin "x86_64-w64-mingw32-gcc.exe") "MinGW64 C compiler"
-Require-Path (Join-Path $MingwBin "x86_64-w64-mingw32-g++.exe") "MinGW64 C++ compiler"
-Require-Path (Join-Path $MingwBin "objdump.exe") "MinGW64 PE inspector"
-Require-Path (Join-Path $MingwBin "strip.exe") "MinGW64 strip tool"
+$requiredTools = @{
+  "cl.exe" = "MSVC C compiler"
+  "link.exe" = "MSVC linker"
+  "rc.exe" = "Windows resource compiler"
+  "cvtres.exe" = "Windows resource converter"
+  "dumpbin.exe" = "PE inspector"
+}
+foreach ($name in $requiredTools.Keys) {
+  Require-Command $name $requiredTools[$name]
+}
 
 $appVersionPath = Join-Path $repoRoot "config\app_version.json"
 Require-Path $appVersionPath "App version file"
@@ -55,20 +66,20 @@ if ($packageVersion -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') {
   throw "Package version contains characters unsafe for a release filename: $packageVersion"
 }
 
-$linker = Join-Path $MingwBin "x86_64-w64-mingw32-gcc.exe"
-$env:PATH = "$MingwBin;$env:PATH"
-$env:WUNDER_WINDOWS_MINGW_BIN = $MingwBin
 $env:CARGO_TARGET_DIR = Join-Path $repoRoot "target\win10-x64\cargo"
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = $linker
-$env:CC_x86_64_pc_windows_gnu = $linker
-$env:CXX_x86_64_pc_windows_gnu = Join-Path $MingwBin "x86_64-w64-mingw32-g++.exe"
-$env:AR_x86_64_pc_windows_gnu = Join-Path $MingwBin "x86_64-w64-mingw32-gcc-ar.exe"
-$env:RANLIB_x86_64_pc_windows_gnu = Join-Path $MingwBin "x86_64-w64-mingw32-gcc-ranlib.exe"
-
 $previousRayonThreads = $env:RAYON_NUM_THREADS
+$previousRustFlags = $env:RUSTFLAGS
+$previousCFlags = $env:CFLAGS
+$previousCxxFlags = $env:CXXFLAGS
+$staticFlags = "-C target-feature=+crt-static"
 try {
   $env:RAYON_NUM_THREADS = "$Jobs"
-  Write-Host "Win10 x64 build: target=$target, toolchain=$Toolchain, jobs=$Jobs, MinGW=$MingwBin"
+  $env:RUSTFLAGS = if ($previousRustFlags) { "$previousRustFlags $staticFlags" } else { $staticFlags }
+  # C/C++ dependencies compiled through cc/CMake must use the static CRT too,
+  # otherwise the final link mixes libcmt with msvcrt.
+  $env:CFLAGS = if ($previousCFlags) { "$previousCFlags /MT" } else { "/MT" }
+  $env:CXXFLAGS = if ($previousCxxFlags) { "$previousCxxFlags /MT" } else { "/MT" }
+  Write-Host "Win10 x64 build: target=$target, toolchain=$Toolchain, jobs=$Jobs, CRT=static"
 
   if ($Target -in @("all", "desktop")) {
     $desktopArgs = @(
@@ -97,27 +108,40 @@ try {
   }
 } finally {
   $env:RAYON_NUM_THREADS = $previousRayonThreads
+  $env:RUSTFLAGS = $previousRustFlags
+  $env:CFLAGS = $previousCFlags
+  $env:CXXFLAGS = $previousCxxFlags
 }
 
 if ($Check) { return }
 
+function Get-PeMachine([string]$Path) {
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    $reader = New-Object System.IO.BinaryReader($stream)
+    $stream.Position = 0x3c
+    $offset = $reader.ReadInt32()
+    $stream.Position = $offset + 4
+    return $reader.ReadUInt16()
+  } finally {
+    $stream.Dispose()
+  }
+}
+
 function Test-PeX64([string]$Path, [string]$Label) {
-  $objdump = Join-Path $MingwBin "objdump.exe"
-  $details = (& $objdump -p $Path) -join [Environment]::NewLine
+  $machine = Get-PeMachine $Path
+  if ($machine -ne 0x8664) {
+    throw "$Label must be a 64-bit x86-64 PE (machine 0x8664), got 0x$($machine.ToString('x4')): $Path"
+  }
+  $details = (& dumpbin.exe /nologo /dependents $Path 2>&1) -join [Environment]::NewLine
   if ($LASTEXITCODE -ne 0) { throw "PE inspection failed for ${Label}: $Path" }
-  if ($details -notmatch 'file format pei-x86-64') {
-    throw "$Label must be a 64-bit x86-64 PE: $Path"
-  }
   $blocked = @(
-    'libwinpthread[-_.0-9a-zA-Z]*\.dll',
-    'libgcc_s[-_.0-9a-zA-Z]*\.dll',
-    'libstdc\+\+[-_.0-9a-zA-Z]*\.dll'
-  ) | Where-Object { $details -match $_ }
+    'VCRUNTIME', 'MSVCP', 'ucrtbase', 'api-ms-win-crt',
+    'libwinpthread', 'libgcc_s', 'libstdc++'
+  ) | Where-Object { $details -match [regex]::Escape($_) }
   if ($blocked.Count -gt 0) {
-    throw "$Label imports MinGW runtime DLLs that are not shipped (release builds must link them statically): $($blocked -join ', ')"
+    throw "$Label imports a runtime DLL that is not shipped (release builds must use the static CRT): $($blocked -join ', ')"
   }
-  & (Join-Path $MingwBin "strip.exe") --strip-all $Path
-  if ($LASTEXITCODE -ne 0) { throw "strip failed for ${Label}: $Path" }
 }
 
 if ($Target -in @("all", "desktop")) {

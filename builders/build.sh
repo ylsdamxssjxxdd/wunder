@@ -35,7 +35,8 @@ Options:
                          win7-x86:    Win7-compatible Desktop or CLI PE
                                       (i686-win7-windows-gnu with -Z build-std).
                          win10-x64:   Windows 10/11 x64 Desktop or CLI PE
-                                      (x86_64-pc-windows-gnu, x86_64 host only).
+                                      (x86_64-pc-windows-msvc via cargo-xwin,
+                                      x86_64 host only).
                          macos-x64 / macos-arm64:
                                       Mach-O Desktop bundle input or CLI binary,
                                       packaged with build.sh pack-macos.
@@ -247,11 +248,11 @@ if [[ "$build_all" == 1 ]]; then
   build_one cli linux-x64
   build_one desktop win7-x86
   build_one cli win7-x86
-  if [[ "$host_arch" == x86_64 ]] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+  if [[ "$host_arch" == x86_64 ]] && command -v cargo-xwin >/dev/null && command -v clang-cl >/dev/null; then
     build_one desktop win10-x64
     build_one cli win10-x64
   else
-    echo "[wunder-build] MinGW64 cross compiler is absent; skipping win10-x64 (x86_64 host with gcc-mingw-w64-x86-64 required)"
+    echo "[wunder-build] cargo-xwin/clang-cl are absent; skipping win10-x64 (x86_64 host with MSVC cross tools required)"
   fi
   # macOS 默认只出 Apple Silicon；Intel 版留作显式 `-a macos-x64` 的按需构建。
   # 双架构只在准备好的宿主上追加，且永远是最后两项：-all 的失败点不应该落在

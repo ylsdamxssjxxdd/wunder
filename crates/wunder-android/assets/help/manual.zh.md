@@ -321,7 +321,7 @@ docker compose -f docker-compose-arm.yml up -d
 
 ## 部署
 
-- **系统**：Windows 7 x86 / Windows 10/11 x64（GNU 工具链）；Linux x64 / arm64（ubuntu 18.04 sysroot）。
+- **系统**：Windows 7 x86（GNU）/ Windows 10/11 x64（MSVC）；Linux x64 / arm64（ubuntu 18.04 sysroot）。
 - **获取**：随桌面版安装包一起装好；也可用 `cargo build --release -p wunder-cli` 自行构建。
 - **启动**：无必需参数，直接运行 `wunder-cli`；工作区默认是启动命令时所在的目录，`-C/--cd` 可指定其他目录。
 - **数据**：`WUNDER_HOME` → `~/.wunder`；运行时配置与 SQLite 状态在 `~/.wunder/cli/WUNDER_TEMP/`，用户配置 `~/.wunder/config.toml`，引擎配置与桌面版共用同一份。
@@ -346,7 +346,7 @@ docker compose -f docker-compose-arm.yml up -d
 
 ## 系统与终端
 
-- Windows 7 x86 / Windows 10/11 x64（GNU 工具链）；Linux x64 / arm64，ubuntu 18.04 为基线。
+- Windows 7 x86（GNU）/ Windows 10/11 x64（MSVC）；Linux x64 / arm64，ubuntu 18.04 为基线。
 - 终端要有 UTF-8 与宽字符支持，中文与 emoji 才不错位；`TERM` 缺失或过简时颜色与边框会退化成纯文本。
 - 运行形态由 TTY 决定：stdin / stdout / stderr 都是 TTY 时进交互界面；被重定向或进管道时自动降级为一次性执行，脚本与 `curl … |` 这类调用走这条。
 - 不监听端口，也没有常驻后台服务；互通隧道与云端相关子命令是出站连接。
@@ -2052,7 +2052,7 @@ wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口�
 | 系统 | 做法 |
 | --- | --- |
 | Windows 7 32 位 | 专用 `i686-win7-windows-gnu` Tier 3 目标 + build-std 离线工具链 |
-| Windows 10/11 64 位 | 标准 `x86_64-pc-windows-gnu` 目标 + 现代 Rust 工具链（PerMonitorV2 DPI、长路径、Segment Heap 清单） |
+| Windows 10/11 64 位 | 标准 `x86_64-pc-windows-msvc` 目标 + 现代 Rust 工具链（静态 CRT、PerMonitorV2 DPI、长路径、Segment Heap 清单） |
 | Ubuntu 18.04 x64 / arm64 | 离线构建链与 sysroot |
 
 ## 运行环境约束
