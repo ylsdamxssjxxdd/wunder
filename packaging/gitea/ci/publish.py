@@ -48,8 +48,17 @@ def main():
             return json.loads(content) if content else None
 
     release_path = prefix + "/releases/tags/" + quote(tag, safe="")
+    release_body = ("离线套件自动构建：Windows 7 x86 与 Windows 10/11 x64 安装包、"
+                    "Ubuntu 18.04 x86_64/ARM64 桌面归档与安装包、macOS x64/arm64 归档，"
+                    "以及安卓 arm64 APK（内嵌 proot Ubuntu 与离线工具包）。"
+                    "各任务独立上传附件，完成与否以 Actions 任务状态为准。")
     try:
         release = api("GET", release_path)
+        # 同一 Release 由多个架构任务共同补附件；说明文案也在这里收敛，
+        # 避免早期创建后一直保留旧平台列表。
+        if release.get("body") != release_body:
+            release = api("PATCH", prefix + "/releases/" + str(release["id"]),
+                          {"body": release_body})
     except HTTPError as error:
         if error.code != 404:
             raise
@@ -57,9 +66,7 @@ def main():
             release = api("POST", prefix + "/releases", {
                 "tag_name": tag, "target_commitish": commit,
                 "name": "Offline build " + run + " (" + commit[:12] + ")",
-                "body": "离线套件自动构建：三个桌面程序（Win7 x86 exe、Ubuntu 18.04 x86_64 与 ARM64 桌面归档）、"
-                        "两组 Linux 安装包（.portable、.run）与安卓 arm64 APK（内嵌 proot Ubuntu 与离线工具包）。"
-                        "各任务独立上传附件，完成与否以 Actions 任务状态为准。",
+                "body": release_body,
                 "draft": False, "prerelease": True})
         except HTTPError as conflict:
             if conflict.code not in (409, 422):
