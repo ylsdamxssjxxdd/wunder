@@ -31,7 +31,7 @@ updated_at: 2026-12-07
 | `opt/rg` | Windows 7 为 14.1.0；Windows 10+ 为 16.0.0；Linux 14.1.1 | 搜索内容与命令行检索 |
 | `opt/ffmpeg` | Windows 7 为静态 4.4.1（不含 `ffprobe`）；Windows 10+ 为静态 6.1.1（含 `ffprobe`） | 抽帧、抽音轨、转码 |
 | `opt/7zip` | Windows 7 为 25.01；Windows 10+ 为 26.06 | 压缩包打包与解压 |
-| `opt/browser` | Windows 7 内置 Chrome 109；Windows 10+ 内置 Playwright 配对的 Chrome for Testing（Chromium 159）；Linux amd64 为 Chrome for Testing 122，arm64 为 Chromium 120 | 浏览器工具的离线内核；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向，`chromium.launch()` 无需指定路径也不会下载 |
+| `opt/browser` | Windows 7 内置 Chrome 109；Windows 10+ 不内置，运行时使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 122，arm64 为 Chromium 120 | 浏览器工具的离线内核（Win10+ 回退到系统浏览器）；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向，`chromium.launch()` 无需指定路径也不会下载 |
 | `opt/powershell` | Windows 7 为 PowerShell 7.1.7；Windows 10+ 为 7.7.0 | 命令执行 |
 
 组件版本跟随补充包走，不随程序本体升级；换机器时整个安装根一起复制即可，`opt/` 会跟过去。
@@ -39,7 +39,7 @@ updated_at: 2026-12-07
 ## 系统依赖
 
 - Windows 7 x86 或 Windows 10/11 x64；Linux 以 ubuntu 18.04 为基线（glibc 2.27），更老的 glibc 不行，更新的发行版可用。
-- 界面与运行库都打进 `app/desktop`，系统不需要另装 GTK、Python 或浏览器。
+- 界面与运行库都打进 `app/desktop`，系统不需要另装 GTK 或 Python；Windows 10/11 的浏览器功能使用系统 Edge/Chrome。
 - 安装 `.run` 时需要系统有 `xz`（Ubuntu 18.04 及更新版本默认自带；最小化系统补 `xz-utils`）。装好之后运行不再依赖它。
 
 ## 数据库、端口与网络

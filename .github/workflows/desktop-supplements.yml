@@ -48,10 +48,10 @@ jobs:
           # 同时是最后一个提供自包含 win-x86 zip 的版本；清单里的 SHA256 变更即触发重建。
           pwsh_pin='powershell-7.1.7-win-x86.zip-sha256-D10F8EE270E94ABD45892DC56765EA5FA6BF84A2D8E5B37EC40B78D195A8F65F'
           echo "win7_key=wunder-supplement-win7-ia32-v5-${win7_hash}-${browser_pin}-${pwsh_pin}" >> "$GITHUB_OUTPUT"
-          # Win10 包的输入全部由清单与 requirements 固定；Playwright 版本同时决定
-          # 内置 Chromium 的 revision，清单一变更即触发重建。
+          # Win10 包的输入全部由清单与 requirements 固定；Playwright 只保留驱动，
+          # 不再下载浏览器，清单一变更即触发重建。
           win10_hash="${{ hashFiles('packaging/windows/scripts/build_windows_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win10-supplement-manifest.json', 'packaging/python/requirements-win10-common.txt', 'config/matplotlibrc') }}"
-          echo "win10_key=wunder-supplement-win10-x64-v1-${win10_hash}" >> "$GITHUB_OUTPUT"
+          echo "win10_key=wunder-supplement-win10-x64-v2-${win10_hash}" >> "$GITHUB_OUTPUT"
           echo "linux_amd64_key=wunder-supplement-linux-amd64-v3-${linux_hash}" >> "$GITHUB_OUTPUT"
           echo "linux_arm64_key=wunder-supplement-linux-arm64-v3-${linux_hash}" >> "$GITHUB_OUTPUT"
           # macOS 补充包只有 arm64：清单里的 Chromium/ripgrep pin 与构建脚本共同决定缓存。
@@ -255,9 +255,8 @@ jobs:
           }
           if ($meta.node.bundled -ne $true -or $meta.node.version -ne '26.14.0') { throw "unexpected Node: $($meta.node.version) bundled=$($meta.node.bundled)" }
           if ($meta.powershell.bundled -ne $true -or $meta.powershell.version -ne '7.7.0') { throw "unexpected PowerShell: $($meta.powershell.version)" }
-          if ($meta.browser.bundled -ne $true) { throw 'supplement metadata says the Playwright browser is not bundled' }
-          if ($meta.browser.expectedExe -notmatch '^opt/browser/chromium-\d+/chrome-win64/chrome\.exe$') {
-            throw "browser is not staged in the modern Playwright registry layout: $($meta.browser.expectedExe)"
+          if ($meta.browser.bundled -eq $true -or $meta.browser.installBrowser -eq $true -or $meta.browser.expectedExe) {
+            throw "Win10 supplement must not bundle a browser (bundled=$($meta.browser.bundled), installBrowser=$($meta.browser.installBrowser), expectedExe=$($meta.browser.expectedExe))"
           }
           if ($meta.ffmpeg.ffprobeBundled -ne $true) { throw 'supplement metadata says ffprobe is not bundled' }
           $required = @(
@@ -291,8 +290,10 @@ jobs:
           $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
           $foreign = New-Object System.Collections.Generic.List[string]
           $peCount = 0
+          $browserEntries = 0
           try {
             foreach ($entry in $archive.Entries) {
+              if ($entry.FullName -match '^opt[\\/]browser[\\/]') { $browserEntries++ }
               if ($entry.FullName -notmatch '\.(exe|dll|pyd|node)$') { continue }
               $stream = $entry.Open()
               try {
@@ -322,10 +323,11 @@ jobs:
               }
             }
           } finally { $archive.Dispose() }
+          if ($browserEntries -gt 0) { throw "Win10 supplement still contains $browserEntries opt/browser entr(ies)" }
           if ($foreign.Count -gt 0) {
             throw "supplement has $($foreign.Count) foreign-architecture PE file(s): $($foreign -join '; ')"
           }
-          Write-Host "Win10 supplement verified: $peCount PE files, Playwright browser $($meta.browser.version)"
+          Write-Host "Win10 supplement verified: $peCount PE files, no bundled browser (system Edge/Chrome fallback)"
       - uses: actions/upload-artifact@v4
         with:
           name: supplement-win10-x64

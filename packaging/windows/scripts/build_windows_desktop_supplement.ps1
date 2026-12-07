@@ -1546,6 +1546,15 @@ if (-not [string]::IsNullOrWhiteSpace($playwrightBrowserInstalledRel)) {
 } else {
   Write-Step 'bundled browser disabled in manifest (browser.enabled=false)'
 }
+if (-not $browserBundled) {
+  # A previous stage may still carry opt/browser; never let a no-browser pack
+  # inherit it when this run is rebuilt with -PruneOnly or -SkipBrowser.
+  $staleBrowserRoot = Join-Path $packRoot $browserDestRel
+  if (Test-Path -LiteralPath $staleBrowserRoot) {
+    Remove-Tree $staleBrowserRoot
+    Write-Step "removed stale browser tree $staleBrowserRoot"
+  }
+}
 
 # ---------------------------------------------------------------------------
 # Prune (wheel tests, foreign-architecture PE files, MinGit extras)
@@ -1580,7 +1589,7 @@ foreach ($mod in $validate) {
 # ---------------------------------------------------------------------------
 # Metadata + archive
 # ---------------------------------------------------------------------------
-$browserNote = if ($browserBundled) { "bundled Chromium $browserVersion at opt/browser/$browserExeRel (Playwright registry layout); the browser_* tools and plain playwright.chromium.launch() resolve it automatically" } elseif ($browserInstalled) { 'Playwright Chromium in opt/python/ms-playwright' } else { 'not bundled; the browser_* tools reuse a locally installed browser' }
+$browserNote = if ($browserBundled) { "bundled Chromium $browserVersion at opt/browser/$browserExeRel (Playwright registry layout); the browser_* tools and plain playwright.chromium.launch() resolve it automatically" } elseif ($browserInstalled) { 'Playwright Chromium in opt/python/ms-playwright' } else { 'not bundled; the browser_* tools use the system Edge/Chrome (or an existing local Playwright browser)' }
 $readmeText = @'
 Wunder Desktop Windows supplement (__ARCH__, profile: __PROFILE__)
 
@@ -1670,7 +1679,7 @@ $metaObj = [ordered]@{
     installed = $browserInstalled
     bundled = $browserBundled
     version = $browserVersion
-    expectedExe = ('opt/browser/' + $browserExeRel)
+    expectedExe = if ($browserBundled) { 'opt/browser/' + $browserExeRel } else { '' }
     source = if ($browserBundled) { $browserSourceLeaf } else { '' }
   }
   failedPackages = [string[]]$failedPackages

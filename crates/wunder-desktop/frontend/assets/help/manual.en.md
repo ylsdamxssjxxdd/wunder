@@ -124,7 +124,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 | `opt/rg` | 14.1.0 (Windows 7); 16.0.0 (Windows 10+); 14.1.1 (Linux) | Content search and terminal search |
 | `opt/ffmpeg` | static 4.4.1 (Windows 7, no `ffprobe`); static 6.1.1 (Windows 10+, includes `ffprobe`) | Frame and audio extraction, transcoding |
 | `opt/7zip` | 25.01 (Windows 7); 26.06 (Windows 10+) | Archive packing and unpacking |
-| `opt/browser` | Chrome 109 (win32) on Windows 7; Playwright-paired Chrome for Testing / Chromium 159 on Windows 10+; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool; it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
+| `opt/browser` | Chrome 109 (win32) on Windows 7; not bundled on Windows 10+, which uses the system Edge/Chrome; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool (Windows 10+ falls back to the system browser); it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
 | `opt/powershell` | PowerShell 7.1.7 (Windows 7); PowerShell 7.7.0 (Windows 10+) | Command execution |
 
 Components follow the supplement, not the app version. Moving machines means copying the whole install root; `opt/` travels with it.
@@ -132,7 +132,7 @@ Components follow the supplement, not the app version. Moving machines means cop
 ## System dependencies
 
 - Windows 7 x86 or Windows 10/11 x64; Linux with ubuntu 18.04 as the baseline (glibc 2.27). Older glibc will not do; newer distributions are fine.
-- The UI and its libraries ship inside `app/desktop`; the system needs no GTK, Python or browser of its own.
+- The UI and its libraries ship inside `app/desktop`; the system needs no GTK or Python of its own. On Windows 10/11 the browser features use the system Edge/Chrome.
 - Installing the `.run` needs `xz` (present by default on ubuntu 18.04 and later; minimal images need `xz-utils`). Running afterwards does not.
 
 ## Database, ports and network

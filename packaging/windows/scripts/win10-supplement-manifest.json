@@ -19,7 +19,7 @@
     "version": "",
     "dest": "opt\\browser",
     "expectedExe": "",
-    "note": "Win10 包不投喂固定 Chrome；python.installBrowser 用内置 Playwright 驱动安装同一版本配对的 Chrome for Testing（chromium-<revision>/chrome-win64/chrome.exe），构建脚本会从实际安装目录回填版本与路径。"
+    "note": "Win10/11 包不内置浏览器，运行时优先探测系统 Edge，其次系统 Chrome；Playwright 只随 Python 包提供驱动，不再下载 Chromium。"
   },
   "node": {
     "version": "26.14.0",
@@ -43,7 +43,7 @@
     "version": "3.13.7",
     "source": "python.org embeddable package (last 3.13 bugfix build with Windows binaries)",
     "defaultPackageIndexUrl": "https://pypi.tuna.tsinghua.edu.cn/simple",
-    "installBrowser": true,
+    "installBrowser": false,
     "browsersPath": "opt\\browser",
     "bootstrap": {
       "getPipUrl": "https://bootstrap.pypa.io/get-pip.py",
@@ -87,7 +87,7 @@
     "notes": [
       "Python 3.13.7 是 3.13 线上最后一个带官方 Windows 二进制的版本（之后的 3.13.x 只有源码），也是 Win10/11 x64 的现代基线。",
       "embeddable 包解压即用；构建脚本打开 python313._pth 的 import site 并把 Lib/site-packages 加入搜索路径。",
-      "Playwright 1.65.3 的 win_amd64 wheel 自带现代 Node driver；浏览器由 playwright install chromium 安装到 opt/browser，与驱动版本严格配对。"
+      "Playwright 1.65.3 的 win_amd64 wheel 自带现代 Node driver，用于驱动系统 Edge/Chrome 或用户自行安装的 Chromium，补充包不再下载浏览器。"
     ],
     "archives": {
       "x64": {

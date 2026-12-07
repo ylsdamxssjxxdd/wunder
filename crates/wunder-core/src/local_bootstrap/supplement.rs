@@ -3,7 +3,7 @@
 mod browser;
 
 use browser::bundled_playwright_browsers_path;
-pub use browser::{bundled_browser_bin, playwright_browsers_root};
+pub use browser::{bundled_browser_bin, playwright_browsers_root, system_browser_bin};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
@@ -344,6 +344,13 @@ pub fn configure_runtime_env(roots: &[PathBuf]) {
             // keep Playwright's validation.
             std::env::set_var("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS", "1");
         }
+        if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
+            std::env::set_var("WUNDER_BROWSER_BIN", &browser);
+        }
+    } else if let Some(browser) = system_browser_bin() {
+        // Modern Windows packs ship no browser; publish the system Edge/Chrome
+        // so skill scripts and the browser bridge do not fall back to a
+        // Playwright download that is not present offline.
         if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
             std::env::set_var("WUNDER_BROWSER_BIN", &browser);
         }

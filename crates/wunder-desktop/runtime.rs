@@ -71,7 +71,7 @@ pub struct DesktopSettings {
     #[serde(default)]
     pub ffmpeg_path: String,
     /// User-picked browser executable for the browser tool bridge. Empty keeps
-    /// the bundled `opt/browser` discovery.
+    /// the bundled `opt/browser` discovery, then falls back to system Edge/Chrome.
     #[serde(default)]
     pub browser_path: String,
     /// User-picked Node used by the write-receipt syntax check for `.js`/`.ts`.
@@ -1568,10 +1568,11 @@ fn resolve_embedded_ffmpeg_bin(app_dir: &Path) -> Option<PathBuf> {
         })
 }
 
-/// Chromium ships in the supplement under `opt/browser`, either in the bare
+/// Chromium may ship in the supplement under `opt/browser`, either in the bare
 /// `chrome-win/` layout or in Playwright's `chromium-<revision>/` registry
-/// layout; the browser tool enum has no Browser arm, so roots are searched
-/// through the shared supplement helper.
+/// layout; when it does not, the caller falls back to the system Edge/Chrome.
+/// The browser tool enum has no Browser arm, so roots are searched through the
+/// shared supplement helper.
 fn resolve_embedded_browser_bin(app_dir: &Path) -> Option<PathBuf> {
     wunder_server::local_bootstrap::supplement::bundled_browser_bin(
         &embedded_supplement_roots_for_env(app_dir),
@@ -1617,23 +1618,29 @@ fn system_shell_bin() -> Option<PathBuf> {
 fn system_browser_bin() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let mut candidates = Vec::new();
-        for root in [
+        let roots: Vec<PathBuf> = [
             std::env::var_os("ProgramFiles"),
             std::env::var_os("ProgramFiles(x86)"),
             std::env::var_os("LocalAppData"),
         ]
         .into_iter()
         .flatten()
-        {
-            let root = PathBuf::from(root);
-            candidates.push(root.join("Google/Chrome/Application/chrome.exe"));
+        .map(PathBuf::from)
+        .collect();
+        // Edge first across every root: on x64 Windows Edge usually lives in
+        // Program Files (x86), and checking each root's Chrome first would let
+        // a Program Files Chrome shadow it.
+        let mut candidates = Vec::new();
+        for root in &roots {
             candidates.push(root.join("Microsoft/Edge/Application/msedge.exe"));
+        }
+        for root in &roots {
+            candidates.push(root.join("Google/Chrome/Application/chrome.exe"));
         }
         candidates
             .into_iter()
             .find(|path| path.is_file())
-            .or_else(|| search_path_for("chrome").or_else(|| search_path_for("msedge")))
+            .or_else(|| search_path_for("msedge").or_else(|| search_path_for("chrome")))
     }
     #[cfg(not(windows))]
     {

@@ -43,6 +43,50 @@ pub fn bundled_browser_bin(roots: &[PathBuf]) -> Option<PathBuf> {
     })
 }
 
+/// First installed system browser, used when the supplement ships none.
+///
+/// Windows 10/11 always has Edge and may have Chrome; macOS has no system
+/// Chromium guaranteed but Chrome/Edge in `/Applications` are the realistic
+/// targets. Linux local forms keep the bundled browser, so there is no
+/// system fallback here.
+pub fn system_browser_bin() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let program_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+        let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let local_appdata = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let mut candidates = Vec::new();
+        for base in [&program_files_x86, &program_files].into_iter().flatten() {
+            candidates.push(base.join("Microsoft/Edge/Application/msedge.exe"));
+        }
+        for base in [&program_files, &program_files_x86, &local_appdata]
+            .into_iter()
+            .flatten()
+        {
+            candidates.push(base.join("Google/Chrome/Application/chrome.exe"));
+        }
+        candidates.into_iter().find(|path| path.is_file())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            roots.push(home.join("Applications"));
+        }
+        let mut candidates = Vec::new();
+        for root in &roots {
+            candidates.push(root.join("Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
+            candidates.push(root.join("Google Chrome.app/Contents/MacOS/Google Chrome"));
+            candidates.push(root.join("Chromium.app/Contents/MacOS/Chromium"));
+        }
+        candidates.into_iter().find(|path| path.is_file())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        None
+    }
+}
+
 /// Directory names a Playwright registry entry may use for the browser tree.
 ///
 /// Chrome 109-era packs used the archive naming (`chrome-win`/`chrome-linux`);

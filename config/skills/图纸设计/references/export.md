@@ -320,8 +320,9 @@ path under the resolved skill directory: `python <skill-dir>/scripts/export_png.
 
 The helper resolves the browser itself, in this order: a bundled Playwright
 registry next to the interpreter (`opt/python/ms-playwright`, the Linux
-supplement) → `WUNDER_BROWSER_BIN` (set by 蛹 when the supplement carries a
-browser) → the supplement's own `opt/browser/…` layout (Chrome 109 on win7
+supplement) → `WUNDER_BROWSER_BIN` (set by the runtime to the supplement
+browser, or to system Edge/Chrome when the pack carries none) → the
+supplement's own `opt/browser/…` layout (Chrome 109 on win7
 ia32) → Playwright's default registry. So on the supplement you need no extra
 flag; on a machine with none of the above, `chromium.launch()` reports the
 missing executable and you fall back to delivering HTML.

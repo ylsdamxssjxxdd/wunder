@@ -292,7 +292,7 @@ def playwright_chromium():
     return None
 
 def chrome_executable():
-    """优先用补充包里的 Chrome；其次用 Playwright 自带 Chromium。"""
+    """优先用运行时发布的浏览器（补充包或系统 Edge/Chrome）；其次用 Playwright 自带 Chromium。"""
     env = os.environ.get("WUNDER_CHROME_PATH", "").strip() or os.environ.get("WUNDER_BROWSER_BIN", "").strip()
     if env and Path(env).is_file():
         return Path(env)

@@ -240,7 +240,7 @@ PNG 生成后必须主动展示给你所服务的用户：有 `send_file_to_user
 ## 13. 与 wunder 运行时的边界
 
 - 本技能不调用 `pip`、不下载字体、不装浏览器、不跑任何"环境体检"脚本（`doctor` 类检查未随包发布，别自己发明）。能力缺失就如实报告缺哪条、交付能交付的部分。
-- 环境差异：Linux 舰体/蜂巢的补充包带 Playwright Chromium，PNG 开箱可出；win7 ia32 只有 Chrome 109，走 `executable_path` 由脚本自动解析，若仍失败则交付 HTML/SVG 并说明原因。
+- 环境差异：Linux 补充包带 Playwright Chromium，PNG 开箱可出；win7 ia32 只有 Chrome 109，Win10/11 使用系统 Edge/Chrome，走 `executable_path` 由脚本自动解析，若仍失败则交付 HTML/SVG 并说明原因。
 - PNG 导出用脚本自带浏览器，不经过 `browser` 工具，因此不受 `browser` 的 `file://` 策略限制；也不要用 `browser` 工具的 screenshot 去替代它。
 - 上下文纪律：SKILL.md 一次载入即够用；类型文件按需读小节；`primitive-icons.md` 很大，只按单个图标读。
 - 交付口径：图纸是给人看的文件，命名清晰（`<slug>.html` / 同名 `<slug>.png`，深色/完整版用 `<slug>-dark.html` / `<slug>-full.html`），放在用户项目目录，回复里给出文件路径而不是内容粘贴。**每次交付都带 `.png` 并发给用户**，默认 `scale=2`；`send_file_to_user` 可用时直接发文件，不可用时给绝对路径。

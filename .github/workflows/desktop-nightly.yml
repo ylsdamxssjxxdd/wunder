@@ -413,7 +413,14 @@ jobs:
             if ($meta.powershell.bundled -ne $true -or $meta.powershell.version -ne '7.7.0') {
               throw "supplement PowerShell is $($meta.powershell.version); rebuild the Desktop Supplements release"
             }
-            if ($meta.browser.bundled -ne $true) { throw 'supplement does not bundle Chromium' }
+            if ($meta.browser.bundled -eq $true -or $meta.browser.installBrowser -eq $true -or $meta.browser.expectedExe) {
+              throw "supplement must not bundle a browser; rebuild the Desktop Supplements release"
+            }
+            foreach ($entry in $zip.Entries) {
+              if ($entry.FullName -match '^opt[/\\]browser[/\\]') {
+                throw "supplement still contains opt/browser; rebuild the Desktop Supplements release"
+              }
+            }
             foreach ($entryName in @('opt/python/python.exe', 'opt/node/node.exe', 'opt/git/cmd/git.exe', 'opt/ffmpeg/bin/ffprobe.exe')) {
               $entry = $zip.GetEntry($entryName)
               if (-not $entry) { $entry = $zip.GetEntry(($entryName -replace '/', '\')) }
@@ -422,7 +429,7 @@ jobs:
             $psEntry = $zip.GetEntry('opt/powershell/pwsh.exe')
             if (-not $psEntry) { $psEntry = $zip.GetEntry('opt\powershell\pwsh.exe') }
             if (-not $psEntry) { throw 'supplement does not contain opt/powershell/pwsh.exe' }
-            Write-Host "Win10 supplement: Playwright 1.65.3, Node 26.14.0, PowerShell 7.7.0, Chromium bundled"
+            Write-Host "Win10 supplement: Playwright 1.65.3 driver, Node 26.14.0, PowerShell 7.7.0, no bundled browser (system Edge/Chrome)"
           } finally {
             $zip.Dispose()
           }
@@ -920,7 +927,7 @@ jobs:
           gh release create nightly \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Wunder Desktop Installers（Windows 7 x86 / Windows 10+ x64 / Ubuntu 18.04 x86_64 / Ubuntu 18.04 ARM64 / Android arm64 / macOS arm64）" \
-            --notes "从本页下载对应产物：Windows 7 32 位 setup、Windows 10/11 64 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64 的桌面 .app 与命令行归档。安装包自带运行环境（Win10 x64 包内置 Python 3.13、Node 26、Chromium、PowerShell 7.7 等现代组件）；macOS 的 .app 已内置补充包（Chromium 与 ripgrep），未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
+            --notes "从本页下载对应产物：Windows 7 32 位 setup、Windows 10/11 64 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64 的桌面 .app 与命令行归档。安装包自带运行环境（Win10 x64 包内置 Python 3.13、Node 26、PowerShell 7.7 等现代组件，浏览器使用系统 Edge/Chrome；Win7 包内置 Chrome 109）；macOS 的 .app 已内置补充包（Chromium 与 ripgrep），未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
             --prerelease --latest=false --target "${GITHUB_SHA}"
           find installer-assets macos-assets android-assets -type f -maxdepth 2 -print0 | while IFS= read -r -d '' asset; do
             gh release upload nightly "$asset" --repo "${GITHUB_REPOSITORY}" --clobber
