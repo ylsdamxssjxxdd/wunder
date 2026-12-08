@@ -98,7 +98,8 @@ ensure_runtime_bundle() {
 
   pkg_dir="${source}/${sub}"
   [ -d "${pkg_dir}" ] || return 0
-  if ! find "${pkg_dir}" -maxdepth 1 -name '*.tar.gz' -print -quit 2>/dev/null | grep -q .; then
+  # rustbuilder 体积数 GB，由用户自行放置，入口不自动解包。
+  if ! find "${pkg_dir}" -maxdepth 1 -name '*.tar.gz' ! -name 'rustbuilder-*.tar.gz' -print -quit 2>/dev/null | grep -q .; then
     return 0
   fi
 
@@ -106,6 +107,7 @@ ensure_runtime_bundle() {
   local want
   want="$(cd "${pkg_dir}" &&
     for bundle in *.tar.gz; do
+      case "${bundle}" in rustbuilder-*) continue ;; esac
       printf '%s:%s\n' "${bundle}" "$(stat -c '%s' "${bundle}" 2>/dev/null || echo 0)"
     done | sha256sum | cut -d' ' -f1)"
 
@@ -123,6 +125,7 @@ ensure_runtime_bundle() {
 
   local bundle
   for bundle in "${pkg_dir}"/*.tar.gz; do
+    case "${bundle}" in *rustbuilder-*) continue ;; esac
     tar -xzf "${bundle}" -C "${target}" ||
       printf '%s\n' "[docker][runtime] failed to unpack ${bundle}" >&2
   done

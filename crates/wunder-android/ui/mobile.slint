@@ -2668,6 +2668,17 @@ export component MobileWindow inherits Window {
                         }
                     }
                     SheetAction {
+                        icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/list-check.svg");
+                        label: "多选";
+                        clicked => {
+                            // 从这一条线程进入多选，并顺手勾上它：线程区不再
+                            // 常驻多选按钮，这里是唯一入口。
+                            root.thread-sheet-open = false;
+                            root.set-thread-selection(true);
+                            root.toggle-session-selection(root.thread-sheet-id);
+                        }
+                    }
+                    SheetAction {
                         icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/box-archive.svg");
                         label: "归档";
                         clicked => {

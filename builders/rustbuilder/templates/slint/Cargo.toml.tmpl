@@ -1,0 +1,38 @@
+[package]
+name = "__APP_NAME__"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+build = "build.rs"
+
+[dependencies]
+anyhow = "1"
+slint = { version = "=1.19.1", default-features = false, features = [
+    "backend-winit",
+    "compat-1-2",
+    "renderer-software",
+    "std",
+] }
+
+[build-dependencies]
+slint-build = { version = "=1.19.1" }
+
+# wunder 的 Slint 补丁：与桌面版同一套 fork，界面行为与 Win7 兼容性保持一致。
+# 这些目录由脚手架从 rustbuilder/slint/vendor 复制到本项目的 vendor/。
+[patch.crates-io]
+i-slint-compiler = { path = "vendor/i-slint-compiler-1.19" }
+i-slint-backend-winit = { path = "vendor/i-slint-backend-winit-1.19" }
+i-slint-common = { path = "vendor/i-slint-common-1.19" }
+i-slint-core = { path = "vendor/i-slint-core-1.19" }
+i-slint-renderer-software = { path = "vendor/i-slint-renderer-software-1.19" }
+softbuffer = { path = "vendor/softbuffer-0.4.8" }
+fontique = { path = "vendor/fontique-0.12" }
+parley = { path = "vendor/parley-0.12" }
+winit = { path = "vendor/winit-0.30.2" }
+arboard = { path = "vendor/arboard-3.7.0-win7" }
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 8

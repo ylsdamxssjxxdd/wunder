@@ -302,3 +302,34 @@ WUNDER_PACKS_SRC=/tmp/wunder-packs bash builders/stage-android-ubuntu.sh
 ```
 
 浏览器包构建脚本会在 qemu chroot 中实际用 Playwright 启动 Chromium 并读取内联页面，同时检查 Playwright 导入、Chromium 版本与动态库依赖。Android 端默认追加 `--no-zygote`、`--no-sandbox`、`--disable-dev-shm-usage`、`--disable-gpu`：proot 的 ptrace 环境无法运行 Chromium 的 zygote 进程模型，渲染进程改为直接启动。browser 包压缩后约 166 MB，APK 与首次安装空间会相应增加。
+
+## 智能体 Rust 构建包（rustbuilder）
+
+给服务端智能体离线构建 Rust 程序用的自包含工具链包，随 wunder 运行时目录分发。它从
+离线 SDK 打包，不重新下载组件：工具链、MinGW、vendor 快照都直接取自
+`Rust-builder/<profile>/offline`，再加仓库里的 Slint 补丁与项目模板。
+
+```bash
+# arm64 服务器：默认读 ../Rust-builder/kylin-arm，产物写 config/runtime/linux-arm64
+bash builders/pack-rustbuilder.sh --install
+
+# x86_64 机器或自定义路径
+bash builders/pack-rustbuilder.sh --profile kylin-x86 --output target/rustbuilder
+
+# 离线环境：把 zig 0.13.0 放到 ../Rust-builder/<profile>/tools/zig/zig 会自动复用，
+# 也可以显式指定 tarball 或目录，避免打包阶段联网
+bash builders/pack-rustbuilder.sh --zig /path/zig-linux-aarch64-0.13.0.tar.xz --install
+bash builders/pack-rustbuilder.sh --zig /path/zig-linux-aarch64-0.13.0 --install
+```
+
+包内提供三个目标：`linux-arm64`、`linux-x64`（zig 交叉链接，glibc ≥ 2.17）、
+`win7-x86`（SDK 的 MinGW 包装器 + nightly `-Z build-std`，静态 CRT）。依赖只能来自
+包内 `vendor/` 快照（约 1200 个 crate），因此不要引入需要目标侧 C 库的 crate。
+
+入口不解包这个包（体积数 GB），`rustbuilder-*.tar.gz` 会被
+`scripts/docker-rust-entry.sh` 跳过。需要时手动解到容器可读的位置，例如
+`/opt/wunder-runtime/rustbuilder`，或在技能里用 `WUNDER_RUSTBUILDER_ROOT` 指向解包目录；
+解包后根目录应有 `env.sh`、`toolchains/`、`vendor/`。
+
+配套的「Rust 程序构建」技能单独交付（不随仓库分发），智能体侧只调用包内的 `env.sh`、
+模板和 `catalog.txt`，不联网、不写包目录。

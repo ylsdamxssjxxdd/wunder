@@ -296,7 +296,7 @@ fn reasoning_effort_rejected(status: u16, body: &str) -> bool {
 fn degraded_reasoning_effort(current: &str) -> Option<Option<String>> {
     match current {
         "high" | "xhigh" => Some(Some("medium".to_string())),
-        "minimal" | "low" | "medium" => Some(None),
+        "minimal" | "low" | "medium" | "none" => Some(None),
         _ => None,
     }
 }
@@ -313,6 +313,16 @@ fn should_emit_vllm_chat_template_kwargs(config: &LlmModelConfig) -> bool {
     matches!(
         provider.as_str(),
         "openai_compatible" | "vllm" | "vllm_ascend" | "vllm_omni"
+    )
+}
+
+/// Responses 的 `reasoning.effort` 是 OpenAI 标准字段，openai_compatible 网关
+/// 仍按标准下发；只有明确配置成自建 vLLM 系时才把关闭信号收敛到
+/// `enable_thinking=false`。
+fn should_omit_none_effort_from_responses(config: &LlmModelConfig) -> bool {
+    matches!(
+        normalize_provider(config.provider.as_deref()).as_str(),
+        "vllm" | "vllm_ascend" | "vllm_omni"
     )
 }
 
@@ -2114,7 +2124,13 @@ impl LlmClient {
         if let Some(reasoning_effort) =
             normalize_reasoning_effort(self.config.reasoning_effort.as_deref())
         {
-            if reasoning_effort != "none"
+            if reasoning_effort == "none" && should_emit_enable_thinking_flag(&self.config) {
+                // Qwen/vLLM 系模板的关闭开关是 `enable_thinking=false`。Qwen4
+                // 的 reasoning_effort 只认 xhigh/high/low，收到 "none" 会直接
+                // raise_exception（vllm-ascend 对顶层字段的老版本协议也会
+                // 400），所以关思考时不再下发 reasoning_effort，只由
+                // `apply_disable_thinking_controls` 下发关闭字段。
+            } else if reasoning_effort != "none"
                 && should_route_reasoning_effort_via_template(&self.config)
             {
                 insert_chat_template_kwarg(
@@ -2192,7 +2208,12 @@ impl LlmClient {
             payload["temperature"] = json!(round_f32(self.config.temperature.unwrap_or(0.7)));
         }
         if let Some(reasoning_effort) = effort {
-            payload["reasoning"] = json!({ "effort": reasoning_effort });
+            // 与 chat completions 同一契约：Qwen/vLLM 系端点关思考只认
+            // `enable_thinking=false`，下发 effort=none 会被模板或协议层拒绝。
+            if !(reasoning_effort == "none" && should_omit_none_effort_from_responses(&self.config))
+            {
+                payload["reasoning"] = json!({ "effort": reasoning_effort });
+            }
         }
         payload["max_output_tokens"] = json!(resolved_max_output(&self.config));
         if !openai_options {
@@ -5195,8 +5216,11 @@ mod tests {
         let stored = payloads.lock().expect("lock payloads");
         assert_eq!(stored[0]["thinking_token_budget"], 2);
         assert!(stored[0].get("reasoning_effort").is_none());
-        assert_eq!(stored[1]["reasoning_effort"], "none");
+        // 关思考重发只带 enable_thinking=false，不再带 reasoning_effort=none：
+        // Qwen4 模板不认 none，vllm-ascend 老协议也会直接 400。
+        assert!(stored[1].get("reasoning_effort").is_none());
         assert_eq!(stored[1]["enable_thinking"], false);
+        assert_eq!(stored[1]["chat_template_kwargs"]["enable_thinking"], false);
         assert!(stored[1].get("thinking_token_budget").is_none());
         assert_eq!(response.content, "no-think answer");
         assert_eq!(
@@ -5302,7 +5326,7 @@ mod tests {
 
         assert_eq!(hits.load(Ordering::SeqCst), 3);
         let stored = payloads.lock().expect("lock payloads");
-        assert_eq!(stored[1]["reasoning_effort"], "none");
+        assert!(stored[1].get("reasoning_effort").is_none());
         assert!(stored[2].get("reasoning_effort").is_none());
         assert_eq!(response.content, "masked answer");
         assert_eq!(
@@ -6070,7 +6094,7 @@ mod tests {
     }
 
     #[test]
-    fn build_chat_payload_keeps_none_reasoning_effort_top_level_for_local_vllm() {
+    fn build_chat_payload_never_sends_none_reasoning_effort_to_vllm_family() {
         let config = LlmModelConfig {
             enable: Some(true),
             provider: Some("vllm".to_string()),
@@ -6109,10 +6133,9 @@ mod tests {
             }],
             false,
         );
-        assert_eq!(
-            payload.get("reasoning_effort"),
-            Some(&Value::String("none".to_string()))
-        );
+        // Qwen4 只认 xhigh/high/low；"none" 既不能进顶层也不能进
+        // chat_template_kwargs，否则模板 raise_exception，重发直接 400。
+        assert!(payload.get("reasoning_effort").is_none());
         assert_eq!(payload["enable_thinking"], Value::Bool(false));
         assert_eq!(
             payload["chat_template_kwargs"]["enable_thinking"],
@@ -6159,7 +6182,8 @@ mod tests {
         );
         assert_eq!(degraded_reasoning_effort("medium"), Some(None));
         assert_eq!(degraded_reasoning_effort("low"), Some(None));
-        assert_eq!(degraded_reasoning_effort("none"), None);
+        // 关思考档被端点拒绝时退化为不带字段，而不是把错误直接抛给上层。
+        assert_eq!(degraded_reasoning_effort("none"), Some(None));
     }
 
     #[tokio::test]
@@ -6275,6 +6299,163 @@ mod tests {
         );
     }
 
+    /// 复现 Qwen4（vllm-ascend）的关思考重发：模板只认 xhigh/high/low 三档，
+    /// 收到 `reasoning_effort: "none"` 会 raise_exception，vllm-ascend 老版本
+    /// 协议层也会对顶层 none 报错。思考预算触顶后的重发必须走
+    /// `enable_thinking=false`，不能再携带 reasoning_effort。
+    #[tokio::test]
+    async fn qwen4_thinking_budget_resend_uses_enable_thinking_instead_of_none() {
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
+
+        #[derive(Clone, Default)]
+        struct AppState {
+            requests: Arc<Mutex<Vec<Value>>>,
+        }
+
+        // 按 chat_template.jinja 的语义：reasoning_effort 只接受
+        // xhigh/high/low，其余取值直接 raise_exception。
+        fn template_rejects_effort(payload: &Value) -> Option<String> {
+            let effort = payload["chat_template_kwargs"]["reasoning_effort"]
+                .as_str()
+                .or_else(|| payload["reasoning_effort"].as_str())?;
+            (!matches!(effort, "xhigh" | "high" | "low")).then(|| effort.to_string())
+        }
+
+        let state = AppState::default();
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|State(state): State<AppState>, Json(payload): Json<Value>| async move {
+                    state
+                        .requests
+                        .lock()
+                        .expect("lock requests")
+                        .push(payload.clone());
+                    if let Some(effort) = template_rejects_effort(&payload) {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "error": {
+                                    "message": format!(
+                                        "Unexpected reasoning effort {effort}. Supported types are xhigh, high, and low."
+                                    )
+                                }
+                            })),
+                        )
+                            .into_response();
+                    }
+                    let thinking_off = payload["chat_template_kwargs"]["enable_thinking"]
+                        == Value::Bool(false)
+                        || payload["enable_thinking"] == Value::Bool(false);
+                    let mut body = String::new();
+                    if !thinking_off {
+                        for _ in 0..6 {
+                            body.push_str(&format!(
+                                "data: {}\n\n",
+                                json!({
+                                    "choices": [{ "delta": {
+                                        "reasoning_content": "反复推敲这个问题的每个细节和边界情况"
+                                    }}]
+                                })
+                            ));
+                        }
+                    }
+                    body.push_str(&format!(
+                        "data: {}\n\n",
+                        json!({
+                            "choices": [{ "delta": { "content": "ok after retry" }, "finish_reason": "stop" }]
+                        })
+                    ));
+                    body.push_str(&format!(
+                        "data: {}\n\n",
+                        json!({
+                            "choices": [],
+                            "usage": { "prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16 }
+                        })
+                    ));
+                    body.push_str("data: [DONE]\n\n");
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        body,
+                    )
+                        .into_response()
+                }),
+            )
+            .with_state(state.clone());
+
+        let listener = TcpListener::bind("0.0.0.0:0").await.expect("bind listener");
+        let port = listener.local_addr().expect("local addr").port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve test app");
+        });
+
+        let config = LlmModelConfig {
+            enable: Some(true),
+            provider: Some("vllm_ascend".to_string()),
+            api_mode: Some("chat_completions".to_string()),
+            // 非 loopback 地址才会走「关思考重发」而不是服务端预算重试。
+            base_url: Some(format!("http://127.0.0.2:{port}/v1")),
+            api_key: Some("EMPTY".to_string()),
+            model: Some("Qwen/Qwen4-35B-A3B".to_string()),
+            timeout_s: Some(15),
+            max_output: Some(2_048),
+            thinking_token_budget: Some(32),
+            stream: Some(true),
+            stream_include_usage: Some(true),
+            tool_call_mode: Some("tool_call".to_string()),
+            reasoning_effort: Some("xhigh".to_string()),
+            model_type: Some("llm".to_string()),
+            ..Default::default()
+        };
+        let messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: Value::String("hello".to_string()),
+            reasoning_content: None,
+            anthropic_thinking_blocks: None,
+            responses_reasoning: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }];
+        let response = LlmClient::new(Client::new(), config)
+            .stream_complete_with_callback_with_tools(&messages, None, |_delta, _reasoning| async {
+                Ok::<(), anyhow::Error>(())
+            })
+            .await
+            .expect("thinking-budget resend must not fail on Qwen4");
+
+        assert_eq!(response.content, "ok after retry");
+        let requests = state.requests.lock().expect("lock requests");
+        assert_eq!(
+            requests.len(),
+            2,
+            "one budget-aborted attempt plus one thinking-off resend"
+        );
+        assert_eq!(
+            requests[0]["chat_template_kwargs"]["reasoning_effort"],
+            "xhigh"
+        );
+        assert!(requests[0].get("reasoning_effort").is_none());
+        assert!(
+            requests[1].get("reasoning_effort").is_none(),
+            "Qwen4 template rejects reasoning_effort=none"
+        );
+        assert!(requests[1]["chat_template_kwargs"]
+            .get("reasoning_effort")
+            .is_none());
+        assert_eq!(requests[1]["enable_thinking"], Value::Bool(false));
+        assert_eq!(
+            requests[1]["chat_template_kwargs"]["enable_thinking"],
+            Value::Bool(false)
+        );
+    }
+
     #[test]
     fn build_responses_payload_includes_reasoning_effort_when_configured() {
         let config = LlmModelConfig {
@@ -6323,6 +6504,41 @@ mod tests {
     }
 
     #[test]
+    fn build_responses_payload_never_sends_none_effort_to_vllm_family() {
+        let config = LlmModelConfig {
+            enable: Some(true),
+            provider: Some("vllm_ascend".to_string()),
+            api_mode: Some("responses".to_string()),
+            base_url: Some("http://10.0.0.8:8000/v1".to_string()),
+            api_key: Some("EMPTY".to_string()),
+            model: Some("Qwen/Qwen4-35B-A3B".to_string()),
+            max_output: Some(256),
+            tool_call_mode: Some("tool_call".to_string()),
+            reasoning_effort: Some("none".to_string()),
+            model_type: Some("llm".to_string()),
+            ..Default::default()
+        };
+        let payload = LlmClient::new(Client::new(), config).build_request_payload(
+            &[ChatMessage {
+                role: "user".to_string(),
+                content: Value::String("hello".to_string()),
+                reasoning_content: None,
+                anthropic_thinking_blocks: None,
+                responses_reasoning: None,
+                tool_calls: None,
+                tool_call_id: None,
+            }],
+            false,
+        );
+        assert!(payload.get("reasoning").is_none());
+        assert_eq!(payload["enable_thinking"], Value::Bool(false));
+        assert_eq!(
+            payload["chat_template_kwargs"]["enable_thinking"],
+            Value::Bool(false)
+        );
+    }
+
+    #[test]
     fn build_chat_payload_disables_thinking_for_qwen_compatible_requests() {
         let config = LlmModelConfig {
             enable: Some(true),
@@ -6363,7 +6579,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(payload["reasoning_effort"], "none");
+        assert!(payload.get("reasoning_effort").is_none());
         assert_eq!(payload["enable_thinking"], false);
         assert!(payload.get("chat_template_kwargs").is_none());
         assert!(payload.get("thinking_token_budget").is_none());
@@ -6411,7 +6627,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(payload["reasoning_effort"], "none");
+        assert!(payload.get("reasoning_effort").is_none());
         assert_eq!(payload["enable_thinking"], false);
         assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
         assert!(payload.get("thinking_token_budget").is_none());
@@ -6459,7 +6675,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(payload["reasoning_effort"], "none");
+        assert!(payload.get("reasoning_effort").is_none());
         assert_eq!(payload["enable_thinking"], false);
         assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
         assert!(payload.get("thinking_token_budget").is_none());

@@ -29,7 +29,9 @@ export component SessionList inherits Rectangle {
 
     VerticalLayout {
         spacing: 0px;
-        Rectangle {
+        // 多选控制行只在选择态出现：平时线程区不留常驻标题行，多选改为从
+        // 线程行的 ⋮ 菜单或长按触发。
+        if root.selection-mode : Rectangle {
             height: 40px;
             background: Theme.panel;
             HorizontalLayout {
@@ -39,14 +41,14 @@ export component SessionList inherits Rectangle {
                 cross-axis-alignment: center;
                 Text {
                     horizontal-stretch: 1;
-                    text: root.selection-mode ? "已选 " + root.selected-count + " 个线程" : "线程";
+                    text: "已选 " + root.selected-count + " 个线程";
                     color: Theme.text-secondary;
                     font-size: Theme.font-sm;
                     font-weight: 600;
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                if root.selection-mode : Action {
+                Action {
                     width: 62px;
                     height: 30px;
                     label: "归档";
@@ -60,15 +62,13 @@ export component SessionList inherits Rectangle {
                     }
                 }
                 Action {
-                    width: root.selection-mode ? 30px : 58px;
+                    width: 30px;
                     height: 30px;
                     icon-size: 15px;
-                    label: root.selection-mode ? "取消多选" : "多选";
-                    show-label: !root.selection-mode;
-                    icon: root.selection-mode
-                        ? @image-url("../../../crates/wunder-desktop/frontend/assets/icons/xmark.svg")
-                        : @image-url("../../../crates/wunder-desktop/frontend/assets/icons/list-check.svg");
-                    clicked => { root.selection-mode-changed(!root.selection-mode); }
+                    label: "取消多选";
+                    show-label: false;
+                    icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/xmark.svg");
+                    clicked => { root.selection-mode-changed(false); }
                 }
             }
         }
@@ -100,12 +100,47 @@ export component SessionList inherits Rectangle {
                 background: root.selection-mode && session.selected ? Theme.accent-soft
                     : session.active ? Theme.selected : (touch.has-hover ? Theme.hover : transparent);
                 touch := TouchArea {
+                    // 长按和 ⋮ 是同一个入口：呼出线程操作面板；轻点仍是
+                    // 选中线程（选择态下改为勾选）。按住后滑出 8px 视为滚动，
+                    // 取消长按，避免翻列表时误弹面板。
+                    property <bool> holding: false;
+                    property <bool> held: false;
+                    property <length> press-x: 0px;
+                    property <length> press-y: 0px;
+                    changed pressed => {
+                        if (self.pressed) {
+                            self.held = false;
+                            self.press-x = self.mouse-x;
+                            self.press-y = self.mouse-y;
+                            self.holding = !root.selection-mode;
+                        } else {
+                            self.holding = false;
+                        }
+                    }
+                    moved => {
+                        if (abs(self.mouse-x - self.press-x) > 8px
+                            || abs(self.mouse-y - self.press-y) > 8px) {
+                            self.holding = false;
+                        }
+                    }
                     clicked => {
-                        if root.selection-mode {
+                        // 这一下已经当长按用过，抬手不再选中线程。
+                        if (self.held) {
+                            self.held = false;
+                        } else if root.selection-mode {
                             root.toggle-session(session.id);
                         } else {
                             root.select-session(session.id);
                         }
+                    }
+                }
+                hold-timer := Timer {
+                    interval: 450ms;
+                    running: touch.holding;
+                    triggered => {
+                        touch.holding = false;
+                        touch.held = true;
+                        root.open-actions(session.id, session.title);
                     }
                 }
                 HorizontalLayout {
