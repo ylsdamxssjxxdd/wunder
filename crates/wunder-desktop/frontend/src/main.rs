@@ -869,7 +869,8 @@ fn install_startup_stage_notes(app: &MainWindow) {
                 timer_handle.stop();
                 return;
             };
-            if app.get_profile_ready() && app.get_threads_ready() {
+            // 横幅只等会话列表：资料卡与工具目录是二级投影，不再挡住首屏。
+            if app.get_threads_ready() {
                 timer_handle.stop();
                 return;
             }
@@ -902,6 +903,23 @@ fn install_startup_stage_notes(app: &MainWindow) {
 }
 
 pub(crate) fn startup_point(point: &str) {
+    // 启动里程碑只记第一次：例如 `thread_ready` 每次切换线程都会经过同一个
+    // 落点，日志里要的是“第一次可用”的时刻。
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let first = SEEN
+        .lock()
+        .map(|mut seen| {
+            if seen.iter().any(|name| name == point) {
+                false
+            } else {
+                seen.push(point.to_string());
+                true
+            }
+        })
+        .unwrap_or(true);
+    if !first {
+        return;
+    }
     if let Some(boot) = STARTUP_BOOT.get() {
         startup_log(point, *boot);
     }

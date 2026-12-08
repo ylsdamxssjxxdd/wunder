@@ -198,7 +198,7 @@ wunder-<target>-supplement.json
 
 ## 内置浏览器
 
-**Win10/11 x64**：清单把 `python.installBrowser` 设为 `false`，补充包不再下载或携带 Chromium。运行时在 launch 模式下探测系统 Edge、系统 Chrome，并把命中的可执行文件写入 `executable_path`；因此 Win10/11 自带的 Edge 即可开箱使用，安装后的磁盘占用不再包含约 740 MB 的浏览器，安装包约缩小 250 MB。若目标机器精简掉了 Edge/Chrome，可后续单独提供浏览器包，或由用户自行安装 Chrome。
+**Win10/11 x64**：清单把 `python.installBrowser` 设为 `false`，补充包不再下载或携带 Chromium。运行时在 launch 模式下探测系统 Edge、系统 Chrome，并把命中的可执行文件写入 `executable_path`；因此 Win10/11 自带的 Edge 即可开箱使用，安装后的磁盘占用不再包含约 740 MB 的浏览器，安装包约缩小 250 MB。若目标机器精简掉了 Edge/Chrome，可后续单独提供浏览器包，或由用户自行安装 Chrome。从 Win7 版升级到现代线时，同一 `WUNDER_HOME` 可能残留 Win7 补充包的 32 位 Chrome 109：运行时按 PE 机器字拒绝这个浏览器（改用系统 Edge/Chrome），Win10/11 安装器也会在升级时清掉 `opt/browser/chromium-1091` 旧树；用户自行放入的 64 位浏览器包不受影响。
 
 **Win7 x86**：Win7 最高只支持到 Chrome 109（`109.0.5414.x`，最后一个支持 Windows 7 的 Chrome 版本）。补充包默认自动准备 Chrome 109 win32 浏览器，导入后桌面版的 `browser_*` 工具和普通 `playwright.chromium.launch()` 脚本都开箱可用。
 

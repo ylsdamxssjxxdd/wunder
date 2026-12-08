@@ -311,9 +311,10 @@ pub fn model_candidate_for(provider: &str, model: &str, source: &str) -> ModelCa
         provider.as_str(),
         "openai" | "openai_compatible" | crate::services::cloud::CLOUD_PROVIDER
     );
-    let api_mode = if provider == "deepseek" {
-        "messages"
-    } else if responses_provider && is_openai_responses_model(Some(model)) {
+    // `api_mode` 只描述 OpenAI 兼容端点的请求形态；DeepSeek 的 Anthropic
+    // Messages 协议由 provider 决定（`uses_anthropic_messages`），不能把
+    // `messages` 当成候选默认值写回配置，否则保存校验会拒绝它。
+    let api_mode = if responses_provider && is_openai_responses_model(Some(model)) {
         "responses"
     } else {
         "chat_completions"
@@ -903,9 +904,11 @@ mod tests {
             super::resolve_base_url(&config).as_deref(),
             Some("https://api.deepseek.com/anthropic")
         );
+        // Messages 协议由 provider 决定；候选的 `api_mode` 必须落在配置
+        // 字段的合法值域内，直接保存不会触发「API 模式 无效」。
         assert!(super::model_candidates_for_provider("deepseek")
             .iter()
-            .all(|candidate| candidate.api_mode == "messages"));
+            .all(|candidate| candidate.api_mode == "chat_completions"));
         let legacy = crate::config::LlmModelConfig {
             provider: Some("deepseek".to_string()),
             base_url: Some("https://api.deepseek.com".to_string()),

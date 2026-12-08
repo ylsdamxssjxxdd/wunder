@@ -376,15 +376,19 @@ export component MainWindow inherits Window {
     in-out property <bool> chat-loading: true;
     in-out property <bool> session-loading: false;
     // Startup visibility: the runtime thread, the profile projection and the
-    // first thread list each finish at a different time. Until both shell
-    // pieces are on screen the workbench must say so, instead of painting an
-    // empty avatar and failing the first click with an internal error.
+    // first thread list each finish at a different time. Only the thread list
+    // gates the shell: the profile card and agent catalogue are secondary
+    // projections and must not keep the workbench behind a banner on a slow
+    // disk.
     in-out property <bool> profile-ready: false;
     in-out property <bool> threads-ready: false;
+    // 工具目录不在启动时预热：第一次真正打开工具/技能分类，或智能体的工具
+    // 选择器时再拉，老机器上不和会话首屏抢同一块盘。
+    in-out property <bool> tools-warmed: false;
     in-out property <string> startup-note: "";
     // 启动横幅占自己的一行：之前它浮在工作台上，把侧栏第一行和会话占位文案
     // 压掉一半，看起来像渲染错位而不是进度提示。
-    out property <bool> startup-banner-open: !(root.profile-ready && root.threads-ready);
+    out property <bool> startup-banner-open: !root.threads-ready;
     // 不确定进度条的扫描位置 0..1。引擎初始化在老机器上要一秒以上，UI 线程在
     // 横幅可见期间推进它，长时间等待至少是“还在动”而不是停在一句话上。
     in-out property <float> startup-progress: 0.0;
@@ -774,6 +778,11 @@ export component MainWindow inherits Window {
         if (tab == 1) { root.refresh-settings(); }
         if (tab == 2) { root.tools-tab = 1; root.tools-selected = -1; root.refresh-settings(); }
         if (tab == 15) { root.tools-tab = 2; root.tools-selected = -1; root.refresh-settings(); }
+        // 工具目录按需加载：第一次打开工具/技能分类，或智能体的工具选择器时
+        // 才拉，启动时不再预热。
+        if ((tab == 2 || tab == 15 || tab == 3) && !root.tools-warmed) {
+            root.refresh-tools();
+        }
         root.settings-active-panel = tab;
     }
     // 极窄窗设置标题：首页就叫「设置」，进入分类后显示分类名。分类编号与
@@ -2398,6 +2407,7 @@ export component MainWindow inherits Window {
         // ---- embedded category state (§9.2) ----
         tool-manager-status: root.status;
         tools-loading: root.tools-loading; tools-working: root.tools-working;
+        tools-warmed: root.tools-warmed;
         tools-busy: root.tools-busy;
         tools-tab <=> root.tools-tab; tools-selected <=> root.tools-selected;
         tools-servers: root.tools-servers; tools-skill-resources: root.tools-skill-resources;

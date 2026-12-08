@@ -21,6 +21,12 @@
 #ifndef ComponentsShown
   #define ComponentsShown 0
 #endif
+; Modern Windows packs (Win10/11 x64) ship no bundled browser and drive the
+; system Edge/Chrome. A Win7 pack installed earlier in the same directory left
+; a 32-bit Chrome 109 behind, which an upgrade has to drop.
+#ifndef ModernWindows
+  #define ModernWindows 0
+#endif
 #ifndef MinWindowsVersion
   #define MinWindowsVersion "6.1sp1"
 #endif
@@ -379,9 +385,20 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   I, D: Integer;
   Dir, Existing, Target: String;
+#if ModernWindows
+  LegacyBrowser: String;
+#endif
 begin
   if CurStep = ssInstall then
   begin
+#if ModernWindows
+    // 32 位 Win7 补充包把 Chrome 109 放在 opt/browser/chromium-1091。现代线
+    // 不内置浏览器，升级时只清这份旧树；用户自行放入的现代浏览器保留。
+    LegacyBrowser := ExpandConstant(
+      '{app}\opt\browser\chromium-1091\chrome-win\chrome.exe');
+    if (not WizardIsTaskSelected('browser')) and FileExists(LegacyBrowser) then
+      DelTree(ExpandConstant('{app}\opt\browser'), True, True, True);
+#endif
     Existing := '';
     for I := 0 to ComponentCount - 1 do
       if WizardIsTaskSelected(ComponentTasks[I]) then

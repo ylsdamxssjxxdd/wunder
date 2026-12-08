@@ -1,6 +1,23 @@
 //! Bundled browser discovery and offline Playwright registry compatibility.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+/// Whether the running form may drive this bundled browser executable.
+///
+/// The Windows 7 line ships a 32-bit Chrome 109 under `opt/browser` because it
+/// is the last build that runs there. Windows 10/11 local forms run an x64
+/// toolchain and use the system Edge/Chrome instead, but a Win7 supplement
+/// imported into the same WUNDER_HOME stays behind on upgrade. The PE machine
+/// word separates the two without a marker file: the Win7 archive is i386,
+/// while modern Chromium archives are x64/arm64.
+pub fn bundled_browser_compatible(path: &Path) -> bool {
+    accepts_bundled_browser(path, cfg!(all(windows, not(target_vendor = "win7"))))
+}
+
+fn accepts_bundled_browser(path: &Path, modern_windows: bool) -> bool {
+    !(modern_windows && matches!(pe_machine(path), Some(PE_MACHINE_I386)))
+}
 
 /// Browser executable shipped in a supplement.
 ///
@@ -9,6 +26,12 @@ use std::path::{Path, PathBuf};
 /// `playwright.chromium.launch()` resolves it; older packs keep the bare
 /// `opt/browser/chrome-linux64/chrome` layout, which stays a fallback.
 pub fn bundled_browser_bin(roots: &[PathBuf]) -> Option<PathBuf> {
+    bundled_browser_bin_with(roots, &|path| {
+        path.is_file() && bundled_browser_compatible(path)
+    })
+}
+
+fn bundled_browser_bin_with(roots: &[PathBuf], accepts: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let layouts: &[&str] = if cfg!(windows) {
         &[
             "chrome-win/chrome.exe",
@@ -28,7 +51,7 @@ pub fn bundled_browser_bin(roots: &[PathBuf]) -> Option<PathBuf> {
         if let Some(path) = layouts
             .iter()
             .map(|layout| browser_root.join(layout))
-            .find(|path| path.is_file())
+            .find(|path| accepts(path))
         {
             return Some(path);
         }
@@ -38,9 +61,35 @@ pub fn bundled_browser_bin(roots: &[PathBuf]) -> Option<PathBuf> {
                 layouts
                     .iter()
                     .map(|layout| dir.join(layout))
-                    .find(|path| path.is_file())
+                    .find(|path| accepts(path))
             })
     })
+}
+
+const PE_MACHINE_I386: u16 = 0x014c;
+
+/// COFF machine word of a PE image, or `None` when the file is not one.
+fn pe_machine(path: &Path) -> Option<u16> {
+    // e_lfanew is attacker-controlled in a corrupt file; anything past a
+    // plausible header offset is not worth seeking to.
+    const MAX_HEADER_OFFSET: u64 = 1 << 20;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut dos = [0u8; 0x40];
+    file.read_exact(&mut dos).ok()?;
+    if &dos[..2] != b"MZ" {
+        return None;
+    }
+    let offset = u32::from_le_bytes([dos[0x3c], dos[0x3d], dos[0x3e], dos[0x3f]]);
+    if u64::from(offset) >= MAX_HEADER_OFFSET {
+        return None;
+    }
+    file.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+    let mut coff = [0u8; 6];
+    file.read_exact(&mut coff).ok()?;
+    if &coff[..4] != b"PE\0\0" {
+        return None;
+    }
+    Some(u16::from_le_bytes([coff[4], coff[5]]))
 }
 
 /// First installed system browser, used when the supplement ships none.
@@ -142,22 +191,36 @@ pub fn playwright_browsers_root(roots: &[PathBuf]) -> Option<PathBuf> {
     })
 }
 
-fn has_registry_browser(root: &Path) -> bool {
-    !registry_browser_dirs(root).is_empty()
+fn has_registry_browser_with(root: &Path, accepts: &dyn Fn(&Path) -> bool) -> bool {
+    registry_browser_dirs(root).iter().any(|entry| {
+        PLAYWRIGHT_PLATFORM_DIRS.iter().any(|dir| {
+            let exe = entry.join(dir).join(PLAYWRIGHT_BROWSER_EXE);
+            exe.is_file() && accepts(&exe)
+        })
+    })
 }
 
 /// Whether `root` already resolves the bundled driver's chromium revision.
 /// Without a readable driver revision there is nothing to compare against, so
-/// any registry entry keeps the previous behaviour.
+/// any usable registry entry keeps the previous behaviour.
 fn registry_resolves_browser(root: &Path, revision: Option<&str>) -> bool {
+    registry_resolves_browser_with(root, revision, &bundled_browser_compatible)
+}
+
+fn registry_resolves_browser_with(
+    root: &Path,
+    revision: Option<&str>,
+    accepts: &dyn Fn(&Path) -> bool,
+) -> bool {
     match revision {
         Some(revision) => {
             let entry = root.join(format!("chromium-{revision}"));
-            PLAYWRIGHT_PLATFORM_DIRS
-                .iter()
-                .any(|dir| entry.join(dir).join(PLAYWRIGHT_BROWSER_EXE).is_file())
+            PLAYWRIGHT_PLATFORM_DIRS.iter().any(|dir| {
+                let exe = entry.join(dir).join(PLAYWRIGHT_BROWSER_EXE);
+                exe.is_file() && accepts(&exe)
+            })
         }
-        None => has_registry_browser(root),
+        None => has_registry_browser_with(root, accepts),
     }
 }
 
@@ -333,4 +396,105 @@ pub(super) fn bundled_playwright_browsers_path(
         return None;
     }
     playwright_browsers_root(roots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        accepts_bundled_browser, bundled_browser_bin_with, pe_machine,
+        registry_resolves_browser_with, PE_MACHINE_I386,
+    };
+    use std::path::Path;
+
+    const PE_MACHINE_AMD64: u16 = 0x8664;
+
+    /// Minimal PE header: DOS stub with `e_lfanew`, COFF signature and machine.
+    fn write_pe(path: &Path, machine: u16) {
+        let mut bytes = vec![0u8; 0x46];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        bytes[0x40..0x44].copy_from_slice(b"PE\0\0");
+        bytes[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    }
+
+    #[test]
+    fn pe_machine_reads_both_windows_architectures() {
+        let root = tempfile::tempdir().unwrap();
+        let i386 = root.path().join("i386/chrome.exe");
+        let amd64 = root.path().join("amd64/chrome.exe");
+        write_pe(&i386, PE_MACHINE_I386);
+        write_pe(&amd64, PE_MACHINE_AMD64);
+        assert_eq!(pe_machine(&i386), Some(PE_MACHINE_I386));
+        assert_eq!(pe_machine(&amd64), Some(PE_MACHINE_AMD64));
+        assert_eq!(pe_machine(&root.path().join("missing.exe")), None);
+    }
+
+    #[test]
+    fn modern_windows_rejects_the_win7_browser_only() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root
+            .path()
+            .join("opt/browser/chromium-1091/chrome-win/chrome.exe");
+        let modern = root.path().join("opt/browser/chrome-win64/chrome.exe");
+        write_pe(&legacy, PE_MACHINE_I386);
+        write_pe(&modern, PE_MACHINE_AMD64);
+        assert!(!accepts_bundled_browser(&legacy, true));
+        assert!(accepts_bundled_browser(&modern, true));
+        // The Win7 line still ships and launches that same browser.
+        assert!(accepts_bundled_browser(&legacy, false));
+    }
+
+    #[test]
+    fn rejected_registry_browser_falls_through_to_the_next_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join(if cfg!(windows) {
+            "opt/browser/chromium-1091/chrome-win/chrome.exe"
+        } else {
+            "opt/browser/chromium-1091/chrome-linux/chrome"
+        });
+        let modern = root.path().join(if cfg!(windows) {
+            "opt/browser/chrome-win64/chrome.exe"
+        } else {
+            "opt/browser/chrome-linux64/chrome"
+        });
+        touch(&legacy);
+        touch(&modern);
+        let selected = bundled_browser_bin_with(&[root.path().to_path_buf()], &|path| {
+            path.is_file() && path != legacy
+        });
+        assert_eq!(selected, Some(modern));
+    }
+
+    #[test]
+    fn rejected_registry_entry_does_not_resolve_playwright_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let browser_root = root.path().join("opt/browser");
+        touch(&browser_root.join(if cfg!(windows) {
+            "chromium-1091/chrome-win/chrome.exe"
+        } else {
+            "chromium-1091/chrome-linux/chrome"
+        }));
+        assert!(!registry_resolves_browser_with(
+            &browser_root,
+            Some("1091"),
+            &|_| false
+        ));
+        assert!(registry_resolves_browser_with(
+            &browser_root,
+            Some("1091"),
+            &|path| path.is_file()
+        ));
+        assert!(!registry_resolves_browser_with(
+            &browser_root,
+            None,
+            &|_| false
+        ));
+    }
 }

@@ -163,6 +163,15 @@ pub struct UserToolStore {
     workspace: Arc<WorkspaceManager>,
     legacy_root: PathBuf,
     cache: Mutex<HashMap<String, UserToolsCacheEntry>>,
+    /// 技能目录扫描结果按磁盘指纹缓存：`tool_manager` 每次刷新都会重新列技能，
+    /// 而技能布局很少变化，命中指纹时不再逐个打开 SKILL.md。
+    skill_scan: Mutex<SkillScanCache>,
+}
+
+#[derive(Default)]
+struct SkillScanCache {
+    key: Option<u64>,
+    specs: Vec<SkillSpec>,
 }
 
 impl UserToolStore {
@@ -172,6 +181,7 @@ impl UserToolStore {
             workspace,
             legacy_root,
             cache: Mutex::new(HashMap::new()),
+            skill_scan: Mutex::new(SkillScanCache::default()),
         })
     }
 
@@ -578,17 +588,41 @@ impl UserToolStore {
         self.legacy_root.join(safe_user_id).join("config.json")
     }
 
-    fn resolve_default_skill_enabled(&self, user_id: &str) -> Vec<String> {
+    /// 列出用户技能目录中的技能规格。结果按目录指纹缓存：新增/删除技能目录
+    /// 会让根目录 mtime 变化，编辑技能内容不影响技能名，因此不需要每次全扫。
+    pub fn scan_skill_specs(&self, user_id: &str) -> Vec<SkillSpec> {
         let skill_root = self.get_skill_root(user_id);
-        if !skill_root.exists() || !skill_root.is_dir() {
+        if !skill_root.is_dir() {
             return Vec::new();
+        }
+        let fingerprint = skill_root_fingerprint(&skill_root);
+        {
+            let cache = self
+                .skill_scan
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if cache.key == Some(fingerprint) {
+                return cache.specs.clone();
+            }
         }
         let mut scan_config = Config::default();
         scan_config.skills.paths = vec![skill_root.to_string_lossy().to_string()];
         scan_config.skills.enabled = Vec::new();
-        let registry = load_skills(&scan_config, false, false, false);
-        let mut names = registry
-            .list_specs()
+        let specs = load_skills(&scan_config, false, false, false).list_specs();
+        let mut cache = self
+            .skill_scan
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *cache = SkillScanCache {
+            key: Some(fingerprint),
+            specs: specs.clone(),
+        };
+        specs
+    }
+
+    fn resolve_default_skill_enabled(&self, user_id: &str) -> Vec<String> {
+        let mut names = self
+            .scan_skill_specs(user_id)
             .into_iter()
             .map(|spec| spec.name)
             .collect::<Vec<_>>();
@@ -596,6 +630,33 @@ impl UserToolStore {
         names.dedup();
         names
     }
+}
+
+/// 技能根目录的轻量指纹：根目录 mtime + 一级子项名集合。只做一次 metadata
+/// 和一次目录枚举，不打开任何 SKILL.md；新增、删除或重命名技能目录都会让
+/// 指纹变化。
+fn skill_root_fingerprint(root: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    root.hash(&mut hasher);
+    if let Ok(meta) = std::fs::metadata(root) {
+        let stamp = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        stamp.hash(&mut hasher);
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut names = entries
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        names.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// 用户工具管理器：聚合自建工具并生成别名绑定。
@@ -1787,6 +1848,45 @@ mod tests {
             vec!["alpha".to_string(), "beta".to_string()]
         );
         assert!(config.shared.is_empty());
+    }
+
+    #[test]
+    fn scan_skill_specs_refreshes_when_a_skill_directory_is_added() {
+        let root = tempdir().expect("tempdir");
+        let db_path = root.path().join("user-tools-scan.db");
+        let storage = Arc::new(SqliteStorage::new(db_path.to_string_lossy().to_string()));
+        let workspace_root = root.path().join("workspaces");
+        let workspace = Arc::new(WorkspaceManager::new(
+            workspace_root.to_string_lossy().as_ref(),
+            storage,
+            0,
+            &HashMap::new(),
+        ));
+        let store = Arc::new(UserToolStore::new(&Config::default(), workspace).expect("store"));
+        let user_id = "alice";
+        assert!(store.scan_skill_specs(user_id).is_empty());
+
+        let skill_dir = store.get_skill_root(user_id).join("new_skill");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: new_skill\ndescription: new\n---\n",
+        )
+        .expect("write skill file");
+
+        let names = store
+            .scan_skill_specs(user_id)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["new_skill".to_string()]);
+        // 同一份目录布局命中缓存，结果保持一致。
+        let again = store
+            .scan_skill_specs(user_id)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect::<Vec<_>>();
+        assert_eq!(again, vec!["new_skill".to_string()]);
     }
 
     #[test]

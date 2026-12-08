@@ -56,6 +56,10 @@ def use_bundled_playwright_browsers() -> bool:
     """Point Playwright at a browser registry shipped next to the interpreter."""
     if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
         return True
+    # The runtime sets this on Windows 10/11 when a Win7 pack's 32-bit Chrome
+    # 109 is still lying around; that tree must not become the registry.
+    if os.environ.get("WUNDER_BUNDLED_BROWSER", "1") == "0":
+        return False
     exe_dir = pathlib.Path(sys.executable).resolve().parent
     for candidate in (
         exe_dir / "ms-playwright",

@@ -3272,7 +3272,8 @@ def main():
     # probe both layouts.
     exe_dir = Path(sys.executable).resolve().parent
     supplement_roots = (exe_dir.parent.parent, exe_dir.parent.parent.parent)
-    if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+    bundled_allowed = os.environ.get("WUNDER_BUNDLED_BROWSER", "1") != "0"
+    if bundled_allowed and not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
         playwright_dirs = [
             exe_dir / "ms-playwright",
             exe_dir.parent / "ms-playwright",
@@ -3287,7 +3288,7 @@ def main():
                 os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled)
                 break
 
-    if not os.environ.get("WUNDER_BROWSER_BIN"):
+    if bundled_allowed and not os.environ.get("WUNDER_BROWSER_BIN"):
         browser_layouts = (
             "chrome-win/chrome.exe",
             "chrome-win64/chrome.exe",

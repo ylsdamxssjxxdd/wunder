@@ -959,6 +959,9 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> tool-manager-status;
     in-out property <bool> tools-loading: false;
     in-out property <bool> tools-working: false;
+    // 工具目录是否已经拉过：启动时不再预热，第一次进入 MCP/技能/智能体分类
+    // 时才请求，避免老机器上与会话首屏抢磁盘。
+    in-out property <bool> tools-warmed: false;
     in-out property <string> tools-busy;
     in-out property <int> tools-tab: 1;
     in-out property <int> tools-selected: -1;
@@ -1294,21 +1297,23 @@ export component SettingsPage inherits Rectangle {
                         icon: @image-url("../assets/icons/lc-plug.svg");
                         title: I18n.stc_mcp;
                         selected: root.settings-tab == 2;
-                        clicked => { root.tools-tab = 1; root.tools-selected = -1; root.settings-tab = 2; root.refresh(); }
+                        clicked => { root.tools-tab = 1; root.tools-selected = -1; root.settings-tab = 2; root.refresh();
+                            if (!root.tools-warmed) { root.refresh-tools(); } }
                     }
                     SettingsNavItem {
                         visible: root.settings-category-flags[5];
                         icon: @image-url("../assets/icons/lc-book.svg");
                         title: I18n.stc_skills;
                         selected: root.settings-tab == 15;
-                        clicked => { root.tools-tab = 2; root.tools-selected = -1; root.settings-tab = 15; root.refresh(); }
+                        clicked => { root.tools-tab = 2; root.tools-selected = -1; root.settings-tab = 15; root.refresh();
+                            if (!root.tools-warmed) { root.refresh-tools(); } }
                     }
                     SettingsNavItem {
                         visible: root.settings-category-flags[6];
                         icon: @image-url("../assets/icons/lc-bot.svg");
                         title: I18n.stc_agent;
                         selected: root.settings-tab == 3;
-                        clicked => { root.settings-tab = 3;  }
+                        clicked => { root.settings-tab = 3; if (!root.tools-warmed) { root.refresh-tools(); } }
                     }
                     SettingsNavItem {
                         visible: root.settings-category-flags[7];

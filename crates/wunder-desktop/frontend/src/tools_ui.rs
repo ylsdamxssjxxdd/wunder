@@ -138,6 +138,8 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
                 match result {
                     Ok((catalog, manager)) => {
                         apply(&app, catalog, manager);
+                        app.set_tools_warmed(true);
+                        crate::startup_point("tools_warm_ready");
                         let rows = if app.get_tools_tab() == 2 {
                             app.get_tools_skill_resources()
                         } else {

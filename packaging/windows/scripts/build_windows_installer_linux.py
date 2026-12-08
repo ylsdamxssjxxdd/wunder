@@ -257,6 +257,7 @@ ARCH_SETTINGS = {
         "metadata": "wunder-win7-supplement.json",
         "min_windows": "6.1sp1",
         "architectures": "x86compatible",
+        "modern_windows": 0,
     },
     "win10-x64": {
         "machine": 0x8664,
@@ -264,6 +265,7 @@ ARCH_SETTINGS = {
         "metadata": "wunder-win10-supplement.json",
         "min_windows": "10.0",
         "architectures": "x64compatible",
+        "modern_windows": 1,
     },
 }
 
@@ -345,6 +347,7 @@ def main():
                  "/DComponentsShown=%d" % len(available),
                  "/DMinWindowsVersion=" + arch_settings["min_windows"],
                  "/DArchitecturesAllowed=" + arch_settings["architectures"],
+                 "/DModernWindows=%d" % arch_settings["modern_windows"],
                  wine_path(stage_root / "wunder.iss")]
     print("[wunder-pack] components: " + ", ".join(available))
     print("[wunder-pack] iscc: " + str(iscc))

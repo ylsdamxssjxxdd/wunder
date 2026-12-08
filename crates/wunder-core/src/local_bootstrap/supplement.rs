@@ -3,7 +3,9 @@
 mod browser;
 
 use browser::bundled_playwright_browsers_path;
-pub use browser::{bundled_browser_bin, playwright_browsers_root, system_browser_bin};
+pub use browser::{
+    bundled_browser_bin, bundled_browser_compatible, playwright_browsers_root, system_browser_bin,
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
@@ -347,12 +349,21 @@ pub fn configure_runtime_env(roots: &[PathBuf]) {
         if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
             std::env::set_var("WUNDER_BROWSER_BIN", &browser);
         }
-    } else if let Some(browser) = system_browser_bin() {
-        // Modern Windows packs ship no browser; publish the system Edge/Chrome
-        // so skill scripts and the browser bridge do not fall back to a
-        // Playwright download that is not present offline.
-        if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
-            std::env::set_var("WUNDER_BROWSER_BIN", &browser);
+    } else {
+        // The Win7 pack's 32-bit Chrome 109 stays in `opt/browser` when a
+        // modern Windows install reuses the same WUNDER_HOME. The bridge and
+        // skill scripts scan that directory themselves, so tell them this form
+        // has no usable bundled browser before falling back to the system one.
+        if cfg!(all(windows, not(target_vendor = "win7"))) {
+            std::env::set_var("WUNDER_BUNDLED_BROWSER", "0");
+        }
+        if let Some(browser) = system_browser_bin() {
+            // Modern Windows packs ship no browser; publish the system Edge/Chrome
+            // so skill scripts and the browser bridge do not fall back to a
+            // Playwright download that is not present offline.
+            if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
+                std::env::set_var("WUNDER_BROWSER_BIN", &browser);
+            }
         }
     }
     if let Some(ffmpeg) = find_ffmpeg(roots) {

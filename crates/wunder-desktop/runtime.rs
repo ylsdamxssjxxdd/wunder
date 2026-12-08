@@ -231,6 +231,8 @@ impl DesktopRuntime {
         let settings_path = state_root.join("config/desktop.settings.json");
         step_start = Instant::now();
         let mut settings = load_desktop_settings(&settings_path)?;
+        // 归一化之前留一份：多数启动什么都没变，只要内容一致就不写盘。
+        let settings_before_normalize = settings.clone();
         log_startup_segment(
             startup_enabled,
             "bridge-runtime",
@@ -301,7 +303,9 @@ impl DesktopRuntime {
         }
         desktop_lan::manager().apply_settings(active_lan).await;
         settings.updated_at = now_ts();
-        if !args.background_runtime {
+        if !args.background_runtime
+            && desktop_settings_need_save(&settings_path, &settings_before_normalize, &settings)
+        {
             // The UI process owns desktop.settings.json. A headless tick must
             // not rewrite it while the user is editing settings.
             save_desktop_settings(&settings_path, &settings)?;
@@ -865,6 +869,19 @@ pub(crate) fn load_desktop_settings(path: &Path) -> Result<DesktopSettings> {
             Ok(DesktopSettings::default())
         }
     }
+}
+
+/// 启动归一化是否真的需要落盘。`updated_at` 每次启动都会刷新，不参与比较；
+/// 内容一致时不写文件，机械盘和杀软就不会为一次空变更付出七次文件操作。
+fn desktop_settings_need_save(path: &Path, before: &DesktopSettings, after: &DesktopSettings) -> bool {
+    fn payload(settings: &DesktopSettings) -> serde_json::Value {
+        let mut value = serde_json::to_value(settings).unwrap_or_default();
+        if let Some(map) = value.as_object_mut() {
+            map.remove("updated_at");
+        }
+        value
+    }
+    !path.is_file() || payload(before) != payload(after)
 }
 
 pub(crate) fn save_desktop_settings(path: &Path, settings: &DesktopSettings) -> Result<()> {
@@ -2903,6 +2920,36 @@ mod tests {
         assert_eq!(primary.workspace_root, "new");
         assert_eq!(backup.desktop_token, "old-token");
         assert_eq!(backup.workspace_root, "old");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_settings_need_save_ignores_updated_at_noop() {
+        let root = std::env::temp_dir().join(format!(
+            "wunder-desktop-settings-noop-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let settings_path = root.join("config/desktop.settings.json");
+        fs::create_dir_all(settings_path.parent().expect("settings parent"))
+            .expect("create settings dir");
+        let before = DesktopSettings {
+            desktop_token: "token".to_string(),
+            updated_at: 1.0,
+            ..DesktopSettings::default()
+        };
+
+        // 文件还不存在：首次启动必须落一份。
+        assert!(desktop_settings_need_save(&settings_path, &before, &before));
+
+        save_desktop_settings(&settings_path, &before).expect("save settings");
+        let mut after = before.clone();
+        after.updated_at = 2.0;
+        // 时间戳每次启动都会变，内容一致时不能算变更。
+        assert!(!desktop_settings_need_save(&settings_path, &before, &after));
+
+        after.workspace_root = "moved".to_string();
+        assert!(desktop_settings_need_save(&settings_path, &before, &after));
 
         let _ = fs::remove_dir_all(&root);
     }

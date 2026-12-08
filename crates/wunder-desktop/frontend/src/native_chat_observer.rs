@@ -418,6 +418,9 @@ pub(super) fn install(app: &MainWindow, state: Rc<RefCell<State>>) {
                         .is_some_and(|turn| turn.session == session);
                     current.observation.publish(&app, &timeline, live_here);
                     app.set_session_loading(false);
+                    // 首屏里程碑：最近线程的历史已经投影到时间线，从这里开始
+                    // 用户看到的会话是完整的（重复触发只记第一次）。
+                    crate::startup_point("thread_ready");
                     // The thread's rows are in the model now: hand the viewport
                     // back the position this thread was left at, or its tail.
                     // Every thread shares one viewport, so this is what keeps

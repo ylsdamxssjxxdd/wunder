@@ -516,6 +516,7 @@ $isccArgs = @(
   "/DComponentsShown=$($available.Count)",
   "/DMinWindowsVersion=$minWindowsVersion",
   "/DArchitecturesAllowed=$architecturesAllowed",
+  "/DModernWindows=$(if ($isWin10) { 1 } else { 0 })",
   (Join-Path $stageRoot "wunder.iss")
 )
 # Start-Process instead of `&`: when this script is launched from a wrapper shell

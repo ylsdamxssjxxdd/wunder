@@ -173,17 +173,15 @@ impl NativeDesktop {
     }
 
     fn tool_manager_skills(&self) -> Vec<(skills::SkillSpec, bool)> {
-        let mut config = self.runtime.block_on(self.state().config_store.get());
         let global = self
             .runtime
             .block_on(async { self.state().skills.read().await.list_specs() });
-        config.skills.paths = vec![self
+        // 技能目录按磁盘指纹缓存：第一次扫描之后，同一份布局不再逐个打开
+        // SKILL.md，重复进入工具页不用再等磁盘。
+        let custom = self
             .state()
             .user_tool_store
-            .get_skill_root(self.user_id())
-            .to_string_lossy()
-            .into_owned()];
-        let custom = skills::load_skills(&config, false, false, false).list_specs();
+            .scan_skill_specs(self.user_id());
         let mut names = HashSet::new();
         let mut result = custom
             .into_iter()

@@ -84,9 +84,47 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
     crate::channel_ui::install(app, api.clone());
     crate::expert_ui::install(app, api.clone());
     crate::runtime_settings::install(app, api);
-    app.invoke_refresh_agents();
-    app.invoke_refresh_tools();
+    // 第二波：设置要立刻拉（主题、语言、模型列表都是外壳的一部分），但智能体
+    // 与工具目录是二级投影，等会话列表和最近线程落地后再拉；老机器上它们
+    // 会和首屏抢同一块盘。
     app.invoke_refresh_settings();
+    schedule_deferred_warmup(app);
+}
+
+/// 启动第二波的空闲预热：等会话列表和最近线程不再加载后再同步智能体。
+/// 定时器 250ms 一跳，最多等 10 秒，保证异常情况下也会加载一次。
+fn schedule_deferred_warmup(app: &MainWindow) {
+    thread_local! {
+        static DEFERRED_WARMUP: std::cell::RefCell<Option<std::rc::Rc<slint::Timer>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let weak = app.as_weak();
+    let attempts = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let timer = std::rc::Rc::new(slint::Timer::default());
+    let timer_handle = timer.clone();
+    timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(250),
+        move || {
+            let Some(app) = weak.upgrade() else {
+                timer_handle.stop();
+                return;
+            };
+            let elapsed_attempts = attempts.get() + 1;
+            attempts.set(elapsed_attempts);
+            let busy = app.get_chat_loading()
+                || app.get_session_loading()
+                || app.get_creating_session();
+            if (!app.get_threads_ready() || busy) && elapsed_attempts < 40 {
+                return;
+            }
+            timer_handle.stop();
+            if !app.get_agents_loading() {
+                app.invoke_refresh_agents();
+            }
+        },
+    );
+    DEFERRED_WARMUP.with(|slot| *slot.borrow_mut() = Some(timer));
 }
 
 fn bind_model_provider_cache(app: &MainWindow) {
@@ -914,6 +952,7 @@ fn bind_agents(app: &MainWindow, api: Arc<NativeDesktop>) {
                 match result {
                     Ok(agents) => {
                         apply_agents(&app, agents);
+                        crate::startup_point("agents_ready");
                         if app.get_agents().row_count() > 0 && app.get_selected_agent() < 0 {
                             app.invoke_select_agent(0);
                         }
@@ -1090,6 +1129,7 @@ fn bind_settings(app: &MainWindow, api: Arc<NativeDesktop>) {
                 match result {
                     Ok(settings) => {
                         apply_settings(&app, settings);
+                        crate::startup_point("settings_ready");
                     }
                     Err(error) => show_error(&app, format!("无法读取本地设置：{error}")),
                 }
