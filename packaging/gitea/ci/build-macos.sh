@@ -65,6 +65,11 @@ fi
 export WUNDER_MACOS_CROSS_ROOT="$cross_root"
 export WUNDER_OFFLINE_ROOT
 export WUNDER_BUILD_JOBS="${WUNDER_BUILD_JOBS:-4}"
+
+# vendor 树落后于 Cargo.lock 时 cargo 会在解析阶段报 no matching package named ...；
+# 先用同一棵树按三份锁文件点名缺口，避免编译到一半才失败。
+bash "$ci_dir/vendor-check.sh"
+
 # 裸二进制先落在缓存卷；Release 只要 pack-macos.sh 组好的两个归档。
 export WUNDER_OUTPUT_DIR="$cache/desktop-dist"
 export WUNDER_CLI_OUTPUT_DIR="$cache/cli-dist"

@@ -69,6 +69,10 @@ cache="/ci-cache/$cache_key/android"
 mkdir -p "$cache" release-assets
 find release-assets -maxdepth 1 -type f -delete
 
+# vendor 树落后于 Cargo.lock 时，cargo 会在解析阶段报 no matching package named ...；
+# 先用同一棵树按三份锁文件点名缺口，避免编译到一半才失败。
+WUNDER_OFFLINE_ROOT="$offline_root" bash "$ci_dir/vendor-check.sh"
+
 # 分支头已推进到别的提交（退出码 10）才让路；判据脚本自身出错时照常构建。
 supersede=0
 python3 "$ci_dir/is-latest.py" || supersede=$?

@@ -275,6 +275,21 @@ test('two-level treemap lays out part/item/more tiles and a free remainder', () 
   }
 });
 
+test('the free remainder keeps its exact share of the window', () => {
+  // 25K used of a 262,144 window: the free block starts where the real used
+  // share ends, matching the desktop context_map::layout rule (no easing).
+  const record = buildRecord([
+    { kind: 'system', tokens: 10_000, items: [] },
+    { kind: 'chat', tokens: 15_000, items: [] }
+  ]);
+  const { tiles } = layoutTiles(record, 880, 300);
+  const free = tiles.find((tile) => tile.kind === 'free');
+  assert.ok(free);
+  const share = record.tokens / Math.max(record.window, record.tokens, 1);
+  assert.ok(Math.abs(free!.x - share) < 0.001);
+  assert.ok(Math.abs(free!.w - (1 - share)) < 0.001);
+});
+
 test('part tips list at most five top items; item tips carry their own subline', () => {
   const record = buildRecord(sampleParts());
   const { tiles, tips } = layoutTiles(record, 880, 300);

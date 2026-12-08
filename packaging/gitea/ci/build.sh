@@ -72,6 +72,12 @@ export WUNDER_CLI_OUTPUT_DIR="$PWD/release-assets"
 export CARGO_BUILD_JOBS="${WUNDER_BUILD_JOBS:-4}"
 chmod +x builders/linux_arm64_sysroot_cc.sh builders/linux-x64-cross-cc.sh 2>/dev/null || true
 
+# 锁文件闭包缺 crate 时 cargo 在解析阶段就以 `no matching package named ...` 失败，
+# 而且与目标架构无关：desktop / cli / android 会一起红。这里先用构建真正读取的
+# vendor 树按三份锁文件点名缺口（只验不改），把「SDK 快照落后于 Cargo.lock」说清楚，
+# 而不是等四十分钟编译再看到一句 cargo 错误。
+bash "$ci_dir/vendor-check.sh"
+
 if [[ "$ARCH" == win10-x64 ]]; then
     # 标准 x86_64-pc-windows-msvc 目标：nightly 的 rust-src 走 build-std，
     # cargo-xwin 用任务镜像里预缓存的 MSVC CRT/SDK 与 clang-cl/lld-link 链接。

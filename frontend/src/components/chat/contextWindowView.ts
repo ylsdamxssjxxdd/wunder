@@ -667,11 +667,11 @@ const emitTile = (
 };
 
 /**
- * Two-level treemap laid out for the map's real pixel size. The used share
- * takes a band along the long side (eased by share^0.35 so an almost empty
- * window still keeps its parts readable); free space fills the remainder.
- * A part lays its own items inside its rectangle; items too small to read
- * gather into one "more" tile.
+ * Two-level treemap laid out for the map's real pixel size. The used band
+ * keeps its exact share of the long side so the free block covers exactly
+ * the window's remaining share (desktop `context_map::layout` rule); only an
+ * almost empty window reaches the 36px floor. A part lays its own items
+ * inside its rectangle; items too small to read gather into one "more" tile.
  */
 export function layoutTiles(
   record: ContextWindowRecord,
@@ -687,7 +687,9 @@ export function layoutTiles(
   const long = Math.max(w, h);
   const across = w >= h;
   const usedLength =
-    used < scale ? Math.min(long, Math.max(36, long * Math.pow(used / scale, 0.35))) : long;
+    used < scale
+      ? Math.min(long, Math.max(Math.min(36, long), (long * used) / scale))
+      : long;
   const band: Rect = across
     ? { x: 0, y: 0, w: usedLength, h }
     : { x: 0, y: 0, w, h: usedLength };

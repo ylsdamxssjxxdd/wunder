@@ -217,9 +217,9 @@ packaging/gitea/prepare-macos-cross.sh --sdk "$SDK" \
   Ubuntu 18.04 任务镜像里起不来。Android 依赖复用 SDK 的 `cargo-vendor-slint`，但安卓 crate 有独立的
   `crates/wunder-android/Cargo.lock`（如 `jni`、`android-activity`），套件导出前必须把它 vendor 进同一快照：
   ```bash
-  (cd crates/wunder-android && cargo vendor --locked --versioned-dirs /tmp/vendor-android)
-  comm -23 <(ls /tmp/vendor-android | sort) <(ls "$OFFLINE_SDK/cargo-vendor-slint" | sort) |
-    while read -r crate; do cp -a "/tmp/vendor-android/$crate" "$OFFLINE_SDK/cargo-vendor-slint/"; done
+  # 按三份锁文件（仓库根、桌面前端、安卓）对比 (名字, 版本) 补齐，复制后核哈希并复验离线解析；
+  # 只比目录名会把 windows 这类不带版本的目录漏掉，锁文件版本一变就整条流水线在解析阶段失败。
+  python3 builders/sync-vendor-crates.py --vendor "$OFFLINE_SDK/cargo-vendor-slint"
   ```
   合并后再重打 `rust-builder/offline-sdk.tar.gz` 与 `SHA256SUMS`，否则重新部署的套件会在解析阶段报
   `failed to select a version`。

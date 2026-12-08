@@ -238,6 +238,19 @@ ARM64 开发 sysroot 首次准备使用 `bash builders/prepare-linux-arm64-devel
 
 Cargo 解析的是**完整锁文件闭包**，不是当前目标的编译闭包。即使只构建 Win7 CLI，vendor 里也必须同时存在 macOS/Android 的 `objc2`、`calloop`、`wayland-backend`、wasm 的 `wgpu-core-deps-wasm` 等永远不参与本次编译的 crate，否则解析阶段就会失败。判断是否完整不能只看目录名：vendor 目录既有 `objc2` 这种不带版本的名字，也有 `objc2-0.5.3`，必须读取每个目录 `Cargo.toml` 的 `package.name/version` 后与 `Cargo.lock` 比对。
 
+补齐首选 `builders/sync-vendor-crates.py`：它按三份锁文件（仓库根、`crates/wunder-desktop/frontend`、`crates/wunder-android`）列出缺口，只复制缺的 `名字-版本` 目录，逐个核对 `.cargo-checksum.json` 的文件哈希，最后用 `cargo metadata --locked --offline` 复验三份锁文件的离线解析：
+
+```bash
+# 联网机：缺口先从本机已生成的完整快照复制，快照也没有时才临时 cargo vendor
+python3 builders/sync-vendor-crates.py --vendor ../Rust-builder/kylin-x86/offline/cargo-vendor-slint \
+  --source /tmp/vendor-main --source /tmp/vendor-desktop --source /tmp/vendor-android
+
+# 离线机 / CI 前置自检：只验不改，缺口直接列名字
+python3 builders/sync-vendor-crates.py --vendor /opt/offline-sdk/cargo-vendor-slint --verify-only
+```
+
+要修的是构建真正读取的那棵树：Gitea 套件是 `rust-builder/offline/cargo-vendor-slint`，本地是 `Rust-builder/<profile>/offline/cargo-vendor-slint`，两处都要齐。下面是等价的手工步骤：
+
 补齐的可靠做法是按锁文件分别生成完整快照再增量复制，而不是猜单个依赖：
 
 ```bash
