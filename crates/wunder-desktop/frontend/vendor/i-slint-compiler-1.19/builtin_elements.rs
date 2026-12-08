@@ -2486,6 +2486,11 @@ fn build(l: &mut Loader) {
         in property <bool> read-only: false;
         // Internal, undocumented property, only exposed for IME.
         out property <string> preedit-text;
+        // Internal, undocumented properties: the caret position inside the text, updated whenever
+        // the caret or the text changes. Widgets use them to keep the caret inside the visible area
+        // even when the viewport height changes without a caret movement (e.g. a soft keyboard).
+        out property <length> cursor-x;
+        out property <length> cursor-y;
         /// The design metrics of the font scaled to the font pixel size used by the element.
         out property <FontMetrics> font-metrics { BuiltinFunction.ItemFontMetrics }
         /// `true` when text is selected.

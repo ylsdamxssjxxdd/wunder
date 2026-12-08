@@ -1129,6 +1129,9 @@ pub struct TextInput {
     pub height: Property<LogicalLength>,
     pub cursor_position_byte_offset: Property<i32>,
     pub anchor_position_byte_offset: Property<i32>,
+    /// 光标在文本坐标系中的位置，随光标/文本变化更新，供外层做可见区跟随。
+    pub cursor_x: Property<LogicalLength>,
+    pub cursor_y: Property<LogicalLength>,
     cursor_affinity: Cell<TextCursorAffinity>,
     pub text_cursor_width: Property<LogicalLength>,
     pub page_height: Property<LogicalLength>,
@@ -2143,6 +2146,8 @@ impl TextInput {
                 self_rc,
             );
             let pos = cursor_rect.origin;
+            self.cursor_x.set(LogicalLength::new(pos.x));
+            self.cursor_y.set(LogicalLength::new(pos.y));
             if reset_preferred_x_pos {
                 self.preferred_x_pos.set(pos.x);
             }

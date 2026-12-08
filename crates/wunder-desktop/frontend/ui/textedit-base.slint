@@ -57,6 +57,46 @@ export component TextEditBase inherits Rectangle {
         text-input.focus();
     }
 
+    // 可见区跟随光标。光标位置由 TextInput 在每次光标/文本变化时就地维护，
+    // 这里再在视口高度或文本高度变化（键盘弹出/收起、输入法候选条、外部回填草稿）
+    // 时重新对齐一次，避免可见区停在旧位置而把尾部内容裁在框外。
+    private property <length> caret-x: text-input.cursor-x;
+    private property <length> caret-y: text-input.cursor-y;
+    private property <length> viewport-width: scroll-view.visible-width;
+    private property <length> viewport-height: scroll-view.visible-height;
+    private property <length> wrapped-height: text-input.preferred-height;
+
+    function sync-visible-origin() {
+        if (caret-x + content-x < 0px) {
+            content-x = min(0px, max(viewport-width - text-input.width, -caret-x));
+        } else if (caret-x + content-x > viewport-width) {
+            content-x = min(0px, max(viewport-width - text-input.width, viewport-width - caret-x));
+        }
+
+        if (caret-y + content-y < 0px) {
+            content-y = min(0px, viewport-height - caret-y - 20px, max(viewport-height - text-input.height, -caret-y));
+        } else if (caret-y + content-y > viewport-height - 20px) {
+            // FIXME: font-height hardcoded to 20px
+            content-y = min(0px, max(viewport-height - text-input.height, viewport-height - caret-y - 20px));
+        }
+    }
+
+    changed caret-x => {
+        sync-visible-origin();
+    }
+
+    changed caret-y => {
+        sync-visible-origin();
+    }
+
+    changed viewport-height => {
+        sync-visible-origin();
+    }
+
+    changed wrapped-height => {
+        sync-visible-origin();
+    }
+
     public function set-selection-offsets(anchor: int, focus: int) {
         text-input.set-selection-offsets(anchor, focus);
     }
@@ -163,27 +203,7 @@ export component TextEditBase inherits Rectangle {
                 }
 
                 cursor-position-changed(cpos) => {
-                    if (cpos.x + root.content-x < 0px) {
-                        root.content-x = min(0px, max(parent.visible-width - self.width, -cpos.x));
-                    } else if (cpos.x + root.content-x > parent.visible-width) {
-                        root.content-x = min(0px, max(parent.visible-width - self.width, parent.visible-width - cpos.x));
-                    }
-
-                    if (cpos.y + root.content-y < 0px) {
-                        root.content-y = min(
-                            0px,
-
-                            // This prevents jumping back and forth between this case and the
-                            // else if on each cursor movement. This means that if the visible
-                            // height is less than the line height we align on the cursor bottom.
-                            parent.visible-height - cpos.y - 20px,
-
-                            max(parent.visible-height - self.height, -cpos.y),
-                        );
-                    } else if (cpos.y + root.content-y > parent.visible-height - 20px) {
-                        // FIXME: font-height hardcoded to 20px
-                        root.content-y = min(0px, max(parent.visible-height - self.height, parent.visible-height - cpos.y - 20px));
-                    }
+                    sync-visible-origin();
                 }
             }
         }
