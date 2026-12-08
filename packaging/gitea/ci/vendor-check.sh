@@ -26,9 +26,17 @@ done
 check_home="${WUNDER_VENDOR_CHECK_HOME:-${TMPDIR:-/tmp}/wunder-vendor-check}"
 mkdir -p "$check_home"
 
-PATH="$(dirname -- "$cargo_bin"):$PATH" CARGO_HOME="$check_home" \
-    python3 "$repo_root/builders/sync-vendor-crates.py" --vendor "$vendor" --verify-only || {
+status=0
+# 容器默认是 C locale：让脚本输出保持 UTF-8，日志里的中文诊断才不会乱码或被 ascii 编码打断。
+PYTHONIOENCODING=utf-8 PATH="$(dirname -- "$cargo_bin"):$PATH" CARGO_HOME="$check_home" \
+    python3 "$repo_root/builders/sync-vendor-crates.py" --vendor "$vendor" --verify-only || status=$?
+if [[ "$status" -eq 0 ]]; then
+    exit 0
+fi
+if [[ "$status" -eq 1 ]]; then
     echo '离线 SDK 的 cargo-vendor-slint 与仓库 Cargo.lock 不一致：' >&2
     echo '  在联网机执行 builders/sync-vendor-crates.py 补齐 vendor 树，重打 offline-sdk.tar.gz，再重新部署套件。' >&2
-    exit 2
-}
+else
+    echo "vendor 校验脚本自身以退出码 $status 结束（1 才表示缺 crate），先修脚本/环境再看 vendor。" >&2
+fi
+exit 2
