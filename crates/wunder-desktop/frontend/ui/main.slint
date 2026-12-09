@@ -522,6 +522,7 @@ export component MainWindow inherits Window {
     // Read-only mirror of the timeline viewport offset; the native smoke checks
     // use it to prove the view does not jump while the user reads back.
     out property <length> scroll-y: follow_view.scroll-y;
+    out property <length> max-scroll-distance: follow_view.max-scroll-distance;
     // Mirrors the transcript's "back to latest" button, so the smoke checks can
     // prove the reader is offered the way back — not just that follow is off.
     out property <bool> back-to-latest-visible: follow_view.back-to-latest;
@@ -1565,6 +1566,7 @@ export component MainWindow inherits Window {
                         follow_view := Rectangle {
                             vertical-stretch: 1;
                             out property <length> scroll-y: timeline_view.scroll-y;
+                            out property <length> max-scroll-distance: timeline_view.max-scroll-distance;
                             out property <bool> back-to-latest: timeline_view.back-to-latest;
                             public function scroll-to-end() { timeline_view.scroll-to-end(); }
                             timeline_view := TimelineView {
