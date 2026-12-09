@@ -1158,8 +1158,8 @@ export component TimelineView inherits Rectangle {
             if root.follow-output { root.scroll-to-end(); }
             else { rows-scroll.content-y = root.clamp-scroll(root.mobile-reading-y); }
         } else if root.follow-output && root.gesture-frames == 0 {
-            // Re-anchor in this layout pass; a timer would paint one frame at the
-            // old offset when streaming text becomes Markdown blocks.
+            // Re-anchor in this layout pass; a timer would paint transient clamp
+            // offsets when streamed rows wrap or become Markdown blocks.
             root.scroll-to-end();
         }
     }

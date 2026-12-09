@@ -2,6 +2,11 @@ use crate::MainWindow;
 use slint::ComponentHandle;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
+const STREAM_START: u32 = 16;
+const STREAM_END: u32 = 115;
+const FINISH: u32 = 130;
+const LAST_FRAME: u32 = 160;
+
 #[derive(Clone, Copy)]
 struct Sample {
     frame: u32,
@@ -20,16 +25,15 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
     let mut timeline = crate::timeline::Timeline::new();
     timeline.set_history(crate::demo::near_limit_rows(4, 8, false));
     timeline.begin_turn("final-scroll-fixture", "Fixture input");
+    timeline.set_turn_status("正在思考…", 1);
+    timeline.append_reasoning_item(
+        "final-scroll-thought",
+        "先完成工具步骤，再持续输出最终回复。",
+    )?;
+    timeline.flush();
     timeline.set_turn_status("正在生成…", 1);
     timeline.start_body_item("final-scroll-answer", 1);
-    let section = "这是一段用于检查最终回复布局的稳定文本，包含足够的字数来触发自动换行。\n\n- 第一项：流式阶段使用纯文本。\n- 第二项：收尾阶段解析 Markdown。\n\n";
-    let mut answer = section.repeat(12);
-    answer.push_str("```rust\n");
-    for index in 0..40 {
-        answer.push_str(&format!("let fixture_{index} = \"line {index}\";\n"));
-    }
-    answer.push_str("```\n\n最终段落。\n");
-    timeline.append_body(&answer)?;
+    timeline.append_body("最终回复开始。\n")?;
     timeline.flush();
     app.set_timeline(timeline.model());
     app.set_follow_output(true);
@@ -65,7 +69,28 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
             if frame == 12 {
                 let _ = crate::smoke::snapshot(&app, &directory_cb.join("final-scroll-before.png"));
             }
-            if frame == 16 {
+            if (STREAM_START..=STREAM_END).contains(&frame) {
+                let mut timeline = timeline_cb.borrow_mut();
+                let index = frame - STREAM_START;
+                let delta = if index % 10 == 0 {
+                    format!(
+                        "\n第 {} 段\n\n- 流式追加会改变正文高度\n- 视口必须继续跟随最新内容\n",
+                        index / 10 + 1
+                    )
+                } else if index == 50 {
+                    "\n```rust\nfn fixture() { println!(\"streaming\"); }\n```\n\n".to_string()
+                } else {
+                    format!("最终回复第 {index} 行，持续输出新的内容并触发布局更新。\n")
+                };
+                if let Err(error) = timeline.append_body(&delta) {
+                    eprintln!("final stream append failed: {error}");
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+                timeline.flush();
+                app.set_stream_updates(app.get_stream_updates().wrapping_add(1));
+            }
+            if frame == FINISH {
                 let mut timeline = timeline_cb.borrow_mut();
                 timeline.set_turn_stats(vec![
                     crate::TurnStatMetric {
@@ -90,7 +115,7 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
                 app.set_busy(false);
                 app.set_stream_updates(app.get_stream_updates().wrapping_add(1));
             }
-            if frame == 80 {
+            if frame == LAST_FRAME {
                 let _ = crate::smoke::snapshot(&app, &directory_cb.join("final-scroll-after.png"));
                 if let Some(timer) = timer_weak.upgrade() {
                     timer.stop();
@@ -107,30 +132,40 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
         .filter(|sample| sample.frame >= 10)
         .map(|sample| {
             format!(
-                "frame={} y={:.1} tail={:.1} gap={:.1} follow={}",
+                "frame={} y={:.1} tail={:.1} gap={:.1} follow={} phase={}",
                 sample.frame,
                 sample.scroll_y,
                 sample.tail_y,
                 sample.scroll_y - sample.tail_y,
-                sample.follow
+                sample.follow,
+                if sample.frame < STREAM_START {
+                    "before"
+                } else if sample.frame <= STREAM_END {
+                    "streaming"
+                } else if sample.frame < FINISH {
+                    "draining"
+                } else {
+                    "settled"
+                }
             )
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let mut failure = None;
-    for sample in samples.iter().filter(|sample| sample.frame >= 16) {
-        if !sample.follow {
-            failure = Some(format!("frame {} disabled follow-output", sample.frame));
-            break;
-        }
-        if (sample.scroll_y - sample.tail_y).abs() > 1.0 {
-            failure = Some(format!(
-                "frame {} left the tail: y={:.1}, tail={:.1}",
-                sample.frame, sample.scroll_y, sample.tail_y
-            ));
-            break;
-        }
-    }
+    let failure = samples
+        .iter()
+        .filter(|sample| sample.frame >= STREAM_START)
+        .find_map(|sample| {
+            if !sample.follow {
+                Some(format!("frame {} disabled follow-output", sample.frame))
+            } else if (sample.scroll_y - sample.tail_y).abs() > 1.0 {
+                Some(format!(
+                    "frame {} left the tail: y={:.1}, tail={:.1}",
+                    sample.frame, sample.scroll_y, sample.tail_y
+                ))
+            } else {
+                None
+            }
+        });
     report.push_str(&format!(
         "\n{}",
         failure.clone().unwrap_or_else(|| "PASS".into())
@@ -140,7 +175,7 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
         return Err(failure.into());
     }
     println!(
-        "PASS: final scroll probe wrote {}",
+        "PASS: final stream and settle probe wrote {}",
         directory.join("scroll-final.txt").display()
     );
     Ok(())
