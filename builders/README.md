@@ -57,8 +57,8 @@ bash build.sh pack-macos -a macos-arm64 \
 - 图标由 `scripts/generate_macos_icns.py` 把 `images/eva01-head.png` 原样包成 icns，不引入图像库。
 - 命令行产物 `wunder-cli-<版本>-macos-<arch>.tar.gz` 内含 `wunder-cli` 与它旁边的 `config/`，
   CLI 按可执行文件所在目录解析资产。
-- 默认只出 arm64：`build.sh -all`、GitHub 夜间任务和 Gitea 任务都只构建 `macos-arm64`；Intel 版要显式
-  `-a macos-x64`（GitHub 手动触发勾选 `macos_x64`）。
+- 默认只出 arm64：`build.sh -all` 与 Gitea 任务只构建 `macos-arm64`，Intel 版要显式 `-a macos-x64`；
+  GitHub 夜间任务则同时构建 `macos-arm64` 与 `macos-x64`（`macos-15` 与 `macos-15-intel` 原生 runner）。
 - macOS 补充包由 `packaging/macos/scripts/build_macos_supplement.py` 生成
   `wunder-supplement-macos-arm64.tar.gz`：内含 Playwright Chromium 与 ripgrep 两个 arm64 Mach-O，
   落到 `opt/browser/chromium-<rev>/chrome-mac/Chromium.app`、`opt/rg/bin/rg` 和
@@ -116,9 +116,9 @@ Linux 安装包是单文件自解压 `.run`，由 Python 3.6+ 组装，不需要
 
 ## CI 发布
 
-`.github/workflows/desktop-nightly.yml` 在每次分支推送时构建多套桌面版和命令行，并从隐藏草稿 `supplement` release 下载对应补充包，再用 `builders/pack.ps1` / `builders/pack.sh` 组装安装包。`nightly` release 只发布可直接分发的东西：Win7 x86 setup、Win10 x64 setup、Linux x64/arm64 的 `.run`、Android arm64 APK，以及 macOS arm64 的桌面 `.app` 与命令行归档（`.app` 内已含 Chromium 与 ripgrep 补充包；macOS x64 只在手动触发并勾选 `macos_x64` 时产出）；裸桌面程序、`.portable` 和补充包都不作为公开资产。打包前会等待同一提交触发的 Desktop Supplements 运行完成，避免旧补充包被打进安装包。macOS 补充包缺位时不会阻塞夜间构建，只打印警告并出不含 `opt/` 的 `.app`。
+`.github/workflows/desktop-nightly.yml` 在每次分支推送时构建多套桌面版和命令行，并从隐藏草稿 `supplement` release 下载对应补充包，再用 `builders/pack.ps1` / `builders/pack.sh` 组装安装包。`nightly` release 只发布可直接分发的东西：Win7 x86 setup、Win10 x64 setup、Linux x64/arm64 的 `.run`、Android arm64 APK，以及 macOS arm64/x64 的桌面 `.app` 与命令行归档（arm64 `.app` 内已含 Chromium 与 ripgrep 补充包，x64 版不含 Chromium、使用系统 Chrome）；裸桌面程序、`.portable` 和补充包都不作为公开资产。打包前会等待同一提交触发的 Desktop Supplements 运行完成，避免旧补充包被打进安装包。macOS 补充包缺位时不会阻塞夜间构建，只打印警告并出不含 `opt/` 的 `.app`。
 
-草稿 Release 对 `GITHUB_TOKEN` 不可见，因此补充包/Android runtime 的发布与下载使用仓库 Secret `RELEASE_TOKEN`（Fine-grained PAT，仅本仓库，Contents: Read and write；或 classic PAT 的 `repo` scope）。未配置时 Linux ARM64/Android 下载步骤会明确报 `RELEASE_TOKEN secret is not configured`，而不是含糊的 `release not found`。
+草稿 Release 只对具备 push 权限的 token 可见；工作流已声明 `contents: write`，`GITHUB_TOKEN` 因此可以直接发布和下载补充包/Android runtime 草稿，不需要额外 PAT。`RELEASE_TOKEN` Secret 不再使用。
 
 同一工作流还包含 `build-android-arm64` 任务：在 ubuntu-latest 上安装 JDK 17、SDK 36、NDK 30.0.16248370 与 Gradle 8.13，从隐藏草稿 `android-runtime` release 下载 APK 内嵌的运行时资产（rootfs、common 离线工具包、proot/busybox 库），随后走 `builders/build-android-arm64.sh` 在线构建 arm64 debug APK。APK 与安装包一起上传到 `nightly` release。
 

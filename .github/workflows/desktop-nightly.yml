@@ -5,11 +5,6 @@ on:
     branches:
       - "**"
   workflow_dispatch:
-    inputs:
-      macos_x64:
-        description: "同时构建 macOS x64（默认只出 arm64）"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -28,7 +23,6 @@ jobs:
     outputs:
       build_date: ${{ steps.meta.outputs.build_date }}
       packaging_changed: ${{ steps.scope.outputs.packaging_changed }}
-      macos_matrix: ${{ steps.macos.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,19 +50,6 @@ jobs:
           else
             echo "packaging_changed=false" >> "$GITHUB_OUTPUT"
           fi
-      - id: macos
-        shell: bash
-        env:
-          MACOS_X64: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_x64 || 'false' }}
-        run: |
-          set -euo pipefail
-          # macOS 默认只出 Apple Silicon；Intel 版要手动触发并勾选 macos_x64。
-          # runner 与 target 都放在矩阵里，build-macos 只照矩阵跑，不再各自判断。
-          matrix='{"include":[{"arch":"arm64","runner":"macos-15","target":"aarch64-apple-darwin"}]}'
-          if [ "$MACOS_X64" = "true" ]; then
-            matrix='{"include":[{"arch":"arm64","runner":"macos-15","target":"aarch64-apple-darwin"},{"arch":"x64","runner":"macos-15-intel","target":"x86_64-apple-darwin"}]}'
-          fi
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build-windows-win7-x86:
     needs: prepare
@@ -182,13 +163,12 @@ jobs:
       - name: Download Windows supplement
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if (-not $env:GH_TOKEN) { throw 'RELEASE_TOKEN secret is not configured' }
           $dir = Join-Path $env:GITHUB_WORKSPACE 'supplement'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          # The supplement release is a hidden draft; GITHUB_TOKEN cannot read
-          # drafts, so this step uses the repo-scoped RELEASE_TOKEN secret.
+          # 草稿 release 仅对具备 push 权限的 token 可见。工作流已声明
+          # contents: write，GITHUB_TOKEN 因此可以直接读取草稿，无需 PAT。
           gh release download supplement --repo $env:GITHUB_REPOSITORY `
             --pattern 'wunder-supplement-win7-ia32-common.zip' --dir $dir --clobber
           if ($LASTEXITCODE -ne 0) { throw 'failed to download the supplement release asset' }
@@ -383,9 +363,8 @@ jobs:
       - name: Download Windows 10 supplement
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if (-not $env:GH_TOKEN) { throw 'RELEASE_TOKEN secret is not configured' }
           $dir = Join-Path $env:GITHUB_WORKSPACE 'supplement'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           gh release download supplement --repo $env:GITHUB_REPOSITORY `
@@ -578,13 +557,11 @@ jobs:
       - name: Download Linux supplement
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?RELEASE_TOKEN secret is not configured}"
           mkdir -p supplement
-          # The supplement release is a hidden draft; GITHUB_TOKEN cannot read
-          # drafts, so this step uses the repo-scoped RELEASE_TOKEN secret.
+          # 草稿 release 仅对具备 push 权限的 token 可见；contents: write 即可读取。
           gh release download supplement --repo "${GITHUB_REPOSITORY}" \
             --pattern "wunder-supplement-linux-${{ matrix.supplement_arch }}.tar.gz" \
             --dir supplement --clobber
@@ -624,10 +601,17 @@ jobs:
     needs: prepare
     strategy:
       fail-fast: false
-      # prepare 决定矩阵：默认只有 arm64，手动触发勾选 macos_x64 才追加 Intel。
+      # Intel 与 Apple Silicon 都常开：macos-15 出 arm64，macos-15-intel 出 x64。
       # macOS runner 是原生的：Xcode 命令行工具加 rustup target 就够，不需要
       # osxcross 与 SDK 预制；arch 与 builders/build-macos-*.sh 的发布命名一致。
-      matrix: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - arch: x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     steps:
@@ -641,12 +625,12 @@ jobs:
         if: matrix.arch == 'arm64'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p supplement
-          # 补充包在隐藏草稿 release 里，GITHUB_TOKEN 读不到草稿，只能用 RELEASE_TOKEN。
-          if [ -n "${GH_TOKEN:-}" ] && gh release download supplement \
+          # 草稿 release 仅对具备 push 权限的 token 可见；contents: write 即可读取。
+          if gh release download supplement \
             --repo "${GITHUB_REPOSITORY}" \
             --pattern 'wunder-supplement-macos-arm64.tar.gz' --dir supplement --clobber; then
             echo "archive=supplement/wunder-supplement-macos-arm64.tar.gz" >> "$GITHUB_OUTPUT"
@@ -734,13 +718,11 @@ jobs:
       - name: Download Android runtime inputs
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?RELEASE_TOKEN secret is not configured}"
           mkdir -p android-runtime
-          # The runtime release is a hidden draft; GITHUB_TOKEN cannot read
-          # drafts, so this step uses the repo-scoped RELEASE_TOKEN secret.
+          # 草稿 release 仅对具备 push 权限的 token 可见；contents: write 即可读取。
           gh release download android-runtime --repo "${GITHUB_REPOSITORY}" \
             --pattern 'wunder-android-runtime-arm64.tar.gz' \
             --pattern 'SHA256SUMS' \
@@ -879,8 +861,7 @@ jobs:
           printf '%s\n' "${android_apks[@]}"
           # 4+1 = Win7 and Win10 setup plus the .run for each Linux arch, plus the
           # Android arm64 APK. macOS has no installer format: the .app and CLI
-          # archives are the distributables, a pair per architecture. Default is
-          # arm64 only; a manual dispatch with macos_x64 adds the second pair.
+          # archives are the distributables, one pair per architecture (arm64+x64).
           # Raw desktop programs, portable builds and supplements are CI inputs,
           # not published assets.
           test "${#installers[@]}" -eq 4
@@ -894,8 +875,7 @@ jobs:
           test "${#win_setup[@]}" -eq 1
           test "${#win10_setup[@]}" -eq 1
           test "${#linux_runs[@]}" -eq 2
-          test "${#macos_desktop[@]}" -ge 1
-          test "${#macos_desktop[@]}" -le 2
+          test "${#macos_desktop[@]}" -eq 2
           test "${#macos_cli[@]}" -eq "${#macos_desktop[@]}"
           test "${#macos_archives[@]}" -eq $((${#macos_desktop[@]} * 2))
           test "${#android_apk[@]}" -eq 1
@@ -926,8 +906,8 @@ jobs:
           fi
           gh release create nightly \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "Wunder Desktop Installers（Windows 7 x86 / Windows 10+ x64 / Ubuntu 18.04 x86_64 / Ubuntu 18.04 ARM64 / Android arm64 / macOS arm64）" \
-            --notes "从本页下载对应产物：Windows 7 32 位 setup、Windows 10/11 64 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64 的桌面 .app 与命令行归档。安装包自带运行环境（Win10 x64 包内置 Python 3.13、Node 26、PowerShell 7.7 等现代组件，浏览器使用系统 Edge/Chrome；Win7 包内置 Chrome 109）；macOS 的 .app 已内置补充包（Chromium 与 ripgrep），未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
+            --title "Wunder Desktop Installers（Windows 7 x86 / Windows 10+ x64 / Ubuntu 18.04 x86_64 / Ubuntu 18.04 ARM64 / Android arm64 / macOS arm64+x64）" \
+            --notes "从本页下载对应产物：Windows 7 32 位 setup、Windows 10/11 64 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64/x64 的桌面 .app 与命令行归档。安装包自带运行环境（Win10 x64 包内置 Python 3.13、Node 26、PowerShell 7.7 等现代组件，浏览器使用系统 Edge/Chrome；Win7 包内置 Chrome 109）；macOS arm64 的 .app 已内置补充包（Chromium 与 ripgrep），x64 版不含 Chromium、使用系统 Chrome；均未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
             --prerelease --latest=false --target "${GITHUB_SHA}"
           find installer-assets macos-assets android-assets -type f -maxdepth 2 -print0 | while IFS= read -r -d '' asset; do
             gh release upload nightly "$asset" --repo "${GITHUB_REPOSITORY}" --clobber

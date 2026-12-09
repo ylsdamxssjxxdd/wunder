@@ -2,8 +2,8 @@
 # Package the uncommitted Android runtime inputs into the release archive that
 # .github/workflows/desktop-nightly.yml downloads from the hidden draft
 # `android-runtime` release. The packs are CI inputs, not a user-facing download.
-# CI reads the draft with the RELEASE_TOKEN secret because GITHUB_TOKEN cannot
-# see draft releases.
+# CI reads the draft with GITHUB_TOKEN: contents: write gives it push access,
+# and drafts are visible to tokens with push access.
 #
 # The APK embeds a Linux rootfs, offline tool and browser packs, and static
 # proot/busybox libraries. None of these are committed (tens to hundreds of
