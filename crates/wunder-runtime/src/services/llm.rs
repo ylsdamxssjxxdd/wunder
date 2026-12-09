@@ -108,6 +108,7 @@ const DEFAULT_FIREWORKS_BASE_URL: &str = "https://api.fireworks.ai/inference/v1"
 const DEFAULT_NVIDIA_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
 const DEFAULT_PERPLEXITY_BASE_URL: &str = "https://api.perplexity.ai";
 const DEFAULT_VLLM_OMNI_BASE_URL: &str = "http://127.0.0.1:8000/v1";
+const DEFAULT_GUFO_BASE_URL: &str = "http://127.0.0.1:8080/v1";
 const DEFAULT_WHISPER_CPP_BASE_URL: &str = "http://127.0.0.1:8080";
 const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
 const DEFAULT_LMSTUDIO_BASE_URL: &str = "http://127.0.0.1:1234/v1";
@@ -1516,9 +1517,7 @@ impl LlmClient {
             if self.prompt_cache_key.is_some()
                 && should_retry_without_prompt_cache_key(status.as_u16(), &body_text)
             {
-                warn!(
-                    "llm endpoint rejected prompt_cache_key with {status}, retrying without it"
-                );
+                warn!("llm endpoint rejected prompt_cache_key with {status}, retrying without it");
                 return Box::pin(
                     self.without_prompt_cache_key()
                         .complete_with_tools(messages, tools),

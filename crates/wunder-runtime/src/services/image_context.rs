@@ -886,7 +886,9 @@ mod tests {
     fn repeated_path_stays_inline_across_turns_under_budget() {
         let mut messages = vec![
             followup("/tmp/frame.png", "data:image/png;base64,AAAA"),
-            message(vec![serde_json::json!({ "type": "text", "text": "下一轮" })]),
+            message(vec![
+                serde_json::json!({ "type": "text", "text": "下一轮" }),
+            ]),
             followup("/tmp/frame.png", "data:image/png;base64,BBBB"),
         ];
 
@@ -903,7 +905,9 @@ mod tests {
     fn repeated_path_folds_previous_turn_versions_over_budget() {
         let mut messages = vec![
             followup("/tmp/frame.png", "data:image/png;base64,AAAA"),
-            message(vec![serde_json::json!({ "type": "text", "text": "下一轮" })]),
+            message(vec![
+                serde_json::json!({ "type": "text", "text": "下一轮" }),
+            ]),
             followup("/tmp/frame.png", "data:image/png;base64,BBBB"),
         ];
 

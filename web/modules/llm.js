@@ -27,6 +27,7 @@ const PROVIDER_PRESETS_BY_TYPE = {
   llm: [
     { id: VIRTUAL_REPLAY_PROVIDER_ID, label: "virtual_replay", baseUrl: "" },
     { id: "openai_compatible", label: "openai_compatible", baseUrl: "" },
+    { id: "gufo", label: "gufo", baseUrl: "http://127.0.0.1:8080/v1" },
     { id: "openai", label: "openai", baseUrl: "https://api.openai.com/v1" },
     { id: "anthropic", label: "anthropic", baseUrl: "https://api.anthropic.com/v1" },
     { id: "google", label: "google", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
@@ -52,6 +53,7 @@ const PROVIDER_PRESETS_BY_TYPE = {
   ],
   embedding: [
     { id: "vllm_omni", label: "vllm_omni", baseUrl: "http://127.0.0.1:8000/v1" },
+    { id: "gufo", label: "gufo", baseUrl: "http://127.0.0.1:8080/v1" },
     { id: "openai_compatible", label: "openai_compatible", baseUrl: "" },
     { id: "siliconflow", label: "siliconflow", baseUrl: "https://api.siliconflow.cn/v1" },
     { id: "qwen", label: "qwen", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
@@ -60,13 +62,16 @@ const PROVIDER_PRESETS_BY_TYPE = {
   ],
   asr: [
     { id: "vllm_omni", label: "vllm-omni", baseUrl: "http://127.0.0.1:8000/v1" },
+    { id: "gufo", label: "gufo", baseUrl: "http://127.0.0.1:8080/v1" },
     { id: "whisper_cpp", label: "whisper", baseUrl: "http://127.0.0.1:8080" },
   ],
   tts: [
     { id: "vllm_omni", label: "vllm-omni", baseUrl: "http://127.0.0.1:8000/v1" },
+    { id: "gufo", label: "gufo", baseUrl: "http://127.0.0.1:8080/v1" },
   ],
   image: [
     { id: "vllm_omni", label: "vllm-omni", baseUrl: "http://127.0.0.1:8000/v1" },
+    { id: "gufo", label: "gufo", baseUrl: "http://127.0.0.1:8080/v1" },
   ],
   video: [
     { id: "vllm_omni", label: "vllm-omni", baseUrl: "http://127.0.0.1:8000/v1" },
@@ -79,6 +84,7 @@ const PROVIDER_PRESET_MAP = new Map(
 );
 const PROVIDER_BADGES = {
   openai: ["OA", "provider-badge-openai"], openai_compatible: ["<>", "provider-badge-compatible"],
+  gufo: ["GF", "provider-badge-compatible"],
   anthropic: ["AN", "provider-badge-anthropic"], google: ["G", "provider-badge-google"], google_vertex: ["GV", "provider-badge-google"],
   deepseek: ["DS", "provider-badge-deepseek"], qwen: ["Q", "provider-badge-qwen"], moonshot: ["K", "provider-badge-moonshot"],
   groq: ["GR", "provider-badge-groq"], mistral: ["MI", "provider-badge-mistral"], together: ["TO", "provider-badge-together"],

@@ -16,6 +16,8 @@ use std::io::Cursor;
 
 /// vllm-omni / Z-Image 一类服务要求宽高都被该单位整除。
 pub(crate) const IMAGE_ALIGNMENT_UNIT: u32 = 16;
+/// gufo 的图像接口要求宽高都被该单位整除。
+pub(crate) const GUFO_IMAGE_ALIGNMENT_UNIT: u32 = 32;
 /// 对齐型模型能接受的最短边；小于它的请求上游必然失败，本地提前拦下。
 pub(crate) const IMAGE_MIN_SHORT_EDGE: u32 = 32;
 /// 未配置默认尺寸时的兜底值，同时也是未配置上限时的有效上限。
@@ -26,6 +28,7 @@ pub(crate) const IMAGE_MAX_SEED: u64 = u32::MAX as u64;
 const MASK_SCAN_PIXEL_LIMIT: u64 = 16_000_000;
 
 const VLLM_OMNI_PROVIDER: &str = "vllm_omni";
+const GUFO_PROVIDER: &str = "gufo";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageFormat {
@@ -106,8 +109,11 @@ impl ImageLimits {
         .unwrap_or((1024, 1024));
         let configured_max = config.image_max_size.as_deref().and_then(parse_size);
         let max_size = configured_max.unwrap_or(default_size);
-        let alignment = (normalize_provider(config.provider.as_deref()) == VLLM_OMNI_PROVIDER)
-            .then_some(IMAGE_ALIGNMENT_UNIT);
+        let alignment = match normalize_provider(config.provider.as_deref()).as_str() {
+            VLLM_OMNI_PROVIDER => Some(IMAGE_ALIGNMENT_UNIT),
+            GUFO_PROVIDER => Some(GUFO_IMAGE_ALIGNMENT_UNIT),
+            _ => None,
+        };
         Self {
             default_size,
             max_size,
@@ -743,6 +749,22 @@ mod tests {
         let small = decide_size(Some("32x16"), &limits, false).expect_err("too small");
         assert_eq!(small.code, "IMAGE_REQUEST_INVALID");
         assert!(small.message.contains("短边"), "{}", small.message);
+    }
+
+    #[test]
+    fn gufo_sizes_require_32px_alignment() {
+        let limits = limits("gufo");
+        let failure = decide_size(Some("1000x1000"), &limits, false).expect_err("unaligned");
+        assert_eq!(failure.code, "IMAGE_SIZE_ALIGNMENT_INVALID");
+        assert_eq!(failure.suggested_size.as_deref(), Some("1024x1024"));
+        assert!(failure.message.contains("32"), "{}", failure.message);
+        assert_eq!(
+            decide_size(Some("1024x768"), &limits, false)
+                .unwrap()
+                .effective
+                .as_deref(),
+            Some("1024x768")
+        );
     }
 
     #[test]

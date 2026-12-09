@@ -5,11 +5,11 @@
 // dropdown only offers the providers that can actually serve that model type,
 // so an image/video/tts model cannot be pointed at a chat provider.
 export global ModelPresets {
-    out property <[string]> llm-presets: ["virtual_replay", "openai_compatible", "openai", "anthropic", "google", "google_vertex", "openrouter", "siliconflow", "deepseek", "moonshot", "qwen", "groq", "mistral", "together", "zai", "minimax", "xai", "cerebras", "deepinfra", "fireworks", "nvidia", "perplexity", "ollama", "lmstudio"];
-    out property <[string]> embedding-presets: ["vllm_omni", "openai_compatible", "siliconflow", "qwen", "ollama", "lmstudio"];
-    out property <[string]> asr-presets: ["vllm_omni", "whisper_cpp"];
-    out property <[string]> tts-presets: ["vllm_omni"];
-    out property <[string]> image-presets: ["vllm_omni"];
+    out property <[string]> llm-presets: ["virtual_replay", "openai_compatible", "gufo", "openai", "anthropic", "google", "google_vertex", "openrouter", "siliconflow", "deepseek", "moonshot", "qwen", "groq", "mistral", "together", "zai", "minimax", "xai", "cerebras", "deepinfra", "fireworks", "nvidia", "perplexity", "ollama", "lmstudio"];
+    out property <[string]> embedding-presets: ["vllm_omni", "gufo", "openai_compatible", "siliconflow", "qwen", "ollama", "lmstudio"];
+    out property <[string]> asr-presets: ["vllm_omni", "gufo", "whisper_cpp"];
+    out property <[string]> tts-presets: ["vllm_omni", "gufo"];
+    out property <[string]> image-presets: ["vllm_omni", "gufo"];
     out property <[string]> video-presets: ["vllm_omni"];
 
     // 提供方预设按模型类型收敛；空类型按语言模型处理（与后端默认一致）。
@@ -50,6 +50,7 @@ export global ModelPresets {
         name == "nvidia" ? "https://integrate.api.nvidia.com/v1" :
         name == "perplexity" ? "https://api.perplexity.ai" :
         name == "vllm_omni" ? "http://127.0.0.1:8000/v1" :
+        name == "gufo" ? "http://127.0.0.1:8080/v1" :
         name == "whisper_cpp" ? "http://127.0.0.1:8080" :
         name == "ollama" ? "http://127.0.0.1:11434/v1" :
         name == "lmstudio" ? "http://127.0.0.1:1234/v1" : ""

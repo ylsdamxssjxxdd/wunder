@@ -394,20 +394,24 @@ mod tests {
 
     #[test]
     fn chrome_mac_layout_is_recognized() {
-        let bundled = PathBuf::from(
-            "supplement/opt/browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
-        );
+        let bundled =
+            PathBuf::from("supplement/opt/browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium");
         let exists = |path: &Path| path == bundled.as_path();
         let selected =
             select_fallback_executable(&[], &[PathBuf::from("supplement")], &[], &exists);
         assert_eq!(selected, Some(bundled));
 
         let root = tempfile::tempdir().unwrap();
-        touch(&root.path().join("chromium-1248/chrome-mac/Chromium.app/Contents/MacOS/Chromium"));
+        touch(
+            &root
+                .path()
+                .join("chromium-1248/chrome-mac/Chromium.app/Contents/MacOS/Chromium"),
+        );
         let cached = playwright_chromium_executables(Some(root.path().to_str().unwrap()));
-        assert!(cached.iter().any(|path| path.ends_with(
-            "chromium-1248/chrome-mac/Chromium.app/Contents/MacOS/Chromium"
-        )));
+        assert!(cached
+            .iter()
+            .any(|path| path
+                .ends_with("chromium-1248/chrome-mac/Chromium.app/Contents/MacOS/Chromium")));
     }
 
     #[test]

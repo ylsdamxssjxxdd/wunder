@@ -1752,8 +1752,9 @@ mod tests {
     }
 
     /// 模型页的提供方下拉按类型收敛（对齐 web/modules/llm.js 的
-    /// PROVIDER_PRESETS_BY_TYPE）：图像/语音/视频只剩 vllm_omni，语言模型
-    /// 保留 chat 提供方，切换到非语言模型时的兜底提供方也是 vllm_omni。
+    /// PROVIDER_PRESETS_BY_TYPE）：图像/语音只剩 vllm_omni 与 gufo，ASR 额外
+    /// 保留 whisper_cpp，语言模型保留 chat 提供方，切换到非语言模型时的兜底
+    /// 提供方是 vllm_omni。
     #[test]
     fn provider_presets_follow_the_model_type() {
         use slint::{ComponentHandle, Model};
@@ -1768,16 +1769,28 @@ mod tests {
                 .map(|name| name.to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names("image"), vec!["vllm_omni".to_string()]);
+        assert_eq!(
+            names("image"),
+            vec!["vllm_omni".to_string(), "gufo".to_string()]
+        );
         assert_eq!(names("video"), vec!["vllm_omni".to_string()]);
-        assert_eq!(names("tts"), vec!["vllm_omni".to_string()]);
+        assert_eq!(
+            names("tts"),
+            vec!["vllm_omni".to_string(), "gufo".to_string()]
+        );
         assert_eq!(
             names("asr"),
-            vec!["vllm_omni".to_string(), "whisper_cpp".to_string()]
+            vec![
+                "vllm_omni".to_string(),
+                "gufo".to_string(),
+                "whisper_cpp".to_string()
+            ]
         );
         assert!(names("embedding").contains(&"vllm_omni".to_string()));
+        assert!(names("embedding").contains(&"gufo".to_string()));
         assert!(!names("embedding").contains(&"anthropic".to_string()));
         assert!(names("llm").contains(&"deepseek".to_string()));
+        assert!(names("llm").contains(&"gufo".to_string()));
         assert!(!names("llm").contains(&"vllm_omni".to_string()));
         assert_eq!(names(""), names("llm"), "an empty type reads as llm");
         assert_eq!(presets.invoke_default_provider("image".into()), "vllm_omni");

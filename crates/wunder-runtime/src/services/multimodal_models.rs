@@ -30,8 +30,11 @@ const DEFAULT_VIDEO_TIMEOUT_S: u64 = 1800;
 pub const DEFAULT_IMAGE_SIZE: &str = "1024x1024";
 const WHISPER_CPP_PROVIDER: &str = "whisper_cpp";
 const VLLM_OMNI_PROVIDER: &str = "vllm_omni";
+const GUFO_PROVIDER: &str = "gufo";
 /// vllm-omni / Z-Image 一类服务要求宽高都被 16 整除。
 const VLLM_OMNI_IMAGE_ALIGNMENT: u32 = 16;
+/// gufo 的图像接口要求宽高都被 32 整除。
+const GUFO_IMAGE_ALIGNMENT: u32 = 32;
 /// 图像输入解码上限：超过该像素数直接拒绝，避免重编码时把进程内存打爆。
 const MAX_IMAGE_INPUT_PIXELS: u64 = 64 * 1024 * 1024;
 const WHISPER_CPP_INFERENCE_PATH: &str = "/inference";
@@ -407,12 +410,22 @@ async fn synthesize_speech_with_model(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| anyhow!("tts model is required"))?;
-    let response_format = normalize_tts_response_format(
-        request
-            .response_format
-            .as_deref()
-            .or(config.tts_response_format.as_deref()),
-    );
+    let provider = normalize_provider(config.provider.as_deref());
+    let response_format = if provider == GUFO_PROVIDER {
+        normalize_gufo_tts_response_format(
+            request
+                .response_format
+                .as_deref()
+                .or(config.tts_response_format.as_deref()),
+        )
+    } else {
+        normalize_tts_response_format(
+            request
+                .response_format
+                .as_deref()
+                .or(config.tts_response_format.as_deref()),
+        )
+    };
     let timeout_s = config.timeout_s.unwrap_or(DEFAULT_TTS_TIMEOUT_S).max(10);
     let client = Client::builder()
         .timeout(Duration::from_secs(timeout_s))
@@ -426,13 +439,25 @@ async fn synthesize_speech_with_model(
         ));
     }
     let effective = apply_configured_speech_defaults(config, request)?;
-    let payload = build_speech_payload(
-        config,
-        model,
-        &effective,
-        &response_format,
-        resolved_voice.as_deref(),
-    );
+    let payload = if provider == GUFO_PROVIDER {
+        build_gufo_speech_payload(
+            &client,
+            config,
+            model,
+            &effective,
+            &response_format,
+            resolved_voice.as_deref(),
+        )
+        .await?
+    } else {
+        build_speech_payload(
+            config,
+            model,
+            &effective,
+            &response_format,
+            resolved_voice.as_deref(),
+        )
+    };
     let response = client
         .post(endpoint)
         .headers(build_model_auth_headers(
@@ -470,7 +495,8 @@ async fn transcribe_audio_with_model(
     config: &LlmModelConfig,
     request: &AudioTranscriptionRequest,
 ) -> Result<AudioTranscriptionResponse> {
-    if normalize_provider(config.provider.as_deref()) == WHISPER_CPP_PROVIDER {
+    let provider = normalize_provider(config.provider.as_deref());
+    if provider == WHISPER_CPP_PROVIDER {
         return transcribe_audio_with_whisper_cpp(config, request).await;
     }
     let base_url =
@@ -488,12 +514,21 @@ async fn transcribe_audio_with_model(
         .timeout(Duration::from_secs(timeout_s))
         .build()?;
 
-    let response_format = normalize_asr_response_format(
-        request
-            .response_format
-            .as_deref()
-            .or(config.asr_response_format.as_deref()),
-    );
+    let response_format = if provider == GUFO_PROVIDER {
+        normalize_gufo_asr_response_format(
+            request
+                .response_format
+                .as_deref()
+                .or(config.asr_response_format.as_deref()),
+        )
+    } else {
+        normalize_asr_response_format(
+            request
+                .response_format
+                .as_deref()
+                .or(config.asr_response_format.as_deref()),
+        )
+    };
 
     let mut part = reqwest::multipart::Part::bytes(request.audio_bytes.to_vec())
         .file_name(request.filename.clone());
@@ -525,11 +560,16 @@ async fn transcribe_audio_with_model(
     {
         form = form.text("prompt", prompt.to_string());
     }
-    if let Some(temperature) = request
-        .temperature
-        .or(config.asr_temperature)
-        .filter(|value| value.is_finite() && *value >= 0.0)
-    {
+    // gufo 的 Qwen3-ASR 只支持贪心解码，temperature 必须为 0。
+    let temperature = if provider == GUFO_PROVIDER {
+        Some(0.0)
+    } else {
+        request
+            .temperature
+            .or(config.asr_temperature)
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    if let Some(temperature) = temperature {
         form = form.text("temperature", temperature.to_string());
     }
 
@@ -778,6 +818,108 @@ fn build_speech_payload(
     payload
 }
 
+/// gufo 的 `/v1/audio/speech` 适配：
+/// - 不发送 vllm-omni 的 `task_type` / `speed`（gufo 只支持 speed=1.0）；
+/// - 音色克隆把 `ref_audio/ref_text` 映射为 gufo 的
+///   `reference_audio/reference_text/voice_clone_mode`，参考音频统一转成 base64 WAV。
+async fn build_gufo_speech_payload(
+    client: &Client,
+    config: &LlmModelConfig,
+    model: &str,
+    request: &SpeechSynthesisRequest,
+    response_format: &str,
+    resolved_voice: Option<&str>,
+) -> Result<Value> {
+    let mut payload = json!({
+        "model": model,
+        "input": request.text,
+        "response_format": response_format,
+        "stream": false,
+    });
+    let Some(map) = payload.as_object_mut() else {
+        return Ok(payload);
+    };
+    if let Some(voice) = resolved_voice {
+        map.insert("voice".to_string(), json!(voice));
+    }
+    if let Some(seed) = config.tts_seed {
+        map.insert("seed".to_string(), json!(seed));
+    }
+    if let Some(instructions) = request
+        .instructions
+        .as_deref()
+        .or(config.tts_instructions.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        map.insert("instructions".to_string(), json!(instructions));
+    }
+    if let Some(ref_audio) = request
+        .ref_audio
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let bytes = read_reference_audio(client, ref_audio).await?;
+        let wav = if is_wav_audio_bytes(&bytes) {
+            bytes
+        } else {
+            convert_audio_bytes_to_wav_with_rate(&bytes, "reference", "", 24_000).await?
+        };
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wav);
+        map.insert("reference_audio".to_string(), json!(encoded));
+        let ref_text = request
+            .ref_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(ref_text) = ref_text {
+            map.insert("reference_text".to_string(), json!(ref_text));
+            map.insert("voice_clone_mode".to_string(), json!("icl"));
+        } else {
+            map.insert(
+                "voice_clone_mode".to_string(),
+                json!("speaker_embedding_only"),
+            );
+        }
+    }
+    Ok(payload)
+}
+
+/// 读取 gufo 参考音频：支持 data URI、http(s) 与本地文件路径。
+async fn read_reference_audio(client: &Client, value: &str) -> Result<Vec<u8>> {
+    if value.starts_with("data:") {
+        return Ok(decode_base64_payload(value)?.to_vec());
+    }
+    let lowered = value.to_ascii_lowercase();
+    if lowered.starts_with("http://") || lowered.starts_with("https://") {
+        let response = client
+            .get(value)
+            .send()
+            .await
+            .context("download tts reference audio")?;
+        let status = response.status();
+        let bytes = response.bytes().await.context("read tts reference audio")?;
+        if !status.is_success() {
+            return Err(anyhow!("download tts reference audio failed: {status}"));
+        }
+        return Ok(bytes.to_vec());
+    }
+    let path = value.strip_prefix("file://").unwrap_or(value);
+    let path = if cfg!(windows)
+        && path.len() > 2
+        && path.as_bytes()[0] == b'/'
+        && path.as_bytes()[2] == b':'
+    {
+        &path[1..]
+    } else {
+        path
+    };
+    tokio::fs::read(path)
+        .await
+        .with_context(|| format!("read tts reference audio `{path}`"))
+}
+
 /// 把模型配置里的 TTS 默认条件并入请求。
 ///
 /// - 参考音频/原文只在调用方没有显式提供时补位，调用方始终可以覆盖；
@@ -912,6 +1054,20 @@ fn normalize_tts_response_format(value: Option<&str>) -> String {
     .to_string()
 }
 
+/// gufo 的 Qwen3-TTS 只输出 wav/pcm，其他格式会被 400 拒绝。
+fn normalize_gufo_tts_response_format(value: Option<&str>) -> String {
+    match value
+        .unwrap_or(DEFAULT_TTS_RESPONSE_FORMAT)
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "pcm" => "pcm",
+        _ => DEFAULT_TTS_RESPONSE_FORMAT,
+    }
+    .to_string()
+}
+
 fn normalize_asr_response_format(value: Option<&str>) -> String {
     match value
         .unwrap_or(DEFAULT_ASR_RESPONSE_FORMAT)
@@ -923,6 +1079,20 @@ fn normalize_asr_response_format(value: Option<&str>) -> String {
             .unwrap_or(DEFAULT_ASR_RESPONSE_FORMAT)
             .trim()
             .to_ascii_lowercase(),
+        _ => DEFAULT_ASR_RESPONSE_FORMAT.to_string(),
+    }
+}
+
+/// gufo 的 ASR 只支持 json/text/verbose_json；srt/vtt 回落到 json。
+fn normalize_gufo_asr_response_format(value: Option<&str>) -> String {
+    match value
+        .unwrap_or(DEFAULT_ASR_RESPONSE_FORMAT)
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "text" => "text".to_string(),
+        "verbose_json" => "verbose_json".to_string(),
         _ => DEFAULT_ASR_RESPONSE_FORMAT.to_string(),
     }
 }
@@ -1005,6 +1175,16 @@ async fn edit_image_with_model(
 ) -> Result<ImageGenerationResponse> {
     if request.input_images.is_empty() {
         return Err(anyhow!("input image is required for image editing"));
+    }
+    if normalize_provider(config.provider.as_deref()) == GUFO_PROVIDER {
+        if request.mask_image.is_some() {
+            return Err(anyhow!("gufo image edits do not support mask_image"));
+        }
+        if request.reference_image.is_some() {
+            return Err(anyhow!(
+                "gufo image edits do not support reference_image; pass reference images via input_images"
+            ));
+        }
     }
     let base_url =
         resolve_model_base_url(config).ok_or_else(|| anyhow!("image base_url is required"))?;
@@ -1253,10 +1433,10 @@ pub fn fit_image_size_within(
 }
 
 fn image_alignment_for(config: &LlmModelConfig) -> Option<u32> {
-    if normalize_provider(config.provider.as_deref()) == VLLM_OMNI_PROVIDER {
-        Some(VLLM_OMNI_IMAGE_ALIGNMENT)
-    } else {
-        None
+    match normalize_provider(config.provider.as_deref()).as_str() {
+        VLLM_OMNI_PROVIDER => Some(VLLM_OMNI_IMAGE_ALIGNMENT),
+        GUFO_PROVIDER => Some(GUFO_IMAGE_ALIGNMENT),
+        _ => None,
     }
 }
 
@@ -1541,6 +1721,7 @@ fn build_image_payload(
     model: &str,
     request: &ImageGenerationRequest,
 ) -> Value {
+    let provider = normalize_provider(config.provider.as_deref());
     let mut payload = json!({
         "model": model,
         "prompt": request.prompt,
@@ -1552,7 +1733,10 @@ fn build_image_payload(
             map.insert("size".to_string(), json!(size));
         }
         // 文生图以前完全不转发 output_format，导致“要 webp 拿到 png”只能靠猜。
-        if let Some(output_format) = request
+        // gufo 只输出 PNG，忽略请求里的其他格式，避免上游 400。
+        if provider == GUFO_PROVIDER {
+            map.insert("output_format".to_string(), json!("png"));
+        } else if let Some(output_format) = request
             .output_format
             .as_deref()
             .map(str::trim)
@@ -1572,16 +1756,23 @@ fn build_image_payload(
         {
             map.insert("negative_prompt".to_string(), json!(negative_prompt));
         }
-        // Default to 30 inference steps for image generation if not specified
-        let num_inference_steps = request
+        let configured_steps = request
             .num_inference_steps
-            .or(config.image_num_inference_steps)
-            .unwrap_or(30);
-        if num_inference_steps > 0 {
-            map.insert(
-                "num_inference_steps".to_string(),
-                json!(num_inference_steps),
-            );
+            .or(config.image_num_inference_steps);
+        if provider == GUFO_PROVIDER {
+            // gufo 只认 `steps`，且 Turbo 权重要求省略或 8；没显式配置时交给服务端默认值。
+            if let Some(steps) = configured_steps.filter(|value| *value > 0) {
+                map.insert("steps".to_string(), json!(steps));
+            }
+        } else {
+            // Default to 30 inference steps for image generation if not specified
+            let num_inference_steps = configured_steps.unwrap_or(30);
+            if num_inference_steps > 0 {
+                map.insert(
+                    "num_inference_steps".to_string(),
+                    json!(num_inference_steps),
+                );
+            }
         }
         if let Some(guidance_scale) = request
             .guidance_scale
@@ -1621,12 +1812,17 @@ fn build_image_edit_form(
         .text("model", model.to_string())
         .text("prompt", request.prompt.clone())
         .text("response_format", "b64_json".to_string());
-    let output_format = normalize_image_output_format(
-        request
-            .output_format
-            .as_deref()
-            .or(config.image_output_format.as_deref()),
-    );
+    let provider = normalize_provider(config.provider.as_deref());
+    let output_format = if provider == GUFO_PROVIDER {
+        "png".to_string()
+    } else {
+        normalize_image_output_format(
+            request
+                .output_format
+                .as_deref()
+                .or(config.image_output_format.as_deref()),
+        )
+    };
     form = form.text("output_format", output_format);
     let size = resolve_requested_image_size(config, request.size.as_deref(), true)
         .unwrap_or_else(|| "auto".to_string());
@@ -1654,12 +1850,18 @@ fn build_image_edit_form(
     {
         form = form.text("negative_prompt", negative_prompt.to_string());
     }
-    let num_inference_steps = request
+    let configured_steps = request
         .num_inference_steps
-        .or(config.image_num_inference_steps)
-        .unwrap_or(30);
-    if num_inference_steps > 0 {
-        form = form.text("num_inference_steps", num_inference_steps.to_string());
+        .or(config.image_num_inference_steps);
+    if provider == GUFO_PROVIDER {
+        if let Some(steps) = configured_steps.filter(|value| *value > 0) {
+            form = form.text("steps", steps.to_string());
+        }
+    } else {
+        let num_inference_steps = configured_steps.unwrap_or(30);
+        if num_inference_steps > 0 {
+            form = form.text("num_inference_steps", num_inference_steps.to_string());
+        }
     }
     if let Some(guidance_scale) = request
         .guidance_scale
@@ -1858,6 +2060,15 @@ async fn convert_audio_bytes_to_wav(
     filename: &str,
     content_type: &str,
 ) -> Result<Vec<u8>> {
+    convert_audio_bytes_to_wav_with_rate(bytes, filename, content_type, 16_000).await
+}
+
+async fn convert_audio_bytes_to_wav_with_rate(
+    bytes: &[u8],
+    filename: &str,
+    content_type: &str,
+    sample_rate: u32,
+) -> Result<Vec<u8>> {
     let temp_root =
         std::env::temp_dir().join(format!("wunder_asr_{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&temp_root)
@@ -1884,7 +2095,7 @@ async fn convert_audio_bytes_to_wav(
             "-ac".to_string(),
             "1".to_string(),
             "-ar".to_string(),
-            "16000".to_string(),
+            sample_rate.to_string(),
             "-f".to_string(),
             "wav".to_string(),
             output_path.to_string_lossy().to_string(),
@@ -2162,11 +2373,12 @@ pub fn image_generation_resource_path() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_configured_speech_defaults, build_image_payload, build_speech_payload,
-        image_input_file_from_bytes, list_asr_model_names, list_image_model_names,
-        list_tts_model_names, list_video_model_names, normalize_asr_response_format,
-        normalize_configured_ref_audio, resolve_asr_model, resolve_image_model, resolve_tts_model,
-        resolve_video_model,
+        apply_configured_speech_defaults, build_gufo_speech_payload, build_image_payload,
+        build_speech_payload, image_input_file_from_bytes, list_asr_model_names,
+        list_image_model_names, list_tts_model_names, list_video_model_names,
+        normalize_asr_response_format, normalize_configured_ref_audio,
+        normalize_gufo_asr_response_format, normalize_gufo_tts_response_format, resolve_asr_model,
+        resolve_image_model, resolve_tts_model, resolve_video_model,
     };
     use crate::config::{Config, LlmModelConfig};
     use bytes::Bytes;
@@ -2639,6 +2851,146 @@ mod tests {
             super::resolve_requested_image_size(&config, Some("3840x2160"), false).as_deref(),
             Some("1920x1072")
         );
+    }
+
+    #[test]
+    fn gufo_scaled_size_stays_aligned_to_32() {
+        let mut config = model("image");
+        config.provider = Some("gufo".to_string());
+        config.image_max_size = Some("1920x1080".to_string());
+        // gufo 要求宽高都是 32 的倍数。
+        assert_eq!(
+            super::resolve_requested_image_size(&config, Some("3840x2160"), false).as_deref(),
+            Some("1920x1056")
+        );
+    }
+
+    #[test]
+    fn gufo_image_payload_sends_png_and_steps() {
+        let mut config = model("image");
+        config.provider = Some("gufo".to_string());
+        let request = super::ImageGenerationRequest {
+            prompt: "a red teapot".to_string(),
+            model_name: None,
+            size: Some("1024x1024".to_string()),
+            output_format: Some("webp".to_string()),
+            negative_prompt: None,
+            num_inference_steps: Some(8),
+            guidance_scale: None,
+            seed: None,
+            input_images: Vec::new(),
+            mask_image: None,
+            reference_image: None,
+            strength: None,
+            true_cfg_scale: None,
+            output_compression: None,
+            layers: None,
+            resolution: None,
+        };
+
+        let payload = build_image_payload(&config, "Qwen-Image-2.1", &request);
+
+        assert_eq!(
+            payload.get("output_format").and_then(Value::as_str),
+            Some("png")
+        );
+        assert_eq!(payload.get("steps").and_then(Value::as_u64), Some(8));
+        assert!(payload.get("num_inference_steps").is_none());
+        assert_eq!(
+            payload.get("size").and_then(Value::as_str),
+            Some("1024x1024")
+        );
+    }
+
+    #[test]
+    fn gufo_image_payload_omits_steps_by_default() {
+        let mut config = model("image");
+        config.provider = Some("gufo".to_string());
+        let request = super::ImageGenerationRequest {
+            prompt: "a red teapot".to_string(),
+            model_name: None,
+            size: None,
+            output_format: None,
+            negative_prompt: None,
+            num_inference_steps: None,
+            guidance_scale: None,
+            seed: None,
+            input_images: Vec::new(),
+            mask_image: None,
+            reference_image: None,
+            strength: None,
+            true_cfg_scale: None,
+            output_compression: None,
+            layers: None,
+            resolution: None,
+        };
+
+        let payload = build_image_payload(&config, "Qwen-Image-2.1", &request);
+
+        // 交给 gufo 选默认步数，Turbo 权重才不会被显式 30 步拒绝。
+        assert!(payload.get("steps").is_none());
+        assert!(payload.get("num_inference_steps").is_none());
+    }
+
+    #[test]
+    fn gufo_audio_formats_fall_back_to_supported_values() {
+        assert_eq!(normalize_gufo_tts_response_format(Some("mp3")), "wav");
+        assert_eq!(normalize_gufo_tts_response_format(Some("pcm")), "pcm");
+        assert_eq!(normalize_gufo_asr_response_format(Some("srt")), "json");
+        assert_eq!(normalize_gufo_asr_response_format(Some("text")), "text");
+    }
+
+    #[test]
+    fn gufo_speech_payload_maps_voice_clone_fields() {
+        let mut config = model("tts");
+        config.provider = Some("gufo".to_string());
+        config.tts_speed = Some(1.5);
+        let request = super::SpeechSynthesisRequest {
+            text: "hello".to_string(),
+            model_name: None,
+            voice: None,
+            instructions: Some("calm".to_string()),
+            response_format: Some("mp3".to_string()),
+            speed: Some(1.5),
+            ref_audio: Some("data:audio/wav;base64,UklGRgAAAABXQVZF".to_string()),
+            ref_text: Some("原文".to_string()),
+            model_specific_params: None,
+        };
+        let client = reqwest::Client::new();
+
+        let payload = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(build_gufo_speech_payload(
+                &client,
+                &config,
+                "qwen3-tts",
+                &request,
+                "wav",
+                Some("vivian"),
+            ))
+            .expect("gufo speech payload");
+
+        assert_eq!(
+            payload.get("reference_audio").and_then(Value::as_str),
+            Some("UklGRgAAAABXQVZF")
+        );
+        assert_eq!(
+            payload.get("reference_text").and_then(Value::as_str),
+            Some("原文")
+        );
+        assert_eq!(
+            payload.get("voice_clone_mode").and_then(Value::as_str),
+            Some("icl")
+        );
+        assert_eq!(
+            payload.get("instructions").and_then(Value::as_str),
+            Some("calm")
+        );
+        assert!(payload.get("ref_audio").is_none());
+        assert!(payload.get("task_type").is_none());
+        assert!(payload.get("speed").is_none());
     }
 
     #[test]

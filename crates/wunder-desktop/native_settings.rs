@@ -653,10 +653,7 @@ impl NativeDesktop {
                 bail!("模型配置已达到 200 项上限");
             }
             if let Some(previous) = config.llm.models.get(&key) {
-                let old_kind = previous
-                    .model_type
-                    .clone()
-                    .unwrap_or_else(|| "llm".into());
+                let old_kind = previous.model_type.clone().unwrap_or_else(|| "llm".into());
                 if old_kind != kind {
                     // 类型变更后旧类型的默认位不能悬空：有同类型模型就转交，
                     // 没有就清空。直接拒绝会让「唯一一条该类型模型」永远改

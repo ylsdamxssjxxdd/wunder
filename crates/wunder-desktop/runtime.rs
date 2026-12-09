@@ -873,7 +873,11 @@ pub(crate) fn load_desktop_settings(path: &Path) -> Result<DesktopSettings> {
 
 /// 启动归一化是否真的需要落盘。`updated_at` 每次启动都会刷新，不参与比较；
 /// 内容一致时不写文件，机械盘和杀软就不会为一次空变更付出七次文件操作。
-fn desktop_settings_need_save(path: &Path, before: &DesktopSettings, after: &DesktopSettings) -> bool {
+fn desktop_settings_need_save(
+    path: &Path,
+    before: &DesktopSettings,
+    after: &DesktopSettings,
+) -> bool {
     fn payload(settings: &DesktopSettings) -> serde_json::Value {
         let mut value = serde_json::to_value(settings).unwrap_or_default();
         if let Some(map) = value.as_object_mut() {

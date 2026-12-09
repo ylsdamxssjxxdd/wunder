@@ -309,11 +309,7 @@ pub fn event_item(session_id: &str, event_type: &str, data: &Value) -> Option<Va
         ),
         // 纯追加请求仍然 0 命中：本地没有改写前缀，缓存损失来自提供方。
         // 单独成一类，导出日志里可直接与 `context_guard` 区分开。
-        "cache_audit" => (
-            "cache_audit",
-            format!("cache-audit-{model}"),
-            "completed",
-        ),
+        "cache_audit" => ("cache_audit", format!("cache-audit-{model}"), "completed"),
         // 成功终止只是生命周期回执（stop_reason=「model_response」之类对时间线
         // 没有信息量，轮次边界已由台账分组表达，对齐 dsh 无终止记录的做法）；
         // 只有失败终止携带错误详情，聊天视图也依赖它渲染失败原因。
@@ -641,7 +637,10 @@ mod tests {
         assert_eq!(item["kind"], "cache_audit");
         assert_eq!(item["item_id"], "turn-a:cache-audit-6");
         assert_eq!(item["verdict"], "provider_side");
-        assert_eq!(item["content"], "请求前缀与上一轮逐字节一致，提供方未复用缓存；属于提供方侧。");
+        assert_eq!(
+            item["content"],
+            "请求前缀与上一轮逐字节一致，提供方未复用缓存；属于提供方侧。"
+        );
     }
 
     #[test]

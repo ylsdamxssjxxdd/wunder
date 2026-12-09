@@ -195,7 +195,9 @@ impl SystemMcpServer {
             "admin_api_list" => admin_api_list(args),
             "admin_api_call" => self.admin_api_call(args).await?,
             "org_units_list" => {
-                let mut value = self.admin_call(Method::GET, "/wunder/admin/org_units").await?;
+                let mut value = self
+                    .admin_call(Method::GET, "/wunder/admin/org_units")
+                    .await?;
                 trim_org_units(
                     &mut value,
                     arg_flag(args, "include_tree"),
@@ -464,7 +466,9 @@ impl SystemMcpServer {
     }
 
     async fn merge_preset_items(&self, incoming: Vec<Value>) -> Result<Vec<Value>, McpError> {
-        let mut current = self.admin_call(Method::GET, "/wunder/admin/preset_agents").await?;
+        let mut current = self
+            .admin_call(Method::GET, "/wunder/admin/preset_agents")
+            .await?;
         let existing = payload_object(&mut current)
             .and_then(|data| data.get("items"))
             .and_then(Value::as_array)
@@ -472,7 +476,12 @@ impl SystemMcpServer {
             .unwrap_or_default()
             .into_iter()
             // 默认智能体由用户记录维护，不参与预设批量保存
-            .filter(|item| !item.get("is_default_agent").and_then(Value::as_bool).unwrap_or(false))
+            .filter(|item| {
+                !item
+                    .get("is_default_agent")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            })
             .collect::<Vec<_>>();
         let mut pending_by_id = HashMap::new();
         let mut pending_by_name = HashMap::new();
@@ -483,7 +492,8 @@ impl SystemMcpServer {
                 pending_by_name.insert(name.to_string(), item);
             }
         }
-        let mut merged = Vec::with_capacity(existing.len() + pending_by_id.len() + pending_by_name.len());
+        let mut merged =
+            Vec::with_capacity(existing.len() + pending_by_id.len() + pending_by_name.len());
         for item in existing {
             let id = preset_id_of(&item).unwrap_or_default();
             let name = preset_name_of(&item).unwrap_or_default();
@@ -576,12 +586,7 @@ impl SystemMcpServer {
                 .filter_map(Value::as_str)
                 .map(str::to_string)
                 .collect::<Vec<_>>(),
-            Some(_) => {
-                return Err(McpError::invalid_params(
-                    "enabled 必须是字符串数组",
-                    None,
-                ))
-            }
+            Some(_) => return Err(McpError::invalid_params("enabled 必须是字符串数组", None)),
             None => {
                 if args.get("enable").is_none() && args.get("disable").is_none() {
                     return Err(McpError::invalid_params(
@@ -940,9 +945,7 @@ mod tests {
         slim_tools_payload(&mut value, false);
         assert!(value["data"]["tools"][0].get("input_schema").is_none());
         assert_eq!(value["data"]["tool_count"], 1);
-        let description = value["data"]["tools"][0]["description"]
-            .as_str()
-            .unwrap();
+        let description = value["data"]["tools"][0]["description"].as_str().unwrap();
         assert_eq!(description.chars().count(), 201);
     }
 
