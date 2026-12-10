@@ -2,7 +2,7 @@
 title: 桌面版运行环境
 nav_title: 运行环境
 summary: 桌面版跑起来靠什么：单进程内置引擎、安装根下的 opt 预置组件与版本、系统依赖、数据库和端口情况。
-updated_at: 2026-12-07
+updated_at: 2026-12-10
 ---
 
 # 桌面版运行环境
@@ -31,7 +31,7 @@ updated_at: 2026-12-07
 | `opt/rg` | Windows 7 为 14.1.0；Windows 10+ 为 16.0.0；Linux 14.1.1 | 搜索内容与命令行检索 |
 | `opt/ffmpeg` | Windows 7 为静态 4.4.1（不含 `ffprobe`）；Windows 10+ 为静态 6.1.1（含 `ffprobe`） | 抽帧、抽音轨、转码 |
 | `opt/7zip` | Windows 7 为 25.01；Windows 10+ 为 26.06 | 压缩包打包与解压 |
-| `opt/browser` | Windows 7 内置 Chrome 109；Windows 10+ 不内置，运行时使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 122，arm64 为 Chromium 120 | 浏览器工具的离线内核（Win10+ 回退到系统浏览器）；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向，`chromium.launch()` 无需指定路径也不会下载 |
+| `opt/browser` | Windows 7 内置 Chrome 109；Windows 10+ 不内置，运行时使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 130，arm64 为 Chromium 130 | 浏览器工具的离线内核（Win10+ 回退到系统浏览器）；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向，`chromium.launch()` 无需指定路径也不会下载 |
 | `opt/powershell` | Windows 7 为 PowerShell 7.1.7；Windows 10+ 为 7.7.0 | 命令执行 |
 
 组件版本跟随补充包走，不随程序本体升级；换机器时整个安装根一起复制即可，`opt/` 会跟过去。

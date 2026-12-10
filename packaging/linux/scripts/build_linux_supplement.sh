@@ -444,7 +444,7 @@ Usage:
 2. For manual installation, extract into WUNDER_HOME (default: ~/.wunder),
    including when wunder Desktop is distributed as an AppImage.
 3. Ensure the target now contains opt/python, opt/git, opt/rg, opt/ffmpeg,
-   opt/7zip (and opt/browser on amd64).
+   opt/7zip and opt/browser.
 4. Start wunder Desktop or wunder CLI; both prepend the shared opt/python,
    opt/git, opt/rg, opt/ffmpeg and opt/7zip to PATH automatically.
 

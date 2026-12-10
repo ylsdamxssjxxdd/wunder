@@ -84,6 +84,35 @@ class LaunchUserAgentTests(unittest.TestCase):
         self.assertIsNone(self._ua(FailingVersion()))
 
 
+class BundledBrowserSelectionTests(unittest.TestCase):
+    """Bundled Chromium before revision 1129 cannot run on 64 KiB-page AArch64."""
+
+    def test_large_page_aarch64_rejects_old_revisions(self):
+        with patch.object(bridge, "_large_page_aarch64_host", return_value=True):
+            self.assertFalse(
+                bridge._bundled_browser_runnable(
+                    "opt/browser/chromium-1091/chrome-linux/chrome"
+                )
+            )
+            self.assertTrue(
+                bridge._bundled_browser_runnable(
+                    "opt/browser/chromium-1140/chrome-linux/chrome"
+                )
+            )
+            # A flat legacy layout carries no revision to judge.
+            self.assertTrue(
+                bridge._bundled_browser_runnable("opt/browser/chrome-linux/chrome")
+            )
+
+    def test_small_page_hosts_keep_the_bundled_browser(self):
+        with patch.object(bridge, "_large_page_aarch64_host", return_value=False):
+            self.assertTrue(
+                bridge._bundled_browser_runnable(
+                    "opt/browser/chromium-1091/chrome-linux/chrome"
+                )
+            )
+
+
 class BrowserBridgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

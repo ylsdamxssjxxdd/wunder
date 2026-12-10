@@ -1,11 +1,11 @@
 # AI生成
 # Slim Linux-friendly Python package set for Wunder Desktop supplement.
 # Mirrors requirements-win7-common.txt so agent-generated Python behaves the
-# same on Win7 and Linux. Two intentional divergences, both forced by missing
-# wheels rather than by preference: h5py (2.10.0 has no aarch64 wheel, 3.10.0 is
-# the newest release still shipping cp38 + aarch64 wheels) and capstone (5.0.1
-# is the only version with a usable 32-bit Windows DLL, but it has no aarch64
-# Linux wheel).
+# same on Win7 and Linux. Three intentional divergences: h5py (2.10.0 has no
+# aarch64 wheel, 3.10.0 is the newest release still shipping cp38 + aarch64
+# wheels), capstone (5.0.1 is the only version with a usable 32-bit Windows DLL,
+# but it has no aarch64 Linux wheel) and playwright (Linux needs Chromium 128+
+# for 64 KiB-page AArch64 kernels; Win7 stays on 1.40/Chrome 109).
 # Focus: networking, tables/dataframes, office document IO, lightweight image IO,
 # database access, and static/HTML plotting (matplotlib, seaborn, pyecharts).
 
@@ -38,7 +38,11 @@ packaging==26.0
 pandas==2.0.3
 pefile==2024.8.26
 pillow==10.4.0
-playwright==1.40.0
+# Playwright 1.48 is the last release that supports Python 3.8 and ships
+# Chromium 130 (revision 1140). Chromium 128 is the first upstream build that
+# runs on 64 KiB-page Linux AArch64 kernels; older revisions abort PartitionAlloc
+# there. Keep this pin aligned with packaging/linux/scripts/linux-supplement-manifest.json.
+playwright==1.48.0
 pymysql==1.1.1
 pyparsing==3.1.4
 pypdf2==3.0.1

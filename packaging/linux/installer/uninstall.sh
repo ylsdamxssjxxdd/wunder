@@ -40,30 +40,38 @@ if [ -f "$HOME_DIR/bin/install-components.txt" ]; then
 fi
 
 LOCAL_BIN="$HOME/.local/bin"
-for name in wunder-cli wunder-desktop desktop wunder-frontend-slint; do
-  link="$LOCAL_BIN/$name"
-  if [ -L "$link" ]; then
-    target=$(readlink -- "$link" 2>/dev/null || true)
-    case "$target" in
-      "$HOME_DIR"/*) rm -f -- "$link" ;;
-    esac
+SYSTEM_BIN=""
+manifest="$HOME_DIR/bin/install-manifest.txt"
+if [ -f "$manifest" ]; then
+  SYSTEM_BIN=$(sed -n 's/^system_bin=//p' "$manifest" | tail -n 1)
+fi
+for name in wunder-cli wunder-desktop desktop wunder wunder-frontend-slint; do
+  for link_dir in "$LOCAL_BIN" ${SYSTEM_BIN:+"$SYSTEM_BIN"}; do
+    link="$link_dir/$name"
+    if [ -L "$link" ]; then
+      target=$(readlink -- "$link" 2>/dev/null || true)
+      case "$target" in
+        "$HOME_DIR"/*) rm -f -- "$link" 2>/dev/null || true ;;
+      esac
+    fi
+  done
+done
+
+for profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+  [ -f "$profile" ] || continue
+  if grep -Fq '# >>> wunder commands >>>' "$profile"; then
+    tmp="$profile.wunder.tmp"
+    if awk '
+      /^# >>> wunder commands >>>$/ { skip = 1; next }
+      /^# <<< wunder commands <<<$/ { skip = 0; next }
+      !skip { print }
+    ' "$profile" > "$tmp"; then
+      cat "$tmp" > "$profile"
+      rm -f -- "$tmp"
+    fi
   fi
 done
 
-profile="$HOME/.profile"
-if [ -f "$profile" ] && grep -Fq '# >>> wunder commands >>>' "$profile"; then
-  tmp="$profile.wunder.tmp"
-  if awk '
-    /^# >>> wunder commands >>>$/ { skip = 1; next }
-    /^# <<< wunder commands <<<$/ { skip = 0; next }
-    !skip { print }
-  ' "$profile" > "$tmp"; then
-    cat "$tmp" > "$profile"
-    rm -f -- "$tmp"
-  fi
-fi
-
-manifest="$HOME_DIR/bin/install-manifest.txt"
 desktop_entry=""
 desktop_icon=""
 if [ -f "$manifest" ]; then

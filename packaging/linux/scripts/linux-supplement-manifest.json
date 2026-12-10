@@ -14,38 +14,39 @@
   },
   "browser": {
     "name": "Chromium-family offline browser",
-    "version": "122.0.6261.111 / 120.0.6099.28",
+    "version": "130.0.6723.116 / 130.0.6723.31",
     "source": "Chrome for Testing and Playwright official archives",
     "install": true,
     "archiveExecutable": "chrome-linux64/chrome",
     "archives": {
       "amd64": {
-        "fileName": "chrome-122.0.6261.111-linux64.zip",
-        "url": "https://storage.googleapis.com/chrome-for-testing-public/122.0.6261.111/linux64/chrome-linux64.zip",
-        "sha256": "b059c80216abd74f25a35c08c6ad601a30dfdb09588af27828a9bc7adde65bd3",
+        "fileName": "chrome-130.0.6723.116-linux64.zip",
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/130.0.6723.116/linux64/chrome-linux64.zip",
+        "sha256": "3e71b99204dc191a8692048526a4ad41803b8b9035ea4ef14eb9b1d37331e1f1",
         "elfMachine": "x86-64",
         "executable": "chrome-linux64/chrome",
-        "browserVersion": "122.0.6261.111"
+        "browserVersion": "130.0.6723.116"
       },
       "arm64": {
-        "fileName": "chromium-120.0.6099.28-linux-arm64.zip",
-        "url": "https://cdn.playwright.dev/builds/chromium/1091/chromium-linux-arm64.zip",
-        "sha256": "ef686d543ddf32d5d9cc38e1fead33565ef4e4c537d67aa5d6a99f327fbcf351",
+        "fileName": "chromium-130.0.6723.31-linux-arm64.zip",
+        "url": "https://cdn.playwright.dev/builds/chromium/1140/chromium-linux-arm64.zip",
+        "sha256": "ccf6e1abaa7b4c3bf0e905c035d63080173c21266fa3487c0b63108fafbc0fd7",
         "elfMachine": "AArch64",
         "executable": "chrome-linux/chrome",
         "browserName": "Chromium",
-        "browserVersion": "120.0.6099.28"
+        "browserVersion": "130.0.6723.31"
       }
     },
     "notes": [
-      "amd64 includes the official Chrome for Testing 122 Linux archive; arm64 uses the Playwright Chromium revision 1091 archive.",
+      "amd64 includes the official Chrome for Testing 130 Linux archive; arm64 uses the Playwright Chromium revision 1140 archive (Chromium 130).",
+      "Chromium 128 is the first upstream build that supports 64 KiB Linux AArch64 pages; the previous arm64 payload (revision 1091 = Chromium 120) aborted PartitionAlloc on such kernels and hung.",
       "Archives are staged as opt/browser/chromium-<revision>/chrome-linux/chrome, the layout Playwright's driver resolves under PLAYWRIGHT_BROWSERS_PATH; <revision> is read from the pinned driver's browsers.json at build time.",
       "The runtime exports PLAYWRIGHT_BROWSERS_PATH to the supplement, so a plain playwright.chromium.launch() finds the bundled browser offline instead of looking in the per-user cache."
     ]
   },
   "runtime": {
     "baseMinimumGlibc": "2.17",
-    "browserMinimumGlibc": "2.17",
+    "browserMinimumGlibc": "2.25",
     "baseBuilder": "ubuntu:18.04"
   },
   "python": {

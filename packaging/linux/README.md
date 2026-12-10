@@ -7,7 +7,7 @@
 - `opt/rg`：给 `search_content` 与命令行检索使用的内置 ripgrep
 - `opt/ffmpeg`：给音视频抽帧、抽音轨与转码使用的内置静态 ffmpeg
 - `opt/7zip`：随包附带的 7-Zip 25.01 官方静态命令行版（`bin/7zz`，`bin/7z` 为其符号链接），压缩包归档工具（含 `.7z`/`.rar` 解压）由它提供
-- `opt/browser`：Linux amd64 内置 Google Chrome for Testing 122.0.6261.111；Linux arm64 内置 Playwright Chromium 120.0.6099.28。按 Playwright 的浏览器注册表布局落盘（`chromium-<revision>/chrome-linux/chrome`），运行时导出 `PLAYWRIGHT_BROWSERS_PATH` 指向它，因此 `browser_*` 工具和直接 `playwright.chromium.launch()` 的脚本都离线可用，不会去用户缓存下载
+- `opt/browser`：Linux amd64 内置 Google Chrome for Testing 130.0.6723.116；Linux arm64 内置 Playwright Chromium 130.0.6723.31（revision 1140）。按 Playwright 的浏览器注册表布局落盘（`chromium-<revision>/chrome-linux/chrome`），运行时导出 `PLAYWRIGHT_BROWSERS_PATH` 指向它，因此 `browser_*` 工具和直接 `playwright.chromium.launch()` 的脚本都离线可用，不会去用户缓存下载。Chromium 128 起才支持 64 KiB 页的 Linux AArch64 内核，旧版 120（revision 1091）在真机上会触发 PartitionAlloc 致命错误并挂死，因此 arm64 不再随包旧版
 
 补充包设计目标与 Win7 版一致：**统一安装到 `WUNDER_HOME/opt`，桌面版与命令行共用一份运行环境**。
 
@@ -37,10 +37,10 @@ Windows 上也可以执行 `build.bat pack -a linux-x64`；组包器是 Python 3
 - 只有在需要更小体积时才用 `--components=python,git` 只装列出的组件；`--no-desktop-entry`、`--no-desktop-icon` 可分别跳过菜单项与桌面图标；`--no-progress`（或设置 `NO_COLOR`）关闭进度条。`-y`/`--yes`/`--all` 仍然接受但已无作用（安装本来就无交互、默认全选）。
 - 安装过程只推进那一行进度，结束时给出一份固定摘要（版本 / 目录 / 桌面版 / 命令行 / 组件 / 卸载）；无法创建链接、菜单项等提示附在摘要之后，不再打断进度。
 - 安装根会写入 `.wunder-home`。桌面程序本体解压在 `app/desktop`（AppDir 结构，含 `AppRun`、`usr/bin`、`usr/lib` 与默认 `config`），`bin/wunder-desktop` 启动器会导出 `WUNDER_HOME=<安装根>` 后执行 `app/desktop/AppRun`；直接运行 `AppRun` 或 `bin/wunder-cli` 时，运行时也会通过标记文件识别安装根。显式设置的非空 `WUNDER_HOME` 优先。`bin/wunder` 是 `wunder-cli` 的兼容符号链接。
-- 安装器会在 `~/.local/bin` 创建 `wunder-cli`、`wunder-desktop` 和 `desktop` 三个命令链接；若 `~/.profile` 未包含该目录，会追加一段带标记的 `PATH` 设置。新开终端即可直接运行，命令行以启动目录作为工作区（`-C` 可覆盖）。
+- 安装器会在 `~/.local/bin` 创建 `wunder-cli`、`wunder-desktop`、`desktop` 和 `wunder` 命令链接；root 安装时还会把 `wunder-cli`、`wunder-desktop`、`wunder` 链接到 `/usr/local/bin`（服务器 root 的 PATH 通常不含 `~/.local/bin`），安装后可直接输入 `wunder-cli` 运行。若 `~/.profile`、`~/.bashrc` 或 `~/.zshrc` 未包含 `~/.local/bin`，会追加一段带标记的 `PATH` 设置。命令行以启动目录作为工作区（`-C` 可覆盖）。
 - 默认注册名称为“wunder 桌面版”的应用菜单项，并在 XDG 桌面目录（系统语言为中文时通常是 `~/桌面`，英文为 `~/Desktop`）创建可执行的 `wunder.desktop` 启动图标；`--no-desktop-entry` 和 `--no-desktop-icon` 可分别跳过。重装会先清理上一次安装的入口，卸载时一并移除。
 - 配置、会话、工作区、日志和 `opt/` 都在安装根下。选中已存在的组件会先清空对应 `opt/<component>`，用户数据不删除。
-- 卸载执行 `<安装根>/uninstall.sh`，保留用户数据；它只移除指向本安装根的命令链接、安装器追加的 `PATH` 标记块、应用菜单项、桌面图标、`bin`、`app/desktop` 和本次选择的组件。
+- 卸载执行 `<安装根>/uninstall.sh`，保留用户数据；它只移除指向本安装根的命令链接（`~/.local/bin` 与 root 安装时的 `/usr/local/bin`）、安装器追加的 `PATH` 标记块（`.profile`/`.bashrc`/`.zshrc`）、应用菜单项、桌面图标、`bin`、`app/desktop` 和本次选择的组件。
 
 补充包在组包时会从旧归档的 `./opt/...` 规范化为 `opt/...`，保留权限、相对符号链接和同组件内的硬链接；新构建的补充包也已经直接使用 `opt/...`。
 
@@ -67,13 +67,26 @@ Windows 上也可以执行 `build.bat pack -a linux-x64`；组包器是 Python 3
     `.7z`/`.rar` 解压离线可用，不再依赖系统 p7zip/unrar。
   - pin 到 `25.01` 还因为该版本修复了处理压缩包内符号链接的安全漏洞
     （CVE-2025-55188），而归档解压工具面对的正是外部来源的压缩包。
+- 浏览器：Chrome for Testing `130.0.6723.116`（amd64）/ Playwright Chromium
+  `130.0.6723.31`（arm64，revision 1140）
+  - Chromium 128 是上游第一个支持 Linux AArch64 64 KiB 页的版本。部分 arm64
+    机器的内核页大小为 64 KiB，旧版 Chromium 120 会在 PartitionAlloc 断言失败后
+    空转不退出，所以 arm64 至少要用 128，当前取 130。
+  - 与 Playwright `1.48.0`（requirements 中的 pin）配对；1.48 是最后一个支持
+    Python 3.8 的驱动版本，其 `browsers.json` 指向 revision 1140。
+  - amd64 使用 Chrome for Testing 以保留官方编解码能力；Chrome for Testing 没有
+    linux-arm64 发布，arm64 使用 Playwright 官方 Chromium 归档。两者 glibc 符号
+    上限均为 2.25，兼容 Ubuntu 18.04（glibc 2.27）基线。
 
 ## Python 依赖
 
 默认安装 `packaging/python/requirements-linux-common.txt`，与
-`requirements-win7-common.txt` 保持同一套版本锁定，唯一例外是 `h5py`
-（`2.10.0` 没有 aarch64 wheel，Linux 侧使用 `3.10.0`）。全部走二进制 wheel
-（`--only-binary=:all:`），已逐一核对 cp38 + amd64/aarch64 + glibc 2.17 兼容。
+`requirements-win7-common.txt` 保持同一套版本锁定，例外是 `h5py`
+（`2.10.0` 没有 aarch64 wheel，Linux 侧使用 `3.10.0`）、`capstone`
+（`5.0.1` 没有 aarch64 wheel，Linux 侧使用 `5.0.2`）和 `playwright`
+（Linux 使用 `1.48.0` / Chromium 130；Win7 保持 `1.40.0` / Chrome 109）。
+全部走二进制 wheel（`--only-binary=:all:`），已逐一核对 cp38 + amd64/aarch64 +
+glibc 2.17 兼容。
 
 ## 入口命令
 
@@ -124,8 +137,11 @@ README-linux-supplement.txt
 wunder-linux-supplement.json
 ```
 
-`<revision>` 取自包内 Playwright 驱动的 `browsers.json`（当前 1.40 → 1091），
+`<revision>` 取自包内 Playwright 驱动的 `browsers.json`（当前 1.48 → 1140），
 构建脚本在暂存后立即校验该路径存在，免得等到用户机器上才发现布局对不上。
+运行时也会按宿主页大小过滤：Linux AArch64 且系统页大于 16 KiB 时，
+`chromium-<revision>` 小于 1129 的旧包浏览器不再选中，优先使用系统
+Chromium/Chrome/Edge；`browser_bridge.py` 自带同样的过滤，直接调用桥接时也生效。
 旧版补充包若还是平铺的 `chrome-linux64/chrome`，运行时会在
 `opt/python/ms-playwright/` 下补一条指向它的注册表链接，同样不需要下载。
 

@@ -124,7 +124,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 | `opt/rg` | 14.1.0 (Windows 7); 16.0.0 (Windows 10+); 14.1.1 (Linux) | Content search and terminal search |
 | `opt/ffmpeg` | static 4.4.1 (Windows 7, no `ffprobe`); static 6.1.1 (Windows 10+, includes `ffprobe`) | Frame and audio extraction, transcoding |
 | `opt/7zip` | 25.01 (Windows 7); 26.06 (Windows 10+) | Archive packing and unpacking |
-| `opt/browser` | Chrome 109 (win32) on Windows 7; not bundled on Windows 10+, which uses the system Edge/Chrome; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool (Windows 10+ falls back to the system browser); it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
+| `opt/browser` | Chrome 109 (win32) on Windows 7; not bundled on Windows 10+, which uses the system Edge/Chrome; Chrome for Testing 130 (amd64) or Chromium 130 (arm64) on Linux | Offline engine for the browser tool (Windows 10+ falls back to the system browser); it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
 | `opt/powershell` | PowerShell 7.1.7 (Windows 7); PowerShell 7.7.0 (Windows 10+) | Command execution |
 
 Components follow the supplement, not the app version. Moving machines means copying the whole install root; `opt/` travels with it.
@@ -232,7 +232,7 @@ docker compose -f docker-compose-arm.yml up -d
 
 - **Requirements**: Docker and Docker Compose (the recommended path), at least 4 GB of free memory, PostgreSQL (bundled in compose; SQLite works for a single machine); timezone defaults to `Asia/Shanghai`.
 - **Access**: members open `http://:18001/`; administrators use `http://:18000/` for the Admin on the same host.
-- **Ports**: Server API and Admin **18000** (`WUNDER_HOST` / `WUNDER_PORT`), Cloud **18001** (`NGINX_PORT`), sandbox 9001, onlyoffice 18080, drawio 18081, extra-mcp 18004, PostgreSQL 5432.
+- **Ports**: Server API and Admin **18000** (`WUNDER_HOST` / `WUNDER_PORT`), Cloud **18001** (`NGINX_PORT`; the user login button in Admin follows this port automatically), sandbox 9001, onlyoffice 18080, drawio 18081, extra-mcp 18004, PostgreSQL 5432.
 - The Cloud build output is served read-only by a separate web-service container and is **not hosted by the Server**.
 - **Right after deploying**: change the administrator password → add LLM / TTS / image / video models under Model config → confirm the org tree → create preset agents → add users or open self-registration. Connect channels such as Feishu or WeCom only when you need them.
 

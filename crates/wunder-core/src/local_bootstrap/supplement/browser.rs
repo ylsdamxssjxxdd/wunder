@@ -11,12 +11,58 @@ use std::path::{Path, PathBuf};
 /// imported into the same WUNDER_HOME stays behind on upgrade. The PE machine
 /// word separates the two without a marker file: the Win7 archive is i386,
 /// while modern Chromium archives are x64/arm64.
+///
+/// On Linux AArch64 the system page size also decides: Chromium before
+/// revision 1129 (Chromium 128) aborts PartitionAlloc when the kernel reports
+/// 64 KiB pages, a layout some arm64 machines ship. Those packs must not be
+/// launched; the caller falls back to a compatible or system browser.
 pub fn bundled_browser_compatible(path: &Path) -> bool {
-    accepts_bundled_browser(path, cfg!(all(windows, not(target_vendor = "win7"))))
+    accepts_bundled_browser(
+        path,
+        cfg!(all(windows, not(target_vendor = "win7"))),
+        large_page_aarch64_host(),
+    )
 }
 
-fn accepts_bundled_browser(path: &Path, modern_windows: bool) -> bool {
-    !(modern_windows && matches!(pe_machine(path), Some(PE_MACHINE_I386)))
+/// First Playwright Chromium revision with 64 KiB Linux AArch64 page support.
+/// Chromium 128 changed PartitionAlloc's page constants to accept `1 << 16`.
+const LARGE_PAGE_MIN_CHROMIUM_REVISION: u32 = 1129;
+
+fn accepts_bundled_browser(path: &Path, modern_windows: bool, large_pages: bool) -> bool {
+    if modern_windows && matches!(pe_machine(path), Some(PE_MACHINE_I386)) {
+        return false;
+    }
+    !(large_pages
+        && chromium_revision_in_path(path)
+            .is_some_and(|revision| revision < LARGE_PAGE_MIN_CHROMIUM_REVISION))
+}
+
+/// Playwright revision encoded in a registry path (`chromium-<revision>`), if
+/// the browser was staged with one. Flat legacy layouts have no revision.
+fn chromium_revision_in_path(path: &Path) -> Option<u32> {
+    path.components().find_map(|component| {
+        component
+            .as_os_str()
+            .to_str()?
+            .strip_prefix("chromium-")?
+            .parse()
+            .ok()
+    })
+}
+
+/// Whether this host runs Linux AArch64 with a system page larger than the
+/// 16 KiB maximum Chromium before revision 1129 understands.
+pub fn large_page_aarch64_host() -> bool {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        // SAFETY: sysconf is thread-safe and has no preconditions.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        page_size > 16 * 1024
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+    {
+        false
+    }
 }
 
 /// Browser executable shipped in a supplement.
@@ -96,8 +142,10 @@ fn pe_machine(path: &Path) -> Option<u16> {
 ///
 /// Windows 10/11 always has Edge and may have Chrome; macOS has no system
 /// Chromium guaranteed but Chrome/Edge in `/Applications` are the realistic
-/// targets. Linux local forms keep the bundled browser, so there is no
-/// system fallback here.
+/// targets. Linux distros commonly ship Chromium (the `chromium` package on
+/// Debian/Ubuntu, `chromium-browser` on RHEL/Fedora) or Chrome/Edge, and that
+/// copy is patched for the host page size, so it is the right fallback when the
+/// bundled build cannot run.
 pub fn system_browser_bin() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -130,10 +178,38 @@ pub fn system_browser_bin() -> Option<PathBuf> {
         }
         candidates.into_iter().find(|path| path.is_file())
     }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_system_browser_paths()
+            .into_iter()
+            .find(|path| path.is_file())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
     {
         None
     }
+}
+
+/// Conventional Linux install locations, most specific desktop browser first.
+/// `chromium-browser` on Debian/Ubuntu is a wrapper script that eventually
+/// execs the real binary, which Playwright accepts as an executable path.
+#[cfg(target_os = "linux")]
+fn linux_system_browser_paths() -> Vec<PathBuf> {
+    [
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/lib64/chromium-browser/chromium-browser",
+        "/usr/lib/chromium-browser/chromium-browser",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/opt/google/chrome/chrome",
+        "/usr/bin/microsoft-edge",
+        "/usr/bin/microsoft-edge-stable",
+        "/snap/bin/chromium",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
 }
 
 /// Directory names a Playwright registry entry may use for the browser tree.
@@ -445,10 +521,31 @@ mod tests {
         let modern = root.path().join("opt/browser/chrome-win64/chrome.exe");
         write_pe(&legacy, PE_MACHINE_I386);
         write_pe(&modern, PE_MACHINE_AMD64);
-        assert!(!accepts_bundled_browser(&legacy, true));
-        assert!(accepts_bundled_browser(&modern, true));
+        assert!(!accepts_bundled_browser(&legacy, true, false));
+        assert!(accepts_bundled_browser(&modern, true, false));
         // The Win7 line still ships and launches that same browser.
-        assert!(accepts_bundled_browser(&legacy, false));
+        assert!(accepts_bundled_browser(&legacy, false, false));
+    }
+
+    #[test]
+    fn large_page_aarch64_rejects_chromium_before_128() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root
+            .path()
+            .join("opt/browser/chromium-1091/chrome-linux/chrome");
+        let new = root
+            .path()
+            .join("opt/browser/chromium-1140/chrome-linux/chrome");
+        let flat = root.path().join("opt/browser/chrome-linux64/chrome");
+        for path in [&old, &new, &flat] {
+            touch(path);
+        }
+        assert!(!accepts_bundled_browser(&old, false, true));
+        assert!(accepts_bundled_browser(&new, false, true));
+        // A flat legacy layout carries no revision; it keeps the old verdict.
+        assert!(accepts_bundled_browser(&flat, false, true));
+        // 4 KiB/16 KiB arm64 hosts and x86 keep the previous behaviour.
+        assert!(accepts_bundled_browser(&old, false, false));
     }
 
     #[test]

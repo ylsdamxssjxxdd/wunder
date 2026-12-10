@@ -7246,7 +7246,7 @@ async fn model_add_seeds_the_wizard_with_what_the_caller_already_typed() {
     assert!(
         texts
             .iter()
-            .any(|text| text.contains("input model name (empty line to cancel)")),
+            .any(|text| text.contains("input model name")),
         "the question must name the field: {texts:?}"
     );
     assert!(

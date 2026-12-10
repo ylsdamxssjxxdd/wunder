@@ -351,7 +351,17 @@ rm -f -- "$HOME_DIR/bin/wunder-desktop.AppImage"
 rm -f -- "$HOME_DIR/bin/wunder-frontend-slint"
 cat > "$HOME_DIR/bin/wunder-desktop" <<'LAUNCHER'
 #!/bin/sh
-DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SELF=$0
+# 通过 /usr/local/bin 等符号链接启动时，先还原真实路径再推导安装根，
+# 否则 WUNDER_HOME 会被算成链接所在目录（例如 /usr/local）。
+while [ -L "$SELF" ]; do
+  TARGET=$(readlink -- "$SELF")
+  case "$TARGET" in
+    /*) SELF=$TARGET ;;
+    *) SELF=$(dirname -- "$SELF")/$TARGET ;;
+  esac
+done
+DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
 ROOT=$(CDPATH= cd -- "$DIR/.." && pwd)
 if [ -z "${WUNDER_HOME:-}" ]; then
   WUNDER_HOME="$ROOT"
@@ -366,29 +376,29 @@ ln -sf -- "wunder-desktop" "$HOME_DIR/bin/desktop"
 LOCAL_BIN="$HOME/.local/bin"
 LINKS_READY=1
 link_command() {
-  name=$1
-  target=$2
-  link="$LOCAL_BIN/$name"
+  bin_dir=$1
+  name=$2
+  target=$3
+  link="$bin_dir/$name"
   if [ -L "$link" ]; then
     current=$(readlink -- "$link" 2>/dev/null || true)
     if [ "$current" != "$target" ]; then
-      ln -sf -- "$target" "$link" || LINKS_READY=0
+      ln -sf -- "$target" "$link" || return 1
     fi
   elif [ -e "$link" ]; then
     warn "提示：$link 已存在且不是符号链接，未覆盖；请自行将 $target 加入 PATH。"
-    LINKS_READY=0
+    return 1
   else
-    ln -s -- "$target" "$link" || LINKS_READY=0
+    ln -s -- "$target" "$link" || return 1
   fi
+  return 0
 }
 
 ensure_local_bin_path() {
-  profile="$HOME/.profile"
-  if [ -f "$profile" ] && grep -Fq '.local/bin' "$profile"; then
+  profile="$1"
+  [ -f "$profile" ] || return 0
+  if grep -Fq '.local/bin' "$profile"; then
     return 0
-  fi
-  if [ ! -e "$profile" ]; then
-    : > "$profile" || return 0
   fi
   cat >> "$profile" <<'PROFILE'
 
@@ -403,16 +413,50 @@ PROFILE
 }
 
 if mkdir -p "$LOCAL_BIN" 2>/dev/null; then
-  link_command wunder-cli "$HOME_DIR/bin/wunder-cli"
-  link_command wunder-desktop "$HOME_DIR/bin/wunder-desktop"
-  link_command desktop "$HOME_DIR/bin/wunder-desktop"
-  if [ "$LINKS_READY" -eq 1 ] && ! ensure_local_bin_path; then
-    LINKS_READY=0
+  link_command "$LOCAL_BIN" wunder-cli "$HOME_DIR/bin/wunder-cli" || LINKS_READY=0
+  link_command "$LOCAL_BIN" wunder-desktop "$HOME_DIR/bin/wunder-desktop" || LINKS_READY=0
+  link_command "$LOCAL_BIN" desktop "$HOME_DIR/bin/wunder-desktop" || LINKS_READY=0
+  link_command "$LOCAL_BIN" wunder "$HOME_DIR/bin/wunder" || LINKS_READY=0
+  if [ "$LINKS_READY" -eq 1 ]; then
+    # 交互式终端通常只读 .bashrc/.zshrc，仅写 .profile 会导致新开终端仍找不到命令。
+    shell_rc_found=0
+    for shell_rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+      if [ -f "$shell_rc" ]; then
+        shell_rc_found=1
+        ensure_local_bin_path "$shell_rc"
+      fi
+    done
+    if [ "$shell_rc_found" -eq 0 ]; then
+      : > "$HOME/.profile" 2>/dev/null && ensure_local_bin_path "$HOME/.profile"
+    fi
+  else
     warn "提示：请将 $LOCAL_BIN 加入 PATH 后重新打开终端。"
   fi
 else
   LINKS_READY=0
   warn "提示：无法创建 $LOCAL_BIN；请把 $HOME_DIR/bin 加入 PATH。"
+fi
+
+# root 的 PATH 通常不含 ~/.local/bin（服务器上尤其明显），把命令同时链接到
+# 标准系统目录，保证安装后直接输入 wunder-cli 就能运行。
+SYSTEM_BIN=""
+if [ "$(id -u)" -eq 0 ]; then
+  for candidate in /usr/local/bin /usr/bin; do
+    if [ -d "$candidate" ] && [ -w "$candidate" ]; then
+      SYSTEM_BIN="$candidate"
+      break
+    fi
+  done
+fi
+if [ -n "$SYSTEM_BIN" ]; then
+  system_links_ready=1
+  for name in wunder-cli wunder-desktop wunder; do
+    link_command "$SYSTEM_BIN" "$name" "$HOME_DIR/bin/$name" || system_links_ready=0
+  done
+  if [ "$system_links_ready" -eq 0 ]; then
+    SYSTEM_BIN=""
+    warn "提示：系统命令链接未全部创建；请把 $HOME_DIR/bin 加入 PATH。"
+  fi
 fi
 
 if [ -f "$PAYLOAD_DIR/eva01-head.png" ]; then
@@ -517,6 +561,9 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 printf 'desktop_entry=%s\n' "$desktop_entry_path" >> "$HOME_DIR/bin/install-manifest.txt"
 printf 'desktop_icon=%s\n' "$desktop_icon_path" >> "$HOME_DIR/bin/install-manifest.txt"
+if [ -n "$SYSTEM_BIN" ]; then
+  printf 'system_bin=%s\n' "$SYSTEM_BIN" >> "$HOME_DIR/bin/install-manifest.txt"
+fi
 
 cp -f -- "$PAYLOAD_DIR/uninstall.sh" "$HOME_DIR/uninstall.sh"
 chmod 0755 "$HOME_DIR/uninstall.sh"
@@ -533,6 +580,11 @@ else
 fi
 printf '  桌面版 %s\n' "$HOME_DIR/bin/wunder-desktop"
 printf '  命令行 %s\n' "$HOME_DIR/bin/wunder-cli"
+if [ -n "$SYSTEM_BIN" ]; then
+  printf '  命令   已链接到 %s，可直接运行 wunder-cli / wunder-desktop\n' "$SYSTEM_BIN"
+elif [ "$LINKS_READY" -eq 1 ]; then
+  printf '  命令   已链接到 %s，重新打开终端后可直接运行\n' "$LOCAL_BIN"
+fi
 if [ "$count" -gt 0 ]; then
   printf '  组件   %s\n' "$components_csv"
 else

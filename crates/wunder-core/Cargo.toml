@@ -14,5 +14,10 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+# sysconf(_SC_PAGESIZE): bundled Chromium/Playwright revisions before 128 abort
+# on 64 KiB-page aarch64 kernels, so browser selection has to see the page size.
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true

@@ -2,7 +2,7 @@
 title: Desktop Runtime
 nav_title: Runtime
 summary: What the desktop needs to run: an in-process engine, the opt components under the install root with their versions, system dependencies, storage and ports.
-updated_at: 2026-12-07
+updated_at: 2026-12-10
 ---
 
 # Desktop Runtime
@@ -31,7 +31,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 | `opt/rg` | 14.1.0 (Windows 7); 16.0.0 (Windows 10+); 14.1.1 (Linux) | Content search and terminal search |
 | `opt/ffmpeg` | static 4.4.1 (Windows 7, no `ffprobe`); static 6.1.1 (Windows 10+, includes `ffprobe`) | Frame and audio extraction, transcoding |
 | `opt/7zip` | 25.01 (Windows 7); 26.06 (Windows 10+) | Archive packing and unpacking |
-| `opt/browser` | Chrome 109 (win32) on Windows 7; not bundled on Windows 10+, which uses the system Edge/Chrome; Chrome for Testing 122 (amd64) or Chromium 120 (arm64) on Linux | Offline engine for the browser tool (Windows 10+ falls back to the system browser); it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
+| `opt/browser` | Chrome 109 (win32) on Windows 7; not bundled on Windows 10+, which uses the system Edge/Chrome; Chrome for Testing 130 (amd64) or Chromium 130 (arm64) on Linux | Offline engine for the browser tool (Windows 10+ falls back to the system browser); it uses Playwright's registry layout, so `PLAYWRIGHT_BROWSERS_PATH` resolves it for a plain `chromium.launch()` with no download |
 | `opt/powershell` | PowerShell 7.1.7 (Windows 7); PowerShell 7.7.0 (Windows 10+) | Command execution |
 
 Components follow the supplement, not the app version. Moving machines means copying the whole install root; `opt/` travels with it.

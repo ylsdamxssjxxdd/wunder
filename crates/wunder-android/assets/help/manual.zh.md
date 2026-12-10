@@ -126,7 +126,7 @@ wunder = 模型 + 拘束器 + 运行环境
 | `opt/rg` | Windows 7 为 14.1.0；Windows 10+ 为 16.0.0；Linux 14.1.1 | 搜索内容与命令行检索 |
 | `opt/ffmpeg` | Windows 7 为静态 4.4.1（不含 `ffprobe`）；Windows 10+ 为静态 6.1.1（含 `ffprobe`） | 抽帧、抽音轨、转码 |
 | `opt/7zip` | Windows 7 为 25.01；Windows 10+ 为 26.06 | 压缩包打包与解压 |
-| `opt/browser` | Windows 7 内置 Chrome 109；Windows 10+ 不内置，运行时使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 122，arm64 为 Chromium 120 | 浏览器工具的离线内核（Win10+ 回退到系统浏览器）；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向，`chromium.launch()` 无需指定路径也不会下载 |
+| `opt/browser` | Windows 7 内置 Chrome 109；Windows 10+ 不内置，运行时使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 130，arm64 为 Chromium 130 | 浏览器工具的离线内核（Win10+ 回退到系统浏览器）；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向，`chromium.launch()` 无需指定路径也不会下载 |
 | `opt/powershell` | Windows 7 为 PowerShell 7.1.7；Windows 10+ 为 7.7.0 | 命令执行 |
 
 组件版本跟随补充包走，不随程序本体升级；换机器时整个安装根一起复制即可，`opt/` 会跟过去。
@@ -244,7 +244,7 @@ docker compose -f docker-compose-arm.yml up -d
 
 - **前提**：Docker 与 Docker Compose（推荐方式）、至少 4 GB 可用内存、PostgreSQL（compose 已内置，单机也可改用 SQLite）；时区默认 `Asia/Shanghai`。
 - **访问**：成员用浏览器打开 `http://:18001/`；管理员用同一台机器的 `http://:18000/` 进管理端。
-- **端口**：服务端 API 与管理端 **18000**（`WUNDER_HOST` / `WUNDER_PORT` 可覆盖）、云端版 **18001**（`NGINX_PORT` 可覆盖）、沙箱 9001、onlyoffice 18080、drawio 18081、extra-mcp 18004、PostgreSQL 5432。
+- **端口**：服务端 API 与管理端 **18000**（`WUNDER_HOST` / `WUNDER_PORT` 可覆盖）、云端版 **18001**（`NGINX_PORT` 可覆盖，管理端「用户管理 → 登入」会自动跟随该端口）、沙箱 9001、onlyoffice 18080、drawio 18081、extra-mcp 18004、PostgreSQL 5432。
 - 云端版的构建产物由独立的网页服务容器只读下发，**不由服务端托管**。
 - **部署后先做这几件事**：改管理员口令 → 管理端「模型配置」加 LLM / TTS / 图像 / 视频模型 → 确认「单位管理」组织树 → 「预设智能体」建模板 → 「用户管理」加人或开放自助注册。需要飞书、企业微信、QQ Bot 等渠道时再在渠道里接入。
 

@@ -419,22 +419,26 @@ impl TuiApp {
         let (step, field_zh, field_en) = if wizard.base_url.is_none() {
             (
                 1,
-                "base_url（留空可取消）",
-                "base_url (empty line to cancel)",
+                "API 地址（base_url，例如 https://api.openai.com/v1；留空取消）",
+                "API endpoint (base_url, e.g. https://api.openai.com/v1; empty line to cancel)",
             )
         } else if wizard.api_key.is_none() {
-            (2, "api_key（留空可取消）", "api_key (empty line to cancel)")
+            (
+                2,
+                "API Key（例如 sk-...；留空取消）",
+                "API key (e.g. sk-...; empty line to cancel)",
+            )
         } else if wizard.model_name.is_none() {
             (
                 3,
-                "模型名（留空可取消）",
-                "model name (empty line to cancel)",
+                "模型名称（例如 gpt-4o、qwen-plus；留空取消）",
+                "model name (e.g. gpt-4o, qwen-plus; empty line to cancel)",
             )
         } else {
             (
                 4,
-                "max_context（可选，直接回车自动探测）",
-                "max_context (optional; Enter for auto probe)",
+                "最大上下文 token（可选，直接回车自动探测；例如 131072）",
+                "max context tokens (optional; Enter for auto probe, e.g. 131072)",
             )
         };
         self.push_config_log(crate::locale::tr(
@@ -444,7 +448,7 @@ impl TuiApp {
         ));
         self.push_config_log(crate::locale::tr(
             self.display_language.as_str(),
-            &format!("请输入 {field_zh}"),
+            &format!("请输入{field_zh}"),
             &format!("input {field_en}"),
         ));
     }
@@ -560,14 +564,41 @@ impl TuiApp {
                 "- max_context: auto probe unavailable (or keep existing)",
             ));
         }
-        let configured_mode = {
+        let (configured_mode, configured_max_rounds, configured_max_output, configured_vision) = {
             let config = self.runtime.state.config_store.get().await;
-            crate::runtime::effective_tool_call_mode(config.llm.models.get(&model_name))
+            let entry = config.llm.models.get(&model_name);
+            (
+                crate::runtime::effective_tool_call_mode(entry),
+                entry.and_then(|item| item.max_rounds),
+                entry.and_then(|item| item.max_output),
+                entry.and_then(|item| item.support_vision),
+            )
         };
         if self.is_zh_language() {
             self.push_config_log(format!("- 工具调用模式: {configured_mode}"));
+            if let Some(value) = configured_max_rounds {
+                self.push_config_log(format!("- 最大轮次: {value}"));
+            }
+            if let Some(value) = configured_max_output {
+                self.push_config_log(format!("- 最大输出: {value}"));
+            }
+            if let Some(value) = configured_vision {
+                self.push_config_log(format!("- 视觉: {}", if value { "开启" } else { "关闭" }));
+            }
         } else {
             self.push_config_log(format!("- tool_call_mode: {configured_mode}"));
+            if let Some(value) = configured_max_rounds {
+                self.push_config_log(format!("- max_rounds: {value}"));
+            }
+            if let Some(value) = configured_max_output {
+                self.push_config_log(format!("- max_output: {value}"));
+            }
+            if let Some(value) = configured_vision {
+                self.push_config_log(format!(
+                    "- vision: {}",
+                    if value { "enabled" } else { "disabled" }
+                ));
+            }
         }
         if !became_default {
             self.push_config_log(crate::locale::tr(
@@ -692,8 +723,16 @@ impl TuiApp {
                     LogKind::Info,
                     crate::locale::tr(
                         self.display_language.as_str(),
-                        "尚未配置模型，请用 /model add 添加",
-                        "no models configured. add one with /model add.",
+                        "尚未配置模型，添加方式：",
+                        "no models configured. add one with:",
+                    ),
+                );
+                self.push_log(
+                    LogKind::Info,
+                    crate::locale::tr(
+                        self.display_language.as_str(),
+                        "  /model add  或  /model add <API地址> <API Key> <模型名称> [最大上下文]",
+                        "  /model add  or  /model add <base_url> <api_key> <model> [max_context]",
                     ),
                 );
             } else if self.is_zh_language() {
@@ -722,7 +761,7 @@ impl TuiApp {
                 LogKind::Error,
                 crate::locale::tr(
                     self.display_language.as_str(),
-                    "/model add 参数过多，应为：/model add <base_url> <api_key> <模型名> [max_context]",
+                    "/model add 参数过多，应为：/model add <API 地址> <API Key> <模型名称> [最大上下文]",
                     "too many /model add args, expected: /model add <base_url> <api_key> <model> [max_context]",
                 ),
             );
@@ -864,8 +903,16 @@ impl TuiApp {
                 LogKind::Info,
                 crate::locale::tr(
                     self.display_language.as_str(),
-                    "尚未配置模型，请用 /model add 添加",
-                    "no models configured. add one with /model add.",
+                    "尚未配置模型，添加方式：",
+                    "no models configured. add one with:",
+                ),
+            );
+            self.push_log(
+                LogKind::Info,
+                crate::locale::tr(
+                    self.display_language.as_str(),
+                    "  /model add  或  /model add <API地址> <API Key> <模型名称> [最大上下文]",
+                    "  /model add  or  /model add <base_url> <api_key> <model> [max_context]",
                 ),
             );
             return;

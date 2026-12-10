@@ -608,14 +608,16 @@ mod tests {
 
     #[test]
     fn playwright_registry_layout_resolves_the_bundled_browser() {
-        // Win7 stages Chrome 109 as a Playwright revision directory so a plain
-        // chromium.launch() finds it without any executable_path argument.
+        // A supplement stages its browser as a Playwright revision directory so
+        // a plain chromium.launch() finds it without any executable_path. The
+        // revision is modern on purpose: this assertion must not depend on the
+        // host page size (pre-128 revisions are rejected on 64 KiB AArch64).
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("profile");
         let exe = if cfg!(windows) {
-            "opt/browser/chromium-1091/chrome-win/chrome.exe"
+            "opt/browser/chromium-1255/chrome-win/chrome.exe"
         } else {
-            "opt/browser/chromium-1091/chrome-linux/chrome"
+            "opt/browser/chromium-1255/chrome-linux/chrome"
         };
         std::fs::create_dir_all(home.join(exe).parent().unwrap()).unwrap();
         std::fs::write(home.join(exe), b"fixture").unwrap();
@@ -703,14 +705,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("profile");
         write_flat_browser(&home);
-        write_playwright_browsers_json(&home, "1091");
+        write_playwright_browsers_json(&home, "1255");
         let roots = roots(&home, &home, None);
         let registry = home.join("opt/python/ms-playwright");
         assert_eq!(
             bundled_playwright_browsers_path(None, &roots),
             Some(registry.clone())
         );
-        let entry = registry.join("chromium-1091/chrome-linux");
+        let entry = registry.join("chromium-1255/chrome-linux");
         assert_eq!(
             std::fs::read_link(&entry).unwrap(),
             home.join("opt/browser/chrome-linux64"),
@@ -727,13 +729,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         write_flat_browser(home);
-        write_playwright_browsers_json(home, "1091");
-        let conflict = home.join("opt/python/ms-playwright/chromium-1091/chrome-linux");
+        write_playwright_browsers_json(home, "1255");
+        let conflict = home.join("opt/python/ms-playwright/chromium-1255/chrome-linux");
         std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
         std::fs::write(&conflict, b"keep").unwrap();
         let view = playwright_browsers_root(&[home.to_path_buf()]).unwrap();
         assert_eq!(view, home.join("temp/playwright-browsers"));
-        assert!(view.join("chromium-1091/chrome-linux/chrome").is_file());
+        assert!(view.join("chromium-1255/chrome-linux/chrome").is_file());
         assert_eq!(std::fs::read(conflict).unwrap(), b"keep");
     }
 
@@ -741,12 +743,12 @@ mod tests {
     #[test]
     fn mismatched_registry_does_not_shadow_the_bundled_flat_tree() {
         // A leftover `chromium-1217` from another Playwright version must not
-        // hide the browser this pack ships: the driver asks for chromium-1091,
+        // hide the browser this pack ships: the driver asks for chromium-1255,
         // so the flat tree is linked next to the stale entry.
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("profile");
         write_flat_browser(&home);
-        write_playwright_browsers_json(&home, "1091");
+        write_playwright_browsers_json(&home, "1255");
         let stale = home.join("opt/python/ms-playwright/chromium-1217/chrome-linux");
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("chrome"), b"fixture").unwrap();
@@ -757,7 +759,7 @@ mod tests {
             Some(registry.clone()),
             "the registry root must resolve the bundled driver's revision"
         );
-        assert!(registry.join("chromium-1091/chrome-linux/chrome").is_file());
+        assert!(registry.join("chromium-1255/chrome-linux/chrome").is_file());
         assert!(
             stale.join("chrome").is_file(),
             "the stale entry stays untouched"

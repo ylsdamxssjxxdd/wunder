@@ -119,6 +119,12 @@ impl CliRuntime {
         set_env_path_if_exists("WUNDER_I18N_MESSAGES_PATH", &i18n_path);
         set_env_prompts_root_if_unset(&wunder_home);
         set_env_path("WUNDER_BUILTIN_SKILLS_ROOT", &wunder_home.join("skills"));
+        // 与桌面版一致，把自定义技能放在 WUNDER_HOME 下；不设时引擎会退回
+        // 相对路径 config/data/admin_skills，跟着进程当前目录漂移。
+        set_env_path(
+            admin_skills::ADMIN_CUSTOM_SKILLS_ROOT_ENV,
+            &wunder_home.join("admin_skills"),
+        );
         set_env_path_if_exists("WUNDER_SKILL_RUNNER_PATH", &skill_runner);
         set_env_path("WUNDER_HOME", &wunder_home);
         // Supplements imported by 桌面版 are shared with this manual local entry.

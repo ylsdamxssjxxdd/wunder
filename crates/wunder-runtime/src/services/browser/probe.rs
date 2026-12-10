@@ -230,8 +230,10 @@ fn supplement_roots() -> Vec<PathBuf> {
 }
 
 /// System browsers in probe order: Edge first (present on every supported
-/// Windows), then Chrome. Linux relies on the Playwright bundled browser;
-/// macOS uses the apps under /Applications (see the platform variant below).
+/// Windows), then Chrome. Linux prefers the distro Chromium/Chrome/Edge; that
+/// copy is patched for the host, which matters on AArch64 kernels with 64 KiB
+/// pages where bundled Chromium before 128 aborts. macOS uses the apps under
+/// /Applications (see the platform variant below).
 #[cfg(windows)]
 fn system_browsers() -> Vec<(&'static str, PathBuf)> {
     let program_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
@@ -283,7 +285,36 @@ fn system_browsers() -> Vec<(&'static str, PathBuf)> {
     browsers
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+/// Linux distros install Chromium under a few conventional names
+/// (`chromium-browser` is the Debian/Ubuntu shell wrapper on some releases),
+/// and Chrome/Edge use their vendor paths. The list is static so a probe never
+/// touches the network or a package manager.
+#[cfg(target_os = "linux")]
+fn system_browsers() -> Vec<(&'static str, PathBuf)> {
+    [
+        ("系统 Chromium", "/usr/bin/chromium"),
+        ("系统 Chromium", "/usr/bin/chromium-browser"),
+        (
+            "系统 Chromium",
+            "/usr/lib64/chromium-browser/chromium-browser",
+        ),
+        (
+            "系统 Chromium",
+            "/usr/lib/chromium-browser/chromium-browser",
+        ),
+        ("系统 Chrome", "/usr/bin/google-chrome"),
+        ("系统 Chrome", "/usr/bin/google-chrome-stable"),
+        ("系统 Chrome", "/opt/google/chrome/chrome"),
+        ("系统 Edge", "/usr/bin/microsoft-edge"),
+        ("系统 Edge", "/usr/bin/microsoft-edge-stable"),
+        ("系统 Chromium", "/snap/bin/chromium"),
+    ]
+    .into_iter()
+    .map(|(name, path)| (name, PathBuf::from(path)))
+    .collect()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
 fn system_browsers() -> Vec<(&'static str, PathBuf)> {
     Vec::new()
 }
@@ -444,7 +475,7 @@ mod tests {
         // so the probe must treat it like any other supplement browser.
         let root = tempfile::tempdir().unwrap();
         let supplement = root.path().join("supplement");
-        let exe = supplement.join("opt/browser/chromium-1091/chrome-win/chrome.exe");
+        let exe = supplement.join("opt/browser/chromium-1248/chrome-win/chrome.exe");
         touch(&exe);
         let selected =
             select_fallback_executable(&[], std::slice::from_ref(&supplement), &[], &|path| {
@@ -508,12 +539,28 @@ mod tests {
         let previous = std::env::var_os("WUNDER_HOME");
         std::env::set_var("WUNDER_HOME", home.path());
         let root = tempfile::tempdir().unwrap();
-        touch(&root.path().join("chromium-1091/chrome-win/chrome.exe"));
+        touch(&root.path().join("chromium-1248/chrome-win/chrome.exe"));
         let probed = probe_launch_executable(Some(root.path().to_str().unwrap()));
         match previous {
             Some(value) => std::env::set_var("WUNDER_HOME", value),
             None => std::env::remove_var("WUNDER_HOME"),
         }
         assert_eq!(probed, None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_system_browsers_include_the_distro_locations() {
+        let browsers = super::system_browsers();
+        assert!(
+            browsers
+                .iter()
+                .any(|(name, path)| *name == "系统 Chromium"
+                    && path == Path::new("/usr/bin/chromium"))
+        );
+        assert!(browsers
+            .iter()
+            .any(|(name, path)| *name == "系统 Chrome"
+                && path == Path::new("/usr/bin/google-chrome")));
     }
 }

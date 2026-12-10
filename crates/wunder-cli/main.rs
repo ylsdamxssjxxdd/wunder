@@ -63,6 +63,8 @@ use wunder_server::user_tools::UserMcpServer;
 use zip::ZipArchive;
 
 const CLI_MIN_MAX_ROUNDS: u32 = 8;
+/// 新建模型的默认轮次，与桌面版「新建模型」卡片保持一致。
+const CLI_DEFAULT_MAX_ROUNDS: u32 = 1000;
 /// Same ceiling 桌面版 puts on the shared model list.
 const CLI_MODEL_ENTRY_CAP: usize = 200;
 const CLI_CONTEXT_PROBE_TIMEOUT_S: u64 = 15;
@@ -3246,6 +3248,8 @@ async fn handle_config(
 fn config_path(runtime: &CliRuntime) -> Result<()> {
     let report = &runtime.user_config;
     let payload = json!({
+        "home": runtime.wunder_home,
+        "engine": runtime.wunder_home.join("config/wunder.yaml"),
         "user": report.user_path,
         "profile": report.profile_path,
         "project": report.project_path,
@@ -3377,12 +3381,9 @@ pub(crate) async fn apply_cli_model_config(
             entry.base_url = Some(base_url_for_update.clone());
             entry.api_key = Some(api_key_for_update.clone());
             entry.model = Some(model_for_update.clone());
-            entry.max_rounds = Some(
-                entry
-                    .max_rounds
-                    .unwrap_or(CLI_MIN_MAX_ROUNDS)
-                    .max(CLI_MIN_MAX_ROUNDS),
-            );
+            // 桌面版新建模型会同时写入轮次、输出上限与视觉等默认参数；CLI
+            // 重复登记同一模型时也补齐，便于在桌面端直接看到完整配置。
+            apply_cli_model_defaults(entry);
             if let Some(value) = resolved_max_context {
                 entry.max_context = Some(value.max(1));
             }
@@ -3596,30 +3597,86 @@ fn build_cli_llm_model_config(
     api_key: &str,
     model_name: &str,
 ) -> LlmModelConfig {
-    LlmModelConfig {
+    let mut entry = LlmModelConfig {
         enable: Some(true),
         provider: Some(provider.to_string()),
-        api_mode: None,
+        api_mode: Some("chat_completions".to_string()),
         base_url: Some(base_url.to_string()),
         api_key: Some(api_key.to_string()),
         model: Some(model_name.to_string()),
-        temperature: None,
-        timeout_s: None,
-        max_rounds: Some(CLI_MIN_MAX_ROUNDS),
+        temperature: Some(0.7),
+        timeout_s: Some(120),
+        max_rounds: Some(CLI_DEFAULT_MAX_ROUNDS),
         max_context: None,
-        max_output: None,
-        thinking_token_budget: None,
-        support_vision: None,
-        support_hearing: None,
+        max_output: Some(32_768),
+        thinking_token_budget: Some(32_768),
+        support_vision: Some(true),
+        support_hearing: Some(false),
         stream: None,
-        stream_include_usage: None,
-        history_compaction_ratio: None,
-        tool_call_mode: None,
+        stream_include_usage: Some(true),
+        history_compaction_ratio: Some(0.9),
+        tool_call_mode: Some("function_call".to_string()),
         reasoning_effort: None,
         model_type: Some("llm".to_string()),
         stop: None,
         mock_if_unconfigured: None,
         ..Default::default()
+    };
+    apply_cli_model_defaults(&mut entry);
+    entry
+}
+
+/// 补齐模型条目缺失的默认参数。桌面版新建模型会一次性写入这些值，命令行添加
+/// 的模型也按同一模板落地，避免在桌面端高级设置里显示成空白；已有的显式配置
+/// 不会被覆盖。旧的 CLI 安全下限（8 轮）视为占位值，升级到默认轮次。
+fn apply_cli_model_defaults(entry: &mut LlmModelConfig) {
+    if entry.temperature.is_none() {
+        entry.temperature = Some(0.7);
+    }
+    if entry.timeout_s.is_none() {
+        entry.timeout_s = Some(120);
+    }
+    if entry.max_output.is_none() {
+        entry.max_output = Some(32_768);
+    }
+    if entry.thinking_token_budget.is_none() {
+        entry.thinking_token_budget = Some(32_768);
+    }
+    let max_rounds = entry.max_rounds.unwrap_or(CLI_DEFAULT_MAX_ROUNDS);
+    entry.max_rounds = Some(if max_rounds <= CLI_MIN_MAX_ROUNDS {
+        CLI_DEFAULT_MAX_ROUNDS
+    } else {
+        max_rounds
+    });
+    if entry.history_compaction_ratio.is_none() {
+        entry.history_compaction_ratio = Some(0.9);
+    }
+    if entry.support_vision.is_none() {
+        entry.support_vision = Some(true);
+    }
+    if entry.support_hearing.is_none() {
+        entry.support_hearing = Some(false);
+    }
+    if entry.stream_include_usage.is_none() {
+        entry.stream_include_usage = Some(true);
+    }
+    if entry
+        .api_mode
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        entry.api_mode = Some("chat_completions".to_string());
+    }
+    if entry
+        .tool_call_mode
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        entry.tool_call_mode = Some("function_call".to_string());
     }
 }
 
@@ -5002,6 +5059,32 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_model_defaults_follow_desktop_template() {
+        let model = build_cli_llm_model_config(
+            "openai_compatible",
+            "https://example.com/v1",
+            "test-key",
+            "demo",
+        );
+        assert_eq!(model.max_rounds, Some(CLI_DEFAULT_MAX_ROUNDS));
+        assert_eq!(model.max_output, Some(32_768));
+        assert_eq!(model.thinking_token_budget, Some(32_768));
+        assert_eq!(model.temperature, Some(0.7));
+        assert_eq!(model.timeout_s, Some(120));
+        assert_eq!(model.support_vision, Some(true));
+        assert_eq!(model.api_mode.as_deref(), Some("chat_completions"));
+        assert_eq!(model.tool_call_mode.as_deref(), Some("function_call"));
+
+        let mut legacy = LlmModelConfig {
+            max_rounds: Some(CLI_MIN_MAX_ROUNDS),
+            ..Default::default()
+        };
+        apply_cli_model_defaults(&mut legacy);
+        assert_eq!(legacy.max_rounds, Some(CLI_DEFAULT_MAX_ROUNDS));
+        assert_eq!(legacy.max_output, Some(32_768));
+    }
 
     #[test]
     fn build_request_overrides_sets_default_max_rounds_when_missing() {

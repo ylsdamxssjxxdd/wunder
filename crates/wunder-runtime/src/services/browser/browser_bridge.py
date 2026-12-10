@@ -26,6 +26,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import platform
 import re
 import shutil
 import socket
@@ -3239,6 +3240,48 @@ def char_budget(value):
     return min(max(int(value if value is not None else 12000), 1), 40000)
 
 
+# Chromium revisions before 1129 (Chromium 128) only understand 4 KiB/16 KiB
+# system pages. On Linux AArch64 kernels with 64 KiB pages they abort inside
+# PartitionAlloc and can spin forever, so an old bundled revision must never be
+# selected there; a distro-patched system browser is the fallback.
+LARGE_PAGE_MIN_CHROMIUM_REVISION = 1129
+LINUX_SYSTEM_BROWSERS = (
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+)
+
+
+def _large_page_aarch64_host():
+    if not sys.platform.startswith("linux"):
+        return False
+    if platform.machine().lower() not in ("aarch64", "arm64"):
+        return False
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, ValueError, OSError):
+        return False
+    return page_size > 16 * 1024
+
+
+def _chromium_revision(path):
+    for part in Path(path).parts:
+        match = re.fullmatch(r"chromium-(\d+)", part)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _bundled_browser_runnable(path):
+    if not _large_page_aarch64_host():
+        return True
+    revision = _chromium_revision(path)
+    return revision is None or revision >= LARGE_PAGE_MIN_CHROMIUM_REVISION
+
+
 def main():
     parser = argparse.ArgumentParser(description="Wunder Browser Bridge")
     parser.add_argument("--headless", action="store_true", default=True)
@@ -3284,7 +3327,16 @@ def main():
         for bundled in playwright_dirs:
             # Packs stage the browser as chromium-<revision>/ so the registry
             # resolves it; a bare opt/browser tree is not a registry.
-            if bundled.is_dir() and any(bundled.glob("chromium-*")):
+            registries = (
+                [
+                    entry
+                    for entry in bundled.glob("chromium-*")
+                    if entry.is_dir() and _bundled_browser_runnable(entry)
+                ]
+                if bundled.is_dir()
+                else []
+            )
+            if registries:
                 os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled)
                 break
 
@@ -3308,8 +3360,26 @@ def main():
                 browser_candidates.extend(registry / layout for layout in browser_layouts)
             browser_candidates.extend(browser_dir / layout for layout in browser_layouts)
         for bundled_chrome in browser_candidates:
-            if bundled_chrome.is_file() and os.access(str(bundled_chrome), os.X_OK):
+            if (
+                bundled_chrome.is_file()
+                and os.access(str(bundled_chrome), os.X_OK)
+                and _bundled_browser_runnable(bundled_chrome)
+            ):
                 os.environ["WUNDER_BROWSER_BIN"] = str(bundled_chrome)
+                break
+
+    if (
+        bundled_allowed
+        and sys.platform.startswith("linux")
+        and not os.environ.get("WUNDER_BROWSER_BIN")
+    ):
+        # A filtered-out bundled revision (or a browserless pack) leaves the
+        # distro browser as the only local option; it is patched for the host
+        # kernel, so it also works on 64 KiB-page AArch64.
+        for system_browser in LINUX_SYSTEM_BROWSERS:
+            resolved = shutil.which(system_browser)
+            if resolved:
+                os.environ["WUNDER_BROWSER_BIN"] = resolved
                 break
 
     policy = Policy(args)
