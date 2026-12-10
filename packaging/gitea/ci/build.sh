@@ -129,7 +129,7 @@ if [[ "$ARCH" != win7-x86 && "$ARCH" != win10-x64 ]]; then
     cli="$(find release-assets -maxdepth 1 -name "wunder-cli-*-linux-$ARCH" -print -quit)"
     [[ -n "$desktop" && -n "$cli" ]] || { echo "桌面归档或 CLI 缺失: desktop=$desktop cli=$cli" >&2; exit 2; }
     bash builders/pack-portable.sh -a "linux-$ARCH" --desktop-archive "$desktop" --output-dir release-assets
-    bash builders/pack.sh -a "linux-$ARCH" --desktop-archive "$desktop" --cli "$cli" \
+    bash builders/pack.sh -a "linux-$ARCH" --no-build --desktop-archive "$desktop" --cli "$cli" \
         --supplement "$pack" --output-dir release-assets
     sample="$cache/wunder-cli-$ARCH.bin"
     mv -f -- "$cli" "$sample"

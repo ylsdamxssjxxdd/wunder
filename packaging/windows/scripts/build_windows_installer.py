@@ -22,12 +22,16 @@ ARCH_SETTINGS = {
         "machine": 0x014C,
         "machine_label": "i386",
         "metadata": "wunder-win7-supplement.json",
+        "supplement_dir": "win7-ia32",
+        "supplement_name": "wunder-supplement-win7-ia32-common.zip",
         "modern_windows": 0,
     },
     "win10-x64": {
         "machine": 0x8664,
         "machine_label": "x86-64",
         "metadata": "wunder-win10-supplement.json",
+        "supplement_dir": "win10-x64",
+        "supplement_name": "wunder-supplement-win10-x64-common.zip",
         "modern_windows": 1,
     },
 }
@@ -304,12 +308,34 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
         "\r\n".join(lines) + "\r\n", encoding="utf-8-sig")
 
 
+def get_offline_root(repo_root):
+    offline_root = os.environ.get("WUNDER_OFFLINE_ROOT", "")
+    if not offline_root and os.environ.get("WUNDER_BUILDER_ROOT"):
+        offline_root = str(Path(os.environ["WUNDER_BUILDER_ROOT"]) / "offline")
+    if not offline_root and os.name != "nt":
+        profile = "kylin-arm" if os.uname().machine in ("aarch64", "arm64") else "kylin-x86"
+        offline_root = str(repo_root.parent / "Rust-builder" / profile / "offline")
+    return Path(offline_root) if offline_root else None
+
+
+def find_cached_supplement(repo_root, arch_settings):
+    offline_root = get_offline_root(repo_root)
+    if offline_root is None:
+        return None
+    candidate = (offline_root / "supplement-prebuilt" / arch_settings["supplement_dir"]
+                 / arch_settings["supplement_name"])
+    return candidate if candidate.is_file() else None
+
+
 def find_makensis(explicit, repo_root):
     candidates = []
     if explicit:
         candidates.append(explicit)
     if os.environ.get("WUNDER_MAKENSIS"):
         candidates.append(os.environ["WUNDER_MAKENSIS"])
+    offline_root = get_offline_root(repo_root)
+    if offline_root is not None:
+        candidates.append(str(offline_root / "tools" / "nsis" / "makensis"))
     found = shutil.which("makensis")
     if found:
         candidates.append(found)
@@ -319,7 +345,7 @@ def find_makensis(explicit, repo_root):
         candidates.append(str(builder_root / "offline" / "tools" / "nsis" / "Bin" / "makensis.exe"))
         for variable in ("ProgramFiles(x86)", "ProgramFiles"):
             if os.environ.get(variable):
-                candidates.append(str(Path(os.environ[variable]) / "NSIS" / "Bin" / "makensis.exe"))
+                candidates.append(str(Path(os.environ[variable]) / "NSIS" / "makensis.exe"))
     for candidate in candidates:
         path = shutil.which(candidate) if not Path(candidate).is_file() else str(Path(candidate).resolve())
         if path:
@@ -380,9 +406,13 @@ def main():
     files = dict((name, 0) for name in COMPONENT_ORDER)
     metadata = None
     supplement_root = None
+    if not args.core_only and not args.supplement:
+        args.supplement = find_cached_supplement(repo_root, arch_settings)
+        if args.supplement:
+            print("[wunder-pack] cached supplement: " + str(args.supplement))
     if not args.core_only:
         if not args.supplement:
-            fail("缺少补充包；请传 --supplement 或 --core-only")
+            fail("缺少补充包；请传 --supplement、准备离线缓存，或使用 --core-only")
         if not args.supplement.exists():
             fail("补充包不存在: " + str(args.supplement))
         sizes, files, metadata = supplement_info(args.supplement, arch_settings["metadata"])

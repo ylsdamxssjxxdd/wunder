@@ -51,7 +51,14 @@ pack="$WUNDER_OFFLINE_ROOT/supplement-prebuilt/$supplement_dir/$supplement_name"
 }
 ( cd "$(dirname "$pack")" && sha256sum --check --strict "$(basename "$pack").sha256" )
 
-command -v makensis >/dev/null || { echo "任务镜像里没有 makensis" >&2; exit 2; }
+# 原生 NSIS 任务镜像与离线 SDK（builders/prepare-offline-packaging.sh 准备的
+# tools/nsis）任意一处提供 makensis 即可；提前拦住，避免先解压 1GB 补充包再报错。
+if ! command -v makensis >/dev/null \
+    && ! command -v "${WUNDER_MAKENSIS:-}" >/dev/null 2>&1 \
+    && [[ ! -x "$WUNDER_OFFLINE_ROOT/tools/nsis/makensis" ]]; then
+    echo "任务镜像与离线 SDK 里都没有 makensis" >&2
+    exit 2
+fi
 
 # -u: 解压补充包与 makensis 压缩都可能持续很久，无缓冲才能让 CI 实时看到阶段日志。
 python3 -u packaging/windows/scripts/build_windows_installer.py \

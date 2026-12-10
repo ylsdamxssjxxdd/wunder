@@ -53,18 +53,26 @@ wunder-desktop-<版本>-win10-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORES
 
 ## 安装器打包
 
-先构建桌面版和命令行，再准备补充包 zip，然后在仓库根目录执行：
+Windows 本机执行：
 
 ```bat
 build.bat pack -a win7-x86
 build.bat pack -a win10-x64
 ```
 
+Linux x86_64/ARM64 可用统一入口自动构建 Desktop、CLI 并组包：
+
+```bash
+bash build.sh pack -a win7-x86
+```
+
+已有 PE 产物时加 `--no-build`，只重新组包。
+
 输入默认从 `target/frontend-slint/dist/<target>`（或 `target/slint/dist/<target>`）、`target/cli/dist/<target>`、`dist/<target>`、`target/installer/payload/<target>` 和补充包构建目录查找；也可以用 `-Desktop`、`-Cli`、`-Supplement` 显式指定。产物在 `target/installer/dist/<target>/`，同时生成 `.sha256` 和 `.manifest.json`。`-CoreOnly` 用于快速验证核心安装器。
 
-打包需要 Python 3 与 NSIS 3。Windows 优先使用 PATH 中的 `makensis.exe`，也会查找离线 SDK 的 `Rust-builder/win7/offline/tools/nsis/Bin/makensis.exe`；可用 `-Makensis` 或 `WUNDER_MAKENSIS` 指定编译器，SDK 根目录可用 `WUNDER_WIN7_BUILDER_ROOT` 或 `WUNDER_BUILDER_ROOT` 覆盖。`-Compression` 支持 `lzma`（默认）、`zlib`、`bzip2`、`none`。
+打包需要 Python 3 与 NSIS 3。可用 `-Makensis` 或 `WUNDER_MAKENSIS` 指定编译器；未指定时依次查找 `$WUNDER_OFFLINE_ROOT/tools/nsis/makensis`、PATH 和 Windows 标准安装目录。`-Compression` 支持 `lzma`（默认）、`zlib`、`bzip2`、`none`。
 
-Linux x86_64 与 ARM64 直接运行系统 `makensis`，不需要 Wine 或 QEMU。Windows 的 `build_windows_installer.ps1` 与 Linux 共用 `packaging/windows/scripts/build_windows_installer.py`，保证组件清单、产物名、清单和校验和逻辑一致。NSIS 的 `File /r` 会递归收集点目录与点文件，`numpy/.libs`、`scipy/.libs`、`_rels/.rels` 等均随所属组件安装，不再需要额外的通配符补丁。
+Linux x86_64 与 ARM64 直接运行原生 `makensis`，不需要 Wine 或 QEMU。Windows 的 `build_windows_installer.ps1` 与 Linux 共用 `packaging/windows/scripts/build_windows_installer.py`，保证组件清单、产物名、清单和校验和逻辑一致。未传 `--supplement` 时会读取 `$WUNDER_OFFLINE_ROOT/supplement-prebuilt/win7-ia32/` 或 `win10-x64/` 下的缓存包。NSIS 的 `File /r` 会递归收集点目录与点文件，`numpy/.libs`、`scipy/.libs`、`_rels/.rels` 等均随所属组件安装，不再需要额外的通配符补丁。
 
 补充包的版本与下载说明见下文。
 

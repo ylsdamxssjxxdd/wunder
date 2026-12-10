@@ -174,6 +174,18 @@ def find_supplement(root, arch):
     )
     found = [path for path in patterns if path.is_file()]
     if not found:
+        offline_root = os.environ.get("WUNDER_OFFLINE_ROOT", "")
+        if not offline_root and os.environ.get("WUNDER_BUILDER_ROOT"):
+            offline_root = os.path.join(os.environ["WUNDER_BUILDER_ROOT"], "offline")
+        if not offline_root:
+            profile = "kylin-arm" if os.uname().machine in ("aarch64", "arm64") else "kylin-x86"
+            offline_root = str(root.parent / "Rust-builder" / profile / "offline")
+        if offline_root:
+            cached = (Path(offline_root) / "supplement-prebuilt" / supplement_arch / name)
+            if cached.is_file():
+                print("[wunder-pack] cached supplement: %s" % cached)
+                found.append(cached)
+    if not found:
         return None
     if len(found) > 1:
         listing = "\n".join(str(path) for path in found)

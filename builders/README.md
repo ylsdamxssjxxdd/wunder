@@ -84,7 +84,17 @@ Windows 本机 `win10-x64` 需要在 Visual Studio Developer PowerShell / cmd �
 
 ## 打包安装器（pack）
 
-`pack` 只组合已经构建好的产物，不会重新编译：
+Linux 的 `pack` 默认依次构建 Desktop、CLI 并组包，一条命令完成整个流程：
+
+```bash
+bash build.sh pack -a linux-x64
+bash build.sh pack -a linux-arm     # 等价于 linux-arm64
+bash build.sh pack -a win7          # 等价于 win7-x86
+```
+
+已有构建产物时传 `--no-build` 跳过编译；CI 使用这个模式，避免重复构建。`--core-only` 排除补充组件，`--supplement` 可覆盖默认补充包路径。
+
+Windows 本机仍使用 PowerShell 入口：
 
 ```bat
 build.bat pack -a win7-x86
@@ -93,12 +103,7 @@ build.bat pack -a linux-x64
 build.bat pack -a linux-arm64
 ```
 
-```bash
-bash build.sh pack -a linux-x64
-bash build.sh pack -a linux-arm64
-```
-
-Windows 安装包使用 NSIS 3，优先查找 PATH 与离线 SDK 中的 `Rust-builder/win7/offline/tools/nsis/Bin/makensis.exe`；也可以用 `-Makensis` 或 `WUNDER_MAKENSIS` 覆盖。Linux x86_64/ARM64 直接运行原生 `makensis`，不依赖 Wine/QEMU；Windows 与 Linux 共用 `packaging/windows/scripts/build_windows_installer.py`。SDK 根目录可用 `WUNDER_WIN7_BUILDER_ROOT` 或 `WUNDER_BUILDER_ROOT` 覆盖。
+Windows 安装包使用 NSIS 3，按 `WUNDER_MAKENSIS`、`WUNDER_OFFLINE_ROOT/tools/nsis/makensis`、PATH 的顺序查找编译器；也可以用 `-Makensis` 覆盖。Linux x86_64/ARM64 直接运行原生 `makensis`，不依赖 Wine/QEMU；Windows 与 Linux 共用 `packaging/windows/scripts/build_windows_installer.py`。SDK 根目录可用 `WUNDER_OFFLINE_ROOT` 或 `WUNDER_BUILDER_ROOT` 覆盖。
 
 Linux 免安装便携包由 `build.sh portable` 生成：`packaging/linux/portable/portable-header.sh` 是 POSIX shell 启动器，`builders/pack-portable.sh` 把渲染后的启动器与 AppDir 目录归档直接拼成 `wunder-desktop-<ver>-linux-<x64|arm64>.portable`。首次启动解压到 `<home>/app/desktop` 并写入 `.wunder-home`，之后按 `.portable-version` 跳过解压；布局与 `.run` 的安装结果完全一致，两者可互相替换且不会动用户数据。它不需要 FUSE、`libfuse2`、AppImage runtime 或 root 权限，是现代 Linux 上"下载即跑"的推荐形态。
 
@@ -108,9 +113,33 @@ Linux 安装包是单文件自解压 `.run`，由 Python 3.6+ 组装，不需要
 
 - 桌面版：`target/frontend-slint/dist/win7-x86/wunder-desktop-<ver>-win7-x86.exe`、`target/frontend-slint/dist/win10-x64/wunder-desktop-<ver>-win10-x64.exe`；Linux 优先使用 `target/slint/dist/linux-<arch>/wunder-desktop-<ver>-linux-<arch>.tar.gz`（AppDir 目录归档，安装时解压，无需 FUSE）
 - 命令行：`target/cli/dist/<target>/wunder-cli-<ver>-<target>[.exe]`
-- 补充包：`dist/<target>/`、`target/installer/payload/<target>/`、`temp_dir/win7-gnu-lab/win7-supplement/dist/`、`temp_dir/win10-supplement/dist/`、`temp_dir/linux-supplement/dist/`。找不到或匹配到多个时用 `-Supplement`/`--supplement` 指定。Windows 的 `-Supplement` 也接受已解开的目录（其下直接有 `opt/<component>` 和 `wunder-<target>-supplement.json`），可复用补充包构建产物并跳过首次 zip 解压。
+- 补充包：优先查 `dist/<target>/`、`target/installer/payload/<target>/`、各补充包构建目录；未命中时读 `$WUNDER_OFFLINE_ROOT/supplement-prebuilt/<架构>/`。也可以用 `-Supplement`/`--supplement` 显式指定。Windows 的补充包参数同样接受已解开的目录（其下直接有 `opt/<component>` 和 `wunder-<target>-supplement.json`）。
 
 `pack` 会校验版本、PE/ELF 架构和补充包的 `opt/<component>` 结构，输出到 `target/installer/dist/<target>/`，并生成 `.sha256` 与 `.manifest.json`。`-CoreOnly` 只生成不含补充组件的安装器，便于快速验证。
+
+### Linux x64/ARM64 与 Win7 离线组包
+
+联网准备机上，用已有 Gitea 补充包缓存与统一 profile 生成离线内容：
+
+```bash
+bash builders/prepare-offline-packaging.sh --profile kylin-arm
+```
+
+脚本默认使用仓库同级的 `Rust-builder/kylin-arm/offline`，也可用 `--offline-root` 和 `--supplement-prebuilt` 指定其他位置。它会校验并复制 Linux x64、Linux ARM64、Win7 x86 三份补充包及 `.sha256`，准备对应宿主架构的 Node/npm 缓存、NSIS 3.08 与私有用户态运行库（glibc、libstdc++、libgcc、zlib、gconv）。Windows 组包器自动使用其中的 `tools/nsis/makensis`，无需在离线服务器安装 NSIS，也不依赖宿主 glibc/libstdc++ 版本。`--host-arch` 仅用于跨架构准备，指执行组包的服务器架构，不是安装包目标架构。
+
+服务器设置 SDK 路径后，一条命令即可完成 Desktop、CLI 构建与组包：
+
+```bash
+export WUNDER_OFFLINE_ROOT=/path/to/Rust-builder/kylin-arm/offline
+
+bash build.sh pack -a linux-x64
+bash build.sh pack -a linux-arm
+bash build.sh pack -a win7
+```
+
+如果 Desktop/CLI 已编译，只想重新组包，在命令后加 `--no-build`。需要分步执行时仍可先运行 `build.sh -t desktop|cli -a <目标>`，再调用 `pack --no-build`；Win7 底层组包入口仍是 `packaging/windows/scripts/build_windows_installer.py`。
+
+Linux 两条 `pack` 和 Win7 的 Python 入口都会自动读取离线缓存补充包；产物分别位于 `target/installer/dist/linux-x64/`、`linux-arm64/`、`win7-x86/`。Win7 不需要 Wine/QEMU，Linux `.run` 不需要 NSIS。
 
 安装器默认目录为 `%USERPROFILE%\.wunder`（Windows）或 `~/.wunder`（Linux）；Windows 安装向导可改到任意可写目录，Linux 用 `--home=PATH` 指定（交互模式只有一屏组件选择，回车即开始安装）。安装根会写入 `.wunder-home` 标记，桌面版和命令行在启动最早期把 `WUNDER_HOME` 指向该根，因此配置、会话、工作区、日志、数据库和 `opt/` 补充组件都会跟着迁移；显式设置的非空 `WUNDER_HOME` 仍然优先。补充组件默认全选；Windows 组件页的“全选”会一次勾选全部补充组件与桌面快捷方式，任一项取消会自动回退全选状态；选中已存在的组件会先清空对应 `opt/<component>`，用户数据不会删除。
 
@@ -232,59 +261,46 @@ Linux ARM64 Desktop 的 X11/XCB 运行库默认取自建机 `ldconfig`；当 ARM
 
 ARM64 开发 sysroot 首次准备使用 `bash builders/prepare-linux-arm64-devel-sysroot.sh`。如果构建提示 `absolute libgcc_s.so link`、`dangling libgcc_s.so link` 或 `cannot find -lgcc_s`，可在 ARM64 Docker 容器中执行 `bash builders/prepare-linux-arm64-devel-sysroot.sh --repair`；它只修复已有 `Rust-builder/kylin-arm/offline/linux-arm64-ubuntu18/root` 内的软链接，不重新下载 SDK。
 
-### kylin-arm64：ARM64 主机与智能体用的离线包
+### kylin-arm / kylin-x86：统一离线包布局
 
-`Rust-builder/kylin-arm64` 是面向 **ARM64 服务器 / 构建机** 的独立离线包，也是仓库外
-`Rust程序构建` 智能体技能的依赖目录。它从 `kylin-arm` 快照派生，目录名按交付约定固定为
-`kylin-arm64`，与 `kylin-x86` 并列：
+两套完整 SDK 固定放在仓库同级的 `Rust-builder/kylin-arm` 与 `Rust-builder/kylin-x86`，不再使用 `kylin-arm64` 作为交付目录名。两者共享依赖源码、Slint 补丁、WebAssembly 与三份安装补充包，但 Rust/GCC/Node/NSIS 始终保留各自的原生宿主架构：
 
 ```text
-Rust-builder/kylin-arm64/
-  offline/                    # 与 kylin-arm/offline 同构
-    rust/toolchains/          # 1.92.0 稳定版 + nightly-2026-03-14（均为 aarch64 宿主）
-    cargo-vendor-slint/       # 完整依赖图，含 Slint 1.19.1 全套
-    slint-patch/              # 10 个 wunder Slint 补丁 crate，目标机无需 wunder 源码
-    linux-arm64-ubuntu18/     # aarch64 宿主的 aarch64 sysroot（gcc-7 + binutils）
-    linux-amd64-ubuntu18/     # aarch64 宿主的 x86_64 sysroot（交叉 linux-x64）
-    mingw-i686-windows-gnu/   # win7-x86 工具
-    nodejs/、npm-cache.tar.gz # Node 24 与含 linux-arm64 原生包的前端缓存
-    web-wasm/、appimage-runtime/ 等
-  metadata/                   # profile.json、packages.tsv、rustc-version.txt、smoke-test.txt
-  manifest.json               # schema 2，逐文件 bytes + sha256
-  SHA256SUMS
+Rust-builder/<kylin-arm|kylin-x86>/
+  offline/
+    rust/toolchains/          # 对应宿主架构的 Rust 工具链
+    cargo-vendor-slint/       # 当前三个锁文件的完整依赖并集
+    slint-patch/、web-wasm/
+    linux-*-ubuntu18/、mingw-i686-windows-gnu/
+    nodejs/                   # Node 24.23.0，ARM64 或 x86_64 原生二进制
+    npm-cache.tar.gz          # 完整前端依赖 + 对应架构原生可选包
+    supplement-prebuilt/      # amd64、arm64、win7-ia32 三份补充包及校验和
+    tools/nsis/               # 原生 NSIS 3.08 + 私有 glibc/libstdc++/zlib/gconv
+  metadata/profile.json
+  manifest.json、SHA256SUMS
 ```
 
-与 `kylin-arm` 快照相比，这个 profile 额外保证：
+在有网的准备机上更新完整包。先让 `kylin-arm/offline` 保存完整 ARM SDK 与 Gitea 补充包缓存，然后执行：
 
-- `cargo-vendor-slint` 是 wunder 当前三个锁文件与 Slint 1.19.1 的并集，包含 `slint-1.19.1`、
-  `slint-build-1.19.1` 与 `i-slint-*-1.19.1`；
-- `offline/slint-patch/` 带 10 个补丁源码（`i-slint-*-1.19`、`softbuffer`、`fontique`、
-  `parley`、`winit`、`arboard`），配合技能即可构建 Slint 桌面；
-- `npm-cache.tar.gz` 含 `@esbuild/linux-arm64`、`@rollup/rollup-linux-arm64-{gnu,musl}`、
-  `lightningcss-linux-arm64-gnu`、`@tailwindcss/oxide-linux-arm64-gnu`；
-- `linux-arm64-ubuntu18/root` 内含 aarch64 binutils（`as`/`ld`/`ar` 与 `libbfd`），
-  包装器通过 `-B` 与 `LD_LIBRARY_PATH` 使用它们；
-- nightly 工具链补装 `x86_64-unknown-linux-gnu` std，ARM64 主机可直接交叉编 linux-x64。
+```bash
+# ARM SDK：补齐共享资产、ARM64 Node/npm、补充包和 ARM64 NSIS。
+bash builders/prepare-offline-packaging.sh \
+  --profile kylin-arm \
+  --archive /path/to/Rust-builder-kylin-arm.tar.gz
 
-更新这个 profile（在 arm64 主机上）：
+# x86 SDK：默认从同级 kylin-arm/offline 同步共享资产与补充包，再准备 x86_64 原生工具。
+bash builders/prepare-offline-packaging.sh \
+  --profile kylin-x86 \
+  --archive /path/to/Rust-builder-kylin-x86.tar.gz
+```
 
-1. 以最新 `kylin-arm/offline` 为底复制到 `kylin-arm64/offline`；
-2. 按三个锁文件刷新 vendor（各自 `cargo vendor` 到临时目录后合并），确认 Slint 1.19.1 全套在列；
-3. 从 `crates/wunder-desktop/frontend/vendor/` 同步 10 个 Slint 补丁到 `offline/slint-patch/`；
-4. 用 `npm cache add` 补 arm64 可选依赖后重打 `offline/npm-cache.tar.gz`；
-5. 重跑三目标冒烟构建并更新 `metadata/smoke-test.txt`，生成 `SHA256SUMS` 与 `manifest.json`，
-   最后 `tar -I pigz -cpf Rust-builder-kylin-arm64.tar.gz Rust-builder`。
+脚本自动选择仓库同级的 `Rust-builder/<profile>/offline`，可用 `--offline-root`、`--source-offline`、`--supplement-prebuilt` 覆盖。它按当前前端依赖准备完整 npm 缓存，补 `@esbuild/linux-*`、`@rollup/rollup-linux-*-{gnu,musl}`、`lightningcss-linux-*-gnu` 与 `@tailwindcss/oxide-linux-*-gnu`，并执行离线安装和 ELF 架构验证。
 
-部署给服务端智能体：解压到 `/opt/wunder-runtime/`，得到
-`/opt/wunder-runtime/Rust-builder/kylin-arm64/offline`。技能默认在这里发现 SDK，也可用
-`WUNDER_OFFLINE_SDK` 指向 Rust-builder 根、profile 或 offline 任意一层。
+多项目依赖固定在 `config/npm-offline-packages.txt`：包含 React/Vue/Svelte、Vite 7/8、TypeScript 5/7、Tailwind、PostCSS、Sass、ESLint/Prettier、Vitest/Playwright、Three、Remotion、Axios/Lodash/Day.js/Zod 及其完整依赖闭包。准备脚本会逐项执行联网预取和离线安装验证；项目有额外依赖时，可用 `OFFLINE_NPM_EXTRA_DEPS="pkg-a@版本 pkg-b@版本"` 追加，不必修改脚本。跨架构准备时使用准备机的 npm 操作缓存，交付的 Node 与原生依赖仍属于目标架构。
 
-与仓库构建入口的关系：`builders/build.sh` 与 `packaging/gitea/prepare-sdk.sh` 的 profile
-白名单是 `kylin-arm` / `kylin-x86`，不认 `kylin-arm64`。因此这个包只给智能体技能或独立
-项目使用；如果要让 wunder 自身用它构建，把目录改名为 `kylin-arm`，或设
-`WUNDER_BUILDER_ROOT`（Windows 的 `-KylinBuilderRoot`）指向它。Gitea 的
-`offline-sdk.tar.gz` 是 `sdk_required` 子集，不含 `slint-patch/` 与 metadata，不要用它
-替代这个完整 profile。
+x86_64 准备机若要从 Docker 重建基础 SDK，继续执行 `bash builders/build-kylin-x86-sdk-docker.sh`；该入口现在也会自动完成上述补充包、Node/npm 与 NSIS 对齐。设 `OFFLINE_SDK_ARCHIVE=/path/to/Rust-builder-kylin-x86.tar.gz` 可同时产出归档。所有入口都会刷新 `manifest.json` 和 `SHA256SUMS`。
+
+服务器运行 Windows 组包器时自动使用 `offline/tools/nsis/makensis`，**不需要另装 NSIS、Wine 或 QEMU**；私有加载器与字符集模块使 NSIS 不依赖宿主 glibc/libstdc++ 版本。Gitea 的 `offline-sdk.tar.gz` 仍只是 `sdk_required` 子集，不含完整 Node/npm、Slint 补丁与 metadata，不能替代这里的完整 profile。
 
 ## Cargo vendor 树维护
 

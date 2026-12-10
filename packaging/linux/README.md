@@ -20,8 +20,13 @@
 先构建桌面版（AppDir 目录归档）和命令行（ELF），再准备补充包 `.tar.gz`，然后执行：
 
 ```bash
+# 默认自动构建 Desktop、CLI 后组包
 bash build.sh pack -a linux-x64
 bash build.sh pack -a linux-arm64
+
+# 已有构建产物时只重新组包
+bash build.sh pack -a linux-x64 --no-build
+bash build.sh pack -a linux-arm64 --no-build
 ```
 
 安装器默认使用 `wunder-desktop-<版本>-linux-<x64|arm64>.tar.gz`（AppDir 的目录归档）作为桌面载荷：安装时直接解压到 `<安装根>/app/desktop`，**不需要 FUSE、不需要 libfuse2、不需要 /dev/fuse，也不经过 AppImage runtime**，因此 Ubuntu 24.04 这类只带 fuse3 的系统装完即可运行，启动也省掉 squashfs 挂载。免安装场景改用 `build.sh portable` 产出的 `wunder-desktop-<版本>-linux-<x64|arm64>.portable`：单文件、首次启动解压到同一布局，同样不依赖 FUSE。

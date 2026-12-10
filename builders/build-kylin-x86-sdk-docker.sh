@@ -14,3 +14,11 @@ docker image save --output "$output/offline/archives/builder-amd64-ubuntu18.dock
 docker run --rm --network none --platform linux/amd64 --entrypoint bash \
   -v "$output:/sdk" -v "$repo_root/builders:/scripts:ro" "$image" /scripts/check-kylin-x86-sdk.sh
 python3 "$repo_root/builders/index-kylin-x86-sdk.py" "$output"
+packaging_args=(
+  --offline-root "$output/offline"
+  --supplement-prebuilt "$builder_root/kylin-arm/offline/supplement-prebuilt"
+  --source-offline "$builder_root/kylin-arm/offline"
+  --host-arch amd64
+)
+[[ -z "${OFFLINE_SDK_ARCHIVE:-}" ]] || packaging_args+=(--archive "$OFFLINE_SDK_ARCHIVE")
+bash "$repo_root/builders/prepare-offline-packaging.sh" "${packaging_args[@]}"
