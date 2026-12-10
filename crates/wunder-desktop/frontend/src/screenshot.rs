@@ -881,6 +881,7 @@ pub fn capture_fullscreen(app: slint::Weak<MainWindow>, hide_window: bool) {
 /// Cursor position in the frozen frame's pixels. The selector opens without a
 /// pointer move, so this is what lets Space snap to the window the user was
 /// actually pointing at before the hotkey fired.
+#[cfg_attr(not(windows), allow(unused_variables))]
 fn cursor_in_frame(origin_x: i32, origin_y: i32, width: u32, height: u32) -> (f32, f32) {
     #[cfg(windows)]
     {
