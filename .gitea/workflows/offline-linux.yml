@@ -61,10 +61,8 @@ jobs:
           fi
 
   win7-installer:
-    # Win7 安装包用 Inno Setup 组，Linux 宿主上靠 Wine 跑 ISCC.exe，所以是独立的任务镜像。
+    # Windows 安装包用 NSIS 组，x86_64 与 ARM64 worker 都在同架构镜像里原生运行 makensis。
     # 输入（桌面与 CLI 的 i386 PE）由 win7 任务写进 /ci-cache 的交接目录，必须等它完成。
-    # x86_64 worker 直接跑 amd64 的 Wine 镜像；ARM worker 用套件 binfmt 模拟同一个镜像
-    # （qemu-x86_64/i386，见 kit 的 binfmt/register.sh），不再跳过。
     needs: win7
     runs-on: wunder-offline-installer
     timeout-minutes: 360
@@ -136,7 +134,7 @@ jobs:
           fi
 
   win10-installer:
-    # 与 Win7 安装包同一套 Wine + Inno Setup 镜像；输入由 win10 任务交接。
+    # 与 Win7 安装包同一套原生 NSIS 镜像；输入由 win10 任务交接。
     needs: win10
     runs-on: wunder-offline-installer
     timeout-minutes: 360

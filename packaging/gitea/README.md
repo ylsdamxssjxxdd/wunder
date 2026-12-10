@@ -3,19 +3,18 @@
 本包面向已有 Docker Engine 与 Docker Compose 的 Linux 服务器，一套脚本按 `--arch` 导出两种剖面：
 `arm64`（ARM64 宿主，amd64 与 Win7 32 位都靠 SDK 内的交叉工具链原生完成）与
 `amd64`（x86_64 宿主，arm64 与 Win7 32 位同样靠交叉）。两者都保持 Ubuntu 18.04 / glibc 2.27 基线。
-桌面版（wunder）两个剖面都出 Linux 桌面归档 + `.portable` + `.run`、Win7 的桌面/CLI PE 与 Inno Setup 安装包：
-x86_64 剖面原生跑 Wine；arm64 剖面随包带 amd64 的 Wine 镜像，由宿主 qemu-x86_64/i386 binfmt 模拟执行。
+桌面版（wunder）两个剖面都出 Linux 桌面归档 + `.portable` + `.run`、Windows 桌面/CLI PE 与 NSIS 安装包；
+x86_64 与 arm64 剖面都在同架构镜像里原生运行 `makensis`，不需要 Wine 或宿主 QEMU/binfmt。
 arm64 剖面默认配老版 Runner（`gitea/act_runner:0.2.11`）与 `compose.v1.yaml`，专为只有老 Docker Engine 的机器（如麒麟 V10 的 18.09）。
 
 ## 启动
 
 1. 把整个目录复制到服务器的可写目录，保留 `compose.yaml`、`images/`、`rust-builder/` 的相对位置。
 2. 执行 `sudo bash load-images.sh`。它先按 `.env` 的 `CI_PLATFORM` 校验宿主架构（x86_64 套件不能在 ARM 机上装，反之亦然），
-   再校验 daemon 的 API 版本是否满足 `.env` 的 `RUNNER_MIN_DOCKER_API`，然后校验并加载 `images/` 里的四个镜像
-   （arm64 的安装包镜像是 amd64，`load-images.sh` 会注册 binfmt 并用 `uname -m` 自检模拟是否可用），
+   再校验 daemon 的 API 版本是否满足 `.env` 的 `RUNNER_MIN_DOCKER_API`，然后校验并加载 `images/` 里的四个同架构镜像，
    接着校验、解压 `rust-builder/offline-sdk.tar.gz` 与
    `rust-builder/supplement-prebuilt.tar.gz`，自动把 SDK 的宿主机绝对路径记进 `.env`，最后预建固定名字的网络与卷。
-   不需要手工改 Runner 挂载路径。移动过套件目录后要重跑一次，让 binfmt 的解释器路径重新钉住。
+   不需要手工改 Runner 挂载路径。移动过套件目录后要重跑一次，刷新 SDK 的宿主机绝对路径。
 3. 编辑 `.env`，把 `GITEA_PUBLIC_URL` 改成浏览器可访问的地址（如 `http://<服务器地址>:3000/`）；
    `GITEA_SSH_HOST` 只填主机名或地址。HTTP/SSH 端口默认 3000/2222。
 4. 起服务：`docker compose up -d`（Compose v2），只有 Python 版 `docker-compose` 1.29.x 的机器改用
@@ -33,8 +32,8 @@ docker compose logs --tail=100 gitea bootstrap runner
 ### 64K 页大小宿主（鲲鹏/麒麟默认 64K）
 
 qemu-user 在 64K 页 + 老内核（4.19）宿主上无法加载 x86 guest：4K 对齐的文件映射返回
-EFAULT/SIGBUS，6.2→11 全版本实测失败（见 docs/经验教训.md 2026-11-12），android 与
-win7-installer 与 win10-installer 两个 qemu 依赖任务受影响；原生任务（linux 双架构、Win7/Win10 桌面与 CLI）不受影响。
+EFAULT/SIGBUS，6.2→11 全版本实测失败（见 docs/经验教训.md 2026-11-12），android 任务受影响；
+Windows 安装包已改用原生 NSIS，与 linux 双架构、Win7/Win10 桌面和 CLI 一样不依赖这条模拟链。
 社区答案是换 4K 内核（鲲鹏官方 FAQ、openEuler 共识），用户态无现成修复：
 
 - 准备机：`bash builders/build-kylin-4k-kernel.sh --sdk-root <kit-x86>/rust-builder/offline --out <dir>`
@@ -47,8 +46,6 @@ win7-installer 与 win10-installer 两个 qemu 依赖任务受影响；原生任
   `Your kernel headers ... cannot be found`：kernel-devel 与 `prepare-dkms-4k.sh` 同目录 root 运行，
   它先在服务器上原生编一次 kbuild 宿主工具（本机需要 gcc/make/dkms），再 `dkms autoinstall -k 4.19.90-4k`
   把模块编好；**在 reboot 之前执行**，编不过不影响当前系统，编好了再重启卡就绪。
-- binfmt 注册不跨重启：重启后重跑 `./load-images.sh`（或 `binfmt/install-service.sh` 开机单元）再触发工作流。
-
 ### 只有老 Docker / Compose v1 的机器
 
 `compose.yaml` 用的是 v2 语法（顶层 `name:`、`pull_policy`、卷与网络的 `name:`）。老机器上有两条路：
@@ -64,22 +61,12 @@ win7-installer 与 win10-installer 两个 qemu 依赖任务受影响；原生任
   用静态二进制包替换，绕开发行版软件源，失败自动回滚（`--rollback /var/backups/docker-upgrade-<时间戳>`）。
   24.0.9 的 API 是 1.43，高于新版 Runner 的 1.40 下限，升完可以直接改用 `docker.gitea.com/runner:5.2.3`。
   注意 `docker load` 的归档是 OCI 格式并保留 legacy `manifest.json`，18.09 也能载入。
-- **ARM 模拟 Windows 安装包**：arm64 套件带 amd64 的 Wine + Inno Setup 镜像，并附带
-  `binfmt/register.sh` 与 qemu-x86_64/i386 解释器；在 ARM 宿主上 `sudo bash binfmt/register.sh`
-  注册 binfmt 后，安装包任务直接 `docker run` 这个 amd64 镜像（容器里 `uname -m` 仍是 x86_64），
-  Release 里同样有 setup.exe。注册会把解释器绝对路径钉住（F 标志），移动套件目录后要重跑；
-  Wine + LZMA2 在 qemu 模拟下比原生慢，安装包阶段若超时再调 `WUNDER_INNO_COMPRESSION`。
-  `load-images.sh` 会自动注册并做一次 `uname -m` 自检，失败会直接报错而不是让任务静默跳过。
-  binfmt 注册不跨重启：`sudo bash binfmt/install-service.sh` 会装一个开机 oneshot 单元重新注册；
-  套件目录移动后也要重跑一次（解释器路径在注册时钉住）。
-  改完 `runner.yaml`/`.env` 的标签后重启 runner 生效；若安装包任务仍排队，在管理端删掉旧 runner
-  让它用 `data/bootstrap/runner-token` 重新注册。
 - **android arm64 与老 seccomp 的冲突**：套件里的 `qemu-x86_64-static` 是 Ubuntu 22.04 的静态构建（自带
   glibc 2.35），启动建线程走 `clone3`；Docker 18.09/19.03 的默认 seccomp 对 `clone3` 直接返回 EPERM，
   任务会在第一次调用 NDK clang 时 abort（`qemu: qemu_thread_create: Operation not permitted`）。
   arm64 剖面因此给任务容器加了 `--security-opt seccomp=unconfined`；升到 Docker ≥20.10.10 后默认 profile
   对 `clone3` 返回 ENOSYS（glibc 回退到 `clone`），可以把 `runner.yaml` 里这个选项删掉恢复默认沙箱。
-  amd64 剖面不用 qemu，不受影响（ARM 模拟安装包同样依赖这个选项）。
+  amd64 剖面的安卓任务直接运行 x86_64 工具链，不受影响。
 
 ## 剖面、标签与挂载
 
@@ -91,7 +78,7 @@ win7-installer 与 win10-installer 两个 qemu 依赖任务受影响；原生任
 Runner 注册三个标签，前两个指向同一个任务镜像，只是给两个仓库各留一条路由：
 - `wunder-offline` → 任务镜像（Ubuntu 18.04 + Rust/Slint 交叉工具链 + MSVC cargo-xwin/LLVM 18 + NASM 2.16 + git + `/opt/offline-ci`），构建 Linux 桌面/CLI、Win7 32 位与 Win10 64 位交叉，并复用预制补充包。
 - `rcho-offline` → 同一个镜像，供 rcho 的离线流水线使用。rcho 仓库自带 `.gitea/workflows/offline.yml` 与 `packaging/gitea/ci/`，推到同一实例即可构建 Linux x64/arm64 与 Win7 x86；检出前只能调用镜像里烘焙的 `/opt/offline-ci/checkout.py`，检出后一律改用仓库内脚本。因为 rcho 的构建器会往 SDK 的 `cargo-home-*` 写配置，它的 `prepare-view.sh` 把只读 SDK 组织成 `/ci-cache` 下的可写视图（只读内容用符号链接引用），任何情况下都不向 `/opt/offline-sdk` 写入。
-- `wunder-offline-installer` → 两个剖面都指向 amd64 的 Wine + Inno Setup 镜像；x86_64 原生运行，arm64 由宿主 binfmt（qemu-x86_64/i386）模拟运行，ARM Release 里同样有 setup.exe。标签名必须留着，否则 `runs-on: wunder-offline-installer` 排不到 runner、任务永久排队。
+- `wunder-offline-installer` → 两个剖面分别指向同架构的 Ubuntu 22.04 + NSIS 镜像，`makensis` 原生运行，ARM Release 同样有 setup.exe。标签名必须留着，否则 `runs-on: wunder-offline-installer` 排不到 runner、任务永久排队。
 
 `runner.yaml` 是模板，`@TOKEN@` 由 `prepare-bundle.py` 渲染，套件里拿到的是已渲染值；标签与卷名必须和 `.env`/`compose.yaml` 同源。
 `<STACK_PREFIX>-sdk` 卷把离线目录只读挂到 `/opt/offline-sdk`，Runner 与它创建的每个任务容器都带这个挂载；
@@ -121,14 +108,13 @@ git push gitea main
   宿主架构决定走哪套通道：x86_64 用 `build-win7-x86-offline.sh`（kylin-x86 的 MinGW 便携包），
   aarch64 用 `build-win7-arm64-offline.sh`（SDK 内 aarch64 宿主版便携包 + `nightly-*-aarch64` 的 rust-src 走
   `-Z build-std`），两条通道的产物名、`imports.txt` 与 Win7 导入门禁一致。
-- `win7-installer`（`needs: win7`）：在带 Wine + Inno Setup 的第四个镜像里跑 `ISCC.exe`，用交接 PE 与预置的
-  `wunder-supplement-win7-ia32-common.zip` 组出 `wunder-desktop-<版本>-win7-x86-setup.exe`。x86_64 宿主原生运行
-  该镜像；ARM 宿主由随包的 qemu-x86_64/i386 binfmt 模拟运行同一个 amd64 镜像，两个剖面的 Release 都带这一附件。
+- `win7-installer`（`needs: win7`）：在带 NSIS 的第四个同架构镜像里运行 `makensis`，用交接 PE 与预置的
+  `wunder-supplement-win7-ia32-common.zip` 组出 `wunder-desktop-<版本>-win7-x86-setup.exe`。两个剖面的 Release 都带这一附件。
 - `win10`（仅 x86_64 worker）：`wunder-desktop-<版本>-win10-x64.exe`，用任务镜像里的 `cargo-xwin` + LLVM 18
   交叉构建标准 `x86_64-pc-windows-msvc` 目标；nightly rust-src 走 `-Z build-std`，MSVC CRT/SDK 来自镜像内预缓存，
   静态 CRT 不依赖 VC++ 运行库；`verify.py` 校验 PE x86-64 头。ARM worker 上任务打印 SKIP 并成功退出。桌面与 CLI
   两个 PE 以提交为单位写进 `win10-x64/installer-inputs/<提交>` 交接。
-- `win10-installer`（`needs: win10`）：同一套 Wine + Inno Setup 镜像，用交接 PE 与预置的
+- `win10-installer`（`needs: win10`）：同一套原生 NSIS 镜像，用交接 PE 与预置的
   `wunder-supplement-win10-x64-common.zip` 组出 `wunder-desktop-<版本>-win10-x64-setup.exe`。
 - `macos`（矩阵 macos-arm64/macos-x64）：`wunder-desktop-<版本>-macos-<x64|arm64>.tar.gz`（内含
   `wunder-desktop.app`）与 `wunder-cli-<版本>-macos-<x64|arm64>.tar.gz`。宿主仍是 Linux worker，
@@ -239,9 +225,8 @@ packaging/gitea/prepare-macos-cross.sh --sdk "$SDK" \
   各带 `.sha256`）。离线端只把它们当输入：Linux 的 `.run` 用对应架构的 tar.gz，Windows 安装包用对应目标的 zip；
   用前先复核 SHA256，不匹配就失败，补充包本身不作为 Release 附件。
   准备方法与目录说明见 `cache/`（准备机侧，不进套件）。
-- Windows 安装包（Win7/Win10）的镜像是套件里唯一的非 18.04 基线镜像（Ubuntu 22.04 + Wine + Inno Setup 6.7.3）：它不编译 Rust，
-  只跑 `ISCC.exe`，所以可以用新发行版；bionic 自带的 Wine 3.0 跑不动 Inno Setup 6.7。Inno 的下载版本与
-  SHA256 和 `build_windows_installer.ps1` 固定一致，镜像在准备机上构建、以离线归档交付。
+- Windows 安装包（Win7/Win10）的镜像是套件里唯一的非 18.04 基线镜像（Ubuntu 22.04 + NSIS）：它不编译 Rust，
+  只在 x86_64/aarch64 上原生运行 `makensis`，不需要 Wine 或 QEMU。镜像在准备机上构建、以离线归档交付。
 - 流程不使用 `actions/checkout`、`upload-artifact`、`rustup`、`apt`、`npm install` 或任何公网源。
   任务容器只加入 `internal` 网络，无外网出口；仅 Runner 持有 Docker socket。
 - 新增/升级依赖超出 vendor 或 wheel 索引时离线构建会明确失败，需在联网准备机刷新
@@ -255,7 +240,7 @@ packaging/gitea/prepare-macos-cross.sh --sdk "$SDK" \
   且只在有产物发布的任务里执行。wunder 一次运行约 1.4–1.8 GB（两个剖面都含 setup.exe），
   默认留存约 7–9 GB；要更紧就把 `KEEP_CI_RELEASES` 改小。
 - 套件本身的体积：arm64 的 `rust-builder/offline-sdk.tar.gz` 约 1.3 GB、`supplement-prebuilt.tar.gz` 约 1.1 GB、
-  镜像约 1.2 GB（含 amd64 安装包镜像）；解压后 SDK 约 5.4 GB。首次 Rust 全量构建在 8 核 ARM 上耗时明显，之后复用
+  镜像约 1.2 GB（含同架构 NSIS 安装包镜像）；解压后 SDK 约 5.4 GB。首次 Rust 全量构建在 8 核 ARM 上耗时明显，之后复用
   `<STACK_PREFIX>-build-cache`（实测该卷会涨到几十 GB，清理它等于丢增量编译，不影响发布数据）。
 
 ## 导出与维护
@@ -270,7 +255,6 @@ python3 packaging/gitea/prepare-bundle.py --arch amd64 \
 python3 packaging/gitea/prepare-bundle.py --arch arm64 \
     --sdk ../Rust-builder/kylin-arm/offline \
     --supplement-prebuilt /path/to/prebuilt \
-    --binfmt-dir /path/to/binfmt-arm64 \
     --output /media/<disk>/gitea-arm64
 ```
 
@@ -279,10 +263,6 @@ python3 packaging/gitea/prepare-bundle.py --arch arm64 \
 流式 gzip 导出镜像与 SDK 归档，
 镜像版本/ID/大小/SHA256 记在 `images/manifest.json`，SDK 与补充包缓存校验和记在 `rust-builder/SHA256SUMS`。
 仅更新配置或镜像时可加 `--reuse-sdk-archive` 复用已校验的归档（不会重新收集 SDK 变更）。
-
-arm64 剖面的 `--binfmt-dir` 里放 aarch64 的 `qemu-i386-static` 与 `qemu-x86_64-static`（可直接从
-`qemu-user-static_*_arm64.deb` 的 `usr/bin/` 取出），导出时会连同 `binfmt/register.sh` 写进套件；
-准备机还需已有 amd64 的安装包镜像（先在 x86_64 剖面构建/载入 `wunder-offline-installer:*` 即可）。
 
 在 x86_64 准备机上导出 arm64 剖面时要加 `--skip-build`（`Dockerfile.builder-arm64` 的基镜像与 apt 源都在
 arm 侧准备机上），任务镜像从上一版套件 `docker load` 回来后再补一层 `COPY ci /opt/offline-ci`：

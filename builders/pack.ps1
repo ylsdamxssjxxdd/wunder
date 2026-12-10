@@ -6,10 +6,9 @@ param(
   [string]$Supplement = "",
   [string]$OutputDir = "",
   [switch]$CoreOnly,
-  [switch]$NoDownload,
-  [string]$Iscc = "",
-  [ValidateSet("lzma2/fast", "lzma2/normal", "lzma2/max", "lzma2/ultra64", "none")]
-  [string]$Compression = "lzma2/normal"
+  [string]$Makensis = "",
+  [ValidateSet("lzma", "zlib", "bzip2", "none")]
+  [string]$Compression = "lzma"
 )
 
 # Public pack dispatcher behind `build.bat pack`. It never rebuilds release
@@ -66,8 +65,7 @@ if ($Arch -in @("win7-x86", "win10-x64")) {
       -Supplement $Supplement `
       -OutputDir $OutputDir `
       -CoreOnly:$CoreOnly `
-      -NoDownload:$NoDownload `
-      -Iscc $Iscc `
+      -Makensis $Makensis `
       -Compression $Compression
   } catch {
     throw

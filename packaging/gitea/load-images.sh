@@ -68,55 +68,15 @@ sha256sum --check images/SHA256SUMS
 for archive in images/*.tar.gz; do
     docker load --input "$archive"
 done
-# 载入后立即判架构：跨架构镜像在老 daemon 上往往要到任务容器启动才报错，那时已经晚了。
-# 唯一的例外是 arm64 套件里的 Win7 安装包镜像：它是 amd64，由宿主 binfmt 模拟运行。
+# 载入后立即判架构：包括 NSIS 安装包镜像在内，所有任务镜像都与宿主同架构。
 for image in $(sed -n 's/.*"image": "\([^"]*\)".*/\1/p' images/manifest.json 2>/dev/null | sort -u); do
     actual="$(docker image inspect --format '{{.Architecture}}' "$image" 2>/dev/null || true)"
     [[ -z "$actual" ]] && { echo "镜像未载入成功: $image" >&2; exit 2; }
-    expected="$image_arch"
-    if [[ "$image_arch" == arm64 && "$image" == wunder-offline-installer:* ]]; then
-        expected=amd64
-    fi
-    [[ "$actual" == "$expected" ]] || {
-        echo "镜像 $image 的架构是 $actual，套件要求 $expected。" >&2
+    [[ "$actual" == "$image_arch" ]] || {
+        echo "镜像 $image 的架构是 $actual，套件要求 $image_arch。" >&2
         exit 2
     }
 done
-
-# ARM64 剖面带 binfmt/：注册 x86_64/i386 的 qemu 解释器，让安装包任务能 docker run amd64 镜像。
-if [[ -d binfmt ]]; then
-    bash binfmt/register.sh
-    installer_image="$(quote_trim "$(env_value INSTALLER_IMAGE)")"
-    if [[ -n "$installer_image" ]]; then
-        # 镜像名不能含空白；旧版把 `--entrypoint uname` 直接拼在 docker run 上，
-        # .env 混入多余 token 时 uname 会收到第二个操作数并报 "extra operand"。
-        if [[ "$installer_image" == *[[:space:]]* ]]; then
-            echo "INSTALLER_IMAGE 含空白，按第一段处理：'$installer_image'" >&2
-            echo '请检查 .env 中 INSTALLER_IMAGE 行是否混入了命令或注释。' >&2
-            installer_image="${installer_image%%[[:space:]]*}"
-        fi
-        # 真实报错必须留在现场：吞掉 stderr 时只剩「uname 返回 <空>」，
-        # binfmt/seccomp/解释器三类故障没法区分。
-        emu_err="$(mktemp)"
-        emulated_arch="$(docker run --rm --security-opt seccomp=unconfined \
-            --entrypoint /bin/sh "$installer_image" -c 'uname -m' 2>"$emu_err" || true)"
-        if [[ "$emulated_arch" != x86_64 ]]; then
-            echo "安装包镜像无法在 ARM 上模拟运行（uname 返回 '${emulated_arch:-<空>}'，应为 x86_64）。" >&2
-            if [[ -s "$emu_err" ]]; then
-                echo 'Docker 报错：' >&2
-                cat "$emu_err" >&2
-            fi
-            echo '当前 binfmt 注册（flags 必须含 F）：' >&2
-            cat /proc/sys/fs/binfmt_misc/qemu-x86_64 >&2 2>/dev/null || true
-            echo '手动复现：' >&2
-            echo "  docker run --rm --security-opt seccomp=unconfined --entrypoint /bin/sh $installer_image -c 'uname -m'" >&2
-            rm -f "$emu_err"
-            exit 2
-        fi
-        rm -f "$emu_err"
-        echo "Win7 安装包镜像模拟自检通过（uname: $emulated_arch）"
-    fi
-fi
 
 bash prepare-sdk.sh
 

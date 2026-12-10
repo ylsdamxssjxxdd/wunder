@@ -98,7 +98,7 @@ bash build.sh pack -a linux-x64
 bash build.sh pack -a linux-arm64
 ```
 
-Windows 安装包优先使用离线 SDK 中的 `Rust-builder/win7/offline/tools/inno-setup/app/ISCC.exe`（Inno Setup 6.7.3，随 SDK 分发，版本与 SHA256 见同目录 `VERSION.txt`）；也可以用 `-Iscc` 或 `WUNDER_ISCC` 覆盖，`-NoDownload` 禁止联网。只有离线编译器缺失且允许下载时，才会准备到 `temp_dir/tools/inno-setup`。SDK 根目录可用 `WUNDER_WIN7_BUILDER_ROOT` 或 `WUNDER_BUILDER_ROOT` 覆盖。
+Windows 安装包使用 NSIS 3，优先查找 PATH 与离线 SDK 中的 `Rust-builder/win7/offline/tools/nsis/Bin/makensis.exe`；也可以用 `-Makensis` 或 `WUNDER_MAKENSIS` 覆盖。Linux x86_64/ARM64 直接运行原生 `makensis`，不依赖 Wine/QEMU；Windows 与 Linux 共用 `packaging/windows/scripts/build_windows_installer.py`。SDK 根目录可用 `WUNDER_WIN7_BUILDER_ROOT` 或 `WUNDER_BUILDER_ROOT` 覆盖。
 
 Linux 免安装便携包由 `build.sh portable` 生成：`packaging/linux/portable/portable-header.sh` 是 POSIX shell 启动器，`builders/pack-portable.sh` 把渲染后的启动器与 AppDir 目录归档直接拼成 `wunder-desktop-<ver>-linux-<x64|arm64>.portable`。首次启动解压到 `<home>/app/desktop` 并写入 `.wunder-home`，之后按 `.portable-version` 跳过解压；布局与 `.run` 的安装结果完全一致，两者可互相替换且不会动用户数据。它不需要 FUSE、`libfuse2`、AppImage runtime 或 root 权限，是现代 Linux 上"下载即跑"的推荐形态。
 

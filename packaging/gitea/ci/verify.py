@@ -206,14 +206,12 @@ def reject_unexpected(directory, patterns):
         raise RuntimeError("unexpected files in the release asset set: " + ", ".join(unexpected))
 
 
-def check_inno_payload(path):
-    """ISCC appends its setup-data block near the end of the stub."""
-    size = path.stat().st_size
+def check_nsis_payload(path):
+    """The NSIS stub identifies itself in the executable header."""
     with path.open("rb") as stream:
-        stream.seek(max(0, size - 8 * 1024 * 1024))
-        tail = stream.read()
-    if b"Inno Setup Setup Data" not in tail:
-        raise RuntimeError("not an Inno Setup installer (setup-data block missing): " + path.name)
+        head = stream.read(2 * 1024 * 1024)
+    if b"Nullsoft.NSIS.exehead" not in head:
+        raise RuntimeError("not an NSIS installer (executable-header marker missing): " + path.name)
 
 
 def main():
@@ -222,15 +220,13 @@ def main():
     extra = Path(sys.argv[3]) if len(sys.argv) > 3 else None
     if architecture in ("win7-installer", "win10-installer"):
         target = "win7-x86" if architecture == "win7-installer" else "win10-x64"
-        # Inno Setup 6.7 only emits a 32-bit setup loader (the 64-bit loader is
-        # an Inno Setup 7 feature), even when the payload and MinVersion target
-        # x64. Gate the stub as i386; the desktop/CLI inputs were already
-        # checked as x86-64 by the compile job.
+        # The standard NSIS x86 Unicode stub is i386 for both targets; desktop/CLI
+        # inputs were already checked as x86-64 by the compile job where required.
         installer = find_single(directory, "wunder-desktop-*-%s-setup.exe" % target, "Windows installer")
         check_pe_i386(installer)
-        check_inno_payload(installer)
+        check_nsis_payload(installer)
         reject_unexpected(directory, ["wunder-desktop-*-%s-setup.exe" % target])
-        print("PASS: %s setup installer is an i386 PE with an Inno Setup payload" % target)
+        print("PASS: %s setup installer is an i386 PE with an NSIS payload" % target)
         return
     if architecture in ("win7-x86", "win10-x64"):
         check = check_pe_i386 if architecture == "win7-x86" else check_pe_x64

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Render the Inno Setup wizard banner (left column of the completed page).
+"""Render the NSIS wizard banner in PNG and BMP formats.
 
 The image area keeps a fixed 164:314 aspect ratio, so the canvas is exactly 2x
-that (328x628): Inno Setup shrinks it to 202x386 at 96 DPI and stays close to
-native on high-DPI displays.
+that (328x628) and stays sharp on high-DPI displays.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 MARK = ROOT / "images" / "eva01-head.png"
 OUT = ROOT / "images" / "wizard-banner.png"
+OUT_BMP = ROOT / "images" / "wizard-banner.bmp"
 
 # Windows keeps the original YaHei faces; Linux builds fall back to Noto CJK.
 BOLD_FONTS = (
@@ -162,7 +162,8 @@ def main() -> None:
     assert W * 314 == H * 164, "banner must keep the 164:314 wizard image ratio"
     image = render()
     image.save(OUT)
-    print(f"wrote {OUT} {image.size}")
+    image.convert("RGB").save(OUT_BMP)
+    print(f"wrote {OUT} and {OUT_BMP} {image.size}")
 
 
 if __name__ == "__main__":

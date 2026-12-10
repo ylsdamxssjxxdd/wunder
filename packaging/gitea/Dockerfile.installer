@@ -1,0 +1,17 @@
+# Windows 安装包的离线任务镜像：makensis 在 x86_64 与 aarch64 宿主上原生运行，
+# 输入是交叉构建好的桌面/CLI PE 与预置补充包，不需要 Wine 或 QEMU。
+FROM docker.io/library/ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get -o Acquire::Retries=3 update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates git python3 nsis \
+    && rm -rf /var/lib/apt/lists/* \
+    && makensis -VERSION
+
+COPY ci /opt/offline-ci
+RUN mkdir -p /opt/offline-sdk /ci-cache /workspace
+
+ENV WUNDER_OFFLINE_ROOT=/opt/offline-sdk
+WORKDIR /workspace
+CMD ["bash"]

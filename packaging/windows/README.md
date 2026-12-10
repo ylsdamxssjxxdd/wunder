@@ -39,16 +39,17 @@ desktop
 
 ## 静默安装
 
-安装器基于 Inno Setup，原生支持无人值守模式，脚本化部署示例：
+安装器基于 NSIS，保留原有无人值守参数，脚本化部署示例：
 
 ```bat
 wunder-desktop-<版本>-win10-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\wunder"
 ```
 
-- `/SILENT` 只显示进度，`/VERYSILENT` 完全无界面；两者都会跳过全部向导页。
-- 组件用 `/TASKS=` 指定，任务名与向导勾选项一致（`desktop`、`cli`、`python`、`node`、`git`、`rg`、`ffmpeg`、`sevenzip`、`powershell`、`browser`），例如 `/TASKS="desktop,cli,powershell,sevenzip"`；不传时按向导默认勾选（桌面版、命令行与全部补充组件）。`7zip` 的目录名不能直接当任务名——Inno 把任务名按表达式解析，数字开头会报 `Invalid token '7'`，所以任务名固定为 `sevenzip`，安装目录仍是 `opt/7zip`。
-- 检测到已安装组件时的确认弹窗在静默模式下自动跳过（直接按“清空组件目录后继续”执行）；只有组件目录被占用这类致命错误会中止安装（非零退出码），`/SUPPRESSMSGBOXES` 连错误弹窗也不再显示。
-- 卸载器同样支持静默：`unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
+- `/SILENT` 与 `/VERYSILENT` 都执行完全无界面安装；也支持 NSIS 原生的 `/S`。`/SUPPRESSMSGBOXES`、`/NORESTART` 可继续保留在既有部署命令中。
+- 安装目录用 `/DIR=` 指定；NSIS 原生形式为 `/D=D:\wunder`（按 NSIS 约定必须放在所有参数最后，且不加引号）。
+- 组件用 `/TASKS=` 指定，任务名与向导勾选项一致（`desktop`、`cli`、`python`、`node`、`git`、`bash`、`rg`、`ffmpeg`、`sevenzip`、`powershell`、`browser`），例如 `/TASKS="desktop,cli,powershell,sevenzip"`；不传时按向导默认勾选（桌面版、命令行与全部补充组件）。为兼容既有部署脚本，`7zip` 的任务名仍为 `sevenzip`，安装目录仍是 `opt/7zip`。
+- 检测到已安装组件时的确认弹窗在静默模式下自动跳过（直接按“清空组件目录后继续”执行）；组件目录被占用等致命错误会中止安装并返回非零退出码。
+- 卸载器同样支持静默：`unins000.exe /S`（也兼容 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`）。卸载只移除安装内容与安装器写入的 PATH，保留配置、会话、工作区等用户数据。
 
 ## 安装器打包
 
@@ -61,9 +62,9 @@ build.bat pack -a win10-x64
 
 输入默认从 `target/frontend-slint/dist/<target>`（或 `target/slint/dist/<target>`）、`target/cli/dist/<target>`、`dist/<target>`、`target/installer/payload/<target>` 和补充包构建目录查找；也可以用 `-Desktop`、`-Cli`、`-Supplement` 显式指定。产物在 `target/installer/dist/<target>/`，同时生成 `.sha256` 和 `.manifest.json`。`-CoreOnly` 用于快速验证核心安装器。
 
-Windows 安装包优先使用离线 SDK 的 `Rust-builder/win7/offline/tools/inno-setup/app/ISCC.exe`（Inno Setup 6.7.3，版本与 SHA256 见同目录 `VERSION.txt`）。也可以用 `-Iscc` 或 `WUNDER_ISCC` 指定已有编译器，`-NoDownload` 禁止联网；只有离线编译器缺失且允许下载时才会准备到 `temp_dir/tools/inno-setup`。SDK 根目录可用 `WUNDER_WIN7_BUILDER_ROOT` 或 `WUNDER_BUILDER_ROOT` 覆盖。
+打包需要 Python 3 与 NSIS 3。Windows 优先使用 PATH 中的 `makensis.exe`，也会查找离线 SDK 的 `Rust-builder/win7/offline/tools/nsis/Bin/makensis.exe`；可用 `-Makensis` 或 `WUNDER_MAKENSIS` 指定编译器，SDK 根目录可用 `WUNDER_WIN7_BUILDER_ROOT` 或 `WUNDER_BUILDER_ROOT` 覆盖。`-Compression` 支持 `lzma`（默认）、`zlib`、`bzip2`、`none`。
 
-Inno Setup 的 `Source: ...\*` 不会展开以点开头的目录和文件，直接按组件通配会把 `numpy/.libs`、`scipy/.libs`、`matplotlib.libs/.load-order` 和 `python-docx` 的 `_rels/.rels` 静默漏装，安装后的 Python 无法导入 numpy/scipy 或用默认模板创建 docx。两个安装器生成脚本（PowerShell 与 Linux/Wine）都会额外为每个点目录/点文件生成显式 `[Files]` 条目，并沿用所属组件的 Task；新增依赖若再带点路径，构建会自动覆盖，不需要手工维护列表。
+Linux x86_64 与 ARM64 直接运行系统 `makensis`，不需要 Wine 或 QEMU。Windows 的 `build_windows_installer.ps1` 与 Linux 共用 `packaging/windows/scripts/build_windows_installer.py`，保证组件清单、产物名、清单和校验和逻辑一致。NSIS 的 `File /r` 会递归收集点目录与点文件，`numpy/.libs`、`scipy/.libs`、`_rels/.rels` 等均随所属组件安装，不再需要额外的通配符补丁。
 
 补充包的版本与下载说明见下文。
 

@@ -267,6 +267,12 @@ jobs:
             $zip.Dispose()
           }
           Write-Host "supplement Playwright $pin with i386 driver and ripgrep $rgPin verified; $peCount PE files all i386, no retired node/remotion tree"
+      - name: Install NSIS compiler
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "NSIS installation failed: $LASTEXITCODE" }
+          makensis -VERSION
       - name: Build Windows installer
         shell: pwsh
         run: |
@@ -283,7 +289,7 @@ jobs:
             -Cli $cli.FullName `
             -Supplement $supplement.FullName `
             -OutputDir $out `
-            -Compression lzma2/normal
+            -Compression lzma
           if ($LASTEXITCODE -ne 0) { throw "Windows installer pack failed: $LASTEXITCODE" }
           $installer = Get-ChildItem -LiteralPath $out -Filter 'wunder-desktop-*-win7-x86-setup.exe' | Select-Object -First 1
           if (-not $installer) { throw 'Windows installer was not produced' }
@@ -412,6 +418,12 @@ jobs:
           } finally {
             $zip.Dispose()
           }
+      - name: Install NSIS compiler
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "NSIS installation failed: $LASTEXITCODE" }
+          makensis -VERSION
       - name: Build Windows 10 installer
         shell: pwsh
         run: |
@@ -428,7 +440,7 @@ jobs:
             -Cli $cli.FullName `
             -Supplement $supplement.FullName `
             -OutputDir $out `
-            -Compression lzma2/normal
+            -Compression lzma
           if ($LASTEXITCODE -ne 0) { throw "Windows installer pack failed: $LASTEXITCODE" }
           $installer = Get-ChildItem -LiteralPath $out -Filter 'wunder-desktop-*-win10-x64-setup.exe' | Select-Object -First 1
           if (-not $installer) { throw 'Windows 10 installer was not produced' }

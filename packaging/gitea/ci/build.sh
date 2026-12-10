@@ -145,8 +145,8 @@ else
     if [[ -n "$cli" ]]; then
         mv -f -- "$cli" "$sample"
     fi
-    # 交接给安装包任务：Inno Setup 组包要在同一缓存卷里拿到桌面与 CLI 两个 PE，
-    # 那个任务跑在带 Wine 的独立镜像里，不共享本次任务的工作区。
+    # 交接给安装包任务：NSIS 组包要在同一缓存卷里拿到桌面与 CLI 两个 PE，
+    # 那个任务跑在独立的同架构镜像里，不共享本次任务的工作区。
     # 交接目录按提交分家：组包任务要等编译结束后才启动，这中间新提交可能已经在写自己的输入，
     # 共用一个目录会互相覆盖（旧 release 混进新 exe，或刚写好的被 rm 掉）。
     inputs="$cache/installer-inputs/${CI_COMMIT:?CI_COMMIT is required}"
