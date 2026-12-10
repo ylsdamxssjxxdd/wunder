@@ -507,11 +507,22 @@ const renderUserAccountRows = () => {
   renderUserAccountPagination();
 };
 
-const resolveUserFrontendOrigin = () => {
+const normalizeFrontendPort = (value) => {
+  const port = Number(value);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0;
+};
+
+// 优先使用服务端下发的云端版端口（docker compose 会转发 NGINX_PORT），
+// 修改云端版端口后管理端登录链接自动对齐；未配置时回退到本地开发端口映射。
+const resolveUserFrontendOrigin = (preferredPort) => {
   if (typeof window === "undefined" || !window.location) {
     return "";
   }
   const { protocol, hostname, port, origin } = window.location;
+  const explicitPort = normalizeFrontendPort(preferredPort);
+  if (explicitPort) {
+    return `${protocol}//${hostname}:${explicitPort}`;
+  }
   const mappedPort = USER_FRONTEND_PORT_BY_ADMIN_PORT[String(port || "").trim()];
   if (mappedPort && mappedPort !== String(port || "").trim()) {
     return `${protocol}//${hostname}:${mappedPort}`;
@@ -519,12 +530,12 @@ const resolveUserFrontendOrigin = () => {
   return origin || "";
 };
 
-const buildUserFrontendUrl = (userId) => {
+const buildUserFrontendUrl = (userId, preferredPort) => {
   const trimmedUserId = String(userId || "").trim();
   if (!trimmedUserId) {
     return "";
   }
-  const origin = resolveUserFrontendOrigin();
+  const origin = resolveUserFrontendOrigin(preferredPort);
   if (!origin) {
     return "";
   }
@@ -552,7 +563,10 @@ const issueUserFrontendAccessToken = async (userId) => {
   if (!accessToken) {
     throw new Error(t("userAccounts.toast.loginTokenEmpty"));
   }
-  return accessToken;
+  return {
+    accessToken,
+    frontendPort: payload?.data?.frontend_port,
+  };
 };
 
 const openUserFrontend = async (user) => {
@@ -561,13 +575,13 @@ const openUserFrontend = async (user) => {
     notify(t("userAccounts.toast.loginOpenFailed"), "error");
     return;
   }
-  const targetUrl = buildUserFrontendUrl(userId);
-  if (!targetUrl) {
-    notify(t("userAccounts.toast.loginOpenFailed"), "error");
-    return;
-  }
   try {
-    const accessToken = await issueUserFrontendAccessToken(userId);
+    const { accessToken, frontendPort } = await issueUserFrontendAccessToken(userId);
+    const targetUrl = buildUserFrontendUrl(userId, frontendPort);
+    if (!targetUrl) {
+      notify(t("userAccounts.toast.loginOpenFailed"), "error");
+      return;
+    }
     const url = new URL(targetUrl);
     url.searchParams.set("access_token", accessToken);
     const opened = window.open(url.toString(), "_blank");

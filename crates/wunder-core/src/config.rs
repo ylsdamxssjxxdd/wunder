@@ -443,6 +443,10 @@ pub struct ServerConfig {
     pub tool_failure_guard_threshold: usize,
     #[serde(default = "default_server_mode")]
     pub mode: String,
+    /// 云端版对外端口：管理端「用户管理 → 登入」据此对齐云端版地址。
+    /// 通常由部署环境通过 `WUNDER_PUBLIC_FRONTEND_PORT` 注入。
+    #[serde(default)]
+    pub public_frontend_port: Option<u16>,
 }
 
 impl Default for ServerConfig {
@@ -454,6 +458,7 @@ impl Default for ServerConfig {
             max_active_sessions: 300,
             tool_failure_guard_threshold: default_tool_failure_guard_threshold(),
             mode: "api".to_string(),
+            public_frontend_port: None,
         }
     }
 }
@@ -2879,6 +2884,9 @@ fn apply_server_env_overrides(
     }
     if let Some(value) = non_empty_env(env_lookup, "WUNDER_SERVER_MODE") {
         server.mode = value;
+    }
+    if let Some(port) = env_u16(env_lookup, "WUNDER_PUBLIC_FRONTEND_PORT").filter(|port| *port > 0) {
+        server.public_frontend_port = Some(port);
     }
 }
 

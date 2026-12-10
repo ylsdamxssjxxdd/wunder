@@ -1199,11 +1199,13 @@ async fn admin_user_accounts_login_token(
         .unit_id
         .as_ref()
         .and_then(|unit_id| units.iter().find(|item| item.unit_id == *unit_id));
+    let config = state.config_store.get().await;
 
     Ok(Json(json!({
         "data": {
             "access_token": session.token.token,
             "session_scope": session.token.session_scope,
+            "frontend_port": config.server.public_frontend_port,
             "user": UserStore::to_profile_with_unit(&session.user, unit),
         }
     })))

@@ -658,6 +658,10 @@ const menuItems = computed<MenuItem[]>(() => {
   }
   items.push({ command: 'rename', label: t('messenger.filesArea.menu.rename'), icon: 'fa-i-cursor' });
   if (!props.remote) items.push({ command: 'quote', label: t('messenger.filesArea.menu.quote'), icon: 'fa-comment-dots' });
+  // 远程投影没有本地统计端点，属性菜单只对云端工作区开放。
+  if (!props.remote) {
+    items.push({ command: 'properties', label: t('messenger.filesArea.menu.properties'), icon: 'fa-circle-info' });
+  }
   items.push({ command: 'delete', label: t('common.delete'), icon: 'fa-trash-can', danger: true });
   return items;
 });

@@ -19,6 +19,7 @@ import {
   downloadWorkspaceArchive,
   downloadWorkspaceFile,
   fetchWorkspaceContent,
+  fetchWorkspaceStats,
   listWorkspaceEntries,
   moveWorkspaceEntry,
   saveWorkspaceFile,
@@ -120,6 +121,34 @@ export const fetchWorkspaceContentDirectory = async (
     total: Number(payload.total) || entries.length,
     offset: Number(payload.offset) || 0,
     limit: Number(payload.limit) || Number(params.limit) || 0
+  };
+};
+
+export type WorkspacePathStats = {
+  path: string;
+  files: number;
+  dirs: number;
+  usedBytes: number;
+  /** 目录条目过多时服务端有界遍历提前结束，计数与字节数是下限。 */
+  truncated: boolean;
+};
+
+/** 目录属性用的递归统计：文件数、子目录数与总字节数（服务端有界遍历并缓存）。 */
+export const fetchWorkspacePathStats = async (
+  path: string,
+  options: { signal?: AbortSignal } = {}
+): Promise<WorkspacePathStats> => {
+  const response = await fetchWorkspaceStats(
+    { path: normalizeWorkspaceRelativePath(path), recent_limit: 0 },
+    { signal: options.signal, timeout: 0 }
+  );
+  const payload = asRecord(response?.data);
+  return {
+    path: normalizeWorkspaceRelativePath(payload.path ?? path),
+    files: Math.max(0, Number(payload.files) || 0),
+    dirs: Math.max(0, Number(payload.dirs) || 0),
+    usedBytes: Math.max(0, Number(payload.used_bytes ?? payload.usedBytes) || 0),
+    truncated: payload.truncated === true
   };
 };
 

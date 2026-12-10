@@ -260,6 +260,15 @@
     :directory="newFileDialog.directory"
     @confirm="handleNewFileConfirm"
   />
+
+  <WorkspacePropertiesDialog
+    v-model:visible="propertiesDialog.visible"
+    :name="propertiesDialog.name"
+    :path="propertiesDialog.path"
+    :kind="propertiesDialog.kind"
+    :size="propertiesDialog.size"
+    :updated-time="propertiesDialog.updatedTime"
+  />
 </template>
 
 <script setup lang="ts">
@@ -283,6 +292,7 @@ import WorkspaceNewFileDialog, {
 } from '@/components/chat/WorkspaceNewFileDialog.vue';
 import WorkspaceDocumentDialog from '@/components/workspace/WorkspaceDocumentDialog.vue';
 import WorkspaceFileTree from './WorkspaceFileTree.vue';
+import WorkspacePropertiesDialog from './WorkspacePropertiesDialog.vue';
 import { useInterlinkNodeTarget } from '@/views/messenger/interlink/interlinkNodeTarget';
 import { useInterlinkNodes } from '@/views/messenger/interlink/useInterlinkNodes';
 import { useInterlinkShadow } from '@/views/messenger/interlink/useInterlinkShadow';
@@ -552,6 +562,14 @@ const busy = ref(false);
 const refreshing = ref(false);
 const dragActive = ref(false);
 const newFileDialog = reactive({ visible: false, directory: '' });
+const propertiesDialog = reactive({
+  visible: false,
+  name: '',
+  path: '',
+  kind: 'file' as 'file' | 'dir',
+  size: 0,
+  updatedTime: ''
+});
 let workspaceRefreshStop: (() => void) | null = null;
 
 const rootLoading = computed(() => Boolean(tree.directories.get('')?.loading));
@@ -1387,6 +1405,9 @@ const runRowCommand = async (command: string, row: WorkspaceVisibleRow | null) =
     case 'quote':
       quoteEntryToChat(row);
       return;
+    case 'properties':
+      openProperties(row);
+      return;
     case 'delete': {
       const paths = commandSelectionPaths(row);
       if (paths.length > 1) await deleteSelection(paths);
@@ -1552,6 +1573,25 @@ const deleteSelection = async (paths: string[]) => {
 };
 
 const DOWNLOAD_VISIBLE_TASKS = 12;
+const DOWNLOAD_AUTO_CLEAR_DELAY_MS = 2000;
+let downloadAutoClearTimer: number | null = null;
+
+const cancelDownloadAutoClear = () => {
+  if (downloadAutoClearTimer === null) return;
+  window.clearTimeout(downloadAutoClearTimer);
+  downloadAutoClearTimer = null;
+};
+
+/** 全部任务成功后自动收起下载框；有失败项时保留，方便用户重试。 */
+const scheduleDownloadAutoClear = (failed: number) => {
+  cancelDownloadAutoClear();
+  if (failed > 0) return;
+  downloadAutoClearTimer = window.setTimeout(() => {
+    downloadAutoClearTimer = null;
+    downloadQueue.clearSettled();
+  }, DOWNLOAD_AUTO_CLEAR_DELAY_MS);
+};
+
 const downloadQueue = createWorkspaceDownloadQueue({
   concurrency: 3,
   onDrained: (summary) => {
@@ -1563,6 +1603,7 @@ const downloadQueue = createWorkspaceDownloadQueue({
     if (summary.failed > 0) {
       ElMessage.error(t('messenger.filesArea.downloadFailedCount', { count: summary.failed }));
     }
+    scheduleDownloadAutoClear(summary.failed);
   }
 });
 
@@ -1602,6 +1643,7 @@ const downloadProgressLabel = (task: WorkspaceDownloadTask): string => {
 
 const enqueueDownloads = (requests: WorkspaceDownloadRequest[]): void => {
   if (!requests.length) return;
+  cancelDownloadAutoClear();
   const result = downloadQueue.enqueue(requests);
   if (result.rejected > 0) {
     ElMessage.warning(t('messenger.filesArea.downloadQueueFull', { count: result.rejected }));
@@ -1631,6 +1673,18 @@ const quoteEntryToChat = (row: WorkspaceVisibleRow) => {
   } else {
     ElMessage.warning(t('messenger.filesArea.quoteFailed'));
   }
+};
+
+// --------------------------------------------------------------- properties
+
+/** 行属性：文件直接展示行内大小，目录由对话框拉取服务端递归统计。 */
+const openProperties = (row: WorkspaceVisibleRow) => {
+  propertiesDialog.name = row.name;
+  propertiesDialog.path = row.path;
+  propertiesDialog.kind = row.kind === 'dir' ? 'dir' : 'file';
+  propertiesDialog.size = row.size;
+  propertiesDialog.updatedTime = row.updatedTime;
+  propertiesDialog.visible = true;
 };
 
 // ------------------------------------------------------------------ preview
@@ -2029,6 +2083,7 @@ watch(
     officeDialog.visible = false;
     drawioDialog.visible = false;
     newFileDialog.visible = false;
+    propertiesDialog.visible = false;
     exitSearch();
     if (remoteInterlinkActive.value) {
       void enterRemoteWorkspace();
@@ -2053,6 +2108,7 @@ onBeforeUnmount(() => {
   workspaceRefreshStop = null;
   directoryRefresh.dispose();
   uploadQueue.dispose();
+  cancelDownloadAutoClear();
   downloadQueue.dispose();
   clearSearchTimer();
   searchSerial += 1;
