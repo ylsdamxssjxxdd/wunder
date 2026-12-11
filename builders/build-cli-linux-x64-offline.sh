@@ -3,6 +3,7 @@
 set -euo pipefail
 
 repo_root="${WUNDER_REPO_ROOT:-$(cd -- "$(dirname -- "$0")/.." && pwd)}"
+source "$repo_root/builders/offline-rust-toolchain.sh"
 host_arch="$(uname -m)"
 case "$host_arch" in
   aarch64) host_profile=kylin-arm ;;
@@ -17,7 +18,7 @@ if [[ "$host_arch" == x86_64 ]]; then
   # Accept the initial SDK export with an extra directory level.
   [[ -x "$rust/bin/cargo" ]] || rust="$rust/nightly-2026-03-14-x86_64-unknown-linux-gnu"
 else
-  rust="$offline_root/rust/toolchains/1.95.0-aarch64-unknown-linux-gnu"
+  rust="$(wunder_select_offline_rust_toolchain "$offline_root" aarch64-unknown-linux-gnu)"
 fi
 vendor_root="${WUNDER_CARGO_VENDOR:-$offline_root/cargo-vendor-slint}"
 target="x86_64-unknown-linux-gnu"

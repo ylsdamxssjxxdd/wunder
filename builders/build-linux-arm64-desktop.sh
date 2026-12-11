@@ -7,6 +7,7 @@ set -euo pipefail
 # archive, so the target machine needs no FUSE, libfuse2 or AppImage runtime.
 
 repo_root="${WUNDER_REPO_ROOT:-$(cd -- "$(dirname -- "$0")/.." && pwd)}"
+source "$repo_root/builders/offline-rust-toolchain.sh"
 host_arch="$(uname -m)"
 case "$host_arch" in
   aarch64) host_profile=kylin-arm ;;
@@ -81,7 +82,8 @@ if [[ "$host_arch" == x86_64 ]]; then
 else
   [[ -x "$gcc_lib/cc1" ]] \
     || fail "ARM64 SDK GCC backend is missing: $gcc_lib/cc1 (run builders/prepare-linux-arm64-devel-sysroot.sh)"
-  export PATH="$offline_root/rust/toolchains/1.95.0-aarch64-unknown-linux-gnu/bin:$PATH"
+  rust="$(wunder_select_offline_rust_toolchain "$offline_root" aarch64-unknown-linux-gnu)"
+  export PATH="$rust/bin:$PATH"
 fi
 for command_name in cargo rustc readelf awk grep sort mktemp stat tr tar; do
   require_command "$command_name"
