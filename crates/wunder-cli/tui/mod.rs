@@ -23,7 +23,8 @@ use anyhow::Result;
 use app::TuiApp;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    EventStream, KeyEventKind, MouseEventKind,
+    EventStream, KeyEventKind, KeyboardEnhancementFlags, MouseEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -47,7 +48,7 @@ pub async fn run_main(
 ) -> Result<()> {
     crate::runtime::cli_ui_startup_point("tui_begin");
     let (frame_requester, frame_notifications) = spawn_frame_scheduler();
-    let mut terminal = setup_terminal()?;
+    let (mut terminal, keyboard_enhancement) = setup_terminal()?;
     crate::runtime::cli_ui_startup_point("tui_terminal_ready");
     // Raw mode is on, so the terminal's answer lands on stdin promptly; the
     // probe then runs beside the engine's own startup work instead of in front
@@ -64,7 +65,7 @@ pub async fn run_main(
     {
         Ok(app) => app,
         Err(error) => {
-            let _ = restore_terminal(&mut terminal);
+            let _ = restore_terminal(&mut terminal, keyboard_enhancement);
             return Err(error);
         }
     };
@@ -92,7 +93,7 @@ pub async fn run_main(
         .filter(|value| !value.is_empty())
     {
         if let Err(error) = app.submit_line(prompt).await {
-            let _ = restore_terminal(&mut terminal);
+            let _ = restore_terminal(&mut terminal, keyboard_enhancement);
             return Err(error);
         }
     }
@@ -103,7 +104,7 @@ pub async fn run_main(
     if tunnel_open {
         crate::interlink_tunnel::stop();
     }
-    let restore_result = restore_terminal(&mut terminal);
+    let restore_result = restore_terminal(&mut terminal, keyboard_enhancement);
 
     run_result?;
     restore_result?;
@@ -322,10 +323,11 @@ async fn recv_startup_fill(
     item
 }
 
-fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
+fn setup_terminal() -> Result<(Terminal<CrosstermBackend<io::Stdout>>, bool)> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     enable_bracketed_paste_if_supported(&mut stdout)?;
+    let keyboard_enhancement = enable_keyboard_enhancement_if_supported(&mut stdout);
 
     // Use an inline viewport so the transcript stays in normal scrollback,
     // matching Codex-style wheel scrolling and native text selection.
@@ -334,12 +336,16 @@ fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::with_options(backend, TerminalOptions { viewport })?;
     terminal.clear()?;
-    Ok(terminal)
+    Ok((terminal, keyboard_enhancement))
 }
 
-fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
+fn restore_terminal(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    keyboard_enhancement: bool,
+) -> Result<()> {
     disable_raw_mode()?;
     disable_bracketed_paste_if_supported(terminal.backend_mut())?;
+    disable_keyboard_enhancement_if_enabled(terminal.backend_mut(), keyboard_enhancement);
     if let Err(error) = execute!(terminal.backend_mut(), DisableMouseCapture) {
         if !looks_like_missing_saved_console_mode(&error) {
             return Err(error.into());
@@ -347,6 +353,30 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Re
     }
     terminal.show_cursor()?;
     Ok(())
+}
+
+/// Ask the terminal to report modified keys unambiguously (kitty keyboard
+/// protocol). Without it most terminals fold Shift+Enter into a plain CR, so
+/// the composer cannot tell a newline from a submit. Terminals that do not
+/// implement the protocol ignore the request and keep legacy input.
+fn enable_keyboard_enhancement_if_supported<W: io::Write>(writer: &mut W) -> bool {
+    if !matches!(
+        crossterm::terminal::supports_keyboard_enhancement(),
+        Ok(true)
+    ) {
+        return false;
+    }
+    execute!(
+        writer,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    )
+    .is_ok()
+}
+
+fn disable_keyboard_enhancement_if_enabled<W: io::Write>(writer: &mut W, enabled: bool) {
+    if enabled {
+        let _ = execute!(writer, PopKeyboardEnhancementFlags);
+    }
 }
 
 fn enable_bracketed_paste_if_supported<W: io::Write>(writer: &mut W) -> Result<()> {

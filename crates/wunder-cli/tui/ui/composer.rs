@@ -47,6 +47,37 @@ pub(crate) fn draw_activity(frame: &mut Frame, area: Rect, app: &TuiApp) {
         theme::secondary_text()
     };
 
+    // The queue's note owns the right edge of this row, so the running status keeps the
+    // left edge and neither has to be hunted for. A narrow frame sheds the key hint
+    // first, then the whole note: the row is one line, and the status is the part that
+    // must never be the one clipped.
+    let mut status_area = area;
+    for with_keys in [true, false] {
+        let Some(hint) = app.queued_prompt_hint(with_keys) else {
+            break;
+        };
+        let hint_width = UnicodeWidthStr::width(hint.as_str());
+        if hint_width.saturating_add(line.width()).saturating_add(2) > usize::from(area.width) {
+            continue;
+        }
+        let width = hint_width as u16;
+        let hint_area = Rect {
+            x: area.x.saturating_add(area.width.saturating_sub(width)),
+            y: area.y,
+            width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(hint, theme::secondary_text()))),
+            hint_area,
+        );
+        status_area = Rect {
+            width: area.width.saturating_sub(width.saturating_add(2)),
+            ..area
+        };
+        break;
+    }
+
     if let Some(rest) = line.strip_prefix(theme::STATUS_PREFIX) {
         frame.render_widget(
             Paragraph::new(Line::from(vec![
@@ -57,14 +88,14 @@ pub(crate) fn draw_activity(frame: &mut Frame, area: Rect, app: &TuiApp) {
                 Span::raw(" "),
                 Span::styled(rest.to_string(), text_style),
             ])),
-            area,
+            status_area,
         );
         return;
     }
 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(line, text_style))),
-        area,
+        status_area,
     );
 }
 

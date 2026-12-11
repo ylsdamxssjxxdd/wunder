@@ -355,6 +355,23 @@ async fn live_acceptance_key_event_paste_keeps_newlines_in_the_draft() {
 }
 
 #[tokio::test]
+async fn live_acceptance_shift_enter_inserts_a_newline_instead_of_sending() {
+    let root = TempRoot::new("shift_enter_newline");
+    let mut app = fixture_app(root.path()).await;
+    app.on_key(key(KeyCode::Char('x')))
+        .await
+        .expect("type the first line");
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
+        .await
+        .expect("Shift+Enter inserts a newline");
+    app.on_key(key(KeyCode::Char('y')))
+        .await
+        .expect("type the second line");
+    assert_eq!(app.input, "x\ny");
+    assert!(!app.busy, "Shift+Enter must insert a newline, not submit");
+}
+
+#[tokio::test]
 async fn live_acceptance_delta_frames_preserve_whitespace_and_repeated_tokens() {
     let root = TempRoot::new("stream_bytes");
     let mut app = fixture_app(root.path()).await;
@@ -3890,6 +3907,59 @@ async fn a_vertical_drag_autoscrolls_at_both_edges_and_the_wheel_pauses_it() {
     let before = app.transcript_offset_from_bottom;
     assert!(app.tick_transcript_selection_autoscroll());
     assert!(app.transcript_offset_from_bottom < before);
+}
+
+/// Scrolling up with the wheel or `PgUp` can reach the oldest card, and the way back
+/// down has to exist too: `↓` at the top used to read as a dead key because the arrow
+/// only ever talked to the prompt history.
+#[tokio::test]
+async fn arrows_carry_the_transcript_back_down_after_the_oldest_card() {
+    let root = TempRoot::new("arrow_scroll_back");
+    let mut app = fixture_app(root.path()).await;
+    let cards: Vec<String> = (1..=30).map(|n| format!("item-{n:02}")).collect();
+    raw_single_line_cards(&mut app, &cards);
+    draw_rows(&mut app, 60, 16);
+    app.scroll_transcript_to_top();
+    draw_rows(&mut app, 60, 16);
+    let top = app.transcript_offset_from_bottom;
+    assert!(top > 0, "the transcript has to be longer than the frame");
+
+    app.on_key(key(KeyCode::Down)).await.expect("down");
+    let down = app.transcript_offset_from_bottom;
+    assert!(down < top, "down pages toward the tail: {top} -> {down}");
+
+    app.on_key(key(KeyCode::Up)).await.expect("up");
+    assert!(
+        app.transcript_offset_from_bottom > down,
+        "up pages back into the history"
+    );
+}
+
+/// The queue's note shares the status row with the round's own status, on the row's
+/// right edge: the clock keeps the left edge it always had, and the count plus the two
+/// keys that act on it are readable without a second panel.
+#[tokio::test]
+async fn the_queue_note_sits_on_the_right_edge_of_the_status_row() {
+    let root = TempRoot::new("queue_note_row");
+    let mut app = fixture_app(root.path()).await;
+    app.busy = true;
+    app.active_stream_sessions.insert(app.session_id.clone());
+    app.submit_line("hold this".to_string())
+        .await
+        .expect("submit mid-turn");
+
+    let rows = draw_rows(&mut app, 100, 20);
+    let row = rows
+        .iter()
+        .find(|row| row.contains("Working"))
+        .unwrap_or_else(|| panic!("the status row is painted: {rows:?}"));
+    assert!(row.contains("1 waiting"), "{row}");
+    let status = row.find("Working").expect("the round's status is there");
+    let note = row.find("1 waiting").expect("the note is there");
+    assert!(
+        status < note,
+        "the status keeps the left edge and the note sits to its right: {row}"
+    );
 }
 
 /// The tail growing while a mark is open — a streamed answer, a new card — neither drops

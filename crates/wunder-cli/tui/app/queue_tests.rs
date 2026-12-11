@@ -67,7 +67,7 @@ async fn a_prompt_typed_mid_turn_is_queued_instead_of_dropped() {
     assert!(app.queued_prompts[0].prompt.contains("second question"));
     let notice = last_log_text(&app);
     assert!(
-        notice.contains("queued #1"),
+        notice.contains("waiting to send #1"),
         "the transcript names the queued message: {notice}"
     );
     // A queued prompt is announced, not echoed as a user turn: the echo belongs
@@ -315,11 +315,22 @@ async fn the_busy_row_reports_how_many_are_waiting() {
     app.submit_line("one".to_string()).await.expect("submit");
     app.submit_line("two".to_string()).await.expect("submit");
 
+    // The status row keeps the round's own status; the queue is a second, right-hand
+    // note on the same row, so the running clock is never pushed aside by a count.
     let row = app.activity_line();
+    assert!(!row.contains("waiting"), "status only: {row}");
+    let hint = app
+        .queued_prompt_hint(true)
+        .expect("two held messages have a hint");
+    assert!(hint.contains("2 waiting"), "{hint}");
     assert!(
-        row.contains("2 queued"),
-        "busy row carries the count: {row}"
+        hint.contains("↑ edit") && hint.contains("Ctrl+S send now"),
+        "the note names the two keys that act on it: {hint}"
     );
+    let short = app
+        .queued_prompt_hint(false)
+        .expect("the short note survives a narrow frame");
+    assert_eq!(short, "2 waiting");
 }
 
 #[test]

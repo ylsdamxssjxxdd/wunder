@@ -65,6 +65,9 @@ const STREAM_CATCHUP_EXIT_DEPTH: usize = 48;
 const STREAM_CATCHUP_ENTER_HOLD: Duration = Duration::from_millis(120);
 const STREAM_CATCHUP_EXIT_HOLD: Duration = Duration::from_millis(260);
 const CTRL_C_EXIT_WINDOW: Duration = Duration::from_millis(1500);
+/// Rows one arrow key pages the transcript by while the reader is away from the
+/// tail: one wheel notch, so the arrows and the wheel move the same distance.
+const TRANSCRIPT_ARROW_SCROLL_ROWS: u16 = 3;
 const MAX_PERSISTED_HISTORY: usize = 200;
 const MAX_HISTORY_ENTRY_CHARS: usize = 4000;
 const MAX_PERSISTED_POPUP_RECENTS: usize = 120;
@@ -1557,16 +1560,13 @@ impl TuiApp {
         }
 
         if self.thread_is_running(self.session_id.as_str()) {
-            let elapsed_secs = self.running_elapsed_secs();
-            let mut line = format_busy_activity_line(
+            return format_busy_activity_line(
                 is_zh,
-                elapsed_secs,
+                self.running_elapsed_secs(),
                 self.stream_catchup_mode,
                 self.terminal_focused,
                 self.reasoning_in_progress,
             );
-            line.push_str(self.queued_prompt_suffix(is_zh).as_str());
-            return line;
         }
 
         String::new()
@@ -4222,6 +4222,15 @@ impl TuiApp {
         self.transcript_offset_from_bottom = 0;
     }
 
+    /// Whether the arrows belong to the transcript this keystroke. They do once the
+    /// reader is away from the tail — after a wheel or `PgUp` reached the oldest
+    /// message — and the composer has nothing of its own to do with them: no draft,
+    /// no history recall in flight. Without this the way back down was `PgDn` or
+    /// `End`, and `↓` at the oldest message looked broken.
+    fn transcript_arrows_scroll(&self) -> bool {
+        self.input.is_empty() && self.history_cursor.is_none() && !self.is_at_transcript_tail()
+    }
+
     fn max_transcript_scroll(&mut self, viewport_height: usize) -> usize {
         let viewport = viewport_height.max(1);
         self.total_transcript_lines().saturating_sub(viewport)
@@ -5995,6 +6004,8 @@ impl TuiApp {
                 }
                 if self.should_use_multiline_navigation() {
                     self.move_cursor_up();
+                } else if self.transcript_arrows_scroll() {
+                    self.scroll_transcript_up(TRANSCRIPT_ARROW_SCROLL_ROWS);
                 } else {
                     self.history_up();
                 }
@@ -6006,6 +6017,8 @@ impl TuiApp {
                 }
                 if self.should_use_multiline_navigation() {
                     self.move_cursor_down();
+                } else if self.transcript_arrows_scroll() {
+                    self.scroll_transcript_down(TRANSCRIPT_ARROW_SCROLL_ROWS);
                 } else {
                     self.history_down();
                 }
@@ -7762,9 +7775,9 @@ impl TuiApp {
         self.push_log(
             LogKind::Info,
             if is_zh {
-                format!("已排队 {position} 条：{preview} · ↑ 取回编辑 · Ctrl+S 立即发送")
+                format!("等待发送 {position} 条：{preview} · ↑ 编辑 · Ctrl+S 立即发送")
             } else {
-                format!("queued #{position}: {preview} · ↑ edit · Ctrl+S send now")
+                format!("waiting to send #{position}: {preview} · ↑ edit · Ctrl+S send now")
             },
         );
         self.request_redraw();
@@ -7977,14 +7990,21 @@ impl TuiApp {
         self.request_redraw();
     }
 
-    /// What the queue contributes to the busy row: one short clause, so the
-    /// reader can see that input was taken without a second panel.
-    fn queued_prompt_suffix(&self, is_zh: bool) -> String {
-        match self.queued_prompts.len() {
-            0 => String::new(),
-            count if is_zh => format!(" · 排队 {count} 条"),
-            count => format!(" · {count} queued"),
+    /// What the queue contributes to the busy row, painted on that row's right
+    /// edge: how many messages are held, and — when the frame has the columns —
+    /// the two keys that act on them. 「等待发送」 rather than queue jargon: these
+    /// messages are held here, `↑` edits one, `Ctrl+S` sends one immediately.
+    pub fn queued_prompt_hint(&self, with_keys: bool) -> Option<String> {
+        let count = self.queued_prompts.len();
+        if count == 0 {
+            return None;
         }
+        Some(match (self.is_zh_language(), with_keys) {
+            (true, true) => format!("等待发送 {count} 条 · ↑ 编辑 · Ctrl+S 立即发送"),
+            (true, false) => format!("等待发送 {count} 条"),
+            (false, true) => format!("{count} waiting · ↑ edit · Ctrl+S send now"),
+            (false, false) => format!("{count} waiting"),
+        })
     }
 
     /// Whether the idle tick owes this thread a redraw for a queued follow-up.
@@ -8246,9 +8266,9 @@ impl TuiApp {
             crate::tui::thread_registry::ThreadRunState::Working,
         );
         let notice = if self.is_zh_language() {
-            format!("已排队（前方 {ahead} 条），线程空闲后自动发送；Ctrl+S 立即发送")
+            format!("等待发送（前方 {ahead} 条），线程空闲后自动发送；Ctrl+S 立即发送")
         } else {
-            format!("queued behind {ahead} item(s); Ctrl+S sends the oldest now")
+            format!("waiting to send behind {ahead} item(s); Ctrl+S sends the oldest now")
         };
         self.push_log(LogKind::Info, notice);
         self.session_stats_dirty = true;
