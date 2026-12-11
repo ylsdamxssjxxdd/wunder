@@ -79,10 +79,11 @@ mod tests {
     fn only_the_brand_row_carries_the_blue() {
         let lines = header_lines("0.4.0", "/tmp/work", true);
         let brand = &lines[0].spans;
-        assert_eq!(brand[0].style.fg, Some(BRAND_BLUE));
+        let expected = colours_enabled().then_some(BRAND_BLUE);
+        assert_eq!(brand[0].style.fg, expected);
         assert!(brand[0].style.add_modifier.contains(Modifier::BOLD));
         // The version stays quiet: same hue, less weight.
-        assert_eq!(brand[1].style.fg, Some(BRAND_BLUE));
+        assert_eq!(brand[1].style.fg, expected);
         assert!(brand[1].style.add_modifier.contains(Modifier::DIM));
         for span in &lines[1].spans {
             assert_eq!(span.style.fg, None);

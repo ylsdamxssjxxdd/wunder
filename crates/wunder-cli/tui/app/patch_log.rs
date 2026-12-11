@@ -3227,7 +3227,12 @@ mod tests {
         let head = &lines[0];
         assert!(head.spans.len() >= 4, "{head:?}");
         assert_eq!(head.spans[1].content.as_ref(), "编辑");
-        assert_eq!(head.spans[1].style.fg, Some(theme::accent_color()));
+        let expected = if theme::color_permitted() {
+            Some(theme::accent_color())
+        } else {
+            Some(ratatui::style::Color::Reset)
+        };
+        assert_eq!(head.spans[1].style.fg, expected);
         assert_eq!(head.spans[3].content.as_ref(), "src/main.rs");
         assert_ne!(head.spans[3].style.fg, Some(theme::accent_color()));
     }

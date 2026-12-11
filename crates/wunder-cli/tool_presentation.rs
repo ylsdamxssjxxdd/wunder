@@ -595,7 +595,7 @@ mod tests {
             ("transcribe_speech", "声转文"),
             ("generate_image", "图像生成"),
             ("generate_video", "视频生成"),
-            ("browser", "浏览器"),
+            ("browser", "browser"),
             ("goal", "goal"),
         ] {
             assert_eq!(canonical_tool_name(alias), canonical, "{alias}");

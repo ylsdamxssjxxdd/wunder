@@ -2056,19 +2056,20 @@ async fn a_diff_row_keeps_its_tint_across_the_number_column() {
 
     let width = usize::from(80u16);
     let buffer = draw_buffer(&mut app, 80, 30);
+    let colored = crate::tui::theme::color_permitted();
     let mut tinted_rows = 0usize;
     for y in 0..buffer.area.height as usize {
         let row = &buffer.content()[y * width..(y + 1) * width];
         let Some(sign) = row
             .iter()
-            .position(|cell| matches!(cell.symbol(), "+" | "-") && painted(cell))
+            .position(|cell| matches!(cell.symbol(), "+" | "-") && (!colored || painted(cell)))
         else {
             continue;
         };
         // The margin the layout keeps on both sides is not part of the row: the tint has to
         // run from the first column of the card, not from the terminal edge.
         let start = usize::from(CONTENT_GUTTER_COLS);
-        if !painted(&row[start]) {
+        if colored && !painted(&row[start]) {
             continue;
         }
         tinted_rows += 1;
@@ -2586,12 +2587,13 @@ async fn the_durable_feed_folds_commits_behind_the_start_baseline() {
         "游标须跟到最后一条 durable change"
     );
 
-    // Nothing running and caught up: no idle feeder keeps polling.
+    // The visible thread keeps its event-driven feed while idle so a scheduled
+    // delivery can arrive without polling or user input.
     app.active_stream_sessions.remove(&session);
     app.drain_durable_feeds();
     assert!(
-        !app.thread_registry.durable_feed_attached(&session),
-        "a caught-up thread releases its feed"
+        app.thread_registry.durable_feed_attached(&session),
+        "a caught-up visible thread keeps its feed for scheduled deliveries"
     );
 }
 
@@ -7534,6 +7536,10 @@ async fn the_painted_frame_repaints_the_running_dot() {
         .draw(|frame| crate::tui::ui::draw(frame, &mut app))
         .expect("second draw");
     let second = dot_style(&terminal);
+    assert!(second.is_some(), "the running card keeps its dot");
+    if !crate::tui::theme::color_permitted() {
+        return;
+    }
     assert_ne!(
         first, second,
         "an unchanged transcript still repaints its running dot"

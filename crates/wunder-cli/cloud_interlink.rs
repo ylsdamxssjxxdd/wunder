@@ -78,6 +78,13 @@ pub(crate) async fn handle_cloud_interlink(
     global: &GlobalArgs,
     command: crate::args::CloudSubcommand,
 ) -> Result<()> {
+    if let crate::args::CloudSubcommand::Ws(CloudWsCommand {
+        action: Some(CloudWsAction::Pull(command)),
+        ..
+    }) = &command
+    {
+        ws_pull_landing(runtime, global, command)?;
+    }
     if cloud_shared().session().is_none() {
         cloud_shared()
             .adopt_shared_login()
@@ -874,14 +881,12 @@ fn build_preview_note(preview: &Preview, bytes_len: usize, is_zh: bool) -> Strin
     parts.join(" · ")
 }
 
-async fn ws_pull(
+fn ws_pull_landing(
     runtime: &CliRuntime,
     global: &GlobalArgs,
-    command: CloudWsPullCommand,
-) -> Result<()> {
+    command: &CloudWsPullCommand,
+) -> Result<(String, PathBuf)> {
     let is_zh = zh(global);
-    // The landing path is validated before any request: a typo must fail fast
-    // and never leave a half-written file behind.
     let root = runtime.workspace_root();
     let relative = match command.output.as_deref() {
         Some(output) => workspace_relative_path(root, output)?,
@@ -903,6 +908,18 @@ async fn ws_pull(
             }
         ));
     }
+    Ok((relative, target))
+}
+
+async fn ws_pull(
+    runtime: &CliRuntime,
+    global: &GlobalArgs,
+    command: CloudWsPullCommand,
+) -> Result<()> {
+    let is_zh = zh(global);
+    // Validate again after login adoption so an existing local file still wins
+    // over every network request.
+    let (relative, target) = ws_pull_landing(runtime, global, &command)?;
     let session = session()?;
     let record = issue_and_wait(
         &session,
@@ -2876,7 +2893,10 @@ mod tests {
     fn the_lexical_normalizer_drops_dots_and_keeps_roots() {
         let normalized = normalize_lexical(Path::new("./a/./b/c.md"));
         assert_eq!(normalized, PathBuf::from("a/b/c.md"));
+        #[cfg(windows)]
         assert_eq!(path_key(Path::new("A/B")), path_key(Path::new("a/b")));
+        #[cfg(not(windows))]
+        assert_ne!(path_key(Path::new("A/B")), path_key(Path::new("a/b")));
         // A sibling whose name merely starts with the root name is not inside it.
         assert_eq!(
             within_root(Path::new("/ws/a"), Path::new("/ws/ab/x.md")),

@@ -835,9 +835,9 @@ fn apply_cli_defaults(
     // Runtime-owned data belongs under the user's single Wunder home. The
     // launch directory remains an input workspace only when explicitly
     // selected by the caller; it is never used as a storage root.
-    if config.workspace.root.trim().is_empty() {
-        config.workspace.root = wunder_home.join("workspace").to_string_lossy().to_string();
-    }
+    config.workspace.root = resolve_cli_workspace_root(&config.workspace.root, wunder_home)
+        .to_string_lossy()
+        .to_string();
 
     // These switches belong to the shared local engine configuration. Keep
     // the same values for 桌面版 and 命令行 so starting one client never rewrites
@@ -888,6 +888,36 @@ fn apply_cli_defaults(
         launch_dir.to_string_lossy().to_string(),
     ];
     config.security.allow_paths = dedupe_strings(allow_paths);
+}
+
+fn resolve_cli_workspace_root(raw: &str, wunder_home: &Path) -> PathBuf {
+    let raw = raw.trim();
+    if raw.is_empty() || is_legacy_cli_workspace_seed(raw) {
+        return wunder_home.join("workspace");
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        path
+    } else {
+        wunder_home.join(path)
+    }
+}
+
+fn is_legacy_cli_workspace_seed(raw: &str) -> bool {
+    let normalized = raw.replace('\\', "/").to_ascii_lowercase();
+    if normalized == "${wunder_workspace_root:-./config/data/workspaces}" {
+        return true;
+    }
+    let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
+    matches!(
+        normalized,
+        "config/data/workspaces"
+            | "config/data/workspaces/"
+            | "config/data/workspaces/local_user"
+            | "config/data/workspaces/local_user/"
+            | "config/data/workspaces/local_user/workspace"
+            | "config/data/workspaces/local_user/workspace/"
+    )
 }
 
 fn is_allow_all_path_token(value: &str) -> bool {
@@ -1600,6 +1630,64 @@ mod workspace_tests {
             "function_call",
             "a modelless config reports the engine default, not a guess"
         );
+    }
+
+    #[test]
+    fn cli_defaults_keep_workspace_storage_out_of_the_launch_directory() {
+        let scratch = TempRoot::new("workspace-defaults");
+        let launch_dir = scratch.path().join("work");
+        let temp_root = scratch.path().join("temp");
+        let repo_root = scratch.path().join("repo");
+        let wunder_home = scratch.path().join("home");
+        let expected = wunder_home.join("workspace").to_string_lossy().to_string();
+
+        for seed in [
+            "",
+            "./config/data/workspaces",
+            "config\\data\\workspaces\\local_user\\workspace",
+            "${WUNDER_WORKSPACE_ROOT:-./config/data/workspaces}",
+        ] {
+            let mut config = Config::default();
+            config.workspace.root = seed.to_string();
+            apply_cli_defaults(
+                &mut config,
+                &launch_dir,
+                &temp_root,
+                &repo_root,
+                &wunder_home,
+            );
+            assert_eq!(config.workspace.root, expected, "legacy seed: {seed}");
+        }
+
+        let mut custom = Config::default();
+        custom.workspace.root = "custom-workspace".to_string();
+        apply_cli_defaults(
+            &mut custom,
+            &launch_dir,
+            &temp_root,
+            &repo_root,
+            &wunder_home,
+        );
+        assert_eq!(
+            custom.workspace.root,
+            wunder_home
+                .join("custom-workspace")
+                .to_string_lossy()
+                .to_string(),
+            "relative custom roots resolve against WUNDER_HOME, not the launch directory"
+        );
+
+        let absolute = scratch.path().join("chosen-workspace");
+        let mut custom = Config::default();
+        custom.workspace.root = absolute.to_string_lossy().to_string();
+        apply_cli_defaults(
+            &mut custom,
+            &launch_dir,
+            &temp_root,
+            &repo_root,
+            &wunder_home,
+        );
+        assert_eq!(custom.workspace.root, absolute.to_string_lossy());
     }
 
     #[test]

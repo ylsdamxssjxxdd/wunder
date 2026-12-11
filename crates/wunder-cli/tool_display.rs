@@ -5,6 +5,7 @@ const MAX_PREVIEW_LINES: usize = 3;
 const MAX_PREVIEW_CHARS: usize = 360;
 const MAX_GENERIC_DETAIL_ROWS: usize = 18;
 const MAX_GENERIC_DEPTH: usize = 2;
+const GENERIC_PROTOCOL_KEYS: [&str; 2] = ["query_handle", "cursor"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolDisplayLine {
@@ -564,7 +565,11 @@ fn summarize_generic_value(data: &Value, is_zh: bool) -> Option<ToolDisplaySumma
     let summary = match data {
         Value::Object(map) => {
             let noun = if is_zh { "个字段" } else { "fields" };
-            Some(format!("{} {noun}", map.len()))
+            let visible = map
+                .keys()
+                .filter(|key| !GENERIC_PROTOCOL_KEYS.contains(&key.as_str()))
+                .count();
+            Some(format!("{} {noun}", visible))
         }
         Value::Array(items) => {
             let noun = if is_zh { "个条目" } else { "items" };
@@ -590,6 +595,9 @@ fn append_generic_value(
     match value {
         Value::Object(map) => {
             for (key, child) in map {
+                if GENERIC_PROTOCOL_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
                 if details.len() >= MAX_GENERIC_DETAIL_ROWS {
                     *hidden = hidden.saturating_add(1);
                     continue;

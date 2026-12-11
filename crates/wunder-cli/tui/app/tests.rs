@@ -712,13 +712,17 @@ fn the_answer_dot_is_white_and_the_thinking_dot_stays_grey() {
     use ratatui::style::{Color, Modifier};
 
     let answer = crate::tui::theme::log_prefix_style(LogKind::Assistant);
-    assert!(
-        matches!(
-            answer.fg,
-            Some(Color::White) | Some(Color::Rgb(255, 255, 255))
-        ),
-        "the answer dot is painted white instead of the terminal default: {answer:?}"
-    );
+    if crate::tui::theme::color_permitted() {
+        assert!(
+            matches!(
+                answer.fg,
+                Some(Color::White) | Some(Color::Rgb(255, 255, 255))
+            ),
+            "the answer dot is painted white instead of the terminal default: {answer:?}"
+        );
+    } else {
+        assert_eq!(answer.fg, Some(Color::Reset));
+    }
     assert!(
         answer.add_modifier.contains(Modifier::BOLD),
         "a white dot at default weight is a smudge: {answer:?}"
