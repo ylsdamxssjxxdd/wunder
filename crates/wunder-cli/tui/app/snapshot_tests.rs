@@ -372,6 +372,29 @@ async fn live_acceptance_shift_enter_inserts_a_newline_instead_of_sending() {
 }
 
 #[tokio::test]
+async fn live_acceptance_fallback_keys_insert_newlines_without_modified_enter() {
+    let root = TempRoot::new("fallback_newlines");
+    let mut app = fixture_app(root.path()).await;
+    app.on_key(key(KeyCode::Char('x')))
+        .await
+        .expect("type the first line");
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))
+        .await
+        .expect("Alt+Enter inserts a newline");
+    app.on_key(key(KeyCode::Char('y')))
+        .await
+        .expect("type the second line");
+    app.on_key(ctrl(KeyCode::Char('j')))
+        .await
+        .expect("Ctrl+J inserts a newline");
+    app.on_key(key(KeyCode::Char('z')))
+        .await
+        .expect("type the third line");
+    assert_eq!(app.input, "x\ny\nz");
+    assert!(!app.busy, "newline fallbacks must never submit");
+}
+
+#[tokio::test]
 async fn live_acceptance_delta_frames_preserve_whitespace_and_repeated_tokens() {
     let root = TempRoot::new("stream_bytes");
     let mut app = fixture_app(root.path()).await;
@@ -3933,6 +3956,44 @@ async fn arrows_carry_the_transcript_back_down_after_the_oldest_card() {
         app.transcript_offset_from_bottom > down,
         "up pages back into the history"
     );
+
+    app.input = "keep this draft".to_string();
+    app.input_cursor = app.input.len();
+    let with_draft = app.transcript_offset_from_bottom;
+    app.on_key(key(KeyCode::Down))
+        .await
+        .expect("down with a draft");
+    assert!(
+        app.transcript_offset_from_bottom < with_draft,
+        "a draft must not disable the reader's way back"
+    );
+    assert_eq!(app.input, "keep this draft");
+}
+
+#[tokio::test]
+async fn history_arrows_leave_multiline_entries_at_their_boundaries() {
+    let root = TempRoot::new("multiline_history_arrows");
+    let mut app = fixture_app(root.path()).await;
+    app.history = vec!["oldest\nsecond row".to_string(), "newest".to_string()];
+    app.input = "draft in progress".to_string();
+    app.input_cursor = app.input.len();
+    draw_rows(&mut app, 80, 24);
+
+    app.on_key(key(KeyCode::Up)).await.expect("newest");
+    assert_eq!(app.input, "newest");
+    app.on_key(key(KeyCode::Up)).await.expect("oldest");
+    assert_eq!(app.input, "oldest\nsecond row");
+    assert_eq!(app.input_cursor, app.input.len());
+
+    app.on_key(key(KeyCode::Down))
+        .await
+        .expect("leave the oldest entry");
+    assert_eq!(app.input, "newest", "down must not stick in the last row");
+    app.on_key(key(KeyCode::Down))
+        .await
+        .expect("restore the draft");
+    assert_eq!(app.input, "draft in progress");
+    assert_eq!(app.history_cursor, None);
 }
 
 /// The queue's note shares the status row with the round's own status, on the row's
@@ -7976,4 +8037,21 @@ async fn the_command_list_explains_commands_without_argument_grammar() {
         model.contains("选择模型") || model.contains("choose the model"),
         "the description shares the row with the name: {model:?}"
     );
+}
+
+/// A VTE console folds Shift+Enter into a bare Enter before the app sees a
+/// byte, so the shortcut list must name a key that console can actually send
+/// instead of promising a gesture that silently submits.
+#[test]
+fn the_newline_hint_names_a_key_the_console_can_send() {
+    assert_eq!(
+        TuiApp::newline_hint(false, true),
+        "Alt + Enter / Ctrl + J 换行"
+    );
+    assert_eq!(
+        TuiApp::newline_hint(true, true),
+        "Shift + Enter / Ctrl + J 换行"
+    );
+    assert!(TuiApp::newline_hint(false, false).contains("alt + enter"));
+    assert!(TuiApp::newline_hint(true, false).contains("shift + enter"));
 }

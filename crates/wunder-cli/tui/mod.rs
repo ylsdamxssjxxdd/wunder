@@ -376,6 +376,18 @@ fn disable_keyboard_enhancement_if_enabled<W: io::Write>(writer: &mut W, enabled
     }
 }
 
+/// Whether this console can tell a modified Enter from a bare one.
+///
+/// VTE-based consoles (GNOME Terminal, Terminator, Tilix, Xfce4-terminal) never
+/// speak the kitty keyboard protocol: their line discipline turns Shift+Enter
+/// into the same CR as Enter before the app sees a byte, so no escape request
+/// can recover the difference. The shortcut list has to name a key those
+/// consoles can actually send — Alt+Enter arrives as `ESC CR` and Ctrl+J as LF,
+/// which the composer already turns into a newline.
+pub(crate) fn console_reports_modified_enter() -> bool {
+    std::env::var_os("VTE_VERSION").is_none()
+}
+
 fn enable_bracketed_paste_if_supported<W: io::Write>(writer: &mut W) -> Result<()> {
     match execute!(writer, EnableBracketedPaste) {
         Ok(()) => Ok(()),

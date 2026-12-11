@@ -186,8 +186,16 @@ fn style_modal_preview_line(line: &str) -> Option<Line<'static>> {
         return Some(Line::from(spans));
     }
 
+    // A file-status letter only marks a patch row when it stands on its own
+    // ("A  src/new.rs"). A shortcut that merely starts with the same letter
+    // ("Alt + Enter") must keep its text intact instead of gaining a space.
     let marker = match trimmed.chars().next()? {
-        'A' | 'M' | 'D' | 'R' | '\u{2026}' | '+' | '-' => trimmed.chars().next()?,
+        marker @ ('A' | 'M' | 'D' | 'R') => match trimmed.chars().nth(1) {
+            None => marker,
+            Some(next) if next.is_whitespace() => marker,
+            Some(_) => return None,
+        },
+        marker @ ('\u{2026}' | '+' | '-') => marker,
         _ => return None,
     };
     let rest = trimmed.get(marker.len_utf8()..)?.trim_start();
@@ -330,6 +338,17 @@ mod tests {
         assert_eq!(lines[2].spans[3].content.as_ref(), "new");
         assert_eq!(lines[3].spans[1].content.as_ref(), "-");
         assert_eq!(lines[3].spans[3].content.as_ref(), "old");
+    }
+
+    #[test]
+    fn a_shortcut_line_that_starts_with_a_letter_is_not_a_patch_row() {
+        let lines = to_modal_lines(vec!["Alt + Enter / Ctrl + J 换行".to_string()]);
+        let rendered = lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert_eq!(rendered, "Alt + Enter / Ctrl + J 换行");
     }
 
     #[test]

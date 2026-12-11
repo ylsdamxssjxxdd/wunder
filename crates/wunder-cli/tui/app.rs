@@ -3083,12 +3083,29 @@ impl TuiApp {
         Some(lines.join("\n"))
     }
 
+    /// The keys that insert a newline in the console the app is running in.
+    /// A console that cannot report a modified Enter gets the Alt form, which
+    /// it sends as `ESC CR`; elsewhere Shift+Enter arrives through the kitty
+    /// keyboard protocol and stays the documented shortcut.
+    fn newline_hint(enter_keeps_modifiers: bool, is_zh: bool) -> &'static str {
+        match (enter_keeps_modifiers, is_zh) {
+            (true, true) => "Shift + Enter / Ctrl + J 换行",
+            (false, true) => "Alt + Enter / Ctrl + J 换行",
+            (true, false) => "shift + enter or ctrl + j for a newline",
+            (false, false) => "alt + enter or ctrl + j for a newline",
+        }
+    }
+
     pub fn shortcuts_lines(&self) -> Vec<String> {
+        let enter_keeps_modifiers = super::console_reports_modified_enter();
         if self.is_zh_language() {
+            let newline = format!(
+                "{} · Ctrl + V 粘贴 · Ctrl + Y 取回删除的文本",
+                Self::newline_hint(enter_keeps_modifiers, true)
+            );
             return vec![
                 "/ 命令 · Enter 发送 · Tab 补全 · ! 直接执行 shell".to_string(),
-                "Shift + Enter / Ctrl + J 换行 · Ctrl + V 粘贴 · Ctrl + Y 取回删除的文本"
-                    .to_string(),
+                newline,
                 "@ 文件提及 · # 技能 · $ 工具 · 拖入图片或文件即可附加".to_string(),
                 "Alt + , / Alt + . 降低/提高推理强度".to_string(),
                 "Ctrl + R / Ctrl + S 搜索输入历史 · Ctrl + G 外部编辑器".to_string(),
@@ -3102,10 +3119,14 @@ impl TuiApp {
                 "Home / End 跳首尾 · q 退出转录 · Esc 关闭快捷键".to_string(),
             ];
         }
+        let newline = format!(
+            "{}       ctrl + y to yank killed text",
+            Self::newline_hint(enter_keeps_modifiers, false)
+        );
         vec![
             "/ for commands            enter to send            tab to complete".to_string(),
             "! to run a shell command                      ctrl + v to paste".to_string(),
-            "shift + enter or ctrl + j for a newline       ctrl + y to yank killed text".to_string(),
+            newline,
             "@ for files              # skills              $ tools            drag to attach".to_string(),
             "alt + , / alt + . to lower or raise reasoning effort".to_string(),
             "ctrl + r / ctrl + s to search the composer history                 ctrl + g editor".to_string(),
@@ -4223,12 +4244,10 @@ impl TuiApp {
     }
 
     /// Whether the arrows belong to the transcript this keystroke. They do once the
-    /// reader is away from the tail — after a wheel or `PgUp` reached the oldest
-    /// message — and the composer has nothing of its own to do with them: no draft,
-    /// no history recall in flight. Without this the way back down was `PgDn` or
-    /// `End`, and `↓` at the oldest message looked broken.
+    /// reader is away from the tail and no history recall is in flight. A draft stays
+    /// untouched; multiline drafts get the arrow first only while their caret can move.
     fn transcript_arrows_scroll(&self) -> bool {
-        self.input.is_empty() && self.history_cursor.is_none() && !self.is_at_transcript_tail()
+        self.history_cursor.is_none() && !self.is_at_transcript_tail()
     }
 
     fn max_transcript_scroll(&mut self, viewport_height: usize) -> usize {
@@ -5641,7 +5660,7 @@ impl TuiApp {
                     return Ok(());
                 }
                 KeyCode::Char('\u{0010}') => {
-                    if self.should_use_multiline_navigation() {
+                    if self.should_use_multiline_navigation(-1) {
                         self.move_cursor_up();
                     } else {
                         self.history_up();
@@ -5649,7 +5668,7 @@ impl TuiApp {
                     return Ok(());
                 }
                 KeyCode::Char('\u{000e}') => {
-                    if self.should_use_multiline_navigation() {
+                    if self.should_use_multiline_navigation(1) {
                         self.move_cursor_down();
                     } else {
                         self.history_down();
@@ -5718,7 +5737,7 @@ impl TuiApp {
                     return Ok(());
                 }
                 KeyCode::Char('p') => {
-                    if self.should_use_multiline_navigation() {
+                    if self.should_use_multiline_navigation(-1) {
                         self.move_cursor_up();
                     } else {
                         self.history_up();
@@ -6002,7 +6021,7 @@ impl TuiApp {
                 if self.move_popup_selection(-1) {
                     return Ok(());
                 }
-                if self.should_use_multiline_navigation() {
+                if self.should_use_multiline_navigation(-1) {
                     self.move_cursor_up();
                 } else if self.transcript_arrows_scroll() {
                     self.scroll_transcript_up(TRANSCRIPT_ARROW_SCROLL_ROWS);
@@ -6015,7 +6034,7 @@ impl TuiApp {
                 if self.move_popup_selection(1) {
                     return Ok(());
                 }
-                if self.should_use_multiline_navigation() {
+                if self.should_use_multiline_navigation(1) {
                     self.move_cursor_down();
                 } else if self.transcript_arrows_scroll() {
                     self.scroll_transcript_down(TRANSCRIPT_ARROW_SCROLL_ROWS);
@@ -8357,13 +8376,17 @@ impl TuiApp {
         self.mark_popup_recent(selected.as_str());
     }
 
-    fn should_use_multiline_navigation(&self) -> bool {
+    fn should_use_multiline_navigation(&self, delta: i8) -> bool {
         if self.model_wizard.is_some() {
             return false;
         }
-        let lines =
-            build_wrapped_input_lines(&self.input, usize::from(self.input_viewport_width.max(1)));
-        lines.len() > 1
+        let cursor = self.input_cursor.min(self.input.len());
+        move_cursor_vertical(
+            &self.input,
+            usize::from(self.input_viewport_width.max(1)),
+            cursor,
+            delta,
+        ) != cursor
     }
 
     fn history_up(&mut self) {

@@ -40,7 +40,7 @@ There are **no** `cloud`, `cron`, `channel`, `memory` or `knowledge` slash comma
 | `/` | open the command palette |
 | `Enter` | send |
 | `!` | run a shell command |
-| `Shift+Enter` / `Ctrl+J` | newline; `Shift+Enter` needs a terminal that reports modified keys (VS Code, kitty, WezTerm, foot), `Ctrl+J` works everywhere |
+| `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | newline; `Shift+Enter` needs a terminal that reports modified keys (VS Code, kitty, WezTerm, foot); use `Alt+Enter` or `Ctrl+J` in VTE terminals |
 | `Tab` | completion |
 | `@` / `#` / `$` | mention a file / skill / tool |
 | `Ctrl+V`, drag and drop | attach an image or file |

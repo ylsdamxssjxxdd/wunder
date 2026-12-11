@@ -47,6 +47,8 @@ wunder-cli
 | 键 | 作用 |
 | --- | --- |
 | `/` | 打开命令面板 |
+| `Enter` | 发送 |
+| `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | 换行；`Shift+Enter` 需要终端支持修饰键上报，VTE 终端使用 `Alt+Enter` 或 `Ctrl+J` |
 | `!` | 直接执行 shell |
 | `Tab` | 补全 |
 | `@` / `#` / `$` | 文件 / 技能 / 工具提及 |
