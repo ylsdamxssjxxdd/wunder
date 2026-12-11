@@ -280,6 +280,36 @@ impl CliRuntime {
                     None
                 }
             };
+        if instance_guard.is_some() {
+            let instance_dir = wunder_home.join("data").join("instances");
+            if !wunder_server::instance_liveness::any_other_instance_alive(
+                &instance_dir,
+                &instance_id,
+            ) {
+                let stale_locks = tokio::task::spawn_blocking({
+                    let state = state.clone();
+                    let user_id = user_id.clone();
+                    move || {
+                        state
+                            .storage
+                            .list_session_locks_by_user(&user_id)
+                            .unwrap_or_default()
+                    }
+                })
+                .await
+                .unwrap_or_default();
+                for lock in stale_locks {
+                    if let Err(error) = state.storage.force_release_session_lock(&lock.session_id) {
+                        eprintln!("[warn] release stale execution lock failed: {error}");
+                    }
+                }
+                if let Err(error) =
+                    wunder_server::startup::settle_restarted_activity(state.clone()).await
+                {
+                    eprintln!("[warn] settle restarted activity failed: {error}");
+                }
+            }
+        }
         let runtime = Self {
             state,
             launch_dir,

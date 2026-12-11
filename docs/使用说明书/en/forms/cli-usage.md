@@ -45,7 +45,9 @@ There are **no** `cloud`, `cron`, `channel`, `memory` or `knowledge` slash comma
 | `@` / `#` / `$` | mention a file / skill / tool |
 | `Ctrl+V`, drag and drop | attach an image or file |
 | `Alt+,` / `Alt+.` | lower / raise reasoning effort |
-| `Ctrl+R` / `Ctrl+S` | search input history |
+| `Ctrl+R` | search input history |
+| `↑` | pull the newest queued message back for editing; browse input history when no message is queued |
+| `Ctrl+S` | interrupt the current turn and dispatch the oldest queued message when a draft or queued input exists |
 | `Ctrl+G` | external editor |
 | `Ctrl+O` | copy the last reply |
 | `Ctrl+T` | full transcript |

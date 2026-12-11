@@ -158,6 +158,8 @@ impl TuiApp {
             frames.schedule_frame();
         });
         self.pending_shell_results.push(rx);
+        self.frame_requester
+            .schedule_frame_in(Duration::from_millis(250));
     }
 
     /// Fold finished `!cmd` runs into the transcript, in submission order.

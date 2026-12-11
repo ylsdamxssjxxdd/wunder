@@ -503,8 +503,6 @@ impl ThreadRuntime {
                             inquiry_answer || interactive_reply,
                         )
                         .await
-                    || self.count_all_pending_tasks().await > 0
-                    || self.orchestrator.scheduling.suspended_count() > 0
                 {
                     let info = self
                         .enqueue_task(&request, &agent_id, Some(session_id))
@@ -766,6 +764,18 @@ impl ThreadRuntime {
             }
         }
         Ok(())
+    }
+
+    /// Interrupt the current execution so the oldest queued input can dispatch,
+    /// preserving every parked successor.
+    pub async fn interject_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        cancel_source: &str,
+    ) -> Result<ThreadCancelSettlement> {
+        self.interrupt_session_for_delivery(user_id, session_id, cancel_source)
+            .await
     }
 
     /// Interrupt the live execution of one thread without touching its queue.
@@ -2872,6 +2882,92 @@ mod tests {
         assert_eq!(info.wait_reason, "input");
         let record = state.monitor.get_record(session).expect("monitor record");
         assert_eq!(record["status"], json!("running"));
+    }
+
+    #[tokio::test]
+    async fn pending_input_on_one_thread_does_not_force_a_new_thread_to_queue() {
+        use crate::state::{AppState, AppStateInitOptions};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.storage.backend = "sqlite".into();
+        config.storage.data_root = root.path().join("data").to_string_lossy().into_owned();
+        config.workspace.root = root.path().join("workspace").to_string_lossy().into_owned();
+        let store = ConfigStore::new(root.path().join("config.yaml"));
+        store
+            .update(|current| *current = config.clone())
+            .await
+            .unwrap();
+        let state = AppState::new_with_options(
+            store,
+            config,
+            AppStateInitOptions::cli_default().with_start_thread_runtime(false),
+        )
+        .unwrap();
+        let user = state
+            .user_store
+            .create_user(
+                "fixture-user",
+                None,
+                "fixture-password",
+                None,
+                None,
+                vec!["user".into()],
+                "active",
+                false,
+            )
+            .unwrap();
+        state
+            .storage
+            .insert_agent_task(&AgentTaskRecord {
+                task_id: "task-old-thread".into(),
+                thread_id: "thread_old-thread".into(),
+                user_id: user.user_id.clone(),
+                agent_id: String::new(),
+                session_id: "old-thread".into(),
+                status: TASK_STATUS_PENDING.into(),
+                request_payload: json!({}),
+                request_id: None,
+                retry_count: 0,
+                retry_at: now_ts(),
+                created_at: now_ts(),
+                updated_at: now_ts(),
+                started_at: None,
+                finished_at: None,
+                last_error: None,
+            })
+            .unwrap();
+
+        let outcome = state
+            .kernel
+            .thread_runtime
+            .submit_user_request(WunderRequest {
+                user_id: user.user_id,
+                question: "independent question".into(),
+                client_message_id: None,
+                tool_names: Vec::new(),
+                skip_tool_calls: false,
+                stream: true,
+                session_id: Some("new-thread".into()),
+                agent_id: None,
+                workspace_container_id: None,
+                workspace_id: None,
+                model_name: None,
+                language: None,
+                config_overrides: None,
+                agent_prompt: None,
+                preview_skill: false,
+                attachments: None,
+                allow_queue: true,
+                is_admin: false,
+                enforce_runtime_queue: false,
+                approval_tx: None,
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, ThreadSubmitOutcome::Run(_, _)),
+            "an unrelated pending task must not block a fresh thread"
+        );
     }
 
     /// A first turn admitted into a full server used to disappear from the

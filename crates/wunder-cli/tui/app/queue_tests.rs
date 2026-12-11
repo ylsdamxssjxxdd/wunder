@@ -114,7 +114,7 @@ async fn the_queue_keeps_order_and_its_cap() {
 }
 
 #[tokio::test]
-async fn alt_up_pulls_the_newest_queued_prompt_back_into_the_draft() {
+async fn up_pulls_the_newest_queued_prompt_back_into_the_draft() {
     let (_root, mut app) = queue_fixture("queue_edit").await;
     mark_running(&mut app);
     app.submit_line("first follow-up".to_string())
@@ -127,7 +127,9 @@ async fn alt_up_pulls_the_newest_queued_prompt_back_into_the_draft() {
 
     app.input.clear();
     app.input_cursor = 0;
-    app.edit_last_queued_prompt();
+    app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .expect("pull the queued prompt back");
 
     assert_eq!(app.queued_prompts.len(), 1, "one entry left the queue");
     assert!(
@@ -136,6 +138,156 @@ async fn alt_up_pulls_the_newest_queued_prompt_back_into_the_draft() {
         app.input
     );
     assert!(app.queued_prompts[0].prompt.contains("first follow-up"));
+}
+
+#[tokio::test]
+async fn ctrl_s_interjects_without_discarding_the_queued_prompt() {
+    let (_root, mut app) = queue_fixture("queue_send_now").await;
+    mark_running(&mut app);
+    app.submit_line("send this next".to_string())
+        .await
+        .expect("queue the follow-up");
+    let session = app.session_id.clone();
+    app.runtime.state.monitor.register(
+        &session,
+        &app.runtime.user_id,
+        "",
+        "running command",
+        false,
+    );
+
+    app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .await
+        .expect("interject");
+
+    assert_eq!(app.queued_prompts.len(), 1, "the successor stays queued");
+    assert!(!app.turn_was_interrupted, "this is not an Esc rollback");
+    assert!(
+        app.runtime.state.monitor.is_cancelled(&session),
+        "the old execution is asked to stop"
+    );
+    assert!(
+        last_log_text(&app).contains("oldest queued message"),
+        "the immediate dispatch is visible: {}",
+        last_log_text(&app)
+    );
+}
+
+#[tokio::test]
+async fn an_engine_queued_turn_keeps_its_live_busy_state() {
+    let (_root, mut app) = queue_fixture("queue_live_state").await;
+    mark_running(&mut app);
+
+    app.finish_queued_turn(2);
+
+    assert!(app.busy, "queued work is not finished");
+    assert!(app.thread_is_running(&app.session_id.clone()));
+    assert!(app.active_stream_sessions.contains(&app.session_id));
+}
+
+#[tokio::test]
+async fn an_engine_queued_turn_streams_live_deltas_after_the_lock_releases() {
+    let root = super::snapshot_tests::TempRoot::new("queue_live_deltas");
+    let global = Cli::parse_from([
+        "wunder-cli",
+        "--lang",
+        "en-US",
+        "--user",
+        "queue_user",
+        "--temp-root",
+        root.path().to_string_lossy().as_ref(),
+    ])
+    .global;
+    let runtime = super::snapshot_tests::fixture_runtime(root.path());
+    runtime
+        .state
+        .config_store
+        .update(|config| {
+            config.agent_queue.enabled = true;
+            config.llm.default = "offline".to_string();
+            config.llm.models.insert(
+                "offline".to_string(),
+                wunder_server::config::LlmModelConfig {
+                    provider: Some("virtual_replay".to_string()),
+                    max_context: Some(131_072),
+                    max_output: Some(512),
+                    ..Default::default()
+                },
+            );
+        })
+        .await
+        .expect("virtual model");
+    let (requester, _notifications) = crate::tui::frame_scheduler::spawn_frame_scheduler();
+    let mut app = TuiApp::new(
+        runtime.clone(),
+        global,
+        Some("queue-live".to_string()),
+        requester,
+    )
+    .await
+    .expect("queue app");
+    let token = match runtime
+        .state
+        .storage
+        .try_acquire_session_lock("queue-live", &runtime.user_id, "agent-a", 120.0, 8)
+        .expect("hold execution lock")
+    {
+        wunder_server::storage::SessionLockStatus::Acquired { lock_token } => lock_token,
+        other => panic!("expected execution lock: {other:?}"),
+    };
+
+    app.start_stream_request(
+        "1轮 give a short reply".to_string(),
+        "1轮 give a short reply".to_string(),
+        None,
+        None,
+    )
+    .await
+    .expect("queue request");
+    assert!(app.engine_queue_sessions.contains("queue-live"));
+    assert!(app.thread_registry.has_stream("queue-live"));
+    app.thread_registry.remove_stream("queue-live");
+    app.active_stream_sessions.remove("queue-live");
+    app.restore_engine_queue_follow().await;
+    assert!(
+        app.thread_registry.has_stream("queue-live"),
+        "reopening a queued thread restores its live subscription"
+    );
+    runtime
+        .state
+        .storage
+        .release_session_lock("queue-live", &token)
+        .expect("release execution lock");
+    runtime.state.kernel.thread_runtime.clone().start();
+
+    let mut answered = false;
+    for _ in 0..200 {
+        app.drain_stream_events().await;
+        app.ensure_engine_queue_follow().await;
+        if app
+            .logs
+            .iter()
+            .any(|entry| entry.kind == LogKind::Assistant && entry.text.contains("本轮处理已完成"))
+        {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let tasks = runtime
+        .state
+        .storage
+        .list_agent_tasks_by_thread("thread_queue-live", None, 8)
+        .expect("queued task state");
+    assert!(
+        answered,
+        "the queued reply must reach the transcript: logs={:?} tasks={tasks:?}",
+        app.logs
+    );
+    assert!(
+        app.stream_received_content_delta,
+        "the queued reply must include live token deltas"
+    );
 }
 
 #[tokio::test]

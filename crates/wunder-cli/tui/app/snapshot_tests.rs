@@ -7736,6 +7736,113 @@ async fn a_thread_the_desktop_holds_opens_a_fresh_one_with_a_notice() {
 }
 
 #[tokio::test]
+async fn a_direct_long_command_updates_the_background_footer() {
+    let root = TempRoot::new("direct_background_footer");
+    let mut app = fixture_app(root.path()).await;
+    app.runtime
+        .state
+        .config_store
+        .update(|config| {
+            config.security.approval_mode = Some("full_auto".to_string());
+            config.security.allow_commands = vec!["*".to_string()];
+        })
+        .await
+        .expect("allow direct shell");
+
+    app.run_direct_shell_command("bash -c 'sleep 2'".to_string(), String::new())
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    app.poll_direct_shell_results().await;
+
+    let count = app
+        .runtime
+        .state
+        .control
+        .command_sessions
+        .background_task_count(&app.runtime.user_id, &app.session_id);
+    assert_eq!(
+        count, 1,
+        "the running command must be registered: {:?}",
+        app.logs
+    );
+    assert_eq!(
+        app.background_task_summary().as_deref(),
+        Some("1 background terminal running")
+    );
+}
+
+#[tokio::test]
+async fn a_dead_cli_owner_releases_both_the_open_lease_and_execution_lock() {
+    let root = TempRoot::new("dead_cli_lease_recovery");
+    let global = Cli::parse_from([
+        "wunder-cli",
+        "--lang",
+        "en-US",
+        "--user",
+        "snapshot_user",
+        "--temp-root",
+        root.path().to_string_lossy().as_ref(),
+    ])
+    .global;
+    let runtime = fixture_runtime(root.path());
+    let instances = runtime.wunder_home.join("data/instances");
+    fs::create_dir_all(&instances).expect("instance directory");
+    fs::write(instances.join("dead-cli.lock"), "pid=1\n").expect("stale instance file");
+    runtime
+        .state
+        .storage
+        .try_acquire_thread_open_lease("dead-held", "snapshot_user", "dead-cli", "cli", 120.0)
+        .expect("open lease");
+    runtime
+        .state
+        .storage
+        .try_acquire_session_lock("dead-held", "snapshot_user", "agent-a", 120.0, 8)
+        .expect("execution lock");
+    let lease = runtime
+        .state
+        .storage
+        .get_thread_open_lease("dead-held", "snapshot_user")
+        .expect("read open lease");
+    let reclaimed = wunder_server::instance_liveness::reclaim_dead_thread_lease(
+        runtime.state.storage.as_ref(),
+        "snapshot_user",
+        "dead-held",
+        &instances,
+        &runtime.instance_id,
+    );
+    assert!(
+        reclaimed,
+        "the dead owner's open lease must be reclaimed: {lease:?}"
+    );
+    runtime
+        .state
+        .storage
+        .force_release_session_lock("dead-held")
+        .expect("release stale execution lock");
+
+    let (requester, _notifications) = spawn_frame_scheduler();
+    let app = TuiApp::new(
+        runtime.clone(),
+        global,
+        Some("dead-held".to_string()),
+        requester,
+    )
+    .await
+    .expect("the dead owner's thread is recoverable");
+
+    assert_eq!(app.session_id, "dead-held");
+    assert!(
+        runtime
+            .state
+            .storage
+            .list_session_locks_by_user("snapshot_user")
+            .expect("execution locks")
+            .is_empty(),
+        "the stale execution lock must not survive proven owner death"
+    );
+}
+
+#[tokio::test]
 async fn switching_to_a_thread_the_desktop_holds_reports_instead_of_exiting() {
     let root = TempRoot::new("lease_busy_switch");
     let mut app = fixture_app(root.path()).await;

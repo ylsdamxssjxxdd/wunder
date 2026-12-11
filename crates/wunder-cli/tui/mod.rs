@@ -139,6 +139,7 @@ async fn run_loop(
         let mut should_draw = false;
         tokio::select! {
             _ = feed_tick.tick() => {
+                app.ensure_engine_queue_follow().await;
                 app.ensure_durable_follow().await;
                 // A follow-up typed mid-turn waits here, not in the engine: the
                 // first tick after the turn settles sends the oldest one, so a

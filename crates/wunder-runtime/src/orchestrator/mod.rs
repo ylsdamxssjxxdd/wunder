@@ -184,6 +184,16 @@ impl Orchestrator {
         self.change_hub.publish(session_id, cursor);
     }
 
+    /// Subscribe to live events for one session. Queued executions use the same
+    /// emitter as direct streams, so a client can keep rendering token deltas
+    /// without taking ownership of the executor's transport stream.
+    pub fn subscribe_thread_live(
+        &self,
+        session_id: &str,
+    ) -> tokio::sync::broadcast::Receiver<crate::schemas::StreamEvent> {
+        self.change_hub.subscribe_stream(session_id)
+    }
+
     /// Subscribe to in-process context usage snapshots for a session. The
     /// durable session token value remains the recovery source after restart
     /// or a missed notification.

@@ -408,6 +408,9 @@ impl EventEmitter {
                 committer.publish_context_usage(&self.session_id, event.data.clone());
             }
         }
+        if let Some(committer) = self.committer.as_ref() {
+            committer.publish_stream(&self.session_id, &event);
+        }
         self.enqueue_event(&event, false).await;
         event
     }

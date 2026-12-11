@@ -15,6 +15,7 @@ pub struct ThreadChangeHub {
     context: Mutex<HashMap<String, watch::Sender<Value>>>,
     goal: Mutex<HashMap<String, watch::Sender<Value>>>,
     live: Mutex<HashMap<String, broadcast::Sender<crate::schemas::StreamEvent>>>,
+    stream: Mutex<HashMap<String, broadcast::Sender<crate::schemas::StreamEvent>>>,
 }
 
 impl ThreadChangeHub {
@@ -38,6 +39,27 @@ impl ThreadChangeHub {
         if let Some(sender) = live.get(session) {
             if sender.send(event.clone()).is_err() {
                 live.remove(session);
+            }
+        }
+    }
+
+    pub(crate) fn subscribe_stream(
+        &self,
+        session: &str,
+    ) -> broadcast::Receiver<crate::schemas::StreamEvent> {
+        let mut stream = self.stream.lock();
+        stream.retain(|_, sender| sender.receiver_count() > 0);
+        stream
+            .entry(session.to_owned())
+            .or_insert_with(|| broadcast::channel(128).0)
+            .subscribe()
+    }
+
+    pub(crate) fn publish_stream(&self, session: &str, event: &crate::schemas::StreamEvent) {
+        let mut stream = self.stream.lock();
+        if let Some(sender) = stream.get(session) {
+            if sender.send(event.clone()).is_err() {
+                stream.remove(session);
             }
         }
     }

@@ -58,6 +58,10 @@ impl ThreadLogCommitter {
     pub(crate) fn publish_live(&self, session: &str, event: &crate::schemas::StreamEvent) {
         self.hub.publish_live(session, event);
     }
+
+    pub(crate) fn publish_stream(&self, session: &str, event: &crate::schemas::StreamEvent) {
+        self.hub.publish_stream(session, event);
+    }
     pub(crate) async fn latest_position(&self, session: &str) -> Result<i64> {
         match self
             .threads

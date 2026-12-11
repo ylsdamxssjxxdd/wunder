@@ -772,6 +772,7 @@ pub struct TuiApp {
     thread_registry: ThreadRegistry,
     thread_ui_cache: VecDeque<(String, ThreadUiState)>,
     active_stream_sessions: HashSet<String>,
+    engine_queue_sessions: HashSet<String>,
     pending_thread_terminals: HashMap<String, StreamMessage>,
     /// Cloud composer notice (plan §6.2): queue/quota/expiry errors shown
     /// above the input until the next turn starts.
@@ -1007,6 +1008,7 @@ impl TuiApp {
             thread_registry: ThreadRegistry::new(session_id.clone()),
             thread_ui_cache: VecDeque::new(),
             active_stream_sessions: HashSet::new(),
+            engine_queue_sessions: HashSet::new(),
             pending_thread_terminals: HashMap::new(),
             cloud_error_notice: None,
             tunnel: crate::interlink_tunnel::TunnelSummary::default(),
@@ -1049,6 +1051,7 @@ impl TuiApp {
                 true,
             ));
         }
+        app.restore_engine_queue_follow().await;
         app.refresh_session_title().await;
         app.load_persisted_history();
         app.load_popup_recents();
@@ -1181,13 +1184,20 @@ impl TuiApp {
         let instance_dir = self.runtime.instance_dir();
         let session = session_id.to_string();
         wunder_server::blocking::run_db("cli.lease.reclaim", move || {
-            Ok(wunder_server::instance_liveness::reclaim_dead_thread_lease(
+            let reclaimed = wunder_server::instance_liveness::reclaim_dead_thread_lease(
                 storage.as_ref(),
                 &user_id,
                 &session,
                 &instance_dir,
                 &instance_id,
-            ))
+            );
+            if reclaimed {
+                // The previous owner is proven dead, so its execution lock is
+                // stale too; otherwise reopening would still refuse the thread
+                // for the remainder of the 120-second execution TTL.
+                storage.force_release_session_lock(&session)?;
+            }
+            Ok(reclaimed)
         })
         .await
         .unwrap_or(false)
@@ -1441,6 +1451,18 @@ impl TuiApp {
         if self.thread_is_running(self.session_id.as_str()) {
             self.frame_requester
                 .schedule_frame_in(super::activity_indicator::RUNNING_ANIMATION_FRAME);
+            return;
+        }
+        if self
+            .runtime
+            .state
+            .control
+            .command_sessions
+            .background_task_count(&self.runtime.user_id, &self.session_id)
+            > 0
+        {
+            self.frame_requester
+                .schedule_frame_in(Duration::from_millis(250));
             return;
         }
         if self.key_paste_burst_active() {
@@ -5577,6 +5599,16 @@ impl TuiApp {
             return Ok(());
         }
 
+        if self.history_search.is_none()
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('s'))
+            && self.has_immediate_send_action()
+        {
+            self.reset_plain_char_burst();
+            self.send_queued_prompt_now().await?;
+            return Ok(());
+        }
+
         // Ctrl+R / Ctrl+S own the composer's own history search while it runs.
         if self.handle_history_search_key(key) {
             return Ok(());
@@ -5954,6 +5986,10 @@ impl TuiApp {
             }
             KeyCode::Up => {
                 self.reset_plain_char_burst();
+                if !self.queued_prompts.is_empty() && self.input.trim().is_empty() {
+                    self.edit_last_queued_prompt();
+                    return Ok(());
+                }
                 if self.move_popup_selection(-1) {
                     return Ok(());
                 }
@@ -6742,6 +6778,7 @@ impl TuiApp {
         let from = self.thread_registry.durable_cursor(session_id);
         let target = session_id.to_string();
         self.follow_durable_thread(target.as_str(), from).await;
+        self.restore_engine_queue_follow().await;
         if let Some(reason) = self.watch_only_reason.as_deref() {
             self.push_log(
                 LogKind::Info,
@@ -6796,6 +6833,71 @@ impl TuiApp {
         }
         let from = self.thread_registry.durable_cursor(&session);
         self.follow_durable_thread(session.as_str(), from).await;
+    }
+
+    async fn restore_engine_queue_follow(&mut self) {
+        let session = self.session_id.clone();
+        if self.thread_registry.has_stream(&session) {
+            return;
+        }
+        let pending = self
+            .runtime
+            .state
+            .kernel
+            .thread_runtime
+            .list_user_queue_tasks(&self.runtime.user_id, &session)
+            .await
+            .ok()
+            .and_then(|payload| payload.get("total").and_then(Value::as_u64))
+            .unwrap_or(0);
+        if pending == 0 {
+            return;
+        }
+        self.engine_queue_sessions.insert(session.clone());
+        let events = self
+            .runtime
+            .state
+            .kernel
+            .orchestrator
+            .subscribe_thread_live(&session);
+        self.attach_engine_stream(session, events);
+        self.busy = true;
+    }
+
+    pub async fn ensure_engine_queue_follow(&mut self) {
+        let session = self.session_id.clone();
+        if !self.engine_queue_sessions.contains(&session)
+            || self.thread_registry.has_stream(&session)
+        {
+            return;
+        }
+        let runtime = self.runtime.state.kernel.thread_runtime.clone();
+        let live_work = runtime
+            .session_has_live_work(&self.runtime.user_id, &session)
+            .await;
+        let pending = runtime
+            .list_user_queue_tasks(&self.runtime.user_id, &session)
+            .await
+            .ok()
+            .and_then(|payload| payload.get("total").and_then(Value::as_u64))
+            .unwrap_or(0);
+        if live_work || pending > 0 {
+            let events = self
+                .runtime
+                .state
+                .kernel
+                .orchestrator
+                .subscribe_thread_live(&session);
+            self.attach_engine_stream(session, events);
+            return;
+        }
+        self.engine_queue_sessions.remove(&session);
+        self.active_stream_sessions.remove(&session);
+        self.busy = false;
+        self.thread_registry.set_status(
+            &session,
+            crate::tui::thread_registry::ThreadRunState::Finished,
+        );
     }
 
     /// Whether the visible thread's feed has frames waiting. Used by the idle
@@ -7660,15 +7762,15 @@ impl TuiApp {
         self.push_log(
             LogKind::Info,
             if is_zh {
-                format!("已排队 {position} 条：{preview} · 本轮结束后自动发送（Alt+↑ 取回）")
+                format!("已排队 {position} 条：{preview} · ↑ 取回编辑 · Ctrl+S 立即发送")
             } else {
-                format!("queued #{position}: {preview} · sends when this turn ends (alt+↑ to edit)")
+                format!("queued #{position}: {preview} · ↑ edit · Ctrl+S send now")
             },
         );
         self.request_redraw();
     }
 
-    /// Alt+Up: pull the newest queued follow-up back into the composer, the way
+    /// Up / Alt+Up: pull the newest queued follow-up back into the composer, the way
     /// codex's edit_queued_message does, so a message typed too early can be
     /// changed instead of cancelled.
     fn edit_last_queued_prompt(&mut self) {
@@ -7695,6 +7797,86 @@ impl TuiApp {
         };
         self.push_log(LogKind::Info, note.to_string());
         self.request_redraw();
+    }
+
+    fn has_immediate_send_action(&self) -> bool {
+        !self.input.trim().is_empty()
+            || !self.queued_prompts.is_empty()
+            || self
+                .engine_queue_sessions
+                .contains(self.session_id.as_str())
+    }
+
+    async fn send_queued_prompt_now(&mut self) -> Result<()> {
+        if !self.input.trim().is_empty() {
+            let draft = std::mem::take(&mut self.input);
+            self.input_cursor = 0;
+            self.submit_line(draft).await?;
+        }
+        if !self.queued_prompts.is_empty() {
+            if self.thread_is_running(self.session_id.as_str()) {
+                // This is an explicit interjection, not Esc: the queue must stay
+                // intact and the oldest follow-up dispatches as soon as the old
+                // execution settles instead of returning to the composer.
+                self.turn_was_interrupted = false;
+                self.runtime
+                    .state
+                    .kernel
+                    .thread_runtime
+                    .interject_session(&self.runtime.user_id, &self.session_id, "user_interject")
+                    .await?;
+                self.push_log(
+                    LogKind::Info,
+                    crate::locale::tr(
+                        self.display_language.as_str(),
+                        "正在中断当前轮次并立即发送最早的排队消息",
+                        "interrupting the current turn to send the oldest queued message now",
+                    )
+                    .to_string(),
+                );
+            } else {
+                self.flush_queued_prompts().await;
+            }
+            self.request_redraw();
+            return Ok(());
+        }
+        if self
+            .engine_queue_sessions
+            .contains(self.session_id.as_str())
+        {
+            let payload = self
+                .runtime
+                .state
+                .kernel
+                .thread_runtime
+                .list_user_queue_tasks(&self.runtime.user_id, &self.session_id)
+                .await?;
+            if let Some(queue_id) = payload
+                .get("items")
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+                .and_then(|item| item.get("queue_id"))
+                .and_then(Value::as_str)
+            {
+                self.runtime
+                    .state
+                    .kernel
+                    .thread_runtime
+                    .prioritize_queued_task(&self.runtime.user_id, &self.session_id, queue_id)
+                    .await?;
+                self.push_log(
+                    LogKind::Info,
+                    crate::locale::tr(
+                        self.display_language.as_str(),
+                        "已将最早的排队消息提到立即执行",
+                        "moved the oldest queued message to immediate execution",
+                    )
+                    .to_string(),
+                );
+                self.request_redraw();
+            }
+        }
+        Ok(())
     }
 
     /// A turn the user stopped does not hand its queued follow-ups to the engine: the
@@ -7918,9 +8100,16 @@ impl TuiApp {
         // contend for the same fence; a direct stream bypassed it and let a
         // scheduled delivery collide with the turn the user could see.
         let thread_runtime = self.runtime.state.kernel.thread_runtime.clone();
+        let orchestrator = self.runtime.state.kernel.orchestrator.clone();
+        let queued_events = orchestrator.subscribe_thread_live(self.session_id.as_str());
         let (request, lease) = match thread_runtime.submit_user_request(request).await {
-            Ok(wunder_server::ThreadSubmitOutcome::Run(request, lease)) => (*request, lease),
+            Ok(wunder_server::ThreadSubmitOutcome::Run(request, lease)) => {
+                drop(queued_events);
+                (*request, lease)
+            }
             Ok(wunder_server::ThreadSubmitOutcome::Queued(info)) => {
+                self.engine_queue_sessions.insert(self.session_id.clone());
+                self.attach_engine_stream(self.session_id.clone(), queued_events);
                 self.finish_queued_turn(info.wait_ahead);
                 return Ok(());
             }
@@ -7929,7 +8118,6 @@ impl TuiApp {
                 return Ok(());
             }
         };
-        let orchestrator = self.runtime.state.kernel.orchestrator.clone();
         let frame_requester = self.frame_requester.clone();
         let stream_session_id = self.session_id.clone();
         // A bounded queue makes the producer apply backpressure instead of
@@ -7982,25 +8170,85 @@ impl TuiApp {
         Ok(())
     }
 
-    /// The turn was accepted as a queue item instead of running now. The text
-    /// stays in the transcript and the runtime will execute it; the composer
-    /// must stop claiming a live stream it does not own.
+    fn attach_engine_stream(
+        &mut self,
+        session_id: String,
+        mut events: tokio::sync::broadcast::Receiver<StreamEvent>,
+    ) {
+        const STREAM_CHANNEL_CAPACITY: usize = 1024;
+        let (tx, rx) = mpsc::channel::<StreamMessage>(STREAM_CHANNEL_CAPACITY);
+        self.thread_registry.insert_stream(session_id.clone(), rx);
+        self.active_stream_sessions.insert(session_id.clone());
+        self.thread_registry.set_status(
+            session_id.as_str(),
+            crate::tui::thread_registry::ThreadRunState::Working,
+        );
+        let frames = self.frame_requester.clone();
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(event) => {
+                        let is_final = event.event == "final";
+                        let is_error = event.event == "error";
+                        let error = event
+                            .data
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("execution failed")
+                            .to_string();
+                        if tx
+                            .send(StreamMessage::Event {
+                                session_id: session_id.clone(),
+                                event,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        frames.schedule_frame();
+                        if is_final || is_error {
+                            let terminal = if is_error {
+                                StreamMessage::Error { session_id, error }
+                            } else {
+                                StreamMessage::Done { session_id }
+                            };
+                            let _ = tx.send(terminal).await;
+                            frames.schedule_frame();
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // The durable feeder repairs completed items; keep the
+                        // subscription for subsequent live deltas.
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        let _ = tx.send(StreamMessage::Done { session_id }).await;
+                        frames.schedule_frame();
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// The turn was accepted as a queue item instead of running now. Its live
+    /// event subscription stays active while the durable task waits and runs.
     fn finish_queued_turn(&mut self, ahead: usize) {
         self.finalize_turn_metrics();
-        self.busy = false;
-        self.active_stream_sessions.remove(self.session_id.as_str());
+        self.busy = true;
         self.active_assistant = None;
         self.active_reasoning = None;
         self.turn_final_answer.clear();
         self.turn_final_stop_reason = None;
         self.thread_registry.set_status(
             self.session_id.as_str(),
-            crate::tui::thread_registry::ThreadRunState::Finished,
+            crate::tui::thread_registry::ThreadRunState::Working,
         );
         let notice = if self.is_zh_language() {
-            format!("已排队（前方 {ahead} 条），线程空闲后自动发送")
+            format!("已排队（前方 {ahead} 条），线程空闲后自动发送；Ctrl+S 立即发送")
         } else {
-            format!("queued behind {ahead} item(s); it will send when the thread is idle")
+            format!("queued behind {ahead} item(s); Ctrl+S sends the oldest now")
         };
         self.push_log(LogKind::Info, notice);
         self.session_stats_dirty = true;

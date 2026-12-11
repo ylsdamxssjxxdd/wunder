@@ -974,7 +974,8 @@ impl CommandSessionBroker {
         })
     }
 
-    /// 当前线程的显式后台任务数量。只读计数，不克隆命令与输出，供状态栏低频采样。
+    /// 当前线程仍在运行的命令数量，包括显式后台与等待窗口后自动脱离的命令。
+    /// 只读计数，不克隆命令与输出，供状态栏低频采样。
     pub fn background_task_count(&self, user_id: &str, session_id: &str) -> usize {
         self.prune_expired();
         self.sessions
@@ -984,7 +985,6 @@ impl CommandSessionBroker {
                 record.user_id == user_id
                     && record.session_id == session_id
                     && record.status == CommandSessionStatus::Running
-                    && record.background
             })
             .count()
     }
@@ -1217,7 +1217,7 @@ mod tests {
     }
 
     #[test]
-    fn background_projections_exclude_foreground_and_auto_detached_commands() {
+    fn background_panel_filters_explicit_tasks_but_footer_counts_every_running_command() {
         let broker = CommandSessionBroker::new();
         broker.start_session(build_start_spec());
         let mut background = build_start_spec();
@@ -1229,7 +1229,7 @@ mod tests {
         let tasks = broker.background_tasks("user_a", "sess_1");
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].id, "cmd_background");
-        assert_eq!(broker.background_task_count("user_a", "sess_1"), 1);
+        assert_eq!(broker.background_task_count("user_a", "sess_1"), 2);
         assert_eq!(broker.background_task_count("user_a", "sess_other"), 0);
         assert!(broker.has_running_tasks("sess_1"));
         assert!(broker.has_background_tasks("sess_1"));
@@ -1237,7 +1237,7 @@ mod tests {
 
         broker.finish_session("cmd_background", Some(0), false, None);
         assert!(broker.background_tasks("user_a", "sess_1").is_empty());
-        assert_eq!(broker.background_task_count("user_a", "sess_1"), 0);
+        assert_eq!(broker.background_task_count("user_a", "sess_1"), 1);
         assert!(!broker.has_background_tasks("sess_1"));
         assert!(broker.background_task_sessions("user_a").is_empty());
         assert!(broker.has_running_tasks("sess_1"));

@@ -499,6 +499,7 @@ async fn browser_display_stream_omits_generic_delta_but_keeps_tail() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_text_deltas_never_append_completed_history() {
     let (state, _dir) = build_test_state("change_stream_tail").await;
+    let mut live = state.kernel.orchestrator.subscribe_thread_live("session-a");
     let (queue_tx, mut queue_rx) = mpsc::channel::<StreamSignal>(256);
     let emitter = EventEmitter::new(
         "session-a".into(),
@@ -559,6 +560,13 @@ async fn live_text_deltas_never_append_completed_history() {
     }
     assert_eq!(durable, 0);
     assert_eq!(deltas.len(), 4);
+    let broadcast_deltas = std::iter::from_fn(|| live.try_recv().ok())
+        .filter(|event| event.event == "thread_item_delta")
+        .count();
+    assert_eq!(
+        broadcast_deltas, 4,
+        "queued executors can render the same deltas through the live hub"
+    );
     assert_eq!(deltas[0]["source_event"], "llm_output_delta");
     assert_eq!(deltas[0]["delta"], "hé😀");
     assert_eq!(deltas[1]["delta"], "世界");
