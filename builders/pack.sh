@@ -33,7 +33,7 @@ Options:
   -o, --output-dir DIR  Defaults to target/installer/dist/<target>/.
       --core-only       Exclude optional supplement components.
       --makensis PATH   NSIS compiler for win7-x86.
-      --compression     lzma (default), zlib, bzip2 or none for win7-x86.
+      --compression     lzma (default, 8 MB dictionary), zlib, bzip2 or none.
   -h, --help            Show this help.
 EOF
 }

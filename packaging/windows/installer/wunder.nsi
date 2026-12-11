@@ -38,7 +38,9 @@ ShowInstDetails show
 ShowUninstDetails show
 SetOverwrite on
 SetCompressor /SOLID ${PackCompression}
-SetCompressorDictSize 32
+!if "${PackCompression}" == "lzma"
+  SetCompressorDictSize 8
+!endif
 VIProductVersion "${VersionInfoVersion}"
 VIAddVersionKey "ProductName" "心舰 Wunder"
 VIAddVersionKey "ProductVersion" "${AppVersion}"
@@ -50,7 +52,8 @@ VIAddVersionKey "LegalCopyright" "wunder"
 !define MUI_UNICON "eva01-head.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "wizard-banner.bmp"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "请选择心舰的安装目录，该目录也是用户数据目录。"
-!define MUI_COMPONENTSPAGE_TEXT_TOP "已默认全选：桌面版与命令行是程序本体，补充组件默认随装，可按需取消。选择“完整安装”可一键恢复全选。"
+!define MUI_COMPONENTSPAGE_NODESC
+!define MUI_COMPONENTSPAGE_TEXT_TOP "已默认全选：桌面版与命令行是程序本体，补充组件默认随装，可按需取消勾选。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\bin\wunder-desktop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "启动桌面版"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchDesktop
@@ -62,13 +65,9 @@ VIAddVersionKey "LegalCopyright" "wunder"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-InstType "完整安装"
-InstType /CUSTOMSTRING="自定义"
-
 Var TaskSpec
 Var SelectedComponents
 Var UninstallComponents
-Var ReplacementConfirmed
 
 Function NormalizePathEntry
   Exch $0

@@ -256,7 +256,6 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
         label = format_label(labels, name, version, size)
         lines.extend([
             "Section %s %s" % (nsis_quote(label), section_name(name)),
-            "  SectionIn 1",
             '  SetOutPath "$INSTDIR\\bin"',
             "  File %s" % nsis_quote(core / executable),
             '  CreateDirectory "$SMPROGRAMS\\心舰"',
@@ -282,17 +281,6 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
         root = supplement_root / "opt" / name
         lines.extend([
             "Section %s %s" % (nsis_quote(label), section_name(name)),
-            "  SectionIn 1",
-            '  IfFileExists "$INSTDIR\\opt\\%s" 0 component_%s_new' % (name, task),
-            '  ${IfNot} ${Silent}',
-            "    ${If} $ReplacementConfirmed != 1",
-            '      MessageBox MB_ICONQUESTION|MB_YESNO "检测到已安装的组件：%s。安装程序会先清空该组件目录，再写入新版本；用户数据不会删除。是否继续？" /SD IDYES IDYES component_%s_confirmed' % (label, task),
-            "      Abort",
-            "    ${EndIf}",
-            "  ${EndIf}",
-            "component_%s_confirmed:" % task,
-            "  StrCpy $ReplacementConfirmed 1",
-            "component_%s_new:" % task,
             "  ClearErrors",
             '  RMDir /r "$INSTDIR\\opt\\%s"' % name,
             "  IfErrors 0 component_%s_files" % task,
