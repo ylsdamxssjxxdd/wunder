@@ -437,6 +437,23 @@ fn model_context_probe_reads_context_length() {
     assert_eq!(outcome.max_context, Some(32768));
     assert!(outcome.message.contains("32768"));
 
+    // 未保存草稿优先：地址只填在表单里、配置还是占位值时也必须能探测。
+    let draft = runtime
+        .probe_model_window(
+            Some("test-model"),
+            "openai",
+            "test-model",
+            &format!("http://127.0.0.1:{port}/v1"),
+            None,
+        )
+        .expect("draft probe");
+    assert_eq!(draft.max_context, Some(32768));
+    // 表单没填地址时回退到落库配置里的地址，而不是直接报未配置。
+    let stored = runtime
+        .probe_model_window(Some("test-model"), "openai", "test-model", "", None)
+        .expect("stored address fallback");
+    assert_eq!(stored.max_context, Some(32768));
+
     assert!(runtime
         .probe_model_context_window("missing-model", None)
         .is_err());

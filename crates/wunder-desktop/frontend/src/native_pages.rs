@@ -286,22 +286,27 @@ fn bind_model_probes(app: &MainWindow, api: Arc<NativeDesktop>) {
         if app.get_saving() || app.get_model_name_draft().trim().is_empty() {
             return;
         }
-        let key = app.get_model_key_draft().trim().to_string();
+        // 探测一律用表单草稿：刚「添加模型」或改了地址/模型名但还没点保存时，
+        // 回读落库配置会拿到占位值（地址为空），明明填了却说没配。落库标识只
+        // 用于回退表单里不投影的已存密钥与空地址。
+        let stored_key = app.get_settings_model_key().trim().to_string();
         let provider = app.get_model_provider_draft().trim().to_string();
         let model = app.get_model_name_draft().trim().to_string();
         let base_url = app.get_model_base_url_draft().trim().to_string();
         let token = app.get_model_token_draft().trim().to_string();
-        let known_key = !key.is_empty() && app.get_models().iter().any(|entry| entry.key == key);
         let token_override = (!token.is_empty()).then(|| token.clone());
         let weak = app.as_weak();
         let api = context_api.clone();
         app.set_status("正在探测上下文…".into());
         run_background(move || {
-            let result = if known_key {
-                api.probe_model_context_window(&key, token_override.as_deref())
-            } else {
-                api.probe_model_window(&provider, &model, &base_url, token_override.as_deref())
-            };
+            let stored_key = (!stored_key.is_empty()).then_some(stored_key.as_str());
+            let result = api.probe_model_window(
+                stored_key,
+                &provider,
+                &model,
+                &base_url,
+                token_override.as_deref(),
+            );
             let _ = weak.upgrade_in_event_loop(move |app| match result {
                 Ok(outcome) => {
                     // 探测成功时把上下文长度直接写回编辑草稿，免得用户再手动抄写；
@@ -327,22 +332,24 @@ fn bind_model_probes(app: &MainWindow, api: Arc<NativeDesktop>) {
             show_error(&app, "只有语音合成模型支持语音列表探测".into());
             return;
         }
-        let key = app.get_model_key_draft().trim().to_string();
+        let stored_key = app.get_settings_model_key().trim().to_string();
         let provider = app.get_model_provider_draft().trim().to_string();
         let model = app.get_model_name_draft().trim().to_string();
         let base_url = app.get_model_base_url_draft().trim().to_string();
         let token = app.get_model_token_draft().trim().to_string();
-        let known_key = !key.is_empty() && app.get_models().iter().any(|entry| entry.key == key);
         let token_override = (!token.is_empty()).then(|| token.clone());
         let weak = app.as_weak();
         let api = voice_api.clone();
         app.set_status("正在探测语音列表…".into());
         run_background(move || {
-            let result = if known_key {
-                api.probe_model_voices(&key, token_override.as_deref())
-            } else {
-                api.probe_model_voice_list(&provider, &model, &base_url, token_override.as_deref())
-            };
+            let stored_key = (!stored_key.is_empty()).then_some(stored_key.as_str());
+            let result = api.probe_model_voice_list(
+                stored_key,
+                &provider,
+                &model,
+                &base_url,
+                token_override.as_deref(),
+            );
             let _ = weak.upgrade_in_event_loop(move |app| match result {
                 Ok(voices) => {
                     if voices.is_empty() {

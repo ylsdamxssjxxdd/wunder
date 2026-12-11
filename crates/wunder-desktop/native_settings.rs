@@ -1684,21 +1684,26 @@ impl NativeDesktop {
     ) -> Result<ModelProbeOutcome> {
         let (provider, base_url, secret, model, _) =
             self.resolve_probe_target(model_key, api_key)?;
-        self.probe_model_window(&provider, &model, &base_url, Some(&secret))
+        self.probe_model_window(Some(model_key), &provider, &model, &base_url, Some(&secret))
     }
 
     /// Probe with explicit editor fields so an unsaved draft can be probed
-    /// too; `model_key` is only used to fall back to the stored secret.
+    /// too. `model_key` names the stored entry the draft was opened from; it
+    /// is only used to fall back to the stored address and secret when the
+    /// draft leaves them blank.
     pub fn probe_model_window(
         &self,
+        model_key: Option<&str>,
         provider: &str,
         model: &str,
         base_url: &str,
         api_key: Option<&str>,
     ) -> Result<ModelProbeOutcome> {
         let provider = wunder_server::llm::normalize_provider(Some(provider));
-        let base_url = self.effective_probe_base_url(&provider, base_url)?;
-        let secret = Self::probe_secret(api_key).unwrap_or_default();
+        let base_url = self.effective_probe_base_url(&provider, base_url, model_key)?;
+        let secret = Self::probe_secret(api_key)
+            .or_else(|| self.stored_probe_secret(model_key))
+            .unwrap_or_default();
         if !wunder_server::llm::is_openai_compatible_provider(&provider) {
             return Ok(ModelProbeOutcome {
                 max_context: None,
@@ -1749,7 +1754,7 @@ impl NativeDesktop {
         api_key: Option<&str>,
     ) -> Result<Vec<ModelCandidate>> {
         let provider = wunder_server::llm::normalize_provider(Some(provider));
-        let base_url = self.effective_probe_base_url(&provider, base_url)?;
+        let base_url = self.effective_probe_base_url(&provider, base_url, model_key)?;
         let presets = wunder_server::llm::model_candidates_for_provider(&provider);
         if !wunder_server::llm::supports_model_discovery(&provider) {
             return Ok(presets);
@@ -1792,12 +1797,14 @@ impl NativeDesktop {
         if model_type != "tts" {
             bail!("只有语音合成模型支持语音列表探测");
         }
-        self.probe_model_voice_list(&provider, &model, &base_url, Some(&secret))
+        self.probe_model_voice_list(Some(model_key), &provider, &model, &base_url, Some(&secret))
     }
 
     /// Voice-list probe with explicit editor fields (unsaved drafts allowed).
+    /// `model_key` is only used for the stored address/secret fallback.
     pub fn probe_model_voice_list(
         &self,
+        model_key: Option<&str>,
         provider: &str,
         model: &str,
         base_url: &str,
@@ -1807,8 +1814,10 @@ impl NativeDesktop {
         if model.trim().is_empty() {
             bail!("模型名称为空");
         }
-        let base_url = self.effective_probe_base_url(&provider, base_url)?;
-        let secret = Self::probe_secret(api_key).unwrap_or_default();
+        let base_url = self.effective_probe_base_url(&provider, base_url, model_key)?;
+        let secret = Self::probe_secret(api_key)
+            .or_else(|| self.stored_probe_secret(model_key))
+            .unwrap_or_default();
         if !wunder_server::llm::is_openai_compatible_provider(&provider) {
             bail!("该提供方不支持语音列表探测");
         }
@@ -1823,14 +1832,39 @@ impl NativeDesktop {
         Ok(voices)
     }
 
-    fn effective_probe_base_url(&self, provider: &str, base_url: &str) -> Result<String> {
+    fn effective_probe_base_url(
+        &self,
+        provider: &str,
+        base_url: &str,
+        model_key: Option<&str>,
+    ) -> Result<String> {
         let trimmed = base_url.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
         }
+        // The editor may leave the field blank while the stored entry already
+        // has an address; probe what is actually configured then.
+        if let Some(stored) = self.stored_model_base_url(model_key) {
+            return Ok(stored);
+        }
         wunder_server::llm::provider_default_base_url(provider)
             .map(str::to_string)
             .ok_or_else(|| anyhow!("该模型未配置服务地址"))
+    }
+
+    fn stored_model_base_url(&self, model_key: Option<&str>) -> Option<String> {
+        let key = model_key?.trim();
+        if key.is_empty() {
+            return None;
+        }
+        self.runtime
+            .block_on(self.state().config_store.get())
+            .llm
+            .models
+            .get(key)
+            .and_then(|model| model.base_url.clone())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
     }
 
     /// Probe secrets: only an explicit editor override reaches the probe;

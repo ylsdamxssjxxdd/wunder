@@ -8702,14 +8702,11 @@ fn probe_model(
             } else {
                 Some(secret.as_str())
             };
-            // A blank key means "keep the stored secret"; the key-based probe
-            // is the only path that can read it, because secrets never enter
-            // the UI projection.
-            let outcome = if api_key.is_none() && !original_key.is_empty() {
-                desktop.probe_model_context_window(&original_key, None)
-            } else {
-                desktop.probe_model_window(&provider, &model, &base_url, api_key)
-            };
+            // 探测一律用表单草稿：刚添加或改了地址/模型名但还没保存时，
+            // 回读落库配置会拿到占位值。已存标识只用于回退表单里不投影的
+            // 密钥与空地址。
+            let key = (!original_key.is_empty()).then_some(original_key.as_str());
+            let outcome = desktop.probe_model_window(key, &provider, &model, &base_url, api_key);
             let (message, context) = match outcome {
                 Ok(outcome) => (
                     outcome.message,
