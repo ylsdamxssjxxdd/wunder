@@ -82,7 +82,8 @@ if [[ "$host_arch" == x86_64 ]]; then
 else
   [[ -x "$gcc_lib/cc1" ]] \
     || fail "ARM64 SDK GCC backend is missing: $gcc_lib/cc1 (run builders/prepare-linux-arm64-devel-sysroot.sh)"
-  rust="$(wunder_select_offline_rust_toolchain "$offline_root" aarch64-unknown-linux-gnu)"
+  rust="$(WUNDER_RUST_MIN_VERSION=1.95.0 WUNDER_RUST_TOOLCHAIN="${WUNDER_RUST_TOOLCHAIN:-nightly-2026-03-14-aarch64-unknown-linux-gnu}" \
+    wunder_select_offline_rust_toolchain "$offline_root" aarch64-unknown-linux-gnu)"
   export PATH="$rust/bin:$PATH"
 fi
 for command_name in cargo rustc readelf awk grep sort mktemp stat tr tar; do
