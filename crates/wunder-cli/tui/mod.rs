@@ -327,7 +327,7 @@ fn setup_terminal() -> Result<(Terminal<CrosstermBackend<io::Stdout>>, bool)> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     enable_bracketed_paste_if_supported(&mut stdout)?;
-    let keyboard_enhancement = enable_keyboard_enhancement_if_supported(&mut stdout);
+    let keyboard_enhancement = enable_keyboard_enhancement(&mut stdout);
 
     // Use an inline viewport so the transcript stays in normal scrollback,
     // matching Codex-style wheel scrolling and native text selection.
@@ -356,16 +356,13 @@ fn restore_terminal(
 }
 
 /// Ask the terminal to report modified keys unambiguously (kitty keyboard
-/// protocol). Without it most terminals fold Shift+Enter into a plain CR, so
-/// the composer cannot tell a newline from a submit. Terminals that do not
-/// implement the protocol ignore the request and keep legacy input.
-fn enable_keyboard_enhancement_if_supported<W: io::Write>(writer: &mut W) -> bool {
-    if !matches!(
-        crossterm::terminal::supports_keyboard_enhancement(),
-        Ok(true)
-    ) {
-        return false;
-    }
+/// protocol). Without it most terminals fold Shift+Enter into a plain CR, so the
+/// composer cannot tell a newline from a submit. A terminal that does not
+/// implement the protocol ignores the request and keeps legacy input, so the
+/// push is sent unconditionally: probing it first is exactly what fails on the
+/// terminals that do support it, because the query has to wait for a reply and a
+/// late or lost reply silently leaves Shift+Enter folded into CR again.
+fn enable_keyboard_enhancement<W: io::Write>(writer: &mut W) -> bool {
     execute!(
         writer,
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
