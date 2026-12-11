@@ -528,6 +528,7 @@ fn should_store_history_entry_skips_slash_commands() {
     assert!(should_store_history_entry("  你好"));
     assert!(!should_store_history_entry("   /help"));
     assert!(!should_store_history_entry("/attach image.png"));
+    assert!(should_store_history_entry("/xxx路径"));
     assert!(!should_store_history_entry("   "));
 }
 

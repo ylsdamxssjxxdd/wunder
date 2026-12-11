@@ -427,7 +427,7 @@ pub(super) fn normalize_clipboard_text(text: String) -> Option<String> {
 
 pub(super) fn should_store_history_entry(value: &str) -> bool {
     let trimmed = value.trim();
-    !trimmed.is_empty() && !trimmed.trim_start().starts_with('/')
+    !trimmed.is_empty() && !crate::slash_command::is_command_input(trimmed)
 }
 
 /// A pasted path list is short. Rejecting prose before tokenising keeps a long

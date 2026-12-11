@@ -227,6 +227,10 @@ impl SlashCommand {
     }
 }
 
+pub fn is_command_input(input: &str) -> bool {
+    parse_slash_command(input).is_some()
+}
+
 pub fn parse_slash_command(input: &str) -> Option<ParsedSlashCommand<'_>> {
     let trimmed = input.trim();
     let body = trimmed.strip_prefix('/')?.trim();
@@ -475,6 +479,15 @@ mod tests {
                 "{input} must not parse after the command-surface convergence"
             );
         }
+    }
+
+    #[test]
+    fn absolute_paths_are_not_command_input() {
+        for input in ["/xxx路径", "/tmp/example.txt", "/not/a/command"] {
+            assert!(!is_command_input(input), "{input} must stay model input");
+        }
+        assert!(is_command_input("/status"));
+        assert!(is_command_input("/context detail"));
     }
 
     #[test]

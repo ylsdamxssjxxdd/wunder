@@ -691,6 +691,30 @@ async fn enter_dispatches_the_highlighted_slash_completion() {
 }
 
 #[tokio::test]
+async fn an_absolute_path_is_sent_as_a_user_message_instead_of_an_unknown_command() {
+    let root = TempRoot::new("slash_absolute_path");
+    let mut app = fixture_app(root.path()).await;
+    let path = root.path().join("xxx路径").to_string_lossy().to_string();
+
+    app.submit_line(path.clone()).await.expect("submit path");
+
+    assert!(app.history.iter().any(|entry| entry == &path));
+    assert!(
+        app.logs
+            .iter()
+            .any(|entry| entry.kind == LogKind::User && entry.text == path),
+        "the path must reach the model as a user message: {:?}",
+        app.logs
+    );
+    assert!(
+        !app.logs
+            .iter()
+            .any(|entry| entry.text.contains("unknown command")),
+        "an absolute path must not enter slash-command dispatch"
+    );
+}
+
+#[tokio::test]
 async fn live_reasoning_streams_inline_and_stays_available_in_the_transcript() {
     let root = TempRoot::new("reasoning_projection");
     let mut app = fixture_app(root.path()).await;

@@ -7546,10 +7546,11 @@ impl TuiApp {
         if prompt.trim().is_empty() && !has_attachments {
             return Ok(());
         }
+        let is_command = slash_command::is_command_input(&prompt);
         let inquiry_turn_id = self
             .active_inquiry_panel
             .as_ref()
-            .filter(|_| !prompt.trim_start().starts_with('/'))
+            .filter(|_| !is_command)
             .and_then(|panel| panel.inquiry_turn_id.clone());
         if let Some(converted) = self.try_convert_inquiry_input(prompt.as_str()) {
             if converted.trim().is_empty() && !has_attachments {
@@ -7559,7 +7560,7 @@ impl TuiApp {
             if !has_attachments {
                 user_echo = converted;
             }
-        } else if self.active_inquiry_panel.is_some() && !prompt.trim_start().starts_with('/') {
+        } else if self.active_inquiry_panel.is_some() && !is_command {
             self.active_inquiry_panel = None;
             self.inquiry_selected_index = 0;
         }
@@ -7567,7 +7568,7 @@ impl TuiApp {
         self.scroll_transcript_to_bottom();
         self.track_popup_tokens_from_text(prompt.as_str());
 
-        if prompt.trim_start().starts_with('/') {
+        if is_command {
             return self.handle_slash_command(prompt.trim().to_string()).await;
         }
         // `!<command>` runs a shell command directly, without spending a model
