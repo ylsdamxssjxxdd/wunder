@@ -112,7 +112,9 @@ static SLOW_ROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Minimal OpenAI-compatible upstream so an approved remote turn can be
 /// admitted and drained without a real model.
 async fn spawn_mock_llm() -> String {
-    async fn completions(AxumJson(request): AxumJson<Value>) -> AxumJson<Value> {
+    async fn completions(AxumJson(request): AxumJson<Value>) -> axum::response::Response {
+        use axum::response::IntoResponse;
+
         if serde_json::to_string(&request)
             .unwrap_or_default()
             .contains("loopback-slow")
@@ -122,6 +124,35 @@ async fn spawn_mock_llm() -> String {
             // model timeout.
             tokio::time::sleep(Duration::from_secs(10)).await;
             SLOW_ROUND.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        if request["stream"].as_bool() == Some(true) {
+            let sample = request.to_string().contains("fixture interlink stream");
+            let chunks = futures::stream::unfold(0, move |index| async move {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let delta = match index {
+                    0 => json!({"role": "assistant", "content": if sample { "fixture part " } else { "ok" }}),
+                    1 if sample => json!({"content": "complete"}),
+                    1 => json!({}),
+                    2 => json!({}),
+                    3 => {
+                        return Some((
+                            Ok::<_, std::convert::Infallible>("data: [DONE]\n\n".to_string()),
+                            index + 1,
+                        ))
+                    }
+                    _ => return None,
+                };
+                let data = json!({
+                    "id": "chatcmpl_loopback", "object": "chat.completion.chunk", "model": "mock",
+                    "created": 1_773_620_812,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": if index == 2 { json!("stop") } else { Value::Null }}]
+                });
+                Some((Ok(format!("data: {data}\n\n")), index + 1))
+            });
+            return axum::response::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(chunks))
+                .expect("mock streaming response");
         }
         AxumJson(json!({
             "id": "chatcmpl_loopback",
@@ -135,6 +166,7 @@ async fn spawn_mock_llm() -> String {
             }],
             "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}
         }))
+        .into_response()
     }
     let app = Router::new().route("/v1/chat/completions", axum::routing::post(completions));
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -238,6 +270,7 @@ async fn build_local_node(server: &Server) -> LocalNode {
     let mock_base = spawn_mock_llm().await;
     let mut config = base_config(&dir, "local.db");
     configure_mock_model(&mut config, mock_base);
+    config.llm.models.get_mut("model-default").unwrap().stream = Some(true);
     // Every turn reloads this store; it must match the engine's configuration.
     let config_store = wunder_server::config_store::ConfigStore::from_config(
         dir.path().join("wunder.yaml"),
@@ -264,7 +297,7 @@ async fn build_local_node(server: &Server) -> LocalNode {
         "device_name": "loopback",
         "client": "desktop",
         "logged_in_at": 0.0,
-        "interlink": {"enabled":true,"full_shadow":true},
+        "interlink": {"inbound_consent":true,"full_shadow":true},
     }))
     .expect("session file");
     session.save(dir.path()).expect("save session");
@@ -415,7 +448,7 @@ impl RemoteView {
         while Instant::now() < deadline {
             if let Some(frame) = self.read(Duration::from_secs(2)).await {
                 match frame["type"].as_str().unwrap_or_default() {
-                    "delta" => {
+                    "delta" if frame["payload"]["event"] == "thread_change" => {
                         // One turn legitimately produces several changes (the
                         // user item, the assistant item, status flips): keep the
                         // first and ignore the rest.
@@ -423,6 +456,7 @@ impl RemoteView {
                             change = Some(frame);
                         }
                     }
+                    "delta" => {}
                     "command" => {
                         assert_eq!(
                             frame["command_id"],
@@ -1094,9 +1128,6 @@ async fn loopback_run() {
     );
 
     // -- C2L mutation rejected: denial leaves no local side effects --------
-    // Connected workspace thread controls no longer ask for a second device
-    // prompt. Exercise the approval boundary with a workspace mutation, which
-    // still requires a live local decision.
     let sessions_before = session_count(&node.state);
     let rejected = issue(
         &server,
@@ -1170,6 +1201,7 @@ async fn loopback_run() {
         None,
     )
     .await;
+    approve_local(&node.client, &approved).await;
     let record = wait_terminal(
         &server,
         approved["command_id"].as_str().unwrap(),
@@ -1177,7 +1209,7 @@ async fn loopback_run() {
     )
     .await;
     assert_eq!(record["status"], json!("succeeded"), "{record}");
-    assert_eq!(record["approval_state"], json!("none"), "{record}");
+    assert_eq!(record["approval_state"], json!("approved"), "{record}");
     assert!(node.client.pending_approvals().is_empty());
     assert_eq!(
         session_count(&node.state),
@@ -1226,10 +1258,11 @@ async fn loopback_run() {
         &server,
         &format!("device:{DEVICE_ID}"),
         "thread.message",
-        json!({"message": "第二句", "local_thread_id": created.session_id}),
+        json!({"message": "fixture interlink stream", "local_thread_id": created.session_id}),
         None,
     )
     .await;
+    approve_local(&node.client, &follow).await;
     let follow_record = wait_terminal(
         &server,
         follow["command_id"].as_str().unwrap(),
@@ -1243,7 +1276,7 @@ async fn loopback_run() {
     );
     assert_eq!(
         follow_record["approval_state"],
-        json!("none"),
+        json!("approved"),
         "{follow_record}"
     );
     let delta = view
@@ -1260,6 +1293,20 @@ async fn loopback_run() {
     assert!(
         delta["payload"]["data"].is_object(),
         "a change frame must carry the changed record as `payload.data`: {delta}"
+    );
+    let tail = view
+        .next_change_containing("fixture part ", Duration::from_secs(10))
+        .await;
+    assert_eq!(
+        tail["payload"]["event"], "thread_item_tail",
+        "partial text must precede the final item: {tail}"
+    );
+    let final_frame = view
+        .next_change_containing("fixture part complete", Duration::from_secs(10))
+        .await;
+    assert_eq!(
+        final_frame["payload"]["event"], "thread_change",
+        "the durable item carries the complete text: {final_frame}"
     );
     assert_eq!(
         session_count(&node.state),
@@ -1288,7 +1335,7 @@ async fn loopback_run() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let _slow = issue(
+    let slow = issue(
         &server,
         &format!("device:{DEVICE_ID}"),
         "thread.message",
@@ -1296,6 +1343,7 @@ async fn loopback_run() {
         None,
     )
     .await;
+    approve_local(&node.client, &slow).await;
     // `thread.message` settles at submit and the turn drains in the background,
     // so the ledger says nothing about liveness: wait for the mock to report the
     // round in flight.
@@ -1315,6 +1363,7 @@ async fn loopback_run() {
         None,
     )
     .await;
+    approve_local(&node.client, &cancel).await;
     let cancel_record = wait_terminal(
         &server,
         cancel["command_id"].as_str().unwrap(),
@@ -1328,7 +1377,7 @@ async fn loopback_run() {
     );
     assert_eq!(
         cancel_record["approval_state"],
-        json!("none"),
+        json!("approved"),
         "{cancel_record}"
     );
     assert_eq!(
@@ -1698,6 +1747,16 @@ async fn loopback_run() {
 }
 
 /// Wait for the node-side prompt of one issued L1 command.
+async fn approve_local(client: &InterlinkClient, issued: &Value) {
+    assert_eq!(issued["approval_state"], "pending");
+    let id = wait_prompt(client, issued, Duration::from_secs(10)).await;
+    assert!(client.decide_approval(
+        &id,
+        wunder_server::interlink::client::Decision::Approve,
+        false
+    ));
+}
+
 async fn wait_prompt(client: &InterlinkClient, issued: &Value, timeout: Duration) -> String {
     let command_id = issued["command_id"].as_str().expect("command id");
     let deadline = Instant::now() + timeout;

@@ -966,6 +966,19 @@ pub struct ConfigMergeReport {
 }
 
 pub fn merge_missing_config_keys(home: &Path) -> Result<ConfigMergeReport> {
+    let report = merge_and_backfill_config(home)?;
+    // 保留策略每次启动都执行：即使本次无需合并，也能把旧版本遗留的大量备份收回到上限。
+    if let Some(config_dir) = home.join(CONFIG_FILE).parent() {
+        prune_config_backups(config_dir, CONFIG_BACKUP_KEEP);
+    }
+    Ok(report)
+}
+
+/// `wunder.yaml.bak.*` 的保留份数。合并会在每次启动时运行，若不设上限，
+/// 示例配置一旦新增键就会每次启动留下一个备份。
+const CONFIG_BACKUP_KEEP: usize = 3;
+
+fn merge_and_backfill_config(home: &Path) -> Result<ConfigMergeReport> {
     let user_path = home.join(CONFIG_FILE);
     let default_path = home.join(DEFAULT_CONFIG_FILE);
     if !user_path.is_file() || !default_path.is_file() {
@@ -1007,6 +1020,26 @@ pub fn merge_missing_config_keys(home: &Path) -> Result<ConfigMergeReport> {
         inserted_keys,
         backup: Some(backup),
     })
+}
+
+/// 只保留最新的 `keep` 份备份。备份名为 `wunder.yaml.bak.<unix秒>`，
+/// 解析不出时间戳的文件一律不动。
+fn prune_config_backups(dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut stamps: Vec<u64> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stamp = name.to_str()?.strip_prefix("wunder.yaml.bak.")?;
+            stamp.parse::<u64>().ok()
+        })
+        .collect();
+    stamps.sort_unstable_by(|left, right| right.cmp(left));
+    for stamp in stamps.into_iter().skip(keep) {
+        let _ = fs::remove_file(dir.join(format!("wunder.yaml.bak.{stamp}")));
+    }
 }
 
 fn insert_missing_keys(
@@ -1252,6 +1285,51 @@ mod tests {
         let report = merge_missing_config_keys(home).unwrap();
         assert!(!report.changed);
         assert!(report.inserted_keys.is_empty());
+    }
+
+    #[test]
+    fn config_merge_keeps_only_recent_backups() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let config_dir = home.join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("wunder.yaml"), "server:\n  port: 8123\n").unwrap();
+        fs::write(
+            config_dir.join("wunder-example.yaml"),
+            "server:\n  host: 127.0.0.1\n",
+        )
+        .unwrap();
+        for stamp in [100u64, 200, 300] {
+            fs::write(config_dir.join(format!("wunder.yaml.bak.{stamp}")), "old").unwrap();
+        }
+        fs::write(config_dir.join("wunder-example.yaml.bak"), "keep").unwrap();
+
+        let report = merge_missing_config_keys(home).unwrap();
+        assert!(report.changed);
+        let mut names: Vec<String> = fs::read_dir(&config_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.starts_with("wunder.yaml.bak."))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), CONFIG_BACKUP_KEEP);
+        assert!(!names.contains(&"wunder.yaml.bak.100".to_string()));
+        assert!(names.contains(&"wunder.yaml.bak.200".to_string()));
+        assert!(names.contains(&"wunder.yaml.bak.300".to_string()));
+        // Unrelated files are never touched.
+        assert!(config_dir.join("wunder-example.yaml.bak").is_file());
+
+        // 没有新增键的启动同样执行保留策略。
+        fs::write(config_dir.join("wunder.yaml.bak.400"), "old").unwrap();
+        let report = merge_missing_config_keys(home).unwrap();
+        assert!(!report.changed);
+        let count = fs::read_dir(&config_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("wunder.yaml.bak."))
+            .count();
+        assert_eq!(count, CONFIG_BACKUP_KEEP);
     }
 
     #[test]

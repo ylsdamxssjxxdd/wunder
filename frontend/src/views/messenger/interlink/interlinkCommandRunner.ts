@@ -19,6 +19,7 @@ import type {
   InterlinkCommandSubmitResult
 } from '@/api/interlink';
 import { resolveApiError } from '@/utils/apiError';
+import { t } from '@/i18n';
 import {
   REMOTE_COMMAND_APPROVAL_TIMEOUT_MS,
   REMOTE_COMMAND_POLL_INTERVAL_MS,
@@ -42,6 +43,16 @@ export type InterlinkCommandRunResult = {
   result: Record<string, unknown> | null;
   /** 前端侧等待超时，同时向服务端发出取消。 */
   timedOut: boolean;
+};
+
+export const interlinkCommandError = (outcome: InterlinkCommandRunResult): string => {
+  if (outcome.approvalState === 'rejected') return t('interlink.operation.rejected');
+  if (outcome.approvalState === 'expired' || outcome.errorCode === 'APPROVAL_EXPIRED') {
+    return t('interlink.operation.expired');
+  }
+  if (outcome.status === 'canceled') return t('common.cancel');
+  if (outcome.timedOut) return t('interlink.operation.timeout');
+  return outcome.errorSummary || outcome.errorCode || outcome.status;
 };
 
 const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
@@ -69,7 +80,7 @@ const failedOutcome = (
 ): InterlinkCommandRunResult => ({
   submit,
   record,
-  status: record?.status || submit?.status || 'failed',
+  status: 'failed',
   approvalState: record?.approval_state || submit?.approval_state || 'none',
   errorCode: record?.error_code || (timedOut ? 'CLIENT_TIMEOUT' : 'COMMAND_FAILED'),
   errorSummary: record?.error_summary || message,
@@ -112,11 +123,12 @@ export const runInterlinkCommand = async (options: {
   // 会话类命令默认要人在回路审批（§7.1），审批超时是 120s，前端等待窗口跟着放宽。
   const timeoutMs =
     Number(options.timeoutMs) ||
-    (isSessionKind(options.kind) || ['workspace.write', 'workspace.mkdir', 'workspace.move', 'workspace.delete'].includes(options.kind)
+    (isSessionKind(options.kind) || ['workspace.write', 'workspace.mkdir', 'workspace.move', 'workspace.copy', 'workspace.delete'].includes(options.kind)
       ? REMOTE_COMMAND_APPROVAL_TIMEOUT_MS
       : REMOTE_COMMAND_TIMEOUT_MS);
   const deadline = Date.now() + timeoutMs;
   let lastRecord: InterlinkCommandRecord | null = null;
+  let delay = 100;
 
   try {
     while (Date.now() < deadline) {
@@ -136,7 +148,9 @@ export const runInterlinkCommand = async (options: {
           timedOut: false
         };
       }
-      await sleep(REMOTE_COMMAND_POLL_INTERVAL_MS, options.signal);
+      if (record.approval_state === 'pending') delay = REMOTE_COMMAND_POLL_INTERVAL_MS;
+      await sleep(delay, options.signal);
+      delay = Math.min(delay * 2, REMOTE_COMMAND_POLL_INTERVAL_MS);
     }
   } catch (error) {
     if (options.signal?.aborted || (error as { name?: string })?.name === 'AbortError') {

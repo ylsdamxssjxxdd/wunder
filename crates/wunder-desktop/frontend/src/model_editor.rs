@@ -270,6 +270,26 @@ pub(crate) fn next_model_key<'a>(taken: impl Iterator<Item = &'a str>) -> String
     key
 }
 
+/// 重命名保存后输入区标签是否跟到新名称。只有标签本来显示的就是这条配置
+/// 才跟随：
+/// - 线程钉着这条配置：更新钉选投影；
+/// - 线程未钉选、标签回落到智能体模型且正是这条：只同步智能体模型投影。
+///   这里绝不能写线程钉选——线程存储里并没有钉选，切走再切回就会回退，
+///   输入区便会短暂显示一个会话实际没在用的模型名称。
+fn follow_rename(
+    app: &MainWindow,
+    renamed: &str,
+    original_key: &str,
+    composer_key: &str,
+    agent_model: &str,
+) {
+    if composer_key == original_key {
+        crate::native_pages::select_model_key(app, renamed);
+    } else if composer_key.is_empty() && agent_model == original_key {
+        app.set_selected_agent_model(renamed.into());
+    }
+}
+
 pub(crate) fn create_model_now(app: &MainWindow, api: &Arc<NativeDesktop>) {
     if app.get_saving() || app.get_settings_loading() {
         return;
@@ -426,16 +446,25 @@ fn run_save(app: &MainWindow, api: &Arc<NativeDesktop>) {
                     // composer would keep labelling the thread with a
                     // different model than the one it was pinned to.
                     let composer_key = app.get_selected_model_key().to_string();
+                    // 未钉选线程的标签回落到智能体模型，同样要在重投影前取。
+                    let agent_model = app.get_selected_agent_model().to_string();
                     crate::native_pages::apply_settings(&app, settings);
                     if let Some(index) = app.get_models().iter().position(|model| model.key == key)
                     {
                         app.set_selected_model(index as i32);
                     }
-                    if renaming
-                        && (composer_key.is_empty() || composer_key == draft.original_key.as_str())
-                    {
-                        crate::native_pages::select_model_key(&app, &key);
+                    if renaming {
+                        follow_rename(
+                            &app,
+                            &key,
+                            draft.original_key.as_str(),
+                            &composer_key,
+                            &agent_model,
+                        );
                     }
+                    // 语音/图像/视频等工具随模型配置出现或消失，工具目录
+                    // 需要重拉，否则智能体设置要重启才能看到新工具。
+                    crate::tools_ui::invalidate_catalog(&app);
                     app.set_model_projecting(projecting);
                     app.set_model_save_error("".into());
                     // 每次保存都要回答「点下去有没有生效」。
@@ -507,7 +536,8 @@ pub(crate) fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
 
 #[cfg(test)]
 mod tests {
-    use super::next_model_key;
+    use super::{follow_rename, next_model_key};
+    use crate::{MainWindow, ModelCard};
 
     #[test]
     fn new_model_keys_take_the_first_free_suffix() {
@@ -517,5 +547,61 @@ mod tests {
         assert_eq!(key(&["新模型"]), "新模型1");
         assert_eq!(key(&["新模型1", "新模型"]), "新模型2");
         assert_eq!(key(&["新模型", "新模型2"]), "新模型1");
+    }
+
+    /// 回归：重命名一条线程没在用的配置，不能把输入区标签改成它。
+    /// 旧实现把「未钉选」当成「正在用」，给标签写了并不存在的线程钉选，
+    /// 于是切走再切回线程才恢复。
+    #[test]
+    fn rename_only_moves_the_composer_when_it_showed_that_model() {
+        let _ui = crate::test_support::lock();
+        crate::register_bundled_font().expect("register bundled font");
+        let app = MainWindow::new().expect("create main window");
+        let card = |key: &str| ModelCard {
+            key: key.into(),
+            model: "sample-model".into(),
+            model_type: "llm".into(),
+            ..Default::default()
+        };
+        crate::native_pages::model_catalogue().set(
+            &app,
+            vec![
+                card("renamed-model"),
+                card("renamed-model-2"),
+                card("agent-model"),
+            ],
+        );
+
+        // 线程钉着被重命名的配置：标签跟到新名称。
+        app.set_selected_model_key("renamed-model".into());
+        app.set_selected_agent_model("agent-model".into());
+        follow_rename(
+            &app,
+            "renamed-model-2",
+            "renamed-model",
+            "renamed-model",
+            "agent-model",
+        );
+        assert_eq!(app.get_selected_model_key().as_str(), "renamed-model-2");
+
+        // 未钉选且标签回落到智能体模型：只同步智能体投影，不写钉选。
+        app.set_selected_model_key("".into());
+        app.set_selected_agent_model("renamed-model".into());
+        follow_rename(
+            &app,
+            "renamed-model-2",
+            "renamed-model",
+            "",
+            "renamed-model",
+        );
+        assert_eq!(app.get_selected_agent_model().as_str(), "renamed-model-2");
+        assert_eq!(app.get_selected_model_key().as_str(), "");
+
+        // 未钉选且智能体用的是别的模型：两边都不能动。
+        app.set_selected_model_key("".into());
+        app.set_selected_agent_model("agent-model".into());
+        follow_rename(&app, "renamed-model-2", "renamed-model", "", "agent-model");
+        assert_eq!(app.get_selected_agent_model().as_str(), "agent-model");
+        assert_eq!(app.get_selected_model_key().as_str(), "");
     }
 }

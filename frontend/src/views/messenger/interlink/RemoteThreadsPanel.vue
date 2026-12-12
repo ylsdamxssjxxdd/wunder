@@ -1,11 +1,14 @@
 <template>
   <!-- The interlink layer owns data only; MessengerView supplies the normal chat shell. -->
   <section class="messenger-message-panel remote-thread-panel" aria-live="polite">
-    <div v-if="busy && !messages.length" class="messenger-chat-empty">{{ text('正在加载线程…', 'Loading thread…') }}</div>
-    <div v-else-if="!messages.length" class="messenger-chat-empty-state remote-thread-empty">
+    <div v-if="historyLoading && !messages.length" class="messenger-chat-empty">{{ text('正在加载线程…', 'Loading thread…') }}</div>
+    <div v-else-if="!messages.length && !slots.length" class="messenger-chat-empty-state remote-thread-empty">
       <div class="messenger-chat-empty-icon"><i class="fa-regular fa-comments" aria-hidden="true"></i></div>
       <div class="messenger-chat-empty-title">{{ text('还没有消息，发送第一条消息开始工作。', 'No messages yet. Send the first message to start.') }}</div>
     </div>
+    <template v-else-if="!slots.length">
+      <p v-for="message in messages" :key="message.id" class="remote-thread-user-content" :data-role="message.role">{{ message.content }}</p>
+    </template>
     <MessengerTurnRow
       v-for="slot in slots"
       :key="slot.key"
@@ -13,7 +16,9 @@
       :turn="slot"
       :default-process-open="isLatestProcessTurn(slot.key, latestProcessTurnKey)"
     />
-    <p v-if="status" class="remote-thread-status" role="status">{{ status }}</p>
+    <p v-if="waitingApproval || status" class="remote-thread-status" role="status">
+      {{ waitingApproval ? t('interlink.operation.waitApproval') : status }}
+    </p>
   </section>
 </template>
 
@@ -22,7 +27,7 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import { useI18n } from '@/i18n';
 import { resolveAccessToken } from '@/api/requestAuth';
 import { resolveApiBase } from '@/config/runtime';
-import { runInterlinkCommand } from './interlinkCommandRunner';
+import { interlinkCommandError, runInterlinkCommand } from './interlinkCommandRunner';
 import { remoteThreadModel, remoteHistoryItems, type RemoteThreadItem } from './remoteThreadModel';
 import MessengerTurnRow from '@/views/messenger/sections/MessengerTurnRow.vue';
 import type { MessengerControllerContext } from '@/views/messenger/controller/messengerControllerContext';
@@ -37,13 +42,15 @@ type RemoteThreadAttachment = {
 };
 
 const props = withDefaults(defineProps<{ target: string; workspaceId: string; openThreadId?: string; controller: MessengerControllerContext }>(), { openThreadId: '' });
-const { language: locale } = useI18n();
+const { language: locale, t } = useI18n();
 const text = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en;
 const selected = ref('');
 const historyLoading = ref(false);
 const sending = ref(false);
+const waitingApproval = ref(false);
 const busy = computed(() => historyLoading.value || sending.value);
-const messages = ref<RemoteThreadItem[]>([]);
+const messages = shallowRef<RemoteThreadItem[]>([]);
+let activeModel: ReturnType<typeof remoteThreadModel> | null = null;
 const renderVersion = ref(0);
 const slots = computed(() => {
   void renderVersion.value;
@@ -97,7 +104,6 @@ let historyRequest = 0;
 let reconnect: ReturnType<typeof setTimeout> | null = null;
 let render: ReturnType<typeof setTimeout> | null = null;
 let retries = 0;
-let activeModel: ReturnType<typeof remoteThreadModel> | null = null;
 
 const closeWatch = () => {
   if (reconnect) clearTimeout(reconnect);
@@ -113,6 +119,7 @@ const stop = () => {
   historyRequest += 1;
   commandAbort?.abort();
   commandAbort = null;
+  waitingApproval.value = false;
   historyAbort?.abort();
   historyAbort = null;
   closeWatch();
@@ -128,8 +135,24 @@ const setMessages = (next: RemoteThreadItem[]) => {
   });
 };
 async function command(kind: string, args: Record<string, unknown>) {
-  commandAbort = new AbortController();
-  return runInterlinkCommand({ to: props.target, kind, args: { ...args, ...(props.workspaceId ? { workspace_id: props.workspaceId } : {}) }, signal: commandAbort.signal });
+  const operation = new AbortController();
+  commandAbort = operation;
+  try {
+    const outcome = await runInterlinkCommand({
+      to: props.target, kind,
+      args: { ...args, ...(props.workspaceId ? { workspace_id: props.workspaceId } : {}) },
+      signal: operation.signal,
+      onState: ({ record }) => {
+        if (commandAbort === operation) waitingApproval.value = record?.approval_state === 'pending';
+      }
+    });
+    if (outcome.status !== 'succeeded') throw new Error(interlinkCommandError(outcome));
+  } finally {
+    if (commandAbort === operation) {
+      commandAbort = null;
+      waitingApproval.value = false;
+    }
+  }
 }
 async function loadHistory() {
   if (!selected.value) return;
@@ -147,19 +170,21 @@ async function loadHistory() {
       signal: controller.signal
     });
     if (current !== generation || request !== historyRequest) return;
-    if (result.status !== 'succeeded') throw new Error(result.errorSummary || result.errorCode);
+    if (result.status !== 'succeeded') throw new Error(interlinkCommandError(result));
     const snapshot = result.result?.snapshot;
-    if (activeModel && snapshot && activeModel.replace(snapshot)) {
+    if (activeModel && snapshot) {
+      activeModel.replace(snapshot);
       renderVersion.value += 1;
-      setMessages(activeModel.items());
+      const projected = activeModel.items();
+      setMessages(projected.length ? projected : remoteHistoryItems(result.result?.items));
     } else {
       setMessages(remoteHistoryItems(result.result?.items));
     }
     status.value = '';
     await nextTick();
-    watchThread();
+    if (current === generation && request === historyRequest) watchThread();
   } catch (error) {
-    if (current === generation && request === historyRequest && !controller.signal.aborted) status.value = String(error);
+    if (current === generation && request === historyRequest && !controller.signal.aborted) status.value = error instanceof Error ? error.message : String(error);
   } finally {
     if (current === generation && request === historyRequest) historyLoading.value = false;
   }
@@ -175,15 +200,26 @@ function watchThread() {
   url.searchParams.set('thread', selected.value);
   const connection = new WebSocket(url, ['wunder-interlink-remote', `wunder-auth.${resolveAccessToken()}`]);
   socket = connection;
-  connection.onopen = () => { status.value = ''; retries = 0; };
+  connection.onopen = () => { if (socket === connection) { status.value = ''; retries = 0; } };
   connection.onmessage = event => {
     if (socket !== connection) return;
     try {
       const frame = JSON.parse(String(event.data));
       if (frame.type === 'close' || frame.type === 'error') { status.value = String(frame.reason || frame.code || ''); connection.close(); return; }
-      if (model.apply(frame)) {
-        renderVersion.value += 1;
-        if (!render) render = setTimeout(() => { render = null; if (socket === connection) setMessages(model.items()); }, 33);
+      if (!model.apply(frame)) return;
+      if (model.needsSnapshot()) {
+        closeWatch();
+        activeModel = remoteThreadModel(selected.value);
+        if (!historyLoading.value) void loadHistory();
+        return;
+      }
+      if (!render) {
+        render = setTimeout(() => {
+          render = null;
+          if (socket !== connection) return;
+          renderVersion.value += 1;
+          setMessages(model.items());
+        }, 33);
       }
     } catch { status.value = text('实时数据无效，请刷新线程', 'Invalid live data; refresh the thread'); }
   };
@@ -217,17 +253,13 @@ async function sendMessage(content: string, attachments: unknown[] = []): Promis
   sending.value = true;
   const current = generation;
   try {
-    const result = await command('thread.message', { local_thread_id: selected.value, message: normalized, ...(remote.length ? { attachments: remote } : {}) });
+    await command('thread.message', { local_thread_id: selected.value, message: normalized, ...(remote.length ? { attachments: remote } : {}) });
     if (current !== generation) return false;
-    if (result.status !== 'succeeded') throw new Error(result.errorSummary || result.errorCode);
     status.value = '';
-    // The command is accepted before the model finishes.  Keep the live
-    // subscription open and refresh once so the user's turn appears
-    // immediately; subsequent assistant deltas arrive through the socket.
-    await loadHistory();
+    if (socket?.readyState !== WebSocket.OPEN) await loadHistory();
     return true;
   } catch (error) {
-    if (current === generation) status.value = String(error);
+    if (current === generation) status.value = error instanceof Error ? error.message : String(error);
     return false;
   } finally {
     if (current === generation) sending.value = false;
@@ -236,19 +268,22 @@ async function sendMessage(content: string, attachments: unknown[] = []): Promis
 async function stopMessage(): Promise<void> {
   const thread = selected.value;
   if (!thread) return;
-  generation += 1;
-  historyRequest += 1;
-  commandAbort?.abort();
-  commandAbort = null;
-  historyAbort?.abort();
-  historyAbort = null;
-  historyLoading.value = false;
-  sending.value = false;
-  try {
-    const result = await runInterlinkCommand({ to: props.target, kind: 'thread.cancel', args: { local_thread_id: thread, ...(props.workspaceId ? { workspace_id: props.workspaceId } : {}) } });
-    if (result.status !== 'succeeded') throw new Error(result.errorSummary || result.errorCode);
+  if (commandAbort || historyLoading.value) {
+    stop();
     await loadHistory();
-  } catch (error) { status.value = String(error); }
+    return;
+  }
+  const current = generation;
+  sending.value = true;
+  try {
+    await command('thread.cancel', { local_thread_id: thread });
+    if (current !== generation) return;
+    await loadHistory();
+  } catch (error) {
+    if (current === generation) status.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (current === generation) sending.value = false;
+  }
 }
 defineExpose({ messages, busy, sendMessage, stopMessage, reload: loadHistory });
 watch(() => [props.target, props.workspaceId, props.openThreadId], ([target, workspaceId, id], previous) => {

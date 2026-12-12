@@ -1,0 +1,55 @@
+import { ScrollView } from "std-widgets.slint";
+import { Action, ModalDialog } from "../../wunder-desktop/frontend/ui/components.slint";
+import { I18n } from "../../wunder-desktop/frontend/ui/i18n.slint";
+import { Theme } from "../../wunder-desktop/frontend/ui/theme.slint";
+
+export component RemoteApproval inherits ModalDialog {
+    in property <string> title;
+    in property <string> message;
+    callback decided(bool);
+
+    card-width: 400px;
+    card-height: 250px;
+    dismissed => { root.decided(false); }
+
+    Text {
+        height: 22px;
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.font-md;
+        font-weight: 700;
+        overflow: elide;
+    }
+    body := ScrollView {
+        vertical-stretch: 1;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, description.preferred-height);
+        description := Text {
+            width: body.visible-width;
+            text: root.message;
+            color: Theme.text-secondary;
+            font-size: Theme.font-sm;
+            wrap: word-wrap;
+            vertical-alignment: top;
+        }
+    }
+    HorizontalLayout {
+        height: 42px;
+        spacing: Theme.space-2;
+        Action {
+            horizontal-stretch: 1;
+            label: I18n.ap_deny;
+            show-label: true;
+            primary: true;
+            clicked => { root.decided(false); }
+        }
+        Action {
+            horizontal-stretch: 1;
+            label: I18n.ap_allow_once;
+            show-label: true;
+            danger: true;
+            clicked => { root.decided(true); }
+        }
+    }
+}

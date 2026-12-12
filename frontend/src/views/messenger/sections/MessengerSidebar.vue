@@ -102,7 +102,7 @@
             <button
               class="messenger-sidebar-workspace-menu"
               type="button"
-              :disabled="newRemoteThreadKey === entry.key || Boolean(resolveDisabledReason(entry.node, 'thread.create'))"
+              :disabled="Boolean(newRemoteThreadKey || resolveDisabledReason(entry.node, 'thread.create'))"
               :title="t('chat.newSession')"
               :aria-label="t('chat.newSession')"
               @click.stop="createRemoteThread(entry)"
@@ -111,6 +111,10 @@
               <i v-else class="fa-solid fa-plus" aria-hidden="true"></i>
             </button>
           </div>
+          <button v-if="newRemoteThreadKey === entry.key && creatingNeedsApproval"
+            class="interlink-create-cancel" type="button" @click="cancelThreadCreation">
+            {{ t('interlink.operation.waitApproval') }} · {{ t('common.cancel') }}
+          </button>
           <InterlinkThreadTree
             v-if="isSelectedLocalEntry(entry) && expandedWorkspaceKey === entry.key"
             :items="selectedRemoteThreads"
@@ -185,7 +189,7 @@
 
     <!-- Lower region: cloud working-directory interaction area (B2). -->
     <div class="messenger-sidebar-files-region" :style="filesRegionStyle">
-      <WorkspaceFilesPanel />
+      <WorkspaceFilesPanel :node="remoteInterlinkNode" :shadow-api="shadowApi" :workspace-id="selectedRemoteWorkspaceId" />
     </div>
 
     <div ref="footerEl" class="messenger-sidebar-footer">
@@ -232,16 +236,17 @@ import MessengerThreadTree from './MessengerThreadTree.vue';
 import InterlinkThreadTree from '@/views/messenger/interlink/InterlinkThreadTree.vue';
 import WorkspaceFilesPanel from '@/views/messenger/workspace/WorkspaceFilesPanel.vue';
 import { useInterlinkNodes } from '@/views/messenger/interlink/useInterlinkNodes';
+import { useInterlinkShadow } from '@/views/messenger/interlink/useInterlinkShadow';
 import { useInterlinkNodeTarget } from '@/views/messenger/interlink/interlinkNodeTarget';
 import {
-  fetchInterlinkShadow,
   fetchInterlinkWorkspaceOrder,
   interlinkDeviceTarget,
   saveInterlinkWorkspaceOrder
 } from '@/api/interlink';
-import type { InterlinkNode, InterlinkShadow, InterlinkShadowThread } from '@/api/interlink';
+import type { InterlinkNode, InterlinkShadowThread } from '@/api/interlink';
 import {
   DISABLED_REASON_KEY,
+  INTERLINK_NODE_MAX_RENDERED,
   interlinkWorkspaceRows,
   isDeviceNode,
   nodeTypeIcon,
@@ -251,7 +256,7 @@ import {
   statusLabelKey,
   type InterlinkWorkspaceRow
 } from '@/views/messenger/interlink/interlinkNodeModel';
-import { runInterlinkCommand } from '@/views/messenger/interlink/interlinkCommandRunner';
+import { interlinkCommandError, runInterlinkCommand } from '@/views/messenger/interlink/interlinkCommandRunner';
 import {
   applyWorkspaceOrder,
   moveWorkspaceRow
@@ -311,7 +316,10 @@ const workspaceMetaLabel = computed(() => {
 
 // ------------------------------------------------- 设备与本地工作区（§6.3）
 
-const interlink = useInterlinkNodes({});
+const interlink = useInterlinkNodes({
+  active: computed(() => !settingsActive.value),
+  pageSize: INTERLINK_NODE_MAX_RENDERED
+});
 const {
   target: interlinkTarget,
   deviceId: interlinkDeviceId,
@@ -322,7 +330,9 @@ const {
 } = useInterlinkNodeTarget();
 
 /** 节点 → 工作区行的映射是纯函数；上限在模型里统一收敛，不一次铺开。 */
-const workspaceRows = computed(() => interlinkWorkspaceRows(interlink.nodes.value || []));
+const workspaceRows = computed(() =>
+  interlinkWorkspaceRows(interlink.deviceNodes.value.filter((node) => node.node_id === interlinkDeviceId.value))
+);
 
 /** 设备已经在顶部标明，行内只显示工作区自身的名字。 */
 const workspaceRowLabel = (row: InterlinkWorkspaceRow): string =>
@@ -419,6 +429,7 @@ const toggleDeviceMenu = (): void => {
     closeDeviceMenu();
     return;
   }
+  if (Date.now() - interlink.lastLoadedAt.value > 2000) void interlink.load('poll');
   positionDeviceMenu();
   deviceMenuOpen.value = true;
 };
@@ -528,7 +539,8 @@ const handleRowDrop = (entry: { key: string }): void => {
     entry.key
   );
   if (!next) return;
-  workspaceOrder.value = next;
+  const prefix = `${interlinkTarget.value}@`;
+  workspaceOrder.value = [...next, ...workspaceOrder.value.filter((key) => !key.startsWith(prefix))];
   scheduleOrderSave();
 };
 
@@ -564,11 +576,20 @@ const remoteInterlinkNode = computed(() => {
   const deviceId = interlinkDeviceId.value;
   return deviceId ? interlink.nodes.value.find((item) => item.node_id === deviceId) || null : null;
 });
-const remoteShadow = ref<InterlinkShadow | null>(null);
+const shadowApi = useInterlinkShadow();
+const remoteShadow = shadowApi.shadow;
 const remoteThreadsLoading = ref(false);
 const remoteThreadsError = ref('');
 const remoteThreadToOpen = ref('');
 const newRemoteThreadKey = ref('');
+const creatingNeedsApproval = ref(false);
+let creation: AbortController | null = null;
+const cancelThreadCreation = () => {
+  creation?.abort();
+  creation = null;
+  newRemoteThreadKey.value = '';
+  creatingNeedsApproval.value = false;
+};
 let remoteShadowSerial = 0;
 let remoteThreadsAbort: AbortController | null = null;
 
@@ -635,29 +656,25 @@ const loadSelectedRemoteShadow = async (append = false): Promise<void> => {
   remoteThreadsAbort?.abort();
   remoteThreadsAbort = null;
   if (!append) {
-    remoteShadow.value = null;
     remoteLiveThreads.value = null;
     remoteThreadsTotal.value = 0;
   }
   remoteThreadsError.value = '';
   remoteThreadsLoading.value = false;
   const deviceId = interlinkDeviceId.value;
-  if (!interlinkRemoteSelected.value || !deviceId) return;
+  if (!interlinkRemoteSelected.value || !deviceId) {
+    shadowApi.reset();
+    return;
+  }
   const target = interlinkTarget.value;
-  const workspaceId = interlinkWorkspaceId.value;
+  const workspaceId = interlinkWorkspaceId.value || selectedRemoteWorkspaceId.value;
   const controller = new AbortController();
   remoteThreadsAbort = controller;
   remoteThreadsLoading.value = true;
   if (!append) {
-    try {
-      const next = await fetchInterlinkShadow(deviceId, { signal: controller.signal });
-      if (serial !== remoteShadowSerial) return;
-      remoteShadow.value = next;
-    } catch (error) {
-      if (serial !== remoteShadowSerial) return;
-      remoteShadow.value = null;
-      remoteThreadsError.value = String(error instanceof Error ? error.message : error || '');
-    }
+    await shadowApi.load(deviceId);
+    if (serial !== remoteShadowSerial) return;
+    remoteThreadsError.value = shadowApi.error.value;
   }
 
   // A full shadow gives an offline directory. When the device is reachable,
@@ -688,7 +705,7 @@ const loadSelectedRemoteShadow = async (append = false): Promise<void> => {
           ? Number(outcome.result?.total) || remoteLiveThreads.value.length
           : remoteLiveThreads.value.length;
       } else if (!selectedRemoteThreads.value.length) {
-        remoteThreadsError.value = outcome.errorSummary || outcome.errorCode || outcome.status;
+        remoteThreadsError.value = interlinkCommandError(outcome);
       }
     }
   }
@@ -721,6 +738,7 @@ const createRemoteThread = async (entry: InterlinkWorkspaceRow): Promise<void> =
   const target = interlinkDeviceTarget(entry.deviceId);
   const workspaceId = entry.workspaceId;
   const controller = new AbortController();
+  creation = controller;
   newRemoteThreadKey.value = entry.key;
   try {
     // The row button stops the click from toggling the tree, so explicitly
@@ -729,15 +747,20 @@ const createRemoteThread = async (entry: InterlinkWorkspaceRow): Promise<void> =
     // accepting a command result for the previous workspace.
     await writeInterlinkTarget(target, workspaceId);
     await nextTick();
+    if (controller.signal.aborted || selectedLocalRow.value?.key !== entry.key) return;
     expandedWorkspaceKey.value = entry.key;
     const outcome = await runInterlinkCommand({
       to: target,
       kind: 'thread.create',
       args: { ...(workspaceId ? { workspace_id: workspaceId } : {}) },
-      signal: controller.signal
+      signal: controller.signal,
+      onState: ({ record }) => {
+        if (creation === controller) creatingNeedsApproval.value = record?.approval_state === 'pending';
+      }
     });
+    if (controller.signal.aborted || selectedLocalRow.value?.key !== entry.key) return;
     if (outcome.status !== 'succeeded') {
-      throw new Error(outcome.errorSummary || outcome.errorCode || outcome.status);
+      throw new Error(interlinkCommandError(outcome));
     }
     const record = outcome.result && typeof outcome.result === 'object'
       ? outcome.result as Record<string, unknown>
@@ -758,16 +781,20 @@ const createRemoteThread = async (entry: InterlinkWorkspaceRow): Promise<void> =
       await loadSelectedRemoteShadow();
     }
   } catch (error) {
-    remoteThreadsError.value = String(error instanceof Error ? error.message : error || '');
+    if (creation === controller) remoteThreadsError.value = String(error instanceof Error ? error.message : error || '');
   } finally {
-    if (newRemoteThreadKey.value === entry.key) newRemoteThreadKey.value = '';
+    if (creation === controller) cancelThreadCreation();
   }
 };
 
+watch([interlinkTarget, interlinkWorkspaceId], () => {
+  remoteThreadToOpen.value = '';
+  if (creation && selectedLocalRow.value?.key !== newRemoteThreadKey.value) cancelThreadCreation();
+});
+
 watch(
-  () => `${interlinkTarget.value}\n${interlinkWorkspaceId.value}\n${resolveDisabledReason(remoteInterlinkNode.value, 'threads.list') || 'ready'}`,
+  () => `${interlinkTarget.value}\n${interlinkWorkspaceId.value || selectedRemoteWorkspaceId.value}\n${resolveDisabledReason(remoteInterlinkNode.value, 'threads.list') || 'ready'}`,
   () => {
-    remoteThreadToOpen.value = '';
     void loadSelectedRemoteShadow();
   },
   { immediate: true }
@@ -898,6 +925,7 @@ const nudgeResize = (delta: number) => {
 };
 
 onBeforeUnmount(() => {
+  cancelThreadCreation();
   remoteShadowSerial += 1;
   remoteThreadsAbort?.abort();
   remoteThreadsAbort = null;

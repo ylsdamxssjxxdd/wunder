@@ -18,7 +18,7 @@
 //! storage returns - never by loading the whole table; the CSV export is a
 //! single bounded page of [`CSV_PAGE_MAX`] rows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query as AxumQuery, State};
@@ -39,7 +39,7 @@ use crate::api::interlink_ws;
 use crate::auth as guard_auth;
 use crate::core::blocking;
 use crate::services::interlink::{
-    audit, commands, current_tunnel_signal, digest, janitor, registry, secret, LiveChannel,
+    audit, commands, current_tunnel_signal, digest, janitor, registry, secret,
 };
 use crate::services::presence::derive_device_status_with_tunnel;
 use crate::state::AppState;
@@ -175,6 +175,8 @@ fn client_family(client: &str) -> &'static str {
     let text = client.trim().to_ascii_lowercase();
     if text.contains("cli") {
         "cli"
+    } else if text.contains("android") || text.contains("phone") {
+        "android"
     } else if text.contains("web") || text.contains("browser") {
         "web"
     } else {
@@ -189,7 +191,8 @@ fn normalize_client_filter(value: Option<&str>) -> Option<Option<String>> {
     let lowered = value.unwrap_or("").trim().to_ascii_lowercase();
     match lowered.as_str() {
         "" => Some(None),
-        "desktop" | "cli" | "web" => Some(Some(lowered)),
+        "desktop" | "cli" | "web" | "android" => Some(Some(lowered)),
+        "phone" => Some(Some("android".to_string())),
         _ => None,
     }
 }
@@ -279,6 +282,7 @@ struct FleetRow {
     last_tunnel_at: Option<f64>,
     secret_version: i64,
     interlink_enabled: bool,
+    user_interlink_enabled: bool,
     revoked: bool,
     capabilities: Vec<String>,
     authorized_capabilities: Vec<String>,
@@ -307,6 +311,7 @@ impl FleetRow {
             "last_tunnel_at": self.last_tunnel_at,
             "secret_version": self.secret_version,
             "interlink_enabled": self.interlink_enabled,
+            "user_interlink_enabled": self.user_interlink_enabled,
             "revoked": self.revoked,
             "capabilities": self.capabilities,
             "authorized_capabilities": self.authorized_capabilities,
@@ -330,6 +335,7 @@ struct FleetAggregates {
     reconnecting: i64,
     offline: i64,
     desktop: i64,
+    android: i64,
     cli: i64,
     web: i64,
     rtt_p50_ms: Option<i64>,
@@ -349,6 +355,7 @@ impl FleetAggregates {
             "offline": self.offline,
             "by_client": {
                 "desktop": self.desktop,
+                "android": self.android,
                 "cli": self.cli,
                 "web": self.web,
             },
@@ -385,6 +392,7 @@ fn compute_aggregates(rows: &[FleetRow], total: i64) -> FleetAggregates {
             _ => out.offline += 1,
         }
         match client_family(&row.client) {
+            "android" => out.android += 1,
             "cli" => out.cli += 1,
             "web" => out.web += 1,
             _ => out.desktop += 1,
@@ -439,12 +447,10 @@ fn online_rate_24h(intervals: &[TunnelInterval], now: f64) -> Vec<Value> {
     for index in (0..ONLINE_RATE_BUCKETS).rev() {
         let bucket_end = end - (index as f64 * BUCKET_WIDTH_S);
         let bucket_start = bucket_end - BUCKET_WIDTH_S;
-        let mut active_ids: Vec<&str> = Vec::new();
+        let mut active_ids = HashSet::new();
         for item in intervals {
             if item.to > bucket_start && item.from < bucket_end {
-                if !active_ids.contains(&item.device_id.as_str()) {
-                    active_ids.push(item.device_id.as_str());
-                }
+                active_ids.insert(item.device_id.as_str());
             }
         }
         buckets.push(json!({
@@ -457,13 +463,12 @@ fn online_rate_24h(intervals: &[TunnelInterval], now: f64) -> Vec<Value> {
 }
 
 fn distinct_device_count(intervals: &[TunnelInterval]) -> usize {
-    let mut ids: Vec<&str> = Vec::with_capacity(intervals.len());
-    for item in intervals {
-        if !ids.contains(&item.device_id.as_str()) {
-            ids.push(item.device_id.as_str());
-        }
-    }
-    ids.len().max(1)
+    intervals
+        .iter()
+        .map(|item| item.device_id.as_str())
+        .collect::<HashSet<_>>()
+        .len()
+        .max(1)
 }
 
 async fn get_fleet(
@@ -482,7 +487,7 @@ async fn get_fleet(
     let Some(client_filter) = normalize_client_filter(query.client.as_deref()) else {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "client filter must be one of desktop / cli / web".to_string(),
+            "client filter must be one of desktop / android / cli / web".to_string(),
         );
     };
     let Some(status_filter) = normalize_status_filter(query.status.as_deref()) else {
@@ -496,11 +501,7 @@ async fn get_fleet(
 
     // Live tunnels come from the in-process registry (bounded by connections);
     // everything else is a single bounded database round trip.
-    let live: Vec<LiveChannel> = registry().snapshot();
-    let live_by_device: HashMap<&str, &LiveChannel> = live
-        .iter()
-        .map(|channel| (channel.device_id.as_str(), channel))
-        .collect();
+    let live = registry();
     let now = now_unix_seconds();
 
     let storage = state.storage.clone();
@@ -509,24 +510,15 @@ async fn get_fleet(
         let (devices, total) = storage.list_cloud_devices(user_lookup.as_deref(), offset, limit)?;
         let (channels, _) =
             storage.list_interlink_channels(user_lookup.as_deref(), 0, FLEET_CHANNEL_WINDOW)?;
-        let mut revisions = HashMap::with_capacity(devices.len());
-        for device in devices.iter() {
-            revisions.insert(
-                device.device_id.clone(),
-                storage.get_interlink_shadow_revision(&device.device_id)?,
-            );
-        }
-        let mut sessions = HashMap::new();
-        for device in &devices {
-            sessions.insert(
-                device.device_id.clone(),
-                storage.count_cloud_device_sessions(&device.device_id, now)?,
-            );
-        }
-        Ok::<_, anyhow::Error>((devices, total, channels, revisions, sessions))
+        let ids = devices
+            .iter()
+            .map(|device| device.device_id.clone())
+            .collect::<Vec<_>>();
+        let activity = storage.cloud_device_activity(&ids, now)?;
+        Ok::<_, anyhow::Error>((devices, total, channels, activity))
     })
     .await;
-    let (devices, total, channels, revisions, sessions) = match fetched {
+    let (devices, total, channels, activity) = match fetched {
         Ok(value) => value,
         Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
@@ -542,12 +534,15 @@ async fn get_fleet(
     let mut rows: Vec<FleetRow> = Vec::with_capacity(devices.len());
     for device in devices.iter() {
         let patch = device.interlink.clone().unwrap_or_default();
-        let live_channel = live_by_device.get(device.device_id.as_str()).copied();
+        let current = live.by_device(&device.device_id);
+        let live_channel = current
+            .as_ref()
+            .filter(|_| !device.revoked && patch.allows_interlink());
         let tunnel_live = current_tunnel_signal(patch.last_tunnel_at, live_channel.is_some());
         // Same rules as the user-facing node list (§5.1): the tunnel signal
         // first, heartbeat freshness as the fallback; a revoked node is never
         // reported online (§13.5.18).
-        let mut status = if device.revoked {
+        let mut status = if device.revoked || !patch.allows_interlink() || tunnel_live.is_none() {
             NODE_STATUS_OFFLINE.to_string()
         } else {
             derive_device_status_with_tunnel(now, device.last_seen_at, ttl, tunnel_live).to_string()
@@ -579,8 +574,10 @@ async fn get_fleet(
             .or(channel_row.and_then(|row| row.rtt_ms));
         let resumed_count = channel_row.map(|row| row.resumed_count).unwrap_or(0);
 
+        let (shadow_revision, active_sessions) =
+            activity.get(&device.device_id).copied().unwrap_or_default();
         rows.push(FleetRow {
-            active_sessions: sessions.get(&device.device_id).copied().unwrap_or(0),
+            active_sessions,
             device_id: device.device_id.clone(),
             user_id: device.user_id.clone(),
             client: device.client.clone(),
@@ -597,11 +594,12 @@ async fn get_fleet(
             // `None` means "never configured" and reads as on, exactly as the
             // tunnel handler does.
             interlink_enabled: patch.interlink_enabled != Some(false),
+            user_interlink_enabled: patch.user_interlink_enabled != Some(false),
             revoked: device.revoked,
             capabilities,
             authorized_capabilities: authorized,
             policy_overrides: serde_json::to_value(&policy).unwrap_or_else(|_| json!({})),
-            shadow_revision: revisions.get(&device.device_id).copied().unwrap_or(0),
+            shadow_revision,
             rtt_ms,
             resumed_count,
         });
@@ -643,7 +641,7 @@ async fn get_fleet(
             "filter_scope": "page",
             "aggregates": aggregates.to_json(),
             "online_rate_24h": online_rate,
-            "live_channels": live.len(),
+            "live_channels": live.count(),
             "now": now,
         }
     }))
@@ -934,9 +932,9 @@ async fn patch_device_policy(
     let changed = next_policy != base_policy || capabilities_changed || enabled_changed;
 
     let patch = CloudDeviceInterlinkPatch {
-        interlink_enabled: Some(next_enabled),
-        capabilities: Some(capabilities_json),
-        policy_overrides: Some(policy_json),
+        interlink_enabled: normalized.interlink_enabled,
+        capabilities: normalized.capabilities.as_ref().map(|_| capabilities_json),
+        policy_overrides: (next_policy != base_policy).then_some(policy_json),
         ..Default::default()
     };
     let storage = state.storage.clone();
@@ -1467,6 +1465,7 @@ mod tests {
             last_tunnel_at: None,
             secret_version: 1,
             interlink_enabled: true,
+            user_interlink_enabled: true,
             revoked: false,
             capabilities: vec!["query.basic".to_string()],
             authorized_capabilities: vec!["query.basic".to_string()],
@@ -1547,7 +1546,12 @@ mod tests {
         );
         assert_eq!(normalize_client_filter(None), Some(None));
         // Unknown families are a refusal, never "no filter".
-        assert_eq!(normalize_client_filter(Some("phone")), None);
+        assert_eq!(
+            normalize_client_filter(Some("phone")),
+            Some(Some("android".into()))
+        );
+        assert_eq!(client_family("local_android"), "android");
+        assert_eq!(normalize_client_filter(Some("unknown")), None);
         assert_eq!(normalize_client_filter(Some("local_cli")), None);
 
         assert_eq!(

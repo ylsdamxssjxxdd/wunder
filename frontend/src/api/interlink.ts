@@ -16,7 +16,7 @@
 import api from './http';
 import type { ApiPayload, QueryParams } from './types';
 
-export type InterlinkNodeType = 'web' | 'desktop' | 'cli' | 'server';
+export type InterlinkNodeType = 'web' | 'desktop' | 'phone' | 'cli' | 'server';
 
 /** §5.1 统一状态模型的五个用户可见状态。 */
 export type InterlinkNodeStatus = 'online' | 'busy' | 'away' | 'reconnecting' | 'offline';
@@ -286,10 +286,9 @@ const normalizeNode = (raw: Record<string, unknown>): InterlinkNode => {
   };
 };
 
-/** 持久设备节点判定：只有蜂窝/命令行是「设备」，web 会话与 cloud 节点不是。 */
-const isDeviceNodeType = (value: unknown): boolean => {
+export const isDeviceNodeType = (value: unknown): boolean => {
   const type = String(value || '').trim().toLowerCase();
-  return type === 'desktop' || type === 'cli';
+  return type === 'desktop' || type === 'phone' || type === 'cli';
 };
 
 const countDeviceNodes = (nodes: InterlinkNode[]): number =>
@@ -299,7 +298,7 @@ const countReachableDeviceNodes = (nodes: InterlinkNode[]): number =>
   nodes.filter(
     (node) =>
       isDeviceNodeType(node.node_type) &&
-      ['online', 'busy'].includes(String(node.status || '').trim().toLowerCase())
+      node.connected && node.interlink_enabled
   ).length;
 
 export const fetchInterlinkNodes = async (

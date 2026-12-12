@@ -23,15 +23,20 @@ export const useInterlinkShadow = () => {
   let inflight: AbortController | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let serial = 0;
+  let currentDevice = '';
+  let pending: Promise<void> | null = null;
 
-  const load = async (deviceId: string): Promise<void> => {
+  const load = (deviceId: string): Promise<void> => {
     const target = String(deviceId || '').trim();
-    if (!target) {
-      shadow.value = null;
-      error.value = '';
-      return;
-    }
-    if (inflight) inflight.abort();
+    if (!target || target !== currentDevice) reset();
+    if (!target) return Promise.resolve();
+    if (pending) return pending;
+    currentDevice = target;
+    pending = fetchShadow(target);
+    return pending;
+  };
+
+  const fetchShadow = async (target: string): Promise<void> => {
     const controller = new AbortController();
     inflight = controller;
     const currentSerial = ++serial;
@@ -47,7 +52,10 @@ export const useInterlinkShadow = () => {
       error.value = resolveApiError(caught, '').message || '';
     } finally {
       if (currentSerial === serial) loading.value = false;
-      if (inflight === controller) inflight = null;
+      if (inflight === controller) {
+        inflight = null;
+        pending = null;
+      }
     }
   };
 
@@ -61,6 +69,8 @@ export const useInterlinkShadow = () => {
   };
 
   const reset = (): void => {
+    currentDevice = '';
+    pending = null;
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;

@@ -10,7 +10,7 @@ const { chromium } = require('playwright');
   const mutations = [];
   let failPolicy = false;
   const devices = Array.from({length:26}, (_,i) => ({device_id:`fixture_${i}`, user_id:'fixture_user', name:`Device ${i}`, client:'desktop',
-    connected:i===0, status:i===0?'online':'offline', session_active:i===0, active_sessions:i===0?1:0,
+    connected:i===0, status:i===0?'online':'offline', session_active:i===0, active_sessions:i===0?1:0, user_interlink_enabled:i!==1,
     interlink_enabled:true, revoked:false, capabilities:['query.basic'], authorized_capabilities:['query.basic','workspace.write','tool.exec:fixture']}));
   const server = http.createServer((req,res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -46,10 +46,12 @@ const { chromium } = require('playwright');
     await page.locator('#interlinkFleetOpen').click();
     await page.waitForFunction(()=>document.querySelectorAll('tbody tr').length===25);
     assert.match(await page.locator('tbody tr').first().innerText(), /已登录|Signed in/);
-    const write = page.locator('tbody tr').first().locator('label').filter({hasText:'workspace.write'}).locator('input');
+    assert.match(await page.locator('tbody tr').nth(1).innerText(), /用户已关闭|Disabled by user/);
+    const write = page.locator('tbody tr').first().locator('input[value="workspace.write"]');
     assert.equal(await write.isChecked(),true,'authorized grant remains checked despite absent negotiated capability');
     await page.getByRole('button',{name:/保存权限$|Save grants$/}).first().click();
     await page.waitForFunction(()=>!document.querySelector('.interlink-fleet-toolbar button').disabled);
+    assert.match(await page.getByRole('status').innerText(), /操作成功|Applied/);
     assert.ok(mutations[0].body.capabilities.includes('tool.exec:fixture'),'unrepresented grants preserved');
     failPolicy = true;
     await page.getByRole('button',{name:/保存权限$|Save grants$/}).first().click();

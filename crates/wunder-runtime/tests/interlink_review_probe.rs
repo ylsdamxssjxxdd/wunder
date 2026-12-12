@@ -368,6 +368,88 @@ async fn admin_logout_invalidates_every_user_surface() {
 }
 
 #[tokio::test]
+async fn phone_login_and_independent_interlink_switches() {
+    let context = build_context(|_| {}).await;
+    let user_id = create_user_id(&context, "fixture_mobile");
+    let store = &context.state.user_store;
+    let phone = store
+        .create_session_token_with_scope(&user_id, "local_android")
+        .unwrap()
+        .token;
+    let device_id = register_device(&context, &phone, "android", "fixture_phone").await;
+    let user = store.create_session_token(&user_id).unwrap().token;
+    let policy = format!("/wunder/admin/interlink/devices/{device_id}/policy");
+    let consent = format!("/wunder/interlink/nodes/{device_id}/enabled");
+    let admin = &context.admin_token;
+    for (path, token, payload, expected) in [
+        (&consent, &user, json!({"enabled": false}), StatusCode::OK),
+        (
+            &policy,
+            admin,
+            json!({"interlink_enabled": false}),
+            StatusCode::OK,
+        ),
+        (
+            &consent,
+            &user,
+            json!({"enabled": true}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &policy,
+            admin,
+            json!({"interlink_enabled": true}),
+            StatusCode::OK,
+        ),
+    ] {
+        let (status, body, _) = send_request(
+            &context.app,
+            Method::PATCH,
+            path,
+            Some(token),
+            &[],
+            Some(payload),
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+    }
+    let (status, body, _) = send_request(
+        &context.app,
+        Method::GET,
+        "/wunder/interlink/nodes?node_type=device&limit=1",
+        Some(&user),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["total"], 1);
+    assert_eq!(data["device_online"], 0);
+    let node = &data["nodes"][0];
+    assert_eq!(node["node_type"], "phone");
+    assert_eq!(node["connected"], false);
+    assert_eq!(node["meta"]["admin_enabled"], true);
+    assert_eq!(node["meta"]["user_enabled"], false);
+    assert_eq!(node["meta"]["interlink_enabled"], false);
+    let (status, body, _) = send_request(
+        &context.app,
+        Method::GET,
+        "/wunder/admin/interlink/fleet?client=android",
+        Some(admin),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let device = &body["data"]["devices"][0];
+    assert_eq!(device["device_id"], device_id);
+    assert_eq!(device["user_interlink_enabled"], false);
+    assert_eq!(device["active_sessions"], 1);
+    assert_eq!(device["connected"], false);
+}
+
+#[tokio::test]
 async fn device_revocation_invalidates_cloud_and_interlink() {
     let context = build_context(|_| {}).await;
     let user_id = create_user_id(&context, "fixture_account");

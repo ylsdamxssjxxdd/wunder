@@ -679,7 +679,7 @@ CREATE TABLE IF NOT EXISTS cloud_devices (
               last_seen_at REAL,
               created_at REAL,
               revoked INTEGER NOT NULL DEFAULT 0
-            , node_secret_hash TEXT, secret_version INTEGER NOT NULL DEFAULT 0, interlink_enabled INTEGER, capabilities TEXT, policy_overrides TEXT, tunnel_connected INTEGER NOT NULL DEFAULT 0, last_tunnel_at REAL, secret_rotated_at REAL);
+            , node_secret_hash TEXT, secret_version INTEGER NOT NULL DEFAULT 0, interlink_enabled INTEGER, capabilities TEXT, policy_overrides TEXT, tunnel_connected INTEGER NOT NULL DEFAULT 0, last_tunnel_at REAL, secret_rotated_at REAL, user_interlink_enabled INTEGER);
 
 CREATE INDEX IF NOT EXISTS idx_cloud_devices_user_seen
               ON cloud_devices (user_id, last_seen_at);

@@ -1035,6 +1035,7 @@ pub struct CloudDeviceInterlinkPatch {
     pub node_secret_hash: Option<String>,
     pub secret_version: i64,
     pub interlink_enabled: Option<bool>,
+    pub user_interlink_enabled: Option<bool>,
     pub capabilities: Option<String>,
     pub policy_overrides: Option<String>,
     pub tunnel_connected: Option<bool>,
@@ -1042,6 +1043,12 @@ pub struct CloudDeviceInterlinkPatch {
     /// Instant of the last secret rotation; the previous `secret_version` stays
     /// acceptable for a dual-key grace window (24h) from this moment.
     pub secret_rotated_at: Option<f64>,
+}
+
+impl CloudDeviceInterlinkPatch {
+    pub fn allows_interlink(&self) -> bool {
+        self.interlink_enabled != Some(false) && self.user_interlink_enabled != Some(false)
+    }
 }
 
 /// One live (or recently closed) interlink tunnel channel.

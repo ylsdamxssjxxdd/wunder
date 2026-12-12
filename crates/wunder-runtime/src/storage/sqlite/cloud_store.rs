@@ -12,7 +12,7 @@ use rusqlite::{params, params_from_iter, OptionalExtension, TransactionBehavior}
 /// `read_cloud_device` maps these positions, so the two must stay in sync.
 const CLOUD_DEVICE_COLUMNS: &str = "device_id, user_id, client, name, os, arch, app_version, \
     last_seen_at, created_at, revoked, node_secret_hash, secret_version, interlink_enabled, \
-    capabilities, policy_overrides, tunnel_connected, last_tunnel_at, secret_rotated_at";
+    capabilities, policy_overrides, tunnel_connected, last_tunnel_at, secret_rotated_at, user_interlink_enabled";
 
 pub(super) trait SqliteCloudStorage {
     fn find_cloud_device_by_identity_impl(
@@ -470,6 +470,7 @@ impl SqliteStorage {
             tunnel_connected: row.get::<_, Option<i64>>(15)?.map(|value| value != 0),
             last_tunnel_at: row.get(16)?,
             secret_rotated_at: row.get(17)?,
+            user_interlink_enabled: row.get::<_, Option<i64>>(18)?.map(|value| value != 0),
         };
         Ok(CloudDeviceRecord {
             device_id: row.get(0)?,

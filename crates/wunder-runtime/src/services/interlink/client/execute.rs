@@ -200,17 +200,6 @@ pub fn preflight(
     if !capability_allowed(&spec.kind, capabilities) || !capability_allowed(&spec.kind, declared) {
         return Preflight::Reject(ERR_CAP_DENIED, "none");
     }
-    // Thread control is the normal chat surface of a connected workspace.  It
-    // is intentionally admitted without a second local prompt: the user has
-    // already authenticated the device and explicitly opened this workspace
-    // from the cloud UI.  File mutations and tool execution still follow the
-    // local approval policy below.
-    if matches!(
-        spec.kind.as_str(),
-        CMD_THREAD_CREATE | CMD_THREAD_MESSAGE | CMD_THREAD_CANCEL | CMD_THREAD_ANSWER
-    ) {
-        return Preflight::Allow;
-    }
     match gate.decide_plan(&spec.kind, &spec.actor, policy, now) {
         ApprovalPlan::AutoAllow => Preflight::Allow,
         ApprovalPlan::RequirePrompt => Preflight::NeedPrompt,
@@ -2540,7 +2529,7 @@ mod tests {
     }
 
     #[test]
-    fn thread_control_is_admitted_without_a_second_local_prompt() {
+    fn remote_thread_control_respects_local_decisions() {
         let gate = ApprovalGate::default();
         let caps = vec!["thread.drive".to_string()];
         for kind in [
@@ -2551,8 +2540,11 @@ mod tests {
         ] {
             assert_eq!(
                 preflight(&spec(kind, json!({})), &caps, &caps, &gate, "prompt", 0.0),
-                Preflight::Allow,
-                "{kind} should follow the connected workspace chat path"
+                Preflight::NeedPrompt
+            );
+            assert_eq!(
+                preflight(&spec(kind, json!({})), &caps, &caps, &gate, "deny_all", 0.0),
+                Preflight::Reject(ERR_APPROVAL_REJECTED, APPROVAL_REJECTED)
             );
         }
     }

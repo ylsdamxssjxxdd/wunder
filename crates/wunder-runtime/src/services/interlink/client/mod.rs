@@ -628,14 +628,13 @@ impl ClientInner {
     /// declared, recomputed so a capability the server handed out by mistake is
     /// still refused (docs §9.2 three-way intersection).
     fn declared_capabilities(&self) -> Vec<String> {
-        let mut capabilities = declared_capabilities(&NodePlatform::detect(&self.state));
-        if !cloud::shared()
-            .session()
-            .is_some_and(|session| session.interlink.full_shadow)
-        {
-            capabilities.retain(|cap| cap != CAP_SHADOW_FULL);
+        match self.session().map(|session| session.interlink) {
+            Some(sharing) if sharing.enabled && sharing.full_shadow => {
+                declared_capabilities(&NodePlatform::detect(&self.state))
+            }
+            Some(sharing) if sharing.enabled => vec![CAP_SHADOW_MINIMAL.to_string()],
+            _ => Vec::new(),
         }
-        capabilities
     }
 
     fn set_capabilities(&self, caps: Vec<String>) {
@@ -1594,6 +1593,12 @@ impl ClientInner {
                 inner.forget_forwarder(&owned_thread, &forwarder_id);
                 return;
             }
+            let live = inner
+                .state
+                .kernel
+                .orchestrator
+                .change_hub
+                .subscribe_live(&owned_thread);
             // Snapshot first, then deltas from the durable cursor.
             let (snapshot, cursor) = thread_snapshot(&inner, &user_id, &owned_thread).await;
             // `snapshot: true` is what makes the server relay this as the
@@ -1633,6 +1638,7 @@ impl ClientInner {
                 writer.clone(),
                 owned_thread.clone(),
                 receiver,
+                live,
                 cancel,
             )
             .await;
@@ -1711,6 +1717,7 @@ async fn forward_changes(
     writer: Arc<TunnelWriter>,
     thread_id: String,
     mut receiver: mpsc::Receiver<crate::ThreadChangeFrame>,
+    mut live: tokio::sync::broadcast::Receiver<crate::schemas::StreamEvent>,
     cancel: CancellationToken,
 ) {
     use crate::ThreadChangeFrame;
@@ -1720,18 +1727,34 @@ async fn forward_changes(
             _ = cancel.cancelled() => return,
             _ = writer.cancel.cancelled() => return,
             _ = stop.cancelled() => return,
+            event = live.recv() => {
+                let event = match event {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                if event.event != "thread_item_tail" || writer.control.capacity() <= CONTROL_QUEUE_CAPACITY / 2 {
+                    continue;
+                }
+                writer.try_send_frame(
+                    FRAME_EVENT,
+                    None,
+                    json!({
+                        "kind": EVENT_THREAD,
+                        "thread_id": thread_id,
+                        "payload": {"event": event.event, "data": event.data},
+                    }),
+                );
+            }
             frame = receiver.recv() => {
                 let Some(frame) = frame else { return };
-                let (payload, is_baseline) = match &frame {
+                let payload = match &frame {
                     ThreadChangeFrame::Change { event, data, .. } => {
-                        (json!({ "event": event, "data": data }), false)
+                        json!({ "event": event, "data": data })
                     }
-                    // A trimmed window means the view must reload atomically:
-                    // carry the snapshot itself as the payload and flag it, so
-                    // the cloud view takes its replace branch (§7.4).
-                    ThreadChangeFrame::SnapshotRequired { data } => (data.clone(), true),
+                    ThreadChangeFrame::SnapshotRequired { .. } => json!({ "overflow": true }),
                     ThreadChangeFrame::Overflow { cursor, .. } => {
-                        (json!({ "overflow": true, "cursor": cursor }), false)
+                        json!({ "overflow": true, "cursor": cursor })
                     }
                 };
                 // Never lose a final update silently: reconnect all viewers
@@ -1743,7 +1766,6 @@ async fn forward_changes(
                         "kind": EVENT_THREAD,
                         "thread_id": thread_id,
                         "seq": frame.seq(),
-                        "snapshot": is_baseline,
                         "payload": payload,
                     }),
                 ) { writer.cancel.cancel(); return; }
@@ -2117,7 +2139,10 @@ async fn request_decision(
 ) -> Option<String> {
     let now = now_ts();
     let window = approval::window_seconds(spec.approval_expires_at, spec.timeout_s, now);
-    let expires_at = spec.approval_expires_at.unwrap_or_else(|| now + window);
+    let expires_at = spec
+        .approval_expires_at
+        .unwrap_or(f64::INFINITY)
+        .min(now + window);
     let approval_id = spec
         .approval_id
         .clone()

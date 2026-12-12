@@ -208,6 +208,11 @@ impl PostgresInterlinkStorage for PostgresStorage {
             sets.push(format!("interlink_enabled = ${idx}"));
             idx += 1;
         }
+        if let Some(enabled) = patch.user_interlink_enabled {
+            values.push(Box::new(enabled));
+            sets.push(format!("user_interlink_enabled = ${idx}"));
+            idx += 1;
+        }
         if let Some(capabilities) = &patch.capabilities {
             push_str!("capabilities", capabilities);
         }
@@ -466,29 +471,20 @@ impl PostgresInterlinkStorage for PostgresStorage {
             return Ok(Vec::new());
         }
         let mut conn = self.conn()?;
-        let mut out = Vec::with_capacity(ids.len());
-        // The node list is capped at 60 devices (api layer): fixed per-id
-        // lookups avoid dynamic IN-list building and stay one round trip each.
-        for device_id in ids {
-            let row = conn
-                .query_opt(
-                    "SELECT revision, workspaces FROM interlink_node_shadows WHERE device_id = $1",
-                    &[&device_id],
-                )?
-                .map(|row| {
-                    (
-                        row.get::<_, Option<i64>>(0).unwrap_or(0),
-                        row.get::<_, Option<String>>(1),
-                    )
-                });
-            let (revision, workspaces) = row.unwrap_or((0, None));
-            out.push(InterlinkShadowOverview {
-                device_id,
-                revision,
-                workspaces,
-            });
-        }
-        Ok(out)
+        let rows = conn.query(
+            "SELECT ids.device_id, COALESCE(shadow.revision, 0), shadow.workspaces
+             FROM unnest($1::text[]) WITH ORDINALITY AS ids(device_id, position)
+             LEFT JOIN interlink_node_shadows shadow USING (device_id) ORDER BY ids.position",
+            &[&ids],
+        )?;
+        Ok(rows
+            .iter()
+            .map(|row| InterlinkShadowOverview {
+                device_id: row.get(0),
+                revision: row.get(1),
+                workspaces: row.get(2),
+            })
+            .collect())
     }
 
     fn delete_interlink_shadow_impl(&self, device_id: &str) -> Result<()> {

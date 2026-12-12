@@ -445,7 +445,14 @@ impl DesktopRuntime {
             );
         }
         step_start = Instant::now();
-        ensure_desktop_identity(state.as_ref(), &user_id, &desktop_token)?;
+        {
+            let _identity_lock = wunder_server::process_file_lock::ProcessFileLock::acquire(
+                &wunder_home.join("config/local-identity.lock"),
+                std::time::Duration::from_secs(8),
+            )
+            .await?;
+            ensure_desktop_identity(state.as_ref(), &user_id, &desktop_token)?;
+        }
         log_startup_segment(
             startup_enabled,
             "bridge-runtime",

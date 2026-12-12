@@ -2353,7 +2353,7 @@ component AccountPage inherits Rectangle {
                 alignment: start;
 
                 if !root.logged-in : SheetCard {
-                    CardTitle { title: "登录云端"; subtitle: "登录后本机成为可被云端控制的设备，并可切换到云端会话。"; }
+                    CardTitle { title: "登录云端"; subtitle: "登录后可切换到云端会话。本机共享默认关闭。"; }
                     MobileFormField { label: "服务地址"; placeholder: "https://your-server"; text <=> root.server-draft; }
                     MobileFormField { label: "用户名"; placeholder: "用户名"; text <=> root.user-draft; }
                     MobileFormField { label: "密码"; placeholder: "密码"; secret: true; text <=> root.password-draft; }
@@ -2412,12 +2412,12 @@ component AccountPage inherits Rectangle {
                         }
                         SettingRow {
                             label: "允许远程访问本地";
-                            note: "云端与其他已登录设备可向本机发起审批后的操作";
+                            note: "开启后只共享设备摘要，文件与线程需另行开启";
                             ThemeSwitch { checked: root.inbound-enabled; toggled => { root.set-sharing(!root.inbound-enabled, root.full-shadow); } }
                         }
                         SettingRow {
-                            label: "共享工作区与线程目录";
-                            note: "远程设备可浏览工作区与线程目录";
+                            label: "共享工作区与线程";
+                            note: "允许读取文件和线程，写入和会话操作需本机审批";
                             last: true;
                             ThemeSwitch { checked: root.full-shadow; enabled: root.inbound-enabled; toggled => { root.set-sharing(root.inbound-enabled, !root.full-shadow); } }
                         }

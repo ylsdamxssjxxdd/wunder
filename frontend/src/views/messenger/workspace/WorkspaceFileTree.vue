@@ -30,7 +30,7 @@
     <div v-else-if="!rows.length" class="workspace-files-state is-empty">
       <i class="fa-regular fa-folder-open" aria-hidden="true"></i>
       <span class="workspace-files-state-text">{{ props.emptyText || t('messenger.filesArea.empty') }}</span>
-      <span class="workspace-files-state-hint">{{ props.emptyHint || defaultEmptyHint }}</span>
+      <span v-if="props.emptyHint || !props.remote" class="workspace-files-state-hint">{{ props.emptyHint || defaultEmptyHint }}</span>
     </div>
 
     <div v-else class="workspace-files-rows" :style="rowsStyle">

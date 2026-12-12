@@ -1,6 +1,6 @@
 //! Cloud access surface for locally logged-in desktop/cli clients.
 //!
-//! User-facing endpoints (bearer token, `local_desktop`/`local_cli` scope only):
+//! User-facing endpoints (bearer token, `local_desktop`/`local_android`/`local_cli` scope only):
 //! device registration, account overview, exposed model list, the OpenAI
 //! compatible call proxy (quota admission + per-user concurrency queue) and the
 //! idempotent device-log upload. Admin endpoints for the bridge are exported as
@@ -336,7 +336,7 @@ async fn authenticate_cloud_with_registration(
         return Err(cloud_error(
             StatusCode::FORBIDDEN,
             CODE_CLOUD_SCOPE_FORBIDDEN,
-            "cloud access requires a local_desktop or local_cli session",
+            "cloud access requires a local_desktop, local_android or local_cli session",
             None,
         ));
     }

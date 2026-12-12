@@ -719,19 +719,6 @@ impl CloudService {
     /// so the device shows up online right away. Every failure is recorded in
     /// the connection state machine only.
     pub async fn startup_probe(&self, config_store: &ConfigStore) {
-        // Sessions written before the connected-workspace settings existed had
-        // `enabled=false/full_shadow=false` by deserialization default.  Treat
-        // that legacy state as an unconfigured preference once, so upgrading a
-        // desktop immediately publishes its real workspace catalog.  A later
-        // explicit toggle is marked configured and is preserved.
-        if let Ok(_file_lock) = self.acquire_session_file_lock().await {
-            let base = self.session_base_dir();
-            if let Some(mut session) = CloudSessionFile::load_for(&base, &self.client_kind()) {
-                if session.interlink.migrate_workspace_sharing() && session.save(&base).is_ok() {
-                    self.install_session(session);
-                }
-            }
-        }
         if self.session().is_none() {
             let config = config_store.clone();
             tokio::spawn(async move {
@@ -904,14 +891,6 @@ impl CloudService {
             preferences_sync_enabled: true,
             interlink: super::session::InterlinkSessionConfig::default(),
         };
-        // A local form signs in to participate in the connected workspace by
-        // default. The published shadow is metadata only (workspace names,
-        // relative directory entries and thread summaries); file bodies remain
-        // on demand behind command policy and approval. Users or organisation
-        // policy can still disable this from settings.
-        session.interlink.enabled = true;
-        session.interlink.full_shadow = true;
-        session.interlink.sharing_configured = true;
         session.account = Some(CloudAccountSnapshot {
             max_concurrent_calls,
             ..self.fetch_account(&session).await?
@@ -1023,14 +1002,7 @@ impl CloudService {
             .as_str()
             .ok_or_else(|| anyhow!("missing device identity"))?
             .to_string();
-        session.interlink.node_secret = None;
-        session.interlink.secret_version = 0;
-        // A newly adopted local form must present the same connected workspace
-        // contract as a password login. It gets its own device credential, and
-        // inherits no file-content publishing capability.
-        session.interlink.enabled = true;
-        session.interlink.full_shadow = true;
-        session.interlink.sharing_configured = true;
+        session.interlink = Default::default();
         session.logged_in_at = super::reporter::now_unix_seconds();
         session.save(&self.session_base_dir())?;
         self.install_session(session);
@@ -1195,8 +1167,7 @@ impl CloudService {
         let _lock = self.acquire_session_file_lock().await?;
         let mut session = self.session().ok_or_else(|| anyhow!(CloudSessionExpired))?;
         session.interlink.enabled = enabled;
-        session.interlink.full_shadow = full_shadow;
-        session.interlink.sharing_configured = true;
+        session.interlink.full_shadow = enabled && full_shadow;
         session.save(&self.session_base_dir())?;
         self.install_session(session);
         // Finish the old generation before its next handshake offers new grants.

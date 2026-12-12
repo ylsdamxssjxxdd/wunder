@@ -63,6 +63,20 @@ test('applyWorkspaceOrder reorders, appends new rows and drops stale keys', () =
 });
 
 
+test('phone visibility, live connection and negotiated access are independent', async () => {
+  const model = await import('../../src/views/messenger/interlink/interlinkNodeModel');
+  const phone = { ...asNode('fixture-phone'), node_type: 'phone', interlink_enabled: true };
+  assert.equal(model.isDeviceNode(phone), true);
+  assert.equal(model.nodeTypeLabelKey(phone.node_type), 'interlink.nodeType.phone');
+  assert.equal(model.interlinkWorkspaceRows([phone]).length, 1);
+  assert.equal(model.isDeviceNode({ ...phone, node_type: 'web' }), false);
+  assert.equal(model.isNodeReachable({ ...phone, connected: false }), false);
+  assert.equal(model.isNodeReachable({ ...phone, interlink_enabled: false }), false);
+  phone.meta = { allowed_commands: ['node.summary'] };
+  assert.equal(model.resolveDisabledReason(phone, 'workspace.read'), 'capability');
+  assert.equal(model.resolveDisabledReason(phone, 'node.summary'), null);
+});
+
 test('moveWorkspaceRow lands the dragged row on the target slot', () => {
   const keys = ['cloud', 'device:a', 'device:b', 'device:c'];
   // 向下拖：落到目标行原槽位，目标行及其后整体后移。

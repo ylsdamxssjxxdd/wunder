@@ -450,12 +450,14 @@ fn push_cloud_status(app: &MainWindow, status: CloudStatusView) {
     app.set_cloud_last_error(last_error.into());
     app.set_cloud_last_success(last_success_at.into());
     app.set_cloud_next_retry(next_retry_at.into());
-    if logged_in {
+    if logged_in && (!expired || !was_logged_in) {
         app.set_cloud_server_draft(server.into());
         app.set_cloud_user_draft(username.into());
     }
-    app.set_cloud_pass_draft("".into());
-    app.set_cloud_error("".into());
+    if logged_in != was_logged_in {
+        app.set_cloud_pass_draft("".into());
+        app.set_cloud_error("".into());
+    }
 }
 
 // One bounded background read keeps the settings card and sidebar synchronized
@@ -560,15 +562,22 @@ fn bind_cloud(app: &MainWindow, api: Arc<NativeDesktop>) {
             return;
         }
         app.set_cloud_busy(true);
+        app.set_cloud_error("".into());
         let weak = app.as_weak();
         let backend = backend.clone();
-        std::thread::spawn(move || {
+        run_background(move || {
             let result = backend.cloud_set_local_sharing(enabled, full);
+            let previous = result.is_err().then(|| backend.cloud_status().ok()).flatten();
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_cloud_busy(false);
                 match result {
                     Ok(status) => push_cloud_status(&app, status),
-                    Err(error) => app.set_cloud_error(error.to_string().into()),
+                    Err(error) => {
+                        if let Some(status) = previous {
+                            push_cloud_status(&app, status);
+                        }
+                        app.set_cloud_error(error.to_string().into());
+                    }
                 }
             });
         });
@@ -597,6 +606,7 @@ fn bind_cloud(app: &MainWindow, api: Arc<NativeDesktop>) {
         app.set_cloud_error("".into());
         let weak = weak.clone();
         let api = login_api.clone();
+        app.set_cloud_pass_draft("".into());
         run_background(move || {
             let result = api.cloud_login(&server, &username, &password);
             let _ = weak.upgrade_in_event_loop(move |app| {
@@ -1178,6 +1188,8 @@ fn bind_settings(app: &MainWindow, api: Arc<NativeDesktop>) {
                 match result {
                     Ok(settings) => {
                         apply_settings(&app, settings);
+                        // 删除语音/图像等模型会让对应工具从目录里消失。
+                        crate::tools_ui::invalidate_catalog(&app);
                         app.set_status("模型配置已删除".into());
                         app.invoke_refresh_agents();
                     }

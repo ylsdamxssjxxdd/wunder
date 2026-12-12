@@ -124,6 +124,10 @@ impl SqliteInterlinkStorage for SqliteStorage {
             sets.push("interlink_enabled = ?");
             values.push(SqlValue::from(enabled as i64));
         }
+        if let Some(enabled) = patch.user_interlink_enabled {
+            sets.push("user_interlink_enabled = ?");
+            values.push(SqlValue::from(enabled as i64));
+        }
         if let Some(capabilities) = &patch.capabilities {
             sets.push("capabilities = ?");
             values.push(SqlValue::from(capabilities.clone()));
@@ -377,31 +381,19 @@ impl SqliteInterlinkStorage for SqliteStorage {
             return Ok(Vec::new());
         }
         let conn = self.open()?;
-        let mut out = Vec::with_capacity(ids.len());
-        // The node list is capped at 60 devices (api layer), so a fixed
-        // per-id lookup stays one round trip in practice and needs no dynamic
-        // IN-list building.
-        for device_id in ids {
-            let row = conn
-                .query_row(
-                    "SELECT revision, workspaces FROM interlink_node_shadows WHERE device_id = ?",
-                    params![device_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, Option<i64>>(0)?.unwrap_or(0),
-                            row.get::<_, Option<String>>(1)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let (revision, workspaces) = row.unwrap_or((0, None));
-            out.push(InterlinkShadowOverview {
-                device_id,
-                revision,
-                workspaces,
-            });
-        }
-        Ok(out)
+        let mut statement = conn.prepare(
+            "SELECT ids.value, COALESCE(shadow.revision, 0), shadow.workspaces
+             FROM json_each(?1) ids LEFT JOIN interlink_node_shadows shadow
+             ON shadow.device_id = ids.value ORDER BY ids.key",
+        )?;
+        let rows = statement.query_map([serde_json::to_string(&ids)?], |row| {
+            Ok(InterlinkShadowOverview {
+                device_id: row.get(0)?,
+                revision: row.get(1)?,
+                workspaces: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn delete_interlink_shadow_impl(&self, device_id: &str) -> Result<()> {

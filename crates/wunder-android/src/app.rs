@@ -3190,9 +3190,7 @@ fn start_tick(
         if state.target_rev != last_target_rev {
             ui.set_settings_chat_target(state.target);
             if state.target == 1 {
-                ui.set_sessions(ModelRc::from(Rc::new(VecModel::from(
-                    state.cloud_threads.clone(),
-                ))));
+                last_cloud_threads = u64::MAX;
                 let active = &state.cloud_active;
                 ui.set_thread_title(
                     if active.title.is_empty() {
@@ -3245,6 +3243,7 @@ fn start_tick(
                 ui.set_sessions(ModelRc::from(Rc::new(VecModel::from(
                     state.sessions.clone(),
                 ))));
+                last_sessions = state.sessions_rev;
                 ui.set_thread_title(state.title.as_str().into());
                 ui.set_thread_subtitle(state.subtitle.as_str().into());
                 ui.set_workspace_name(state.workspace.as_str().into());

@@ -41,6 +41,7 @@ impl SqliteSchemaStorage for SqliteStorage {
             )?;
         }
         if matches!(self.database_role, DatabaseRole::State) {
+            ensure_column(&tx, "cloud_devices", "user_interlink_enabled", "INTEGER")?;
             // 存量 state 库的归档工作区快照没有文件夹列：老库补建后，删掉工作区
             // 时就能记住文件夹，还原归档线程时才能把它放回原处。
             ensure_column(

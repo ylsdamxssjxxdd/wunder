@@ -294,9 +294,9 @@ import WorkspaceDocumentDialog from '@/components/workspace/WorkspaceDocumentDia
 import WorkspaceFileTree from './WorkspaceFileTree.vue';
 import WorkspacePropertiesDialog from './WorkspacePropertiesDialog.vue';
 import { useInterlinkNodeTarget } from '@/views/messenger/interlink/interlinkNodeTarget';
-import { useInterlinkNodes } from '@/views/messenger/interlink/useInterlinkNodes';
-import { useInterlinkShadow } from '@/views/messenger/interlink/useInterlinkShadow';
-import { listRemoteDirectory, readRemoteFile, runInterlinkCommand } from '@/views/messenger/interlink/interlinkCommandRunner';
+import type { InterlinkNode } from '@/api/interlink';
+import type { useInterlinkShadow } from '@/views/messenger/interlink/useInterlinkShadow';
+import { interlinkCommandError, listRemoteDirectory, readRemoteFile, runInterlinkCommand } from '@/views/messenger/interlink/interlinkCommandRunner';
 import {
   DISABLED_REASON_KEY,
   REMOTE_PREVIEW_MAX_BYTES,
@@ -442,20 +442,21 @@ const workspaceNewFileTemplates = computed<WorkspaceNewFileTemplate[]>(() => [
 // 目标工作区由路由 `?node=&ws=` 决定（侧栏工作区行是唯一入口），面板只跟随；
 // 云端与远程共用同一棵目录树、同一套行渲染，差异只在数据源与只读状态。
 
-const interlink = useInterlinkNodes({});
+const props = defineProps<{ node: InterlinkNode | null; shadowApi: ReturnType<typeof useInterlinkShadow>; workspaceId: string }>();
 const {
   target: interlinkTarget,
   deviceId: remoteInterlinkDeviceId,
-  workspaceId: interlinkWorkspaceId,
+  workspaceId: routeWorkspaceId,
   isRemote: interlinkIsRemote
 } = useInterlinkNodeTarget();
+const interlinkWorkspaceId = computed(() => routeWorkspaceId.value || props.workspaceId);
 
 /** 选中本地设备＝云端目录整块让位给影子视图（默认云端行为零变化）。 */
 const remoteInterlinkActive = computed(() => interlinkIsRemote.value);
 const remoteInterlinkNode = computed(() => {
   const deviceId = remoteInterlinkDeviceId.value;
   if (!deviceId) return null;
-  return interlink.nodes.value.find((item) => item.node_id === deviceId) || null;
+  return props.node?.node_id === deviceId ? props.node : null;
 });
 
 const listBlockedReason = computed(() => {
@@ -480,7 +481,7 @@ const remoteMutation = async (kind: string, args: Record<string, unknown>) => {
   });
   if (abort !== directoryAbort || target !== interlinkTarget.value || workspace !== interlinkWorkspaceId.value) throw new Error(t('common.cancel'));
   remoteOperationState.value = '';
-  if (outcome.status !== 'succeeded') throw new Error(outcome.errorSummary || outcome.errorCode || outcome.status);
+  if (outcome.status !== 'succeeded') throw new Error(interlinkCommandError(outcome));
 };
 const remoteOperationState = ref('');
 
@@ -578,7 +579,7 @@ const rootError = computed(() => String(tree.directories.get('')?.error || ''));
 // ----------------------------------------------------------------- shadow seed
 // 影子投影（§6.1）负责两件事：离线时仍有可浏览的目录快照；在线时先给内容再换实时列表。
 
-const shadowApi = useInterlinkShadow();
+const shadowApi = props.shadowApi;
 
 const remoteShadowWorkspace = computed<InterlinkShadowWorkspace | null>(() => {
   if (!remoteInterlinkActive.value) return null;
@@ -591,13 +592,11 @@ const remoteShadowWorkspace = computed<InterlinkShadowWorkspace | null>(() => {
     // then the panel stays empty instead of making an unsafe visual switch.
     return list.find((item) => item.workspace_id === wanted) || null;
   }
-  return list.find((item) => !item.workspace_id) || null;
+  return list.find((item) => !item.workspace_id) || list[0] || null;
 });
 
 const remoteTruncated = computed(() => remoteShadowWorkspace.value?.truncated === true);
-const remoteEmptyHint = computed(() =>
-  remoteInterlinkActive.value ? t('interlink.workspace.emptyShadow') : ''
-);
+const remoteEmptyHint = computed(() => listBlockedReason.value);
 
 const filesLoading = computed(() => {
   if (!remoteInterlinkActive.value) return rootLoading.value;
@@ -759,6 +758,7 @@ const seedTreeFromShadow = (): void => {
 };
 
 /** 进入一个远程工作区：先铺影子快照，在线时再把根目录换成实时列表。 */
+let enteringDirectory: typeof directoryAbort | null = null;
 const enterRemoteWorkspace = async (): Promise<void> => {
   if (!remoteInterlinkActive.value) return;
   const target = interlinkTarget.value;
@@ -768,8 +768,10 @@ const enterRemoteWorkspace = async (): Promise<void> => {
   directoryAbort.controller.abort();
   directoryAbort = createAbortHost();
   const request = directoryAbort;
+  enteringDirectory = request;
   closePreview();
   await shadowApi.load(deviceId || '');
+  if (enteringDirectory === request) enteringDirectory = null;
   // The target can change while the bounded shadow request is in flight. A
   // late completion must not seed its directory into the newly selected local
   // workspace.
@@ -2073,7 +2075,6 @@ watch(
     directoryRefresh.reset();
     directoryAbort.controller.abort();
     directoryAbort = createAbortHost();
-    shadowApi.reset();
     tree.reset();
     busy.value = false;
     uploadTarget.value = '';
@@ -2097,7 +2098,7 @@ watch(
 // Refresh only when listing becomes available; status polling must not rebuild
 // a tree that is already usable.
 watch(listBlockedReason, (reason, previous) => {
-  if (remoteInterlinkActive.value && previous && !reason && !shadowApi.loading.value) {
+  if (remoteInterlinkActive.value && previous && !reason && enteringDirectory !== directoryAbort) {
     void tree.loadDirectory('', { force: true });
   }
 });

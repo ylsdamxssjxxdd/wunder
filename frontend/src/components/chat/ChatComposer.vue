@@ -150,6 +150,7 @@
     <!-- 排队条只承载输入队列：当前轮还在跑时发出的消息先停在这里，可插话 / 编辑 / 删除 / 拖动排序。
          等待全局并发槽位的轮次已经算「发出」，留在聊天时间线里显示排队中。 -->
     <ComposerQueueStrip
+      v-if="!sendRemote"
       :session-id="activeQueueSessionId"
       @edit="handleQueueTurnEdit"
       @withdrawn="handleQueueTurnWithdrawn"
@@ -182,7 +183,7 @@
       <div class="composer-action-row">
         <div class="composer-action-group">
           <!-- 「+」放预设问题（点一下即填入草稿）；常驻状态格只列后台任务与子智能体。 -->
-          <div ref="plusMenuAnchorRef" class="composer-anchor">
+          <div v-if="!sendRemote" ref="plusMenuAnchorRef" class="composer-anchor">
             <button
               class="composer-plus-btn"
               type="button"
@@ -258,7 +259,7 @@
             </div>
           </div>
 
-          <ComposerStatusBar :session-id="targetSessionId" />
+          <ComposerStatusBar v-if="!sendRemote" :session-id="targetSessionId" />
         </div>
 
           <div class="composer-action-group composer-action-group--end">
@@ -266,7 +267,7 @@
                  大脑独立成钮，点击打开上下文卡片；占用统计取自唯一一份投影 sessionContextUsage.ts，
                  不在模型触发器或浮层里展示读数。 -->
             <!-- 手机把模型入口移到顶部标题区（对齐安卓版），输入区不再占模型位。 -->
-            <div v-if="!phoneLayout" ref="modelMenuAnchorRef" class="composer-anchor">
+            <div v-if="!phoneLayout && !sendRemote" ref="modelMenuAnchorRef" class="composer-anchor">
               <!-- 大脑 = 唯一上下文入口：点它直接打开上下文窗口卡片，不与模型名共用热区。 -->
               <button
                 class="composer-context-entry"
@@ -307,6 +308,7 @@
             </div>
 
             <ContextWindowCard
+              v-if="!sendRemote"
               v-model:open="contextCardOpen"
               :session-id="targetSessionId"
               :observed="contextUsage.ratio !== null"
@@ -333,7 +335,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue';
 import { ElMessage } from 'element-plus';
 import ComposerPresetQuestions from '@/components/chat/ComposerPresetQuestions.vue';
 import ComposerStatusBar from '@/components/chat/ComposerStatusBar.vue';
@@ -388,6 +390,10 @@ import {
 } from '@/views/messenger/workspace/workspaceChatReference';
 
 const props = defineProps({
+  sendRemote: {
+    type: Function as PropType<(content: string, attachments: unknown[]) => Promise<boolean>>,
+    default: null
+  },
   loading: {
     type: Boolean,
     default: false
@@ -540,7 +546,7 @@ const DRAFT_PERSIST_DEBOUNCE_MS = 240;
 let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
 const { t } = useI18n();
 const chatStore = useChatStore();
-const targetSessionId = computed(() => String(props.sessionId || chatStore.activeSessionId || '').trim());
+const targetSessionId = computed(() => props.sendRemote ? '' : String(props.sessionId || chatStore.activeSessionId || '').trim());
 
 type AttachmentPayload = {
   type: string;
@@ -713,7 +719,7 @@ const reasoningEffortOptions = computed(() =>
 );
 // 普通输入显示通用提示；问询轮次改成当前问题的输入提示。
 const inputPlaceholder = computed(() =>
-  props.inquiryActive ? t('chat.input.inquiryPlaceholder') : t('chat.input.placeholder')
+  props.sendRemote ? t('interlink.operation.sendHint') : props.inquiryActive ? t('chat.input.inquiryPlaceholder') : t('chat.input.placeholder')
 );
 const voiceTranscribingLabel = computed(() => t('messenger.world.voice.transcribing'));
 // §8.4 three approval tiers mapped onto the real `approval_mode` values.
@@ -762,7 +768,7 @@ const voiceTranscribing = computed(() => Boolean(props.voiceTranscribing));
 const hasSendableContent = computed(() =>
   Boolean(inputText.value.trim()) || attachments.value.length > 0 || hasInquirySelection.value
 );
-const stopButtonActive = computed(() => Boolean(props.loading) && !hasSendableContent.value);
+const stopButtonActive = computed(() => Boolean(props.loading) && (Boolean(props.sendRemote) || !hasSendableContent.value));
 const canSendOrStop = computed(() => {
 
   if (stopButtonActive.value) return true;
@@ -778,6 +784,7 @@ const slashCommandDefinitions: SlashCommandDefinition[] = [
 ];
 
 const commandQuery = computed(() => {
+  if (props.sendRemote) return null;
   const raw = String(inputText.value || '');
   const cursor = Math.max(0, Math.min(caretPosition.value, raw.length));
   const beforeCursor = raw.slice(0, cursor);
@@ -1772,6 +1779,10 @@ const uploadDroppedFilesToWorkspace = async (
  * 再以实际附件路径随下一条消息发送；重名文件不会跨批覆盖。
  */
 const ingestComposerFiles = async (tree: WorkspaceDroppedTree) => {
+  if (props.sendRemote) {
+    ElMessage.warning(t('interlink.operation.noUpload'));
+    return;
+  }
   const files = (Array.isArray(tree?.files) ? tree.files : []).filter((item) => Boolean(item?.file));
   const emptyDirectories = resolveEmptyDropDirectories(tree?.directories || [], files);
   if (!files.length && !emptyDirectories.length) return;
@@ -2208,12 +2219,18 @@ const handleSend = async () => {
     approvalMode: approvalModeValue.value,
     hasInquirySelection: hasInquirySelection.value
   });
-  emit('send', {
-    content,
-    attachments: payloadAttachments,
-    reasoningEffort: reasoningEffort.value,
-    approvalMode: approvalModeValue.value
-  });
+  if (props.sendRemote) {
+    if (props.loading) return;
+    const original = inputText.value;
+    if (!await props.sendRemote(content, payloadAttachments) || original !== inputText.value) return;
+  } else {
+    emit('send', {
+      content,
+      attachments: payloadAttachments,
+      reasoningEffort: reasoningEffort.value,
+      approvalMode: approvalModeValue.value
+    });
+  }
   inputText.value = '';
   commandMenuDismissed.value = false;
   caretPosition.value = 0;
@@ -2224,7 +2241,7 @@ const handleSend = async () => {
   focusComposerInputAtEnd();
   // 排队补水：这一轮若被挂进队列，排队条要立刻跟上；队列还没落库时
   // queue_enter 事件会再触发一次刷新，不会漏掉。
-  scheduleChatQueueRefresh(activeQueueSessionId.value, 0);
+  if (!props.sendRemote) scheduleChatQueueRefresh(activeQueueSessionId.value, 0);
 };
 
 const handleSendOrStop = async () => {

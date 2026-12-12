@@ -384,6 +384,7 @@ fn full_interlink_patch() -> CloudDeviceInterlinkPatch {
         node_secret_hash: Some("node-secret-digest-v1".to_string()),
         secret_version: 1,
         interlink_enabled: Some(true),
+        user_interlink_enabled: Some(false),
         capabilities: Some(r#"["query.basic","thread.drive"]"#.to_string()),
         policy_overrides: Some(r#"{"workspace.write":"deny"}"#.to_string()),
         tunnel_connected: Some(true),
@@ -399,6 +400,7 @@ fn default_interlink_patch() -> CloudDeviceInterlinkPatch {
         node_secret_hash: None,
         secret_version: 0,
         interlink_enabled: None,
+        user_interlink_enabled: None,
         capabilities: None,
         policy_overrides: None,
         tunnel_connected: Some(false),
@@ -657,6 +659,17 @@ fn exercise_interlink_channels_and_shadows(storage: Arc<dyn StorageBackend>) {
         synced_at: 400.0,
     };
     storage.upsert_interlink_shadow(&shadow).unwrap();
+    let ids = vec!["device-unknown".to_string(), shadow.device_id.clone()];
+    let activity = storage.cloud_device_activity(&ids, now_ts()).unwrap();
+    assert_eq!(activity[&ids[0]], (0, 0));
+    assert_eq!(activity[&ids[1]], (3, 0));
+    let overviews = storage.list_interlink_shadow_overviews(&ids).unwrap();
+    assert_eq!(overviews.len(), 2);
+    assert_eq!(overviews[0].device_id, ids[0]);
+    assert_eq!(overviews[0].revision, 0);
+    assert_eq!(overviews[1].device_id, ids[1]);
+    assert_eq!(overviews[1].revision, 3);
+    assert_eq!(overviews[1].workspaces, shadow.workspaces);
     let stored = storage
         .get_interlink_shadow("device-gamma")
         .unwrap()

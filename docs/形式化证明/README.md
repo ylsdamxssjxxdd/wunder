@@ -13,6 +13,7 @@
 - [安卓版长对话跟随滚动](./android-chat-scroll-follow/README.md)：发送/输出/键盘/切线程/卡片收起时尾部不回摆、阅读不被搬走
 - [思考流一致性验证](./思考流一致性验证/README.md)：桌面实时投影的思考条目与工具条目结算
 - [上下文缓存前缀](./context-cache-prefix/README.md)：压缩 / 图片预算 / 预算裁剪改写已发送前缀导致提供方缓存整段失效
+- [设备互通授权](./interlink-consent/README.md)：管理员和用户各自保留停用权
 
 ## 必做清单
 
@@ -23,6 +24,7 @@
 | 安卓版返回手势 | `android-back-navigation/models/BackGesture.tla` | 主题复验命令 | 旧模型复现连续吞返回，修复模型通过 |
 | 安卓版线程恢复 | `android-thread-resume/models/ThreadResume.tla` | 主题复验命令 | 旧版报占用，修复版可查看仍在运行的线程 |
 | 安卓版长对话跟随滚动 | `android-chat-scroll-follow/models/ScrollFollow.tla`（HEAD）、`ScrollFollowFixed.tla`（最终实现） | `scripts/check_chat_scroll_formal.py` | 旧实现三条规则各报反例；最终实现模型五条规则全空间通过（设备逐帧验证待做） |
+| 设备互通授权 | `interlink-consent/models/Consent.tla`、`Fixed.tla` | 主题复验命令 | 旧模型复现两种开关覆盖，修复模型检查双重停用权 |
 
 复验：
 

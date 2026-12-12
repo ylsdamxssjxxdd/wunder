@@ -138,7 +138,7 @@
           <i class="fa-solid fa-angles-up" aria-hidden="true"></i>
         </button>
         <MessengerChatSplitView
-          v-if="splitCount !== 1 && !isPhoneLayout"
+          v-if="splitCount !== 1 && !isPhoneLayout && !remoteSelected"
           v-model:count="splitCount"
           :controller="controller"
           :active-session-id="String(chatStore.activeSessionId || '')"
@@ -183,14 +183,17 @@
               :workspace-id="localThreadWorkspaceId"
               :open-thread-id="localThreadId"
             />
+            <div v-else-if="remoteSelected" class="messenger-chat-empty-state">
+              <span class="messenger-chat-empty-title">{{ t('interlink.workspace.chooseThread') }}</span>
+            </div>
             <MessengerMessagePanel v-else-if="hasActiveThread" :controller="controller" />
           </div>
 
-          <MessengerTurnRuler v-if="hasActiveThread && !localThreadActive" :controller="controller" />
+          <MessengerTurnRuler v-if="hasActiveThread && !remoteSelected" :controller="controller" />
         </div>
 
         <footer
-          v-if="showChatComposerFooter || localThreadActive"
+          v-if="remoteSelected ? localThreadActive : showChatComposerFooter"
           ref="chatFooterRef"
           class="messenger-chat-footer"
           :class="{ 'is-threaded': hasActiveThread || localThreadActive }"
@@ -207,13 +210,14 @@
           </button>
           <div v-if="localThreadActive" class="messenger-agent-composer messenger-composer-scope chat-shell">
             <ChatComposer
+              :key="`${localThreadTarget}:${localThreadId}`"
               :loading="localThreadSending"
               :send-key="messengerSendKey"
               :context-messages="localThreadMessages"
               approval-mode="full_auto"
               :approval-mode-editable="false"
               :voice-supported="false"
-              @send="sendLocalThreadMessage"
+              :send-remote="sendLocalThreadMessage"
               @stop="stopLocalThreadMessage"
             />
           </div>
@@ -374,7 +378,7 @@ import { useMessengerViewController } from '@/views/messenger/useMessengerViewCo
 import { useInterlinkNodeTarget } from '@/views/messenger/interlink/interlinkNodeTarget';
 import { onUpdated as trackShellUpdate } from 'vue';
 import { chatPerf } from '@/utils/chatPerf';
-import { computed as vueComputed, onMounted, ref as vueRef } from 'vue';
+import { computed as vueComputed, onMounted, ref as vueRef, watch as vueWatch } from 'vue';
 import { defineRecoverableAsyncComponent } from '@/utils/asyncComponentRecovery';
 import { useSystemAnnouncementStore } from '@/stores/systemAnnouncement';
 import { mzConfirm } from '@/utils/mzDialog';
@@ -452,7 +456,15 @@ const handleSingleSplitDrop = (event: DragEvent) => {
 const localThreadTarget = vueRef('');
 const localThreadWorkspaceId = vueRef('');
 const localThreadId = vueRef('');
-const localThreadActive = vueComputed(() => Boolean(localThreadTarget.value && localThreadId.value));
+const { target: deviceTarget, workspaceId: deviceWorkspace, isRemote: remoteSelected, backToCloud: backToCloudWorkspace } = useInterlinkNodeTarget();
+const localThreadActive = vueComputed(() =>
+  remoteSelected.value && localThreadTarget.value === deviceTarget.value && Boolean(localThreadId.value)
+);
+vueWatch([deviceTarget, deviceWorkspace], () => {
+  localThreadTarget.value = '';
+  localThreadWorkspaceId.value = '';
+  localThreadId.value = '';
+});
 const remoteThreadPanelRef = vueRef<{
   messages?: RemoteThreadItem[];
   busy?: boolean;
@@ -461,12 +473,8 @@ const remoteThreadPanelRef = vueRef<{
 } | null>(null);
 const localThreadSending = vueComputed(() => Boolean(remoteThreadPanelRef.value?.busy));
 const localThreadMessages = vueComputed(() => remoteThreadPanelRef.value?.messages || []);
-const sendLocalThreadMessage = async (payload: { content?: string; attachments?: unknown[] }) => {
-  const content = String(payload?.content || '').trim();
-  if (content || (Array.isArray(payload?.attachments) && payload.attachments.length)) {
-    await remoteThreadPanelRef.value?.sendMessage?.(content, payload.attachments);
-  }
-};
+const sendLocalThreadMessage = async (content: string, attachments: unknown[]) =>
+  await remoteThreadPanelRef.value?.sendMessage?.(content, attachments) ?? false;
 const stopLocalThreadMessage = async () => {
   await remoteThreadPanelRef.value?.stopMessage?.();
 };
@@ -484,7 +492,7 @@ const isPhoneLayout = vueComputed(() => {
   return width > 0 && width <= PHONE_LAYOUT_MAX_WIDTH;
 });
 const showPhoneEmptyState = vueComputed(
-  () => isPhoneLayout.value && !hasActiveThread.value && !localThreadActive.value
+  () => isPhoneLayout.value && !hasActiveThread.value && !remoteSelected.value
 );
 const phoneHeaderModel = vueComputed(() => {
   if (localThreadActive.value) return '';
@@ -613,9 +621,6 @@ const expandSidebar = () => {
   }
 };
 
-// 线程驱动的目录切换：打开云端线程时把 `?node=` 归位云端（§6.3）。
-const { backToCloud: backToCloudWorkspace } = useInterlinkNodeTarget();
-
 const openThread = (sessionId: string) => {
   closeDrawerOnNarrow();
   localThreadTarget.value = '';
@@ -627,6 +632,8 @@ const openThread = (sessionId: string) => {
 };
 
 const openLocalThread = (payload: { target: string; workspaceId: string; threadId: string }) => {
+  if (!remoteSelected.value || payload.target !== deviceTarget.value ||
+      (deviceWorkspace.value && payload.workspaceId !== deviceWorkspace.value)) return;
   closeDrawerOnNarrow();
   localThreadTarget.value = String(payload.target || '');
   localThreadWorkspaceId.value = String(payload.workspaceId || '');
@@ -777,6 +784,10 @@ const showScrollBottomButton = controller.showScrollBottomButton;
 const showScrollTopButton = controller.showScrollTopButton;
 const startNewSession = controller.startNewSession;
 const handleNewTask = () => {
+  if (remoteSelected.value) {
+    expandSidebar();
+    return;
+  }
   closeDrawerOnNarrow();
   startNewSession();
 };

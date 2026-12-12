@@ -21,8 +21,8 @@ use wunder_core::interlink::{
     AUDIT_SECRET_ISSUE, AUDIT_SECRET_ROTATE, AUDIT_SHADOW_PURGE, COMMAND_STATUS_CANCELED,
     COMMAND_STATUS_FAILED, DIRECTION_C2L, DIRECTION_L2C, ERR_APPROVAL_EXPIRED,
     ERR_APPROVAL_REJECTED, ERR_CAP_DENIED, ERR_NODE_BUSY, ERR_NODE_OFFLINE, ERR_QUEUE_FULL,
-    NODE_STATUS_AWAY, NODE_STATUS_BUSY, NODE_STATUS_ONLINE, NODE_TYPE_CLI, NODE_TYPE_DESKTOP,
-    NODE_TYPE_PHONE, NODE_TYPE_SERVER,
+    NODE_STATUS_AWAY, NODE_STATUS_BUSY, NODE_STATUS_OFFLINE, NODE_STATUS_ONLINE, NODE_TYPE_CLI,
+    NODE_TYPE_DESKTOP, NODE_TYPE_PHONE, NODE_TYPE_SERVER,
 };
 
 use crate::api::errors::error_response;
@@ -130,7 +130,7 @@ impl NodeListQuery {
     }
 }
 
-/// A node is a *device* only when it is a persistent local form (桌面版/命令行).
+/// A node is a *device* only when it is a persistent local form (桌面版/安卓版/命令行).
 /// Volatile web sessions and the synthetic cloud node are directory members.
 fn is_device_node(node: &InterlinkNodeView) -> bool {
     matches!(
@@ -139,10 +139,8 @@ fn is_device_node(node: &InterlinkNodeView) -> bool {
     )
 }
 
-/// Same rule as [`crate::services::presence::nodes::online_count`], restricted
-/// to one node: `online`/`busy` both count as up.
 fn is_node_online(node: &InterlinkNodeView) -> bool {
-    matches!(node.status.as_str(), NODE_STATUS_ONLINE | NODE_STATUS_BUSY)
+    node.connected
 }
 
 /// Keep one node when it satisfies every supplied filter. Type and status are
@@ -150,7 +148,9 @@ fn is_node_online(node: &InterlinkNodeView) -> bool {
 /// than silently widening the result.
 fn node_matches(node: &InterlinkNodeView, node_type: Option<&str>, status: Option<&str>) -> bool {
     if let Some(want) = node_type {
-        if !node.node_type.eq_ignore_ascii_case(want) {
+        if !(node.node_type.eq_ignore_ascii_case(want)
+            || (want.eq_ignore_ascii_case("device") && is_device_node(node)))
+        {
             return false;
         }
     }
@@ -220,7 +220,8 @@ async fn list_nodes(
     // A filter that cannot match a device must not pay for the device read.
     let want_device = want_node_type
         .map(|kind| {
-            kind.eq_ignore_ascii_case(NODE_TYPE_DESKTOP)
+            kind.eq_ignore_ascii_case("device")
+                || kind.eq_ignore_ascii_case(NODE_TYPE_DESKTOP)
                 || kind.eq_ignore_ascii_case(NODE_TYPE_CLI)
                 || kind.eq_ignore_ascii_case(NODE_TYPE_PHONE)
         })
@@ -258,11 +259,7 @@ async fn list_nodes(
     let overviews = shadow_overviews(&state, device_ids).await;
     // The live tunnel is the authoritative presence source when it exists
     // (docs §5.1: `online = tunnel up + beat ok`).
-    let live_channels: HashMap<String, crate::services::interlink::LiveChannel> = registry()
-        .snapshot()
-        .into_iter()
-        .map(|live| (live.device_id.clone(), live))
-        .collect();
+    let live_channels = registry();
 
     let mut persistent: Vec<InterlinkNodeView> = Vec::with_capacity(devices.len() + 1);
     for device in devices.iter().filter(|device| !device.revoked) {
@@ -273,7 +270,7 @@ async fn list_nodes(
             ttl,
             overview.map(|overview| overview.revision).unwrap_or(0),
             overview.and_then(|overview| overview.workspaces.as_deref()),
-            live_channels.get(&device.device_id),
+            live_channels.by_device(&device.device_id).as_ref(),
         ));
     }
     if want_server {
@@ -320,20 +317,11 @@ fn device_node(
     workspaces: Option<&str>,
     live: Option<&crate::services::interlink::LiveChannel>,
 ) -> InterlinkNodeView {
-    let (capabilities, persisted_tunnel) = match &device.interlink {
-        Some(patch) => (
-            patch
-                .capabilities
-                .as_deref()
-                .map(parse_capabilities)
-                .unwrap_or_else(default_device_capabilities),
-            current_tunnel_signal(patch.last_tunnel_at, live.is_some()),
-        ),
-        None => (
-            default_device_capabilities(),
-            current_tunnel_signal(None, live.is_some()),
-        ),
-    };
+    let patch = device.interlink.as_deref();
+    let enabled = patch.is_none_or(CloudDeviceInterlinkPatch::allows_interlink);
+    let live = live.filter(|_| enabled);
+    let persisted_tunnel =
+        current_tunnel_signal(patch.and_then(|value| value.last_tunnel_at), live.is_some());
     let policy = digest::DevicePolicy::parse(
         device
             .interlink
@@ -342,7 +330,7 @@ fn device_node(
     );
     let capabilities = live
         .map(|channel| channel.capabilities.clone())
-        .unwrap_or_else(|| interlink_ws::grant_capabilities(&capabilities, &capabilities, &policy));
+        .unwrap_or_default();
     let allowed: Vec<_> = wunder_core::interlink::allowed_commands(&capabilities)
         .into_iter()
         .filter(|kind| !policy.disables(kind))
@@ -361,6 +349,7 @@ fn device_node(
                 NODE_STATUS_ONLINE.to_string()
             }
         }
+        None if !enabled || persisted_tunnel.is_none() => NODE_STATUS_OFFLINE.to_string(),
         None => derive_device_status_with_tunnel(now, device.last_seen_at, ttl, persisted_tunnel)
             .to_string(),
     };
@@ -378,8 +367,11 @@ fn device_node(
         shadow_revision,
         connected: live.is_some(),
         meta: json!({
+            "interlink_enabled": enabled,
+            "admin_enabled": patch.is_none_or(|value| value.interlink_enabled != Some(false)),
+            "user_enabled": patch.is_none_or(|value| value.user_interlink_enabled != Some(false)),
             "allowed_commands": allowed,
-            "sharing": if capabilities.iter().any(|cap| cap == "shadow:full") { "full" } else { "minimal" },
+            "sharing": if live.is_none() { "offline" } else if capabilities.iter().any(|cap| cap == "shadow:full") { "full" } else { "minimal" },
             "os": device.os,
             "arch": device.arch,
             "app_version": device.app_version,
@@ -1481,7 +1473,19 @@ async fn set_enabled(
     let user_id = resolved.user.user_id.clone();
     let device_id = device_id.trim().to_string();
     match load_device(&state, &device_id).await {
-        Ok(Some(device)) if !device.revoked && device.user_id == user_id => {}
+        Ok(Some(device)) if !device.revoked && device.user_id == user_id => {
+            if request.enabled
+                && device
+                    .interlink
+                    .as_deref()
+                    .is_some_and(|patch| patch.interlink_enabled == Some(false))
+            {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "interlink is disabled by the administrator".to_string(),
+                );
+            }
+        }
         Ok(_) => return shadow_device_error(),
         Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
@@ -1489,7 +1493,7 @@ async fn set_enabled(
     let storage = state.storage.clone();
     let lookup = device_id.clone();
     let patch = CloudDeviceInterlinkPatch {
-        interlink_enabled: Some(request.enabled),
+        user_interlink_enabled: Some(request.enabled),
         ..Default::default()
     };
     if let Err(err) = blocking::run_db("api.interlink.set_enabled", move || {
@@ -1608,7 +1612,7 @@ async fn load_command(
 
 /// `interlink_enabled == None` means "not yet configured" -> treat as on.
 fn interlink_allowed(patch: &CloudDeviceInterlinkPatch) -> bool {
-    patch.interlink_enabled != Some(false)
+    patch.allows_interlink()
 }
 
 async fn audit_write(
@@ -1734,7 +1738,7 @@ fn now_unix_seconds() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wunder_core::interlink::{NODE_STATUS_OFFLINE, NODE_TYPE_WEB};
+    use wunder_core::interlink::NODE_TYPE_WEB;
 
     #[test]
     fn persisted_tunnel_flag_cannot_claim_a_live_connection_after_restart() {
@@ -1844,7 +1848,7 @@ mod tests {
                 last_seen_at: 0.0,
                 capabilities: Vec::new(),
                 shadow_revision: 0,
-                connected: false,
+                connected: status == NODE_STATUS_ONLINE,
                 meta: Value::Null,
             }
         }

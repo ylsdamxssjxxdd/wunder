@@ -114,13 +114,13 @@ pub fn plan(kind: &str, policy: &str, remembered: bool) -> ApprovalPlan {
     if level == "L0" {
         return ApprovalPlan::AutoAllow;
     }
-    if level == "L1" && !requires_hard_approval(kind) && remembered {
-        return ApprovalPlan::AutoAllow;
-    }
     match policy {
         // A non-interactive node must not silently open L2/L3 to a remote peer.
         "deny_all" => ApprovalPlan::AutoDeny("DENY_ALL_POLICY"),
         "allow_readonly" => ApprovalPlan::AutoDeny("READONLY_POLICY"),
+        "prompt" if level == "L1" && !requires_hard_approval(kind) && remembered => {
+            ApprovalPlan::AutoAllow
+        }
         _ => ApprovalPlan::RequirePrompt,
     }
 }
@@ -210,6 +210,9 @@ impl ApprovalGate {
             return false;
         };
         state.order.retain(|id| id != approval_id);
+        if entry.approval.expires_at <= now || entry.respond.send(decision).is_err() {
+            return false;
+        }
         if decision == Decision::Approve && remember {
             let key = memory_key(&entry.approval.from_node, &entry.approval.kind);
             if approvals::is_memorizable(&entry.approval.kind) {
@@ -217,9 +220,7 @@ impl ApprovalGate {
             }
         }
         mark_decided(&mut state, entry.approval.command_id.clone());
-        // The command task owns the timeout; a dropped receiver is its signal
-        // that the prompt vanished (node shutdown), i.e. still a rejection.
-        entry.respond.send(decision).is_ok()
+        true
     }
 
     /// Drop the prompt attached to one command (cancel, disconnect, timeout).
@@ -470,6 +471,27 @@ mod tests {
         assert!(!approvals::is_memorizable(CMD_AGENT_SPAWN));
         assert!(!approvals::is_memorizable(CMD_WORKSPACE_DELETE));
         assert!(approvals::is_memorizable(CMD_THREAD_MESSAGE));
+    }
+
+    #[test]
+    fn expired_or_abandoned_approval_cannot_grant_access() {
+        let gate = ApprovalGate::default();
+        let expired = gate
+            .open(ticket("expired", "first", CMD_THREAD_MESSAGE), 0.0)
+            .unwrap();
+        assert!(!gate.decide("expired", Decision::Approve, true, 10_000.0));
+        assert!(expired.blocking_recv().is_err());
+        drop(
+            gate.open(ticket("closed", "second", CMD_THREAD_MESSAGE), 0.0)
+                .unwrap(),
+        );
+        assert!(!gate.decide("closed", Decision::Approve, true, 1.0));
+        assert!(gate.memory_grants(1.0).is_empty());
+        assert!(gate.pending().is_empty());
+        assert!(matches!(
+            plan(CMD_THREAD_MESSAGE, "deny_all", true),
+            ApprovalPlan::AutoDeny(_)
+        ));
     }
 
     #[test]

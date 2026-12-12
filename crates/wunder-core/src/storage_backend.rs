@@ -1722,9 +1722,11 @@ pub trait QuotaBalanceStore {
 /// The device log stream is an independent namespace: it never touches
 /// thread_logs/monitor tables and is safe to prune by retention.
 pub trait CloudStore {
-    /// Live, non-revoked access/refresh families bound to one device. Indexed
-    /// lookup for a paged governance view; heartbeats are not login evidence.
-    fn count_cloud_device_sessions(&self, device_id: &str, now: f64) -> Result<i64>;
+    fn cloud_device_activity(
+        &self,
+        device_ids: &[String],
+        now: f64,
+    ) -> Result<HashMap<String, (i64, i64)>>;
     /// Login device reuse: the row registered for (user, client, name).
     fn find_cloud_device_by_identity(
         &self,

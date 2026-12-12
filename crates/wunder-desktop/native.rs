@@ -871,7 +871,11 @@ impl NativeDesktop {
                 .enable_all()
                 .build()?,
         );
-        wunder_server::cloud::shared().set_client_kind("desktop");
+        wunder_server::cloud::shared().set_client_kind(if cfg!(target_os = "android") {
+            "android"
+        } else {
+            "desktop"
+        });
         let desktop = runtime.block_on(DesktopRuntime::init(&args))?;
         if !args.background_runtime {
             // Startup self-healing probe: refresh the session, re-synthesize

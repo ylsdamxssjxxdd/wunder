@@ -94,16 +94,11 @@ pub const APPROVAL_DEFAULT_DENY_ALL: &str = "deny_all";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterlinkSessionConfig {
     /// User kill switch: `false` means the tunnel is never opened.
-    #[serde(default = "default_interlink_enabled")]
+    #[serde(default, rename = "inbound_consent")]
     pub enabled: bool,
     /// Explicit local consent to publish workspace/thread names and structure.
     #[serde(default)]
     pub full_shadow: bool,
-    /// Whether the user has explicitly saved the local sharing choice.  This
-    /// lets upgraded desktop sessions receive the connected-workspace default
-    /// once, while preserving a later explicit opt-out.
-    #[serde(default)]
-    pub sharing_configured: bool,
     /// Protocol version the node offers (docs §4.1 negotiation).
     #[serde(default = "default_interlink_protocol")]
     pub protocol: i64,
@@ -123,9 +118,8 @@ pub struct InterlinkSessionConfig {
 impl Default for InterlinkSessionConfig {
     fn default() -> Self {
         Self {
-            enabled: default_interlink_enabled(),
+            enabled: false,
             full_shadow: false,
-            sharing_configured: false,
             protocol: default_interlink_protocol(),
             shadow_interval_s: default_interlink_shadow_interval_s(),
             approval_default: default_interlink_approval_default(),
@@ -137,15 +131,6 @@ impl Default for InterlinkSessionConfig {
 }
 
 impl InterlinkSessionConfig {
-    pub(super) fn migrate_workspace_sharing(&mut self) -> bool {
-        if self.sharing_configured {
-            return false;
-        }
-        self.enabled = true;
-        self.full_shadow = true;
-        self.sharing_configured = true;
-        true
-    }
     /// Shadow period clamped into a sane band; a hand-edited file cannot make
     /// the node poll every millisecond or never at all.
     pub fn shadow_interval_s(&self) -> u64 {
@@ -175,8 +160,7 @@ impl InterlinkSessionConfig {
     fn normalized(&self) -> Self {
         Self {
             enabled: self.enabled,
-            full_shadow: self.full_shadow,
-            sharing_configured: self.sharing_configured,
+            full_shadow: self.enabled && self.full_shadow,
             protocol: self.protocol.max(1),
             shadow_interval_s: self.shadow_interval_s(),
             approval_default: self.approval_policy().to_string(),
@@ -192,10 +176,6 @@ impl InterlinkSessionConfig {
             secret_version: self.secret_version.max(0),
         }
     }
-}
-
-fn default_interlink_enabled() -> bool {
-    true
 }
 
 fn default_interlink_protocol() -> i64 {
@@ -271,7 +251,11 @@ impl CloudSessionFile {
     }
 
     pub fn load_for(base_dir: &Path, client: &str) -> Option<Self> {
-        serde_json::from_str(&std::fs::read_to_string(Self::path_for(base_dir, client)).ok()?).ok()
+        let mut session: Self =
+            serde_json::from_str(&std::fs::read_to_string(Self::path_for(base_dir, client)).ok()?)
+                .ok()?;
+        session.interlink = session.interlink.normalized();
+        Some(session)
     }
 
     /// Load the canonical shared session file. A corrupt file is treated as
@@ -285,7 +269,7 @@ impl CloudSessionFile {
                         .filter(|current| {
                             current.server == session.server && current.user_id == session.user_id
                         })
-                        .unwrap_or(session),
+                        .unwrap_or_else(|| session.normalized_copy()),
                 ),
                 Err(err) => {
                     tracing::warn!("cloud session file is corrupt, ignoring: {err}");
@@ -404,7 +388,7 @@ mod tests {
         assert!(parsed.preferences_sync_enabled);
         assert_eq!(parsed.refresh_token.as_deref(), Some("wund_refresh_test"));
         assert_eq!(parsed.token_expires_at, Some(3600.0));
-        assert!(parsed.interlink.enabled);
+        assert!(!parsed.interlink.enabled);
         assert_eq!(parsed.interlink.protocol, 1);
         assert_eq!(parsed.interlink.shadow_interval_s, 300);
         assert_eq!(parsed.interlink.approval_default, "prompt");
@@ -432,8 +416,7 @@ mod tests {
             serde_json::from_value(legacy).expect("legacy session must parse");
         assert!(parsed.refresh_token.is_none());
         assert!(parsed.token_expires_at.is_none());
-        // A pre-tunnel file keeps the documented defaults, tunnel on.
-        assert!(parsed.interlink.enabled);
+        assert!(!parsed.interlink.enabled);
         assert_eq!(parsed.interlink.shadow_interval_s, 300);
         assert_eq!(parsed.interlink.approval_default, "prompt");
     }
@@ -466,7 +449,6 @@ mod tests {
         let session = session_with_interlink(InterlinkSessionConfig {
             enabled: true,
             full_shadow: true,
-            sharing_configured: true,
             protocol: 1,
             shadow_interval_s: 5,
             approval_default: "allow_readonly".to_string(),
@@ -490,27 +472,17 @@ mod tests {
             Some(&"a".repeat(64)[..])
         );
         assert_eq!(loaded.interlink.secret_version, 3);
-        assert!(loaded.interlink.sharing_configured);
+        assert!(loaded.interlink.enabled && loaded.interlink.full_shadow);
         assert_eq!(loaded.interlink.max_file_pull_bytes(), 1024 * 1024 * 1024);
     }
 
     #[test]
-    fn sharing_migration_is_once_only_and_preserves_explicit_opt_out() {
-        let mut legacy = InterlinkSessionConfig {
-            enabled: false,
-            ..Default::default()
-        };
-        assert!(legacy.migrate_workspace_sharing());
-        assert!(legacy.enabled && legacy.full_shadow && legacy.sharing_configured);
-        assert!(!legacy.migrate_workspace_sharing());
-        let mut disabled = InterlinkSessionConfig {
-            enabled: false,
-            full_shadow: false,
-            sharing_configured: true,
-            ..Default::default()
-        };
-        assert!(!disabled.migrate_workspace_sharing());
-        assert!(!disabled.enabled && !disabled.full_shadow);
+    fn legacy_auto_sharing_is_not_local_consent() {
+        let legacy: InterlinkSessionConfig = serde_json::from_value(serde_json::json!({
+            "enabled": true, "full_shadow": true, "sharing_configured": true
+        }))
+        .unwrap();
+        assert!(!legacy.enabled && !legacy.normalized().full_shadow);
     }
 
     #[test]

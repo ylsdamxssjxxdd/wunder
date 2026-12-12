@@ -127,12 +127,6 @@ fn friendly_error(error: anyhow::Error, login: bool) -> anyhow::Error {
 }
 
 impl NativeDesktop {
-    /// Select which local surface this process registers as (`desktop`,
-    /// `android`). Must run before login; session files are keyed by kind.
-    pub fn set_cloud_client_kind(&self, client: &str) {
-        shared().set_client_kind(client);
-    }
-
     pub fn cloud_set_local_sharing(
         &self,
         enabled: bool,

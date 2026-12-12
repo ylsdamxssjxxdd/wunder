@@ -1,6 +1,8 @@
+import './mocks/browserStorage';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { remoteThreadModel, remoteHistoryItems } from '../../src/views/messenger/interlink/remoteThreadModel';
+import { buildChatThreadTurnSlots } from '../../src/realtime/chat/chatThreadProjection';
 
 // 远端历史只做数据规整（角色 / 身份 / 截断），标记由渲染层当纯文本插值，
 // 所以 '<sample>' 必须原样留在 content 里，不能在这里被当 HTML 处理。
@@ -11,11 +13,20 @@ test('remote history normalizes rows and keeps markup inert', () => {
   ]);
   // 空内容行不产生可见气泡，与渲染层「不画空行」一致。
   assert.deepEqual(remoteHistoryItems([{ role: 'user', content: '   ' }, { role: 'assistant', content: '' }]), []);
+  assert.deepEqual(remoteHistoryItems([
+    { role: 'system', content: 'internal' },
+    { role: 'assistant', visibility: 'model_internal', content: 'internal' },
+    { role: 'user', visibility: 'admin', content: 'internal' }
+  ]), []);
 });
 test('remote subscription fences another thread and requests overflow recovery', () => {
   const model = remoteThreadModel('thread_fixture');
   assert.equal(model.apply({type:'delta',thread_id:'other',payload:{overflow:true}}), false);
+  assert.equal(model.needsSnapshot(), false);
   assert.equal(model.apply({type:'delta',thread_id:'thread_fixture',payload:{overflow:true}}), true);
+  assert.equal(model.needsSnapshot(), true);
+  assert.equal(model.replace({ cursor: 2, turns: [], items: [], blocks: [] }), true);
+  assert.equal(model.needsSnapshot(), false);
 });
 test('snapshot replay keeps text stable and excludes internal content', () => {
   const model = remoteThreadModel('thread_fixture');
@@ -25,4 +36,49 @@ test('snapshot replay keeps text stable and excludes internal content', () => {
   ]}};
   model.apply(frame); model.apply(frame);
   assert.equal(model.text(), '◆ reply');
+});
+
+test('remote deltas project committed item payloads without a history refresh', () => {
+  const model = remoteThreadModel('thread_fixture');
+  model.replace({ cursor: 4, turns: [], items: [], blocks: [] });
+  const frame = {
+    type: 'delta', thread_id: 'thread_fixture', seq: 7,
+    payload: {
+      event: 'thread_change',
+      data: {
+        cursor: 7, change_type: 'item_upsert', turn_id: 'turn_fixture', item_id: 'turn_fixture:text-1', revision: 1,
+        payload: {
+          item_id: 'turn_fixture:text-1', turn_id: 'turn_fixture', kind: 'assistant_message', status: 'completed',
+          revision: 1, visibility: 'user', payload: { role: 'assistant', model_round: 1, content: 'reply' }
+        }
+      }
+    }
+  };
+  assert.equal(model.apply(frame), true);
+  assert.equal(model.apply(frame), false);
+  assert.equal(model.text(), '◆ reply');
+  assert.equal(model.state().lastSeq, 7);
+});
+
+test('live tail is rendered before the assistant item and is replaced without duplicates', () => {
+  const model = remoteThreadModel('thread_fixture');
+  const send = (event: string, data: Record<string, unknown>) =>
+    model.apply({ type: 'delta', thread_id: 'thread_fixture', payload: { event, data } });
+  send('thread_change', {
+    cursor: 1, change_type: 'turn_upsert', turn_id: 'turn_fixture',
+    payload: { turn_id: 'turn_fixture', status: 'running', content: 'sample' }
+  });
+  const itemId = 'turn_fixture:text-1';
+  const assistantText = () => buildChatThreadTurnSlots(model.state())[0]?.assistant.content;
+  assert.equal(send('thread_item_tail', { data: { item_id: itemId, field: 'content', offset: 0, text: 'part ' } }), true);
+  assert.equal(assistantText(), 'part ');
+  assert.equal(send('thread_item_tail', { item_id: itemId, field: 'content', offset: 0, text: 'part ' }), false);
+  assert.equal(send('thread_item_tail', { item_id: itemId, field: 'content', offset: 5, text: 'two' }), true);
+  assert.equal(assistantText(), 'part two');
+  send('thread_change', {
+    cursor: 2, change_type: 'item_upsert', item_id: itemId, turn_id: 'turn_fixture',
+    payload: { kind: 'assistant_message', status: 'completed', model_round: 1, content: 'part two' }
+  });
+  assert.equal(assistantText(), 'part two');
+  assert.equal(send('thread_item_tail', { item_id: itemId, field: 'content', offset: 8, text: ' stale' }), false);
 });

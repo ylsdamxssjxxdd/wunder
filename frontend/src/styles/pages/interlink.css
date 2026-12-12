@@ -5,6 +5,17 @@
 
 /* ------------------------------------------------------------------ 状态点 */
 
+.interlink-create-cancel {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--mz-primary, #b45309);
+  font: inherit;
+  font-size: var(--mz-font-xs, 12px);
+  text-align: start;
+  padding: 6px 10px;
+}
+
 .interlink-status-dot {
   flex: none;
   width: 8px;

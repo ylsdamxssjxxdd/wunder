@@ -13,7 +13,7 @@ import type {
   InterlinkNodeStatus,
   InterlinkShadowTreeEntry
 } from '@/api/interlink';
-import { INTERLINK_CLOUD_NODE_ID, interlinkNodeWorkspaces } from '@/api/interlink';
+import { INTERLINK_CLOUD_NODE_ID, interlinkNodeWorkspaces, isDeviceNodeType } from '@/api/interlink';
 import type { WorkspaceEntry } from '@/views/messenger/workspace/workspaceFileModel';
 import {
   normalizeWorkspaceEntry,
@@ -69,16 +69,14 @@ export const normalizeNodeStatus = (value: unknown): InterlinkNodeStatus => {
 export const isNodeReachable = (node: InterlinkNode | null | undefined): boolean => {
   if (!node) return false;
   if (node.interlink_enabled === false) return false;
+  if (isDeviceNodeType(node.node_type)) return node.connected === true;
   if (node.connected === true) return true;
   const status = normalizeNodeStatus(node.status);
   return status === 'online' || status === 'busy' || status === 'away';
 };
 
-/** 「我的设备」只列持久设备节点（桌面版/命令行）；web 会话与 cloud 节点不进卡片。 */
-export const isDeviceNode = (node: InterlinkNode | null | undefined): boolean => {
-  const type = String(node?.node_type || '').trim().toLowerCase();
-  return type === 'desktop' || type === 'cli';
-};
+export const isDeviceNode = (node: InterlinkNode | null | undefined): boolean =>
+  isDeviceNodeType(node?.node_type);
 
 /**
  * §6.3 侧栏工作区行：按「本地工作区」而不是设备区分。每台设备的每个命名工作区
@@ -200,7 +198,7 @@ export const statusLabelKey = (status: unknown): string =>
 
 export const nodeTypeLabelKey = (type: unknown): string => {
   const raw = String(type || '').trim().toLowerCase();
-  return ['web', 'desktop', 'cli', 'server'].includes(raw)
+  return ['web', 'desktop', 'phone', 'cli', 'server'].includes(raw)
     ? `interlink.nodeType.${raw}`
     : 'interlink.nodeType.unknown';
 };
@@ -208,6 +206,7 @@ export const nodeTypeLabelKey = (type: unknown): string => {
 export const nodeTypeIcon = (type: unknown): string => {
   const raw = String(type || '').trim().toLowerCase();
   if (raw === 'desktop') return 'fa-solid fa-display';
+  if (raw === 'phone') return 'fa-solid fa-mobile-screen-button';
   if (raw === 'cli') return 'fa-solid fa-terminal';
   if (raw === 'web') return 'fa-solid fa-globe';
   if (raw === 'server') return 'fa-solid fa-cloud';

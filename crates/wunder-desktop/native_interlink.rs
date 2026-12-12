@@ -54,6 +54,39 @@ pub struct NativeInterlinkApproval {
     pub expires_at: f64,
 }
 
+impl NativeInterlinkApproval {
+    pub fn action_label(&self, zh: bool) -> &str {
+        let (chinese, english) = match self.kind.as_str() {
+            "thread.create" => ("在本机新建线程", "Create a thread on this device"),
+            "thread.message" => ("向本机线程发送消息", "Send a message to a local thread"),
+            "thread.cancel" => ("停止本机线程", "Stop a local thread"),
+            "thread.answer" => ("回复本机线程中的提问", "Answer a local thread prompt"),
+            "workspace.write" => ("写入本机文件", "Write a local file"),
+            "workspace.mkdir" => ("在本机新建文件夹", "Create a local folder"),
+            "workspace.move" => ("移动或重命名本机文件", "Move or rename a local item"),
+            "workspace.copy" => ("复制本机文件", "Copy a local item"),
+            "workspace.delete" => ("删除本机文件或文件夹", "Delete a local file or folder"),
+            _ => return &self.kind,
+        };
+        if zh {
+            chinese
+        } else {
+            english
+        }
+    }
+
+    pub fn description(&self, zh: bool) -> &str {
+        if self.kind != "thread.create" {
+            return &self.prompt;
+        }
+        if zh {
+            "允许远端在本机工作区新建一个空线程？后续发送消息需要另行批准。"
+        } else {
+            "Allow a new empty thread in the local workspace? Sending a message requires separate approval."
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NativeInterlinkNode {
     pub node_id: String,

@@ -147,7 +147,7 @@ async fn remote_ws(
                 .by_device(device_id)
                 .map(|live| live.capabilities)
                 .unwrap_or(authorized);
-            if patch.interlink_enabled == Some(false)
+            if !patch.allows_interlink()
                 || policy.disables(wunder_core::interlink::CMD_THREADS_GET)
                 || policy.disables_cap(wunder_core::interlink::CAP_QUERY_BASIC)
                 || !effective
@@ -262,7 +262,7 @@ async fn handle_remote(
                     let policy = crate::services::interlink::digest::DevicePolicy::parse(patch.policy_overrides.as_deref());
                     let caps = patch.capabilities.as_deref().map(|raw| serde_json::from_str::<Vec<String>>(raw).unwrap_or_default())
                         .unwrap_or_else(wunder_core::interlink::default_device_capabilities);
-                    Ok::<bool, anyhow::Error>(!device.revoked && device.user_id == expected_user && patch.interlink_enabled != Some(false)
+                    Ok::<bool, anyhow::Error>(!device.revoked && device.user_id == expected_user && patch.allows_interlink()
                         && !policy.disables(wunder_core::interlink::CMD_THREADS_GET)
                         && !policy.disables_cap(wunder_core::interlink::CAP_QUERY_BASIC)
                         && caps.iter().any(|cap| cap == wunder_core::interlink::CAP_QUERY_BASIC))

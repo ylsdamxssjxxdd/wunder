@@ -1,8 +1,27 @@
-import { emptyChatThreadState, type ChatThreadFrame } from '@/realtime/chat/chatThreadTypes';
+import { emptyChatThreadState } from '@/realtime/chat/chatThreadTypes';
+import { toChatThreadFrame } from '@/realtime/chat/chatThreadRuntime';
 import { applyChatThreadFrame, applyChatThreadSnapshot, composeItemText, type ChatThreadSnapshot } from '@/realtime/chat/chatThreadState';
-import type { ChatThreadState } from '@/realtime/chat/chatThreadTypes';
+import type { ChatThreadState, ThreadItemTailFrame } from '@/realtime/chat/chatThreadTypes';
 
 export type RemoteThreadItem = { id: string; role: 'user' | 'assistant'; content: string };
+const COMPLETE_TURNS = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rejected', 'stopped']);
+
+function applyRemoteTail(state: ChatThreadState, frame: ThreadItemTailFrame): boolean {
+  if (frame.field !== 'content' && frame.field !== 'reasoning') return false;
+  const match = /^(.*):text-(\d+)$/.exec(frame.item_id);
+  if (!match || COMPLETE_TURNS.has(state.turns.get(match[1])?.status || '')) return false;
+  const current = state.items.get(frame.item_id);
+  if (current && (current.visibility !== 'user' || current.status === 'completed')) return false;
+  if (!applyChatThreadFrame(state, frame, Date.now()).changed) return false;
+  if (!current) {
+    state.items.set(frame.item_id, {
+      itemId: frame.item_id, turnId: match[1], modelRound: Number(match[2]),
+      kind: 'assistant_message', role: 'assistant', status: 'running', visibility: 'user',
+      revision: -1, content: '', reasoning: '', order: state.items.size, raw: {}
+    });
+  }
+  return true;
+}
 
 function visibleItems(state: ReturnType<typeof emptyChatThreadState>): RemoteThreadItem[] {
   return [...state.items.values()]
@@ -19,11 +38,14 @@ function visibleItems(state: ReturnType<typeof emptyChatThreadState>): RemoteThr
 /** Device frames reuse the chat reducer, including sparse cursors and replay deduplication. */
 export function remoteThreadModel(thread: string) {
   const state = emptyChatThreadState(thread);
+  let overflow = false;
   return {
     state(): ChatThreadState { return state; },
+    needsSnapshot(): boolean { return overflow || state.items.size > 256; },
     replace(snapshot: unknown): boolean {
       if (!snapshot || typeof snapshot !== 'object') return false;
       const result = applyChatThreadSnapshot(state, snapshot as ChatThreadSnapshot, Date.now());
+      if (result.changed) overflow = false;
       return result.changed;
     },
     apply(frame: Record<string, any>): boolean {
@@ -31,12 +53,16 @@ export function remoteThreadModel(thread: string) {
       if (envelope.thread_id !== thread) return false;
       const payload = envelope.payload || {};
       if (frame.type === 'snapshot' || envelope.snapshot === true) {
-        const snapshot = payload;
-        return applyChatThreadSnapshot(state, snapshot as ChatThreadSnapshot, Date.now()).changed;
-      } else if (payload.overflow) return true;
-      else if (payload.event === 'thread_change') {
-        const result = applyChatThreadFrame(state, { ...payload.data, event: 'thread_change', seq: envelope.seq } as ChatThreadFrame, Date.now());
-        if (result.changed) return true;
+        return this.replace(payload);
+      } else if (payload.overflow) {
+        overflow = true;
+        return true;
+      } else if (payload.event === 'thread_change' || payload.event === 'thread_item_tail') {
+        const normalized = toChatThreadFrame(payload.event, payload);
+        if (normalized?.event === 'thread_item_tail') return applyRemoteTail(state, normalized);
+        if (normalized?.event === 'thread_change') {
+          return applyChatThreadFrame(state, normalized, Date.now()).changed;
+        }
       }
       // A fresh bounded snapshot recovers overflow and bounds long-running subscriptions.
       return state.items.size > 256;
@@ -53,7 +79,8 @@ export function remoteThreadModel(thread: string) {
 export function remoteHistoryItems(items: unknown): RemoteThreadItem[] {
   return (Array.isArray(items) ? items : []).slice(-100).map((value, index) => {
     const row = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-    const role: RemoteThreadItem['role'] = String(row.role || '').toLowerCase() === 'user' ? 'user' : 'assistant';
+    const role = String(row.role || '').toLowerCase();
+    if ((role !== 'user' && role !== 'assistant') || row.visibility === 'admin' || row.visibility === 'model_internal') return null;
     return { id: String(row.item_id || row.id || `${role}:${index}`), role, content: typeof row.content === 'string' ? row.content : '' };
-  }).filter(row => row.content.trim());
+  }).filter((row): row is RemoteThreadItem => Boolean(row?.content.trim()));
 }

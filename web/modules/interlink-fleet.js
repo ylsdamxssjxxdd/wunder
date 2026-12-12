@@ -2,7 +2,15 @@ import { getWunderBase } from "./api.js";
 import { getCurrentLanguage } from "./i18n.js?v=20261016-01";
 
 const label = (zh, en) => getCurrentLanguage().startsWith("zh") ? zh : en;
-const CAPABILITIES = ["shadow:minimal", "shadow:full", "query.basic", "thread.drive", "workspace.read.binary", "workspace.write"];
+const GRANTS = {
+  "shadow:minimal": ["设备摘要", "Device summary"],
+  "shadow:full": ["工作区与线程目录", "Workspace and thread index"],
+  "query.basic": ["读取文件与线程", "Read files and threads"],
+  "thread.drive": ["操作线程", "Control threads"],
+  "workspace.read.binary": ["读取二进制文件", "Read binary files"],
+  "workspace.write": ["修改文件", "Modify files"]
+};
+const CAPABILITIES = Object.keys(GRANTS);
 const el = (tag, text, className) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -31,7 +39,7 @@ export function initInterlinkFleet() {
   const refresh = el("button", label("刷新", "Refresh"), "secondary");
   const close = el("button", label("关闭", "Close"), "secondary");
   head.append(filter, refresh, close);
-  const note = el("p", label("登录状态与互通通道分别显示。修改策略会断开设备通道，使新策略在重连后生效。", "Login and tunnel status are separate. Policy changes reconnect the device to apply the new grants."), "muted");
+  const note = el("p", label("勾选项为管理端允许的权限上限，设备仍需主动开启共享。修改权限会断开互通连接，重连后生效。", "Grants are upper limits. Sharing also requires device consent. Changes disconnect the device and apply on reconnect."), "muted");
   const status = el("p"); status.setAttribute("role", "status");
   const table = el("table", undefined, "monitor-table");
   const header = el("tr");
@@ -45,38 +53,57 @@ export function initInterlinkFleet() {
   dialog.append(head, note, status, wrap, footer); document.body.append(dialog);
   let offset = 0, busy = false, generation = 0;
   const limit = 25;
+  const setBusy = value => {
+    busy = value;
+    refresh.disabled = filter.disabled = value;
+    body.inert = value;
+    dialog.setAttribute("aria-busy", String(value));
+    if (value) prev.disabled = next.disabled = true;
+  };
   const action = (title, handler) => { const button = el("button", title, "secondary"); button.type = "button"; button.onclick = handler; return button; };
   async function mutate(device, title, path, method, payload) {
     if (busy || !window.confirm(`${title} · ${device.name || device.device_id}?`)) return;
-    busy = true; status.textContent = label("正在提交…", "Applying…");
+    const ticket = ++generation;
+    setBusy(true);
+    status.textContent = label("正在提交…", "Applying…");
+    let message = label("操作成功", "Applied");
     try {
       await request(path, {method, ...(payload ? {headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)} : {})});
-      status.textContent = label("操作成功", "Applied");
-    } catch (error) { busy = false; await load(); status.textContent = error.message; return; }
-    finally { busy = false; }
-    await load();
+    } catch (error) { message = error.message; }
+    if (ticket !== generation || !dialog.open) return;
+    setBusy(false);
+    await load(message);
   }
-  async function load() {
+  async function load(message = "") {
     if (busy || !dialog.open) return;
     const ticket = ++generation;
-    busy = true; refresh.disabled = true; prev.disabled = true; next.disabled = true;
+    setBusy(true);
+    body.replaceChildren();
+    page.textContent = "";
     status.textContent = label("加载中…", "Loading…");
     try {
       const query = new URLSearchParams({offset: String(offset), limit: String(limit)});
       if (filter.value.trim()) query.set("user_id", filter.value.trim());
       const data = await request(`/admin/interlink/fleet?${query}`);
       if (ticket !== generation || !dialog.open) return;
-      body.replaceChildren();
       for (const device of data.devices || []) {
         const row = el("tr");
         const identity = el("td"); identity.append(el("div", `${device.user_id} / ${device.name}`), el("small", `${device.client} · ${device.device_id}`, "muted"));
         const state = el("td", `${device.revoked ? label("已撤销", "Revoked") : device.session_active ? label("已登录", "Signed in") : label("已退出 / 已过期", "Signed out / expired")} / ${device.connected ? label("已连接", "Connected") : label("未连接", "Disconnected")}`);
-        state.append(el("small", `${label("活动会话", "Active sessions")}: ${device.active_sessions || 0} · ${device.status}`, "muted"));
+        const access = !device.interlink_enabled ? label("管理端已停用", "Disabled by admin")
+          : device.user_interlink_enabled === false ? label("用户已关闭", "Disabled by user")
+          : !device.connected ? label("等待设备连接", "Waiting for device")
+          : device.capabilities?.includes("query.basic") ? label("可读取文件与线程", "File and thread access")
+          : label("未授权读取文件与线程", "No file or thread access");
+        state.append(el("small", `${label("活动会话", "Active sessions")}: ${device.active_sessions || 0}`, "muted"));
+        if (!device.revoked) state.append(el("small", access));
         const permissions = el("td");
         const caps = new Set(device.authorized_capabilities || device.capabilities || []);
         const inputs = CAPABILITIES.map(cap => {
           const field = el("label"); const input = el("input"); input.type = "checkbox"; input.checked = caps.has(cap); input.disabled = device.revoked;
-          field.append(input, document.createTextNode(cap)); permissions.append(field); return [cap, input];
+          input.value = cap;
+          field.title = cap;
+          field.append(input, document.createTextNode(label(...GRANTS[cap]))); permissions.append(field); return [cap, input];
         });
         const controls = el("td");
         const path = `/admin/interlink/devices/${encodeURIComponent(device.device_id)}`;
@@ -90,13 +117,14 @@ export function initInterlinkFleet() {
       }
       prev.disabled = offset === 0; next.disabled = offset + limit >= data.total;
       page.textContent = `${data.total ? offset + 1 : 0}–${Math.min(offset + limit, data.total)} / ${data.total}`;
-      status.textContent = (data.devices || []).length ? "" : label("暂无设备", "No devices");
-    } catch (error) { if (ticket === generation) status.textContent = error.message; }
-    finally { if (ticket === generation) { busy = false; refresh.disabled = false; } }
+      status.textContent = message || (data.devices?.length ? "" : label("暂无设备", "No devices"));
+    } catch (error) {
+      if (ticket === generation) status.textContent = [message, error.message].filter(Boolean).join(" · ");
+    } finally { if (ticket === generation) setBusy(false); }
   }
   trigger.onclick = () => { offset = 0; dialog.showModal(); void load(); };
   close.onclick = () => dialog.close();
-  dialog.addEventListener("close", () => { generation++; busy = false; });
+  dialog.addEventListener("close", () => { generation++; setBusy(false); body.replaceChildren(); });
   refresh.onclick = () => { offset = 0; void load(); };
   filter.onkeydown = event => { if (event.key === "Enter") { offset = 0; void load(); } };
   prev.onclick = () => { if (!busy) { offset = Math.max(0, offset - limit); void load(); } };

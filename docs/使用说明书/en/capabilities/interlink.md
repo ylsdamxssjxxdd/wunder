@@ -1,22 +1,31 @@
 ---
 title: Multi-Device Interlink
 summary: Device states after signing in to the Server, the workspace shadow projection, tiered approval for cross-device control, and the drop and permission boundaries.
-updated_at: 2026-11-14
+updated_at: 2026-12-12
 ---
 
 # Multi-Device Interlink
 
 Desktop and Android are first of all local workbenches that run offline. After signing in to the Server you can reach cloud agents and threads without opening a local port; once the user enables local sharing, Cloud can go through the Server relay to view and operate that device's workspaces and threads within the granted scope. The CLI exposes the same ability for hands-on and scripted use.
 
+## Access a local device from Cloud
+
+1. On the target Desktop or Android device, open Settings → Account. Sign in to the same Server and account as Cloud. Stop here if you only want to use cloud threads on the device.
+2. Turn on **Allow remote local access** to share a device summary only. To let Cloud read files and threads, also turn on **Share workspace and threads**. Keep the app running and online.
+3. In Cloud, select the device at the top of the sidebar, then a workspace. Open a thread or use **+** next to the workspace to create one. Approve the request on the target device. Creating a thread and sending a message require separate approvals. You can cancel while waiting.
+4. If you cannot enter the workspace, refresh Settings → My devices in Cloud. Check the connection and the device switch. If an administrator disabled access, contact them. If the device is disconnected, check both local switches.
+
+**Upgrading:** Earlier sessions could not distinguish automatic sharing from explicit consent. Choose your sharing level again on the device. Turning local access off and back on starts with a summary only. Previously disabled Server records remain disabled until an administrator re-enables them.
+
 ## Three states, not one
 
 | State | Meaning |
 | --- | --- |
 | Signed in | Cloud resources are reachable |
-| Tunnel online | Cloud can operate this local device |
+| Tunnel online | The device is connected, but may share only a summary |
 | This operation is authorized | The specific write or exec is allowed |
 
-The first sign-in only yields a separate device session; local files and threads are not opened automatically. The sharing level (off, summary, full) is chosen in account settings, and the Admin can tighten it further.
+An operation must be allowed by local sharing, the user's switch in Cloud and the administrator's grants. Re-enabling access in Admin does not override a user's decision to turn it off. Changing grants triggers a reconnect.
 
 ## Device states
 
@@ -29,14 +38,16 @@ The first sign-in only yields a separate device session; local files and threads
 | Mutual workspace view | A local workspace appears in Cloud as a shadow projection of metadata (thread index, directory summary, scheduled tasks, usage); file contents are not mirrored and are pulled on demand over the tunnel |
 | Cloud controls local | Queries, session control, workspace writes and tool execution are opened in tiers; sensitive ones go through a local human-in-the-loop approval and are audited |
 | Local controls Cloud | Desktop, Android and the CLI treat Cloud as a peer node: switch device, browse Cloud threads, send messages, read the event stream |
-| Several devices | The device directory distinguishes desktop, phone, CLI and web; a signed-in phone appears as a phone node that Cloud can drive under capability and approval |
+| Several devices | My devices lists Desktop, Android and CLI devices, not browser sessions. Signing in does not mean the tunnel is online |
 
 ## Entry points
 
 | Form | Entry |
 | --- | --- |
-| Desktop | Account settings (sign-in and sharing level), cloud agents and threads, local approval dialog |
-| Cloud | Sidebar lists local and cloud workspaces together: the default directory as "device name - local workspace", named ones as "device name - workspace name" |
+| Desktop | Settings → Account for local sharing; sidebar to switch between local and cloud work; local approval dialog |
+| Android | Settings → Account for local sharing; sidebar for cloud threads. The file pane is local only. Other devices show status only; operate them from Cloud |
+| Cloud | Switch devices at the top of the sidebar. Workspaces, threads and files follow the selection. Settings → My devices manages access and stored shadows |
+| Admin | User management → Devices shows sign-ins and connections separately. Set grants or disable access here. Remote file changes require the Modify files grant |
 | CLI | `cloud` subcommands: `devices`, `ws`, `threads`, `thread`, `send`, `watch`, `audit`, `approve`; `cloud status` summarises tunnel, pending approvals, other devices and usage |
 
 ## Tiers and approval
@@ -54,8 +65,8 @@ Workspace writes back up first to `workspace/.interlink_backup/<command id>/` (l
 ## Boundaries
 
 - **No public entry**: a reverse tunnel; the local side only makes an outbound connection and never listens.
-- **Least capability**: each remote operation must be declared, read-only by default.
-- **One switch**: the user holds the kill switch; the Admin can narrow it further.
+- **Least capability**: local sharing is off by default. Summary-only access does not allow file or thread reads.
+- **Stop sharing**: disabling interlink does not sign you out or delete earlier directory snapshots. To remove them, stop sharing first, then clear the shadow in My devices.
 
 ## Drops and recovery
 

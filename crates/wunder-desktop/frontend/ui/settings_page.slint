@@ -1763,12 +1763,12 @@ export component SettingsPage inherits Rectangle {
                             }
                             SettingRow {
                                 label: I18n.zh ? "允许远程访问本地" : "Allow remote local access";
-                                note: I18n.zh ? "启用设备互通；写入和线程操作仍需本地审批" : "Enable the tunnel; writes and thread actions still require local approval";
+                                note: I18n.zh ? "开启后只共享设备摘要，文件与线程需另行开启" : "Share device status only. Enable file and thread access separately.";
                                 ThemeSwitch { checked <=> root.cloud-inbound-enabled; enabled: root.cloud-logged-in && !root.cloud-busy; toggled => { root.cloud-toggle-sharing(self.checked, root.cloud-full-shadow); } }
                             }
                             SettingRow {
-                                label: I18n.zh ? "共享工作区与线程目录" : "Share workspace and thread catalog";
-                                note: I18n.zh ? "需同时获得管理端授权；关闭时只共享设备摘要" : "Also requires server grants; otherwise only device summary is shared";
+                                label: I18n.zh ? "共享工作区与线程" : "Share workspace and threads";
+                                note: I18n.zh ? "允许读取文件和线程，写入和会话操作需本机审批" : "Allow file and thread reads. Writes and thread actions require local approval.";
                                 ThemeSwitch { checked <=> root.cloud-full-shadow; enabled: root.cloud-inbound-enabled && !root.cloud-busy; toggled => { root.cloud-toggle-sharing(root.cloud-inbound-enabled, self.checked); } }
                             }
                         }

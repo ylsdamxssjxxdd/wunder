@@ -77,7 +77,7 @@ export component ExpertData inherits Rectangle {
             if root.error != "" : Text { text: root.error; color: Theme.danger; wrap: word-wrap; }
             ExpertField { label: "索引标题"; text <=> root.edit-title; enabled: !root.saving; }
             ExpertField { label: "标签"; text <=> root.edit-category; enabled: !root.saving; }
-            TextEditBase { vertical-stretch: 1; text <=> root.edit-content; read-only: root.saving; wrap: word-wrap; background: Theme.input-bg; border-width: 1px; border-color: Theme.border; foreground: Theme.text; scroll-view-padding: 10px; }
+            TextEditBase { vertical-stretch: 1; text <=> root.edit-content; read-only: root.saving; wrap: word-wrap; background: Theme.input-bg; border-width: 1px; border-color: Theme.border; foreground: Theme.text; selection-background-color: Theme.accent-soft; selection-foreground-color: Theme.text; scroll-view-padding: 10px; }
             HorizontalLayout { height: 30px; if root.edit-id != "" : ExpertButton { label: "删除"; icon: @image-url("../assets/icons/trash.svg"); enabled: !root.saving; clicked => { root.delete-open = true; } } Rectangle { horizontal-stretch: 1; } ExpertButton { label: "取消"; enabled: !root.saving; clicked => { root.editor-open = false; } } ExpertButton { label: "保存"; icon: @image-url("../assets/icons/save.svg"); enabled: !root.saving; selected: true; clicked => { root.save-memory(); } } }
         }
     } }

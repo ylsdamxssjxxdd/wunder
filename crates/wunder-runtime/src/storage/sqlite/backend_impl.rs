@@ -2330,9 +2330,25 @@ impl CloudStore for SqliteStorage {
         tx.commit()?;
         Ok(true)
     }
-    fn count_cloud_device_sessions(&self, device_id: &str, now: f64) -> Result<i64> {
+    fn cloud_device_activity(
+        &self,
+        device_ids: &[String],
+        now: f64,
+    ) -> Result<HashMap<String, (i64, i64)>> {
+        if device_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
         self.ensure_initialized()?;
-        Ok(self.open()?.query_row("SELECT COUNT(*) FROM user_session_devices d WHERE d.device_id=?1 AND (EXISTS (SELECT 1 FROM user_tokens t WHERE t.family_id=d.family_id AND t.user_id=d.user_id AND t.expires_at>?2 AND NOT EXISTS (SELECT 1 FROM user_session_scopes s WHERE s.user_id=t.user_id AND s.session_scope=t.session_scope AND s.last_login_at>t.created_at+0.000001)) OR EXISTS (SELECT 1 FROM user_refresh_tokens r WHERE r.family_id=d.family_id AND r.user_id=d.user_id AND r.revoked=0 AND r.expires_at>?2 AND NOT EXISTS (SELECT 1 FROM user_session_scopes s WHERE s.user_id=r.user_id AND s.session_scope=r.session_scope AND s.last_login_at>r.created_at+0.000001)))", rusqlite::params![device_id,now], |row| row.get(0))?)
+        let conn = self.open()?;
+        let mut statement = conn.prepare(concat!(
+            "WITH page(device_id, now_s) AS (SELECT value, ?2 FROM json_each(?1)) ",
+            include_str!("../cloud_device_activity.sql")
+        ))?;
+        let rows = statement.query_map(
+            rusqlite::params![serde_json::to_string(device_ids)?, now],
+            |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     fn find_cloud_device_by_identity(
         &self,

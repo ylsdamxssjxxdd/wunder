@@ -1,14 +1,17 @@
 .interlink-fleet { width: min(1160px, 94vw); max-height: 88vh; border: 1px solid #cbd5e1; border-radius: 8px; padding: 18px; color: #1e293b; background: #fff; }
 .interlink-fleet::backdrop { background: #0f172a66; }
-.interlink-fleet-toolbar { display: flex; align-items: center; gap: 10px; }
+.interlink-fleet-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .interlink-fleet-toolbar strong { margin-right: auto; }
 .interlink-fleet-toolbar input { max-width: 260px; }
 .interlink-fleet-table { max-height: 58vh; overflow: auto; margin: 12px 0; }
-.interlink-fleet-table td { vertical-align: top; padding: 10px; }
+.interlink-fleet-table td { vertical-align: top; padding: 10px; overflow-wrap: anywhere; }
 .interlink-fleet-table small { display: block; margin-top: 5px; opacity: .7; }
-.interlink-fleet-table table { width: 100%; border-collapse: collapse; text-align: left; }
-.interlink-fleet-table th { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+.interlink-fleet-table table { width: 100%; min-width: 720px; border-collapse: collapse; text-align: left; }
+.interlink-fleet-table th { position: sticky; top: 0; z-index: 1; background: #f1f5f9; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
 .interlink-fleet-table tr + tr td { border-top: 1px solid #e2e8f0; }
 .interlink-fleet { font-family: system-ui, sans-serif; }
-.interlink-fleet-table td label { display: block; white-space: nowrap; font-size: 12px; }
+.interlink-fleet-table td label { display: flex; gap: 6px; align-items: center; white-space: nowrap; font-size: 12px; cursor: pointer; }
+.interlink-fleet-table td input[type=checkbox] { width: 14px; height: 14px; margin: 3px 0; }
+.interlink-fleet-table tbody[inert] { opacity: .6; }
+#interlinkFleetOpen { white-space: nowrap; }
 .interlink-fleet-table td button { display: block; margin: 0 0 6px; white-space: nowrap; }

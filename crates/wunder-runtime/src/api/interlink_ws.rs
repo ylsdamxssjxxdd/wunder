@@ -251,7 +251,9 @@ fn device_error() -> Response {
 
 /// `interlink_enabled == None` means "not yet configured" -> treat as on.
 fn interlink_allowed(patch: &Option<Box<CloudDeviceInterlinkPatch>>) -> bool {
-    patch.as_deref().and_then(|patch| patch.interlink_enabled) != Some(false)
+    patch
+        .as_deref()
+        .is_none_or(CloudDeviceInterlinkPatch::allows_interlink)
 }
 
 // ---------------------------------------------------------------------------

@@ -1471,10 +1471,6 @@ fn run(
     #[cfg(target_os = "android")]
     crate::backup::apply_pending();
     let desktop = Arc::new(NativeDesktop::start()?);
-    // Register as an Android node, not a second desktop, so the cloud and the
-    // device directory can tell phones and desktops apart.
-    #[cfg(target_os = "android")]
-    desktop.set_cloud_client_kind("android");
     // Detect a previously installed Ubuntu rootfs before the first settings
     // card render. The environment itself is optional; a missing one must not
     // hold up the engine.

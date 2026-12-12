@@ -1839,6 +1839,7 @@ impl PostgresSchemaStorage for PostgresStorage {
                 ALTER TABLE cloud_devices ADD COLUMN IF NOT EXISTS node_secret_hash TEXT;
                 ALTER TABLE cloud_devices ADD COLUMN IF NOT EXISTS secret_version BIGINT NOT NULL DEFAULT 0;
                 ALTER TABLE cloud_devices ADD COLUMN IF NOT EXISTS interlink_enabled BOOLEAN;
+                ALTER TABLE cloud_devices ADD COLUMN IF NOT EXISTS user_interlink_enabled BOOLEAN;
                 ALTER TABLE cloud_devices ADD COLUMN IF NOT EXISTS capabilities TEXT;
                 ALTER TABLE cloud_devices ADD COLUMN IF NOT EXISTS policy_overrides TEXT;
                 ALTER TABLE cloud_devices ADD COLUMN IF NOT EXISTS tunnel_connected BOOLEAN NOT NULL DEFAULT FALSE;

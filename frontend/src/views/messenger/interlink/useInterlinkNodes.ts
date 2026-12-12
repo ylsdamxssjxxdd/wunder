@@ -69,6 +69,7 @@ export const useInterlinkNodes = (options: UseInterlinkNodesOptions = {}) => {
     typeof document === 'undefined' || document.visibilityState !== 'hidden';
 
   const load = async (reason: 'initial' | 'poll' | 'manual' = 'manual'): Promise<void> => {
+    if (!polling) return;
     // 只允许一个在飞请求；轮询撞上手动刷新时直接放弃这次轮询。
     if (inflight) {
       if (reason === 'poll') return;
@@ -80,7 +81,7 @@ export const useInterlinkNodes = (options: UseInterlinkNodesOptions = {}) => {
     if (reason !== 'poll') loading.value = true;
     try {
       const page = await fetchInterlinkNodes(
-        { limit: renderedLimit.value, offset: 0 },
+        { node_type: 'device', limit: renderedLimit.value, offset: 0 },
         { signal: controller.signal }
       );
       if (serial !== requestSerial) return;
@@ -122,7 +123,7 @@ export const useInterlinkNodes = (options: UseInterlinkNodesOptions = {}) => {
   const startPolling = (): void => {
     if (polling) return;
     polling = true;
-    if (!nodes.value.length) void load('initial');
+    void load('initial');
     pollTimer = setInterval(() => {
       void load('poll');
     }, pollIntervalMs);
@@ -130,6 +131,12 @@ export const useInterlinkNodes = (options: UseInterlinkNodesOptions = {}) => {
 
   const stopPolling = (): void => {
     polling = false;
+    requestSerial += 1;
+    inflight?.abort();
+    inflight = null;
+    loading.value = false;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = null;
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -145,21 +152,12 @@ export const useInterlinkNodes = (options: UseInterlinkNodesOptions = {}) => {
     }
     if (shouldBePolling()) {
       // 回到前台先补水一次，避免用户盯着过期状态点。
-      void load('poll');
       startPolling();
     }
   };
 
   const teardown = (): void => {
     stopPolling();
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-    if (inflight) {
-      inflight.abort();
-      inflight = null;
-    }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     }

@@ -140,3 +140,4 @@ docs/context-window/
 # Preserve the existing ignore default for other proof topics; include this regression.
 /docs/形式化证明/*
 !/docs/形式化证明/android-chat-scroll-follow/
+!/docs/形式化证明/interlink-consent/

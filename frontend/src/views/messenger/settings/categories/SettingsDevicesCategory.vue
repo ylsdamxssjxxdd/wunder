@@ -25,7 +25,7 @@
       <div v-if="loading && !deviceNodes.length" class="messenger-list-empty">
         {{ t('common.loading') }}
       </div>
-      <div v-else-if="error && !deviceNodes.length" class="messenger-list-empty is-error">
+      <div v-else-if="error" class="messenger-list-empty is-error">
         {{ error || t('interlink.devices.loadFailed') }}
       </div>
       <div v-else-if="!deviceNodes.length" class="messenger-list-empty">
@@ -75,7 +75,7 @@
               <el-switch
                 :model-value="node.interlink_enabled"
                 :loading="busyIds.has(node.node_id)"
-                :disabled="busyIds.has(node.node_id)"
+                :disabled="busyIds.has(node.node_id) || node.meta.admin_enabled === false"
                 :aria-label="t('interlink.devices.killSwitch')"
                 @update:model-value="toggleEnabled(node)"
               />
@@ -83,7 +83,7 @@
             <button
               class="messenger-settings-action ghost"
               type="button"
-              :disabled="busyIds.has(node.node_id)"
+              :disabled="busyIds.has(node.node_id) || Boolean(resolveDisabledReason(node, 'workspace.list'))"
               @click="openRemoteWorkspace(node)"
             >
               {{ t('interlink.devices.openWorkspace') }}
@@ -142,6 +142,7 @@ import {
   minutesSince,
   nodeTypeIcon,
   nodeTypeLabelKey,
+  resolveDisabledReason,
   statusDotClass,
   statusLabelKey
 } from '@/views/messenger/interlink/interlinkNodeModel';
@@ -197,6 +198,10 @@ const shadowLabel = (node: InterlinkNode): string => {
   return t('interlink.devices.minutesAgo', { minutes });
 };
 const capabilityLabel = (node: InterlinkNode): string => {
+  if (node.meta.admin_enabled === false) return t('interlink.devices.adminDisabled');
+  if (!node.interlink_enabled) return t('interlink.devices.userDisabled');
+  if (!isReachable(node)) return t('interlink.devices.notConnected');
+  if (resolveDisabledReason(node, 'workspace.list')) return t('interlink.devices.noWorkspace');
   const caps = node.capabilities || [];
   if (!caps.length) return t('interlink.devices.capabilitiesReadonly');
   return t('interlink.devices.capabilitiesCount', { count: caps.length });
@@ -219,7 +224,7 @@ const toggleEnabled = async (node: InterlinkNode): Promise<void> => {
   if (!next) {
     const confirmed = await confirmWithFallback(
       t('interlink.devices.killSwitchConfirmBody', { name: node.label || node.node_id }),
-      t('interlink.devices.killSwitchConfirmTitle'),
+      t('interlink.devices.killSwitchConfirmTitle', { name: node.label || node.node_id }),
       {
         type: 'warning',
         confirmButtonText: t('interlink.devices.killSwitchConfirmOk'),
@@ -233,6 +238,7 @@ const toggleEnabled = async (node: InterlinkNode): Promise<void> => {
   try {
     const outcome = await setInterlinkNodeEnabled(node.node_id, next);
     node.interlink_enabled = outcome.interlink_enabled;
+    await nodes.load();
     ElMessage.success(
       next ? t('interlink.devices.killSwitchOn') : t('interlink.devices.killSwitchOff')
     );
@@ -246,7 +252,7 @@ const toggleEnabled = async (node: InterlinkNode): Promise<void> => {
 const purgeShadow = async (node: InterlinkNode): Promise<void> => {
   const confirmed = await confirmWithFallback(
     t('interlink.devices.purgeConfirmBody', { name: node.label || node.node_id }),
-    t('interlink.devices.purgeConfirmTitle'),
+    t('interlink.devices.purgeConfirmTitle', { name: node.label || node.node_id }),
     {
       type: 'warning',
       confirmButtonText: t('interlink.devices.purgeConfirmOk'),
@@ -269,7 +275,7 @@ const purgeShadow = async (node: InterlinkNode): Promise<void> => {
 const removeDevice = async (node: InterlinkNode): Promise<void> => {
   const confirmed = await confirmWithFallback(
     t('interlink.devices.removeConfirmBody', { name: node.label || node.node_id }),
-    t('interlink.devices.removeConfirmTitle'),
+    t('interlink.devices.removeConfirmTitle', { name: node.label || node.node_id }),
     {
       type: 'warning',
       confirmButtonText: t('interlink.devices.removeConfirmOk'),
@@ -281,7 +287,7 @@ const removeDevice = async (node: InterlinkNode): Promise<void> => {
   try {
     await removeInterlinkNode(node.node_id);
     ElMessage.success(t('interlink.devices.removeDone'));
-    nodes.refresh();
+    await nodes.load();
   } catch (caught) {
     ElMessage.error(resolveApiError(caught, t('interlink.devices.actionFailed')).message);
   } finally {
@@ -295,7 +301,7 @@ const openRemoteWorkspace = (node: InterlinkNode): void => {
   void router
     .push({
       path,
-      query: { ...route.query, section: 'messages', node: `device:${node.node_id}` }
+      query: { section: 'messages', node: `device:${node.node_id}` }
     })
     .catch(() => undefined);
 };

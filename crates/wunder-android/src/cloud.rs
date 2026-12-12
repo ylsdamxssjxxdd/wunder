@@ -492,10 +492,7 @@ pub fn refresh_devices(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
                             current: target == TARGET_CLOUD,
                             selectable: true,
                         });
-                    } else if node.label == local_name && !node.connected {
-                        // A previous registration of this same device can
-                        // linger in the directory as an offline shadow.
-                    } else {
+                    } else if matches!(node.node_type.as_str(), "desktop" | "phone" | "cli") {
                         devices.push(DeviceView {
                             id: node.node_id.clone(),
                             kind: node.node_type,
@@ -520,29 +517,22 @@ pub fn refresh_devices(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
 
 pub fn poll_approvals(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
     let pending: Vec<NativeInterlinkApproval> = desktop.interlink_pending_approvals();
-    let next = pending.first().map(|approval| ApprovalView {
+    let Ok(mut state) = shared.lock() else { return };
+    if state.approval.as_ref().map(|current| &current.id)
+        == pending.first().map(|approval| &approval.approval_id)
+    {
+        return;
+    }
+    let zh = !state.settings.language.starts_with("en");
+    state.approval = pending.first().map(|approval| ApprovalView {
         id: approval.approval_id.clone(),
-        kind: approval.kind.clone(),
+        kind: approval.action_label(zh).to_string(),
         risk: approval.risk.clone(),
         from_node: approval.from_node.clone(),
-        prompt: approval.prompt.clone(),
+        prompt: approval.description(zh).to_string(),
     });
-    let changed = {
-        let state = shared.lock().ok();
-        state
-            .map(|state| {
-                state.approval.as_ref().map(|current| current.id.as_str())
-                    != next.as_ref().map(|next| next.id.as_str())
-            })
-            .unwrap_or(false)
-    };
-    if changed {
-        if let Ok(mut state) = shared.lock() {
-            state.approval = next;
-            state.approval_rev = state.approval_rev.wrapping_add(1);
-            state.touch();
-        }
-    }
+    state.approval_rev = state.approval_rev.wrapping_add(1);
+    state.touch();
 }
 
 pub fn decide_approval(
@@ -551,15 +541,13 @@ pub fn decide_approval(
     id: &str,
     approve: bool,
 ) {
-    let _ = desktop.interlink_decide_approval(id, approve, false);
-    if let Ok(mut state) = shared.lock() {
-        state.approval = None;
-        state.approval_rev = state.approval_rev.wrapping_add(1);
-        state.touch();
-    }
+    let accepted = desktop.interlink_decide_approval(id, approve, false);
+    poll_approvals(desktop, shared);
     notify(
         shared,
-        if approve {
+        if !accepted {
+            "该请求已失效或被取消"
+        } else if approve {
             "已允许远程操作"
         } else {
             "已拒绝远程操作"

@@ -87,6 +87,12 @@ fn error(app: &MainWindow, error: impl std::fmt::Display) {
 fn busy(app: &MainWindow, zh: &str, en: &str) {
     app.set_tools_busy((if app.get_ui_zh() { zh } else { en }).into());
 }
+/// 模型配置变化会改变可用工具集合（语音、图像、视频工具随对应类型的模型
+/// 出现或消失）。让目录退回未预热并立即重拉，避免智能体设置重启才见。
+pub(crate) fn invalidate_catalog(app: &MainWindow) {
+    app.set_tools_warmed(false);
+    app.invoke_refresh_tools();
+}
 /// 操作结束：同时撤掉进行中文案，避免下次转圈时还挂着上一次的说明。
 fn idle(app: &MainWindow) {
     app.set_tools_working(false);
@@ -803,4 +809,21 @@ fn toggle_skill_directory(app: &MainWindow, api: &Arc<NativeDesktop>, name: &str
             filter_files(&app, app.get_tools_search().as_str());
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::MainWindow;
+
+    /// 回归：保存/删除语音、图像等模型后工具目录必须重新拉取，
+    /// 否则智能体设置要重启才能看到新出现的工具。
+    #[test]
+    fn model_changes_drop_the_catalog_warm_flag() {
+        let _ui = crate::test_support::lock();
+        crate::register_bundled_font().expect("register bundled font");
+        let app = MainWindow::new().expect("create main window");
+        app.set_tools_warmed(true);
+        super::invalidate_catalog(&app);
+        assert!(!app.get_tools_warmed());
+    }
 }
