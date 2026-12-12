@@ -1629,6 +1629,9 @@ export component MainWindow inherits Window {
                                 // 原生 smoke 检查要读它的窗口坐标做真实点击。
                                 setup-banner := ModelSetupBanner {
                                     visible: root.needs-model-setup && !root.cloud-chat-active;
+                                    // Slint 里 visible:false 的子项仍占布局高度，隐藏时显式收成 0，
+                                    // 否则输入区上方会留出一整条空白。
+                                    height: root.needs-model-setup && !root.cloud-chat-active ? 42px : 0px;
                                     setup => { root.setup-first-model(); }
                                 }
                                 // 常驻实例 + visible，而不是 if：胶囊的窗口坐标
@@ -1636,6 +1639,8 @@ export component MainWindow inherits Window {
                                 // 在条件外不可用；隐藏时布局符合同样收成 0。
                                 activity-dock := StatusDock {
                                     visible: root.activity-steps-total > 0;
+                                    // 同 setup-banner：隐藏时收成 0，避免占用输入区上方的空间。
+                                    height: root.activity-steps-total > 0 ? 30px : 0px;
                                     running: root.activity-running;
                                     plan-complete: root.activity-plan-complete;
                                     compact: root.width < Theme.plan-compact-width;

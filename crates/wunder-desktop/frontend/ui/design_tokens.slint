@@ -36,12 +36,9 @@ export global Theme {
     out property <color> surface: stone ? #FAFBFC : dark ? #121A22 : #FFFFFF;
     out property <color> border: stone ? #DDE0E3 : dark ? #293641 : #E5E7EB;
     out property <color> border-strong: stone ? #C9CED2 : dark ? #3A4652 : #D7DBE0;
-    // The frameless window's own outline. It has to delineate the app against
-    // the desktop without a DWM shadow (Win7 has none for a borderless HWND),
-    // but a full-contrast rule reads as a black hairline around the white UI.
-    // This mid neutral stays visible against light and dark desktops without
-    // competing with the quieter separators inside the window.
-    out property <color> window-frame: stone ? #AEB4BA : dark ? #2C3D4A : #B9BDC4;
+    // 无边框窗口的轮廓线：比内部分隔线更重一档，在无 DWM 阴影的环境
+    // （Win7 无边框窗口）也能看清四边，又不至于像纯黑发丝那样抢眼。
+    out property <color> window-frame: stone ? #9BA2A8 : dark ? #3E5666 : #9AA1A8;
     // Row states for lists, trees and the sidebar.
     out property <color> hover: stone ? #E8EAEC : dark ? #18222B : #F5F6F7;
     out property <color> selected: stone ? #DFE3E5 : dark ? #18304A : #EFF1F3;
