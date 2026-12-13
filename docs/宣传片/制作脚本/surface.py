@@ -2,11 +2,13 @@
 from functools import lru_cache
 import numpy as np
 
-PASSES = {55: ((27.15, 2.18, 1.), (31.0, 1.56, -1.)),
-          180: ((28.5, 3.18, 1.), (80.3, 3.48, -1.), (102.5, 4.18, 1.))}
+# One continuous pass per cut. Times: roll in, touch, lift, level out.
+SKIM = {55: (23.8, 26.0, 30.3, 32.75),
+        180: (94.6, 98.4, 106.4, 110.5)}
+WING = 1  # +Z, same side throughout the shot
 PITCH = 21.5
 ROW = PITCH * np.sqrt(3.) * .5
-LIFT_TIME = 1.42
+LIFT_TIME = 2.15
 ANGLES = np.arange(6)*np.pi/3. + np.pi/6.
 HEX = np.column_stack((np.cos(ANGLES), np.sin(ANGLES))) * (2./np.sqrt(3.))
 TOP = np.column_stack((np.full(6, 6), np.arange(6), (np.arange(6)+1)%6)).ravel()
@@ -15,26 +17,21 @@ SIDES = np.column_stack((np.arange(6), (np.arange(6)+1)%6, np.arange(6)+7,
 FACES = np.r_[TOP, SIDES]
 
 
-def banks(t, duration):
-    times = np.asarray(t, dtype=float)
-    amount = np.zeros_like(times)
-    side = np.zeros_like(times)
-    for center, width, wing in PASSES[duration]:
-        u = np.clip(1. - abs(times - center) / width, 0., 1.)
-        roll = np.sin(u * np.pi * .5)**2
-        amount = np.maximum(amount, roll)
-        side += roll * wing
-    return amount, side
+def bank_weight(t, duration):
+    start, touch, release, finish = SKIM[duration]
+    t = np.asarray(t, dtype=float)
+    u = np.clip(np.minimum((t-start)/(touch-start), (finish-t)/(finish-release)), 0., 1.)
+    return u*u*(3.-2.*u)
 
 
-@lru_cache(maxsize=6)
-def tiles_for(duration, index):
+@lru_cache(maxsize=2)
+def tiles_for(duration):
     from flightpath import poses
     from wake import anchors
-    center, half_window, side = PASSES[duration][index]
-    times = np.linspace(center-half_window, center+half_window, int(180*half_window)+1)
+    start, _, _, finish = SKIM[duration]
+    times = np.linspace(start, finish, round(90*(finish-start))+1)
     position, rotation = poses(times, duration)
-    contact = position + rotation @ anchors[int(side > 0)]
+    contact = position + rotation @ anchors[WING]
     power = np.clip((6.0-contact[:,1])/5.65, 0., 1.)
     times, contacts, power = times[power>0.], contact[power>0.][:,[0,2]], power[power>0.]
     reach = 25.
@@ -45,9 +42,9 @@ def tiles_for(duration, index):
     distance = np.linalg.norm(cells[:,None,:]-contacts[None,:,:],axis=-1)
     nearest = distance.argmin(axis=1)
     strength = power[nearest]*(1.-np.clip(distance[np.arange(len(cells)),nearest]/reach,0.,1.)**2)
-    rng = np.random.default_rng(duration*17+index*907)
+    rng = np.random.default_rng(duration*17)
     random = rng.random(len(cells))
-    select = strength>.27+.22*random
+    select = strength>.30+.15*random
     time = times[nearest] + .025 + .09*(1.-strength)
     return np.column_stack((cells,time,strength,random))[select]
 
@@ -55,24 +52,21 @@ def tiles_for(duration, index):
 def lifted(t, length, origin):
     import canvas as c
     import scene as sc
-    visible = []
-    for index,(center,half_window,_) in enumerate(PASSES[length]):
-        if center-half_window<t<center+half_window+LIFT_TIME:
-            tiles = tiles_for(length,index)
-            age = t-tiles[:,2]
-            visible.append(tiles[(age>0.)&(age<LIFT_TIME)])
-    if not visible:
+    start, _, _, finish = SKIM[length]
+    if not start < t < finish+LIFT_TIME:
         return
-    tiles = np.concatenate(visible)
+    tiles = tiles_for(length)
+    age = t-tiles[:,2]
+    tiles = tiles[(age>0.) & (age<LIFT_TIME)]
     if not len(tiles):
         return
     x,z,birth,power,seed = tiles.T
     progress = (t-birth)/LIFT_TIME
-    rise = np.clip(progress/.26,0.,1.)
-    fall = np.clip((1.-progress)/.44,0.,1.)
+    rise = np.clip(progress/.19,0.,1.)
+    fall = np.clip((1.-progress)/.58,0.,1.)
     arc = rise*rise*(3.-2.*rise)*fall*fall*(3.-2.*fall)
-    height = .25+arc*(8.+17.*power)
-    tilt = arc*(seed-.5)*1.2
+    height = .25+arc*(6.+15.*power)
+    tilt = arc*(seed-.5)*.84
     yaw = arc*(seed-.5)*.55
     vertices = np.vstack((HEX,[0.,0.]))
     u,v = (vertices[None,:,:]*(PITCH*(.485-.014*arc))[:,None,None]).transpose(2,0,1)

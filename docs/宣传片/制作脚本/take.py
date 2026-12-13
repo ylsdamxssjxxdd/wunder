@@ -84,8 +84,13 @@ def artifact(t,length,centre,origin):
     if opacity<=.001:return
     p=route.poses(spot,length)[0]-origin+np.array([13.,14.,104.])
     p[1]=70.+3.*math.sin(t*.83)
-    little_shadow(p,291.,192.,opacity*.25)
-    plate(c.pic('Scrolls'),p,[162,0,0],[0,64,-55],opacity=opacity,phase=(t*.15)%1.8)
+    # The page clears the caption line while the hexagrams continue in the air.
+    page=opacity
+    if length==180:
+        p[1]+=26.*c.ez((t-15.)/4.)
+        page*=1.-c.ez((t-19.1)/2.2)
+    little_shadow(p,291.,192.,page*.25)
+    plate(c.pic('Scrolls'),p,[162,0,0],[0,64,-55],opacity=page,phase=(t*.15)%1.8)
     if length==180 and t>17.:glyphs(p+[5.,32.,-4.],t-17.,min(1.,(t-17.)/11.))
 
 
