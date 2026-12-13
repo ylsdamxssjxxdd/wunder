@@ -846,11 +846,9 @@ pub(super) fn apply_context_window_limit_hint(
         return llm_config.clone();
     };
     let mut config = llm_config.clone();
-    config.max_context = Some(
-        config
-            .max_context
-            .map_or(limit_hint_u32, |current| current.min(limit_hint_u32)),
-    );
+    if limit_hint_u32 < config.effective_max_context() {
+        config.max_context = Some(limit_hint_u32);
+    }
     config
 }
 

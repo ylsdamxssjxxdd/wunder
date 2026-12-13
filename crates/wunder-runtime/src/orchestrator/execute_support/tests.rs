@@ -165,6 +165,22 @@ fn apply_context_window_limit_hint_caps_max_context() {
 }
 
 #[test]
+fn apply_context_window_limit_hint_respects_default_when_context_is_unset_or_zero() {
+    for max_context in [None, Some(0)] {
+        let model = LlmModelConfig {
+            max_context,
+            ..Default::default()
+        };
+        let default_window = model.effective_max_context();
+        let larger_hint =
+            apply_context_window_limit_hint(&model, Some(i64::from(default_window) + 1));
+        assert_eq!(larger_hint.effective_max_context(), default_window);
+        let smaller_hint = apply_context_window_limit_hint(&model, Some(8192));
+        assert_eq!(smaller_hint.effective_max_context(), 8192);
+    }
+}
+
+#[test]
 fn derive_recovery_context_window_limit_hint_halves_with_attempts() {
     let first = derive_recovery_context_window_limit_hint(64000, 1);
     let second = derive_recovery_context_window_limit_hint(64000, 2);

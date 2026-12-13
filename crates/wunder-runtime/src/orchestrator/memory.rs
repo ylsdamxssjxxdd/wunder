@@ -251,10 +251,8 @@ impl Orchestrator {
         let context_tokens = persisted_context_tokens;
         let projected_request_tokens = resolve_projected_request_tokens(context_tokens);
         let estimated_message_tokens = estimate_messages_tokens(&messages);
-        // The frozen system prompt is the head of the request and cannot be
-        // trimmed. Measure it here so the rebuild budget can never fall below
-        // it: `/compact` has no provider observation, and a bare history floor
-        // used to make that budget smaller than the prompt itself.
+        // A forced compaction may have no provider observation. Reserve room
+        // for the immutable system prompt when sizing the rebuilt history.
         let frozen_system_tokens = messages
             .first()
             .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
@@ -561,10 +559,9 @@ impl Orchestrator {
 
         let summary_request_budget =
             super::request_budget::RequestBudget::measure(&summary_config, &[], None);
-        let summary_message_budget = summary_request_budget.message_budget(0);
-        let summary_limit =
-            HistoryManager::get_auto_compact_limit(&summary_config).min(summary_message_budget);
-        if summary_limit <= 0 {
+        let summary_limit = HistoryManager::get_auto_compact_limit(&summary_config);
+        let flattened_limit = summary_limit.min(summary_request_budget.message_budget(0));
+        if flattened_limit <= 0 {
             return Err(OrchestratorError::new(
                 "CONTEXT_WINDOW_EXCEEDED",
                 "The compaction summary has no input budget after output, safety, and request-envelope reserves."
@@ -575,27 +572,38 @@ impl Orchestrator {
                 })),
             ));
         }
-        // The replay is preferred because it keeps every token before the
-        // instruction warm in the provider cache. Oversized histories first
-        // shed tool payloads (structure preserved) and only fall back to the
-        // flattened transcript when even that does not fit.
-        let replayed =
-            super::memory_support::replay_compaction_prefix(&messages, &compaction_instruction)
-                .map(|mut replay| {
-                    super::memory_support::prune_replayed_tool_results(&mut replay, summary_limit);
-                    replay
-                })
-                .filter(|replay| estimate_messages_tokens(replay) <= summary_limit);
-        let mut summary_input = match replayed {
-            Some(replay) => replay,
-            None => self.prepare_flattened_compaction_input(
-                system_message.as_ref(),
-                &source_messages,
-                compaction_message,
-                summary_limit,
+        // Preserve the cached prefix when it fits with its native tools.
+        let summary_tools_tokens = super::request_budget::tools_tokens(tools);
+        let replay_limit = summary_limit
+            .saturating_sub(summary_tools_tokens)
+            .min(summary_request_budget.message_budget(summary_tools_tokens));
+        let replayed = (replay_limit > 0)
+            .then(|| replay_compaction_prefix(&messages, &compaction_instruction))
+            .flatten()
+            .and_then(|mut replay| {
+                prune_replayed_tool_results(&mut replay, replay_limit);
+                (estimate_messages_tokens(&replay) <= replay_limit).then_some(replay)
+            });
+        let (mut summary_input, summary_tools, summary_message_budget) = match replayed {
+            Some(replay) => (replay, tools, replay_limit),
+            // The flattened transcript contains no native tool calls. Use
+            // the room left by their definitions for more of the transcript.
+            None => (
+                self.prepare_flattened_compaction_input(
+                    system_message.as_ref(),
+                    &source_messages,
+                    compaction_message,
+                    flattened_limit,
+                ),
+                None,
+                flattened_limit,
             ),
         };
-        ensure_frozen_system_message(&mut summary_input, system_message.as_ref(), summary_limit)?;
+        ensure_frozen_system_message(
+            &mut summary_input,
+            system_message.as_ref(),
+            summary_message_budget,
+        )?;
 
         // Compaction summary requests always log in the compact profile; the
         // full request body is never persisted into monitor events.
@@ -632,7 +640,7 @@ impl Orchestrator {
             compaction_round,
             false,
             true,
-            tools,
+            summary_tools,
             Some(summary_config),
             None,
         ))
@@ -1618,11 +1626,11 @@ impl Orchestrator {
         // zero here drew 0 / max on every context gauge right after `/compact`,
         // and that false zero even became the response's `final_context_tokens`,
         // so clients only recovered on the next provider count. Report what the
-        // rebuilt request actually measures instead; the next live request adds
-        // the tool definitions and the provider's own count.
+        // rebuilt request actually measures, including its frozen tools. The
+        // next live request will provide the provider's own count.
         let rebuilt_request_tokens = super::request_budget::estimate_request_tokens(
             &self.build_chat_messages(&messages),
-            None,
+            tools_payload,
         );
         let context_tokens = rebuilt_request_tokens;
         // Accounting stays "no provider observation": occupancy is a local

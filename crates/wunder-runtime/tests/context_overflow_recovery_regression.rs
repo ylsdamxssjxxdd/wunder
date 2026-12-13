@@ -22,6 +22,9 @@ use wunder_server::{
     state::{AppState, AppStateInitOptions},
 };
 
+#[path = "context_overflow_recovery_regression/manual_tool_budget.rs"]
+mod manual_tool_budget;
+
 const DEFAULT_MOCK_CONTEXT_LIMIT: i64 = 4500;
 
 struct MindieOverflowMockState {
