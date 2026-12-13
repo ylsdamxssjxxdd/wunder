@@ -425,6 +425,33 @@ impl Orchestrator {
         Some(tooling)
     }
 
+    /// Tool definitions frozen for this thread, if it has ever sent any.
+    ///
+    /// Control turns such as `/compact` do not build a tooling surface of their
+    /// own, but their auxiliary request has to replay the same definitions as
+    /// the live request: dropping them diverges from the provider's cached
+    /// prefix and bills the whole history, and it also hides the real request
+    /// envelope from the compaction budget.
+    pub(super) fn frozen_session_tool_payload(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Option<Vec<Value>> {
+        let stored = self
+            .workspace
+            .load_session_tool_schema(user_id, session_id)?;
+        let tools = match stored {
+            // Older threads stored the bare definition array.
+            Value::Array(tools) => tools,
+            value => {
+                serde_json::from_value::<FrozenFunctionTooling>(value)
+                    .ok()?
+                    .tools
+            }
+        };
+        (!tools.is_empty()).then_some(tools)
+    }
+
     /// Frozen system prompt for an existing thread, or `None` when the thread
     /// has no canonical metadata yet. Debug exports use this to make a
     /// downloaded log self-contained without widening `thread_store` access.

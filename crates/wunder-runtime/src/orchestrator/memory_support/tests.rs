@@ -80,6 +80,45 @@ fn test_resolve_message_budget_uses_limit_only() {
 }
 
 #[test]
+fn test_compaction_budget_measures_a_manual_compaction_by_its_own_request() {
+    let cfg = llm_config(json!({
+        "max_context": 260_000,
+        "max_output": 32_768
+    }));
+    let shared = RequestBudget::measure(&cfg, &[], None).message_budget(20_000);
+    // `/compact` has no provider observation, but the messages it is about to
+    // summarize are measurable. The old zero-fallback collapsed the forced
+    // limit to the 5120 history floor and failed against the system prompt.
+    let budget = resolve_compaction_budget(&cfg, 0, 400_000, 20_000, shared, 7_930, true);
+    assert!(budget.limit > COMPACTION_SUMMARY_MESSAGE_MAX_TOKENS);
+    assert!(budget.message_budget > 7_930);
+    assert!(budget.message_budget <= shared);
+}
+
+#[test]
+fn test_compaction_budget_never_falls_below_the_frozen_system_prompt() {
+    let cfg = llm_config(json!({
+        "max_context": 260_000,
+        "max_output": 32_768
+    }));
+    let shared = RequestBudget::measure(&cfg, &[], None).message_budget(0);
+    let budget = resolve_compaction_budget(&cfg, 0, 2_000, 0, shared, 7_930, true);
+    assert!(budget.message_budget >= 7_930 + COMPACTION_SUMMARY_MESSAGE_MAX_TOKENS);
+    assert!(budget.message_budget <= shared);
+}
+
+#[test]
+fn test_compaction_budget_caps_the_prompt_floor_by_the_model_ceiling() {
+    let cfg = llm_config(json!({
+        "max_context": 8_192,
+        "max_output": 4_096
+    }));
+    let shared = RequestBudget::measure(&cfg, &[], None).message_budget(0);
+    let budget = resolve_compaction_budget(&cfg, 0, 9_000, 0, shared, 7_930, true);
+    assert_eq!(budget.message_budget, shared);
+}
+
+#[test]
 fn test_build_compaction_summary_config_disables_reasoning_in_payload() {
     let cfg = llm_config(json!({
         "provider": "openai",

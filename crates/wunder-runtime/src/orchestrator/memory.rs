@@ -250,7 +250,16 @@ impl Orchestrator {
         let persisted_context_tokens = persisted_context_tokens.max(0);
         let context_tokens = persisted_context_tokens;
         let projected_request_tokens = resolve_projected_request_tokens(context_tokens);
-        let limit = resolve_compaction_limit(llm_config, projected_request_tokens, force);
+        let estimated_message_tokens = estimate_messages_tokens(&messages);
+        // The frozen system prompt is the head of the request and cannot be
+        // trimmed. Measure it here so the rebuild budget can never fall below
+        // it: `/compact` has no provider observation, and a bare history floor
+        // used to make that budget smaller than the prompt itself.
+        let frozen_system_tokens = messages
+            .first()
+            .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+            .map(estimate_message_tokens)
+            .unwrap_or(0);
         let shared_request_budget =
             super::request_budget::RequestBudget::measure(llm_config, &[], None);
         let shared_message_budget = shared_request_budget.message_budget(request_overhead_tokens);
@@ -266,8 +275,17 @@ impl Orchestrator {
                 })),
             ));
         }
-        let message_budget = resolve_message_budget(limit.saturating_sub(request_overhead_tokens))
-            .min(shared_message_budget);
+        let budget = resolve_compaction_budget(
+            llm_config,
+            projected_request_tokens,
+            estimated_message_tokens,
+            request_overhead_tokens,
+            shared_message_budget,
+            frozen_system_tokens,
+            force,
+        );
+        let limit = budget.limit;
+        let message_budget = budget.message_budget;
         let max_context = llm_config.effective_max_context() as i64;
         let mut ratio = llm_config
             .history_compaction_ratio
@@ -298,7 +316,6 @@ impl Orchestrator {
         };
         let total_tokens = projected_request_tokens;
         let history_usage = context_tokens;
-        let estimated_message_tokens = estimate_messages_tokens(&messages);
         if !should_compact {
             return Ok(CompactionResult::unchanged(messages));
         }
@@ -1361,6 +1378,17 @@ impl Orchestrator {
                 return Err(err);
             }
         };
+        // A provider-reported window limit belongs to this thread, not to the
+        // next live turn: the manual summary must honor it too, otherwise it
+        // can replay a prefix the provider has already refused to accept.
+        let context_window_limit_hint = self
+            .workspace
+            .load_session_context_limit_hint_async(user_id, session_id)
+            .await;
+        let llm_config = super::execute_support::apply_context_window_limit_hint(
+            &llm_config,
+            context_window_limit_hint,
+        );
         let skills_snapshot = self.skills.read().await.clone();
         let user_tool_bindings =
             self.user_tool_manager
@@ -1476,6 +1504,13 @@ impl Orchestrator {
             return Err(err);
         }
 
+        // Replay the thread's frozen tool definitions instead of a bare
+        // message list: the summary request then shares the provider prefix it
+        // is summarizing, and the rebuilt budget charges the same envelope the
+        // next live request will carry.
+        let frozen_tools = self.frozen_session_tool_payload(user_id, session_id);
+        let tools_payload = frozen_tools.as_deref();
+        let request_overhead_tokens = super::request_budget::tools_tokens(tools_payload);
         let messages = match self
             .maybe_compact_messages(
                 &config,
@@ -1489,7 +1524,7 @@ impl Orchestrator {
                 &emitter,
                 "",
                 0,
-                0,
+                request_overhead_tokens,
                 true,
                 false,
                 // Manual compaction replays no current-user row at all
@@ -1497,7 +1532,7 @@ impl Orchestrator {
                 // this checkpoint to duplicate.
                 false,
                 CompactionRunMode::Manual,
-                None,
+                tools_payload,
             )
             .await
         {
@@ -1819,13 +1854,16 @@ impl Orchestrator {
             "failed"
         };
         let mut compaction_payload = json!({
-            "stage": "context_overflow_recovery",
+            "stage": "manual_compaction",
             "reason": "manual",
             "trigger": "force",
             "trigger_mode": "manual",
             "status": status,
             "error_code": err.code(),
             "error_message": err.message(),
+            // Keep the numbers that made it fail; without them the record only
+            // says "failed" and the budget has to be re-derived by hand.
+            "error_detail": err.detail(),
         });
         if let Value::Object(ref mut map) = compaction_payload {
             round_info.insert_into(map);

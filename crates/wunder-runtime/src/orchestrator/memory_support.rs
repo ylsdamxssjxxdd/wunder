@@ -1906,6 +1906,49 @@ pub(super) fn resolve_message_budget(limit: i64) -> i64 {
     limit.max(1)
 }
 
+/// Budget for the context rebuilt after a compaction.
+pub(super) struct CompactionBudget {
+    pub limit: i64,
+    pub message_budget: i64,
+}
+
+/// Measure the budget of the request a compaction is about to rebuild.
+///
+/// A forced compaction shrinks history to a fraction of what the thread
+/// carries, so its basis must be the request being compacted. A control turn
+/// (`/compact`) has no provider observation for it, and falling back to the
+/// history-budget floor alone made every such compaction rebuild against
+/// `COMPACTION_SUMMARY_MESSAGE_MAX_TOKENS` even when the frozen system prompt
+/// was already larger than that — after paying for the summary request.
+///
+/// The frozen system prompt is an immutable prefix and can never be trimmed
+/// away, so the budget must always leave room for it plus the minimum history
+/// budget; only the model's own hard message budget can cap that floor.
+pub(super) fn resolve_compaction_budget(
+    llm_config: &LlmModelConfig,
+    projected_request_tokens: i64,
+    estimated_message_tokens: i64,
+    request_overhead_tokens: i64,
+    shared_message_budget: i64,
+    frozen_system_tokens: i64,
+    force: bool,
+) -> CompactionBudget {
+    let request_overhead_tokens = request_overhead_tokens.max(0);
+    let basis_tokens = projected_request_tokens
+        .max(estimated_message_tokens.saturating_add(request_overhead_tokens));
+    let limit = resolve_compaction_limit(llm_config, basis_tokens, force);
+    let minimum_history_budget = frozen_system_tokens
+        .max(0)
+        .saturating_add(COMPACTION_SUMMARY_MESSAGE_MAX_TOKENS);
+    let message_budget = resolve_message_budget(limit.saturating_sub(request_overhead_tokens))
+        .min(shared_message_budget)
+        .max(minimum_history_budget.min(shared_message_budget));
+    CompactionBudget {
+        limit,
+        message_budget,
+    }
+}
+
 pub(super) fn resolve_projected_request_tokens(context_tokens: i64) -> i64 {
     context_tokens.max(0)
 }
