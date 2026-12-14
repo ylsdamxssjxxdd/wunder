@@ -61,7 +61,7 @@ There are **no** `cloud`, `cron`, `channel`, `memory` or `knowledge` slash comma
 | `?` | shortcut panel |
 | `Ctrl+C` | quit |
 
-The task center groups tasks by working directory, with the path and loaded-task count in each heading. It loads 20 tasks initially; press `End` to select “Show more” and Enter to load 20 more, up to 200 loaded tasks.
+The task center groups tasks by working directory, with the path and loaded-task count in each heading. It loads 20 tasks initially; press `End` to select “Show more” and Enter to load 20 more, up to 200 loaded tasks. Switching to a thread in another directory reports the change and applies the destination to model tools, `!` commands, file completion and Git status.
 
 ## CLI-only and missing
 

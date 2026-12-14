@@ -356,6 +356,32 @@ pub(crate) fn popup_selected() -> Style {
     )
 }
 
+pub(crate) fn task_selection(focused: bool) -> Style {
+    if focused {
+        return selection_mark();
+    }
+    degrade(
+        Style::default()
+            .fg(Color::Rgb(201, 209, 217))
+            .bg(Color::Rgb(45, 51, 59))
+            .remove_modifier(Modifier::DIM),
+    )
+}
+
+pub(crate) fn task_status(status: wunder_server::ThreadStatus) -> Style {
+    match status {
+        wunder_server::ThreadStatus::Working => degrade(Style::default().fg(Color::Green)),
+        wunder_server::ThreadStatus::NeedsYou => {
+            degrade(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
+        }
+        wunder_server::ThreadStatus::Ready => degrade(Style::default().fg(Color::Cyan)),
+        wunder_server::ThreadStatus::Failed => {
+            degrade(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
+        }
+        wunder_server::ThreadStatus::Finished => secondary_text(),
+    }
+}
+
 pub(crate) fn modal_selected() -> Style {
     degrade(
         Style::default()

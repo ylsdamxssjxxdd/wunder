@@ -356,6 +356,16 @@ impl CliRuntime {
         self.workspace.root_path.as_path()
     }
 
+    pub fn activate_workspace(&mut self, workspace: CliWorkspace) {
+        self.state.workspace.register_workspace_root(
+            workspace.workspace_id.as_str(),
+            workspace.root_path.to_string_lossy().as_ref(),
+        );
+        self.repo_root = workspace.root_path.clone();
+        self.launch_dir = workspace.root_path.clone();
+        self.workspace = workspace;
+    }
+
     /// 实例存活文件目录，与桌面版共用同一个 `data/instances`。
     pub fn instance_dir(&self) -> PathBuf {
         self.wunder_home.join("data").join("instances")

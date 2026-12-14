@@ -2289,6 +2289,43 @@ async fn the_command_center_lays_out_for_every_sampled_terminal_width() {
 }
 
 #[tokio::test]
+async fn selected_task_uses_codex_selection_fill_across_the_row() {
+    let root = TempRoot::new("command_center_selection_fill");
+    let mut app = fixture_app(root.path()).await;
+    crate::ensure_cli_session_record(&app.runtime, app.session_id.as_str(), Some("selected task"))
+        .await
+        .expect("seed selected thread");
+    app.open_command_center()
+        .await
+        .expect("open command center");
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, &mut app))
+        .expect("draw selected task");
+    let selected = app.command_center_view().unwrap().selected_session_id;
+    let area = app
+        .command_center_mouse_rows
+        .iter()
+        .find(|(id, _)| Some(id.as_str()) == selected.as_deref())
+        .map(|(_, area)| *area)
+        .expect("selected row area");
+    let expected = crate::tui::theme::task_selection(true).bg;
+    let buffer = terminal.backend().buffer();
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            assert_eq!(
+                buffer[(x, y)]
+                    .style()
+                    .bg
+                    .unwrap_or(ratatui::style::Color::Reset),
+                expected.unwrap_or(ratatui::style::Color::Reset),
+                "cell {x},{y}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn command_center_keeps_the_dock_open_after_switching_to_a_task() {
     let root = TempRoot::new("command_center_docked_switch");
     let mut app = fixture_app(root.path()).await;
@@ -2394,6 +2431,7 @@ async fn command_center_groups_tasks_by_workspace_directory() {
         .expect("seed current workspace");
     let other_root = root.path().join("other-workspace");
     fs::create_dir_all(&other_root).expect("create other workspace");
+    fs::write(other_root.join("directory-marker.txt"), "fixture").expect("seed file index");
     app.runtime
         .state
         .workspace
@@ -2401,7 +2439,7 @@ async fn command_center_groups_tasks_by_workspace_directory() {
     let mut other_runtime = app.runtime.clone();
     other_runtime.workspace = CliWorkspace {
         workspace_id: "ws_other".to_string(),
-        root_path: other_root,
+        root_path: other_root.clone(),
         name: "other".to_string(),
     };
     other_runtime
@@ -2434,6 +2472,84 @@ async fn command_center_groups_tasks_by_workspace_directory() {
     assert!(frame.contains("Group: Directory"), "{frame}");
     assert!(frame.contains("other-workspace  1"), "{frame}");
     assert!(frame.contains("workspace  1"), "{frame}");
+
+    let previous_root = app.runtime.launch_dir.clone();
+    app.command_center.as_mut().unwrap().selected = app
+        .command_center
+        .as_ref()
+        .unwrap()
+        .sessions
+        .iter()
+        .position(|item| item.session_id == "other-thread")
+        .expect("other task row");
+    app.handle_command_center_key(key(KeyCode::Enter))
+        .await
+        .expect("switch workspace with the thread");
+
+    assert_eq!(app.session_id, "other-thread");
+    assert_eq!(app.runtime.workspace_id(), "ws_other");
+    assert_eq!(app.runtime.launch_dir, other_root);
+    assert_eq!(app.runtime.repo_root, other_root);
+    assert_eq!(app.runtime.workspace_root(), other_root);
+    let scoped = app
+        .runtime
+        .state
+        .workspace
+        .scoped_user_id_for_workspace(&app.runtime.user_id, "ws_other");
+    assert_eq!(
+        app.runtime.state.workspace.workspace_root(&scoped),
+        other_root
+    );
+    assert!(app
+        .workspace_files
+        .iter()
+        .any(|file| { file.path.ends_with("directory-marker.txt") }));
+    let request = crate::build_wunder_request(
+        &app.runtime,
+        &app.global,
+        "follow the selected directory",
+        "other-thread",
+        None,
+    )
+    .await
+    .expect("build request in the selected workspace");
+    assert_eq!(request.workspace_id.as_deref(), Some("ws_other"));
+    #[cfg(unix)]
+    {
+        app.runtime
+            .state
+            .config_store
+            .update(|config| {
+                config.security.approval_mode = Some("full_auto".to_string());
+                config.security.allow_commands = vec!["*".to_string()];
+            })
+            .await
+            .expect("allow the directory probe");
+        let result = crate::run_tool_outside_turn(
+            &app.runtime,
+            "other-thread",
+            "execute_command",
+            json!({"content": "pwd"}),
+        )
+        .await
+        .expect("execute pwd in the selected workspace");
+        let stdout = result
+            .pointer("/data/results/0/stdout")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            stdout.contains(other_root.to_string_lossy().as_ref()),
+            "{result}"
+        );
+    }
+    assert!(app.logs.iter().any(|entry| {
+        entry.kind == LogKind::Info
+            && entry.text.contains("working directory changed")
+            && entry
+                .text
+                .contains(previous_root.to_string_lossy().as_ref())
+            && entry.text.contains(other_root.to_string_lossy().as_ref())
+    }));
 }
 
 #[tokio::test]

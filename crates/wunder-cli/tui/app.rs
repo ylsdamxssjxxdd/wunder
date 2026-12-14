@@ -344,6 +344,7 @@ pub struct CommandCenterRow {
     pub session_id: String,
     pub title: String,
     pub status: String,
+    pub status_code: wunder_server::ThreadStatus,
     pub marker: char,
     pub updated_at: String,
     /// Workspace cell: the folder's display name, its colour, and the id it
@@ -2406,6 +2407,7 @@ impl TuiApp {
                 session_id: item.session_id.clone(),
                 title: item.title.clone(),
                 status: status.to_string(),
+                status_code: item.status,
                 marker,
                 updated_at: format_session_timestamp(item.updated_at.max(item.last_message_at)),
                 workspace: crate::tui::command_center::workspace_cell(item),
@@ -6211,11 +6213,58 @@ impl TuiApp {
         Ok(())
     }
 
+    async fn workspace_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<crate::runtime::CliWorkspace>> {
+        let catalog = wunder_server::ThreadCatalogService::new((*self.runtime.state).clone());
+        let Some(snapshot) = catalog
+            .snapshot(self.runtime.user_id.as_str(), session_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(workspace_id) = snapshot.workspace_id else {
+            return Ok(None);
+        };
+        let Some(root_path) = snapshot
+            .workspace_path
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty())
+        else {
+            if workspace_id == self.runtime.workspace.workspace_id {
+                return Ok(None);
+            }
+            return Err(anyhow!(
+                "thread workspace directory is unavailable: {workspace_id}"
+            ));
+        };
+        if !root_path.is_dir() {
+            return Err(anyhow!(
+                "thread workspace is not a directory: {}",
+                root_path.display()
+            ));
+        }
+        let name = snapshot.workspace_name.unwrap_or_else(|| {
+            root_path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("workspace")
+                .to_string()
+        });
+        Ok(Some(crate::runtime::CliWorkspace {
+            workspace_id,
+            root_path,
+            name,
+        }))
+    }
+
     async fn switch_to_existing_session(&mut self, session_id: &str) -> Result<()> {
         if session_id == self.session_id {
             return Ok(());
         }
         let previous_session_id = self.session_id.clone();
+        let target_workspace = self.workspace_for_session(session_id).await?;
         // The write-access verdict is read first: a thread whose input belongs to an
         // orchestration run opens in read-only watch, honoring the same rule the
         // 服务端 HTTP layer applies. A failed read leaves the thread writable - the
@@ -6295,6 +6344,25 @@ impl TuiApp {
         for request in self.approval_queue.drain(..) {
             self.thread_registry
                 .queue_approval(previous_session_id.as_str(), request);
+        }
+        let workspace_change = target_workspace.and_then(|workspace| {
+            let changed = workspace.workspace_id != self.runtime.workspace.workspace_id
+                || workspace.root_path != self.runtime.launch_dir;
+            if !changed {
+                return None;
+            }
+            let previous = self.runtime.launch_dir.clone();
+            let destination = workspace.root_path.clone();
+            self.runtime.activate_workspace(workspace);
+            Some((previous, destination))
+        });
+        if workspace_change.is_some() {
+            self.refresh_workspace_context();
+            let root = self.runtime.launch_dir.clone();
+            self.workspace_files =
+                tokio::task::spawn_blocking(move || build_workspace_file_index(&root))
+                    .await
+                    .unwrap_or_default();
         }
         self.session_id = session_id.to_string();
         self.detached_after_handover = false;
@@ -6379,6 +6447,19 @@ impl TuiApp {
             self.push_log(
                 LogKind::Info,
                 format!("resumed session: {} ({restored} messages)", self.session_id),
+            );
+        }
+        if let Some((previous, destination)) = workspace_change {
+            let previous = crate::path_display::format_directory_display(&previous, None, None);
+            let destination =
+                crate::path_display::format_directory_display(&destination, None, None);
+            self.push_log(
+                LogKind::Info,
+                crate::locale::tr(
+                    self.display_language.as_str(),
+                    &format!("已切换工作目录：{previous} → {destination}"),
+                    &format!("working directory changed: {previous} → {destination}"),
+                ),
             );
         }
         if handover {

@@ -293,15 +293,19 @@ fn draw_rows(
                 }
                 let height = entry.height(compact) as u16;
                 let row = lines.len() - usize::from(height);
-                hits.push((
-                    view.rows[*index].session_id.clone(),
-                    Rect::new(area.x, area.y + row as u16, area.width, height),
-                ));
+                let row_area = Rect::new(area.x, area.y + row as u16, area.width, height);
+                if selected {
+                    frame.render_widget(
+                        Block::default().style(theme::task_selection(view.focused)),
+                        row_area,
+                    );
+                }
+                hits.push((view.rows[*index].session_id.clone(), row_area));
             }
             TaskDisplayRow::ShowMore => {
                 let selected = view.show_more_selected;
                 let style = if selected {
-                    theme::popup_selected()
+                    theme::task_selection(view.focused)
                 } else {
                     Style::default()
                 };
@@ -321,10 +325,11 @@ fn draw_rows(
                     truncate(&format!("{marker}   {label}"), usize::from(area.width)),
                     style,
                 )));
-                hits.push((
-                    String::new(),
-                    Rect::new(area.x, area.y + (lines.len() - 1) as u16, area.width, 1),
-                ));
+                let row_area = Rect::new(area.x, area.y + (lines.len() - 1) as u16, area.width, 1);
+                if selected {
+                    frame.render_widget(Block::default().style(style), row_area);
+                }
+                hits.push((String::new(), row_area));
             }
         }
     }
@@ -349,35 +354,40 @@ fn compact_row_lines(
         String::new()
     };
     let replay = if row.needs_replay { " ↻" } else { "" };
+    let selected_style = theme::task_selection(focused);
+    let title_style = if selected {
+        selected_style
+    } else {
+        Style::default()
+    };
+    let marker_style = if selected {
+        selected_style
+    } else {
+        theme::task_status(row.status_code)
+    };
+    let lead = format!("{prefix} ");
+    let marker = format!("{} ", row.marker);
+    let title_budget = usize::from(width).saturating_sub(lead.width() + marker.width());
     let title = truncate(
-        &format!(
-            "{prefix} {} {unread}{child}{}{replay}",
-            row.marker, row.title
-        ),
-        usize::from(width),
+        &format!("{unread}{child}{}{replay}", row.title),
+        title_budget,
     );
     let workspace = row.workspace.as_deref().unwrap_or("-");
     let details = truncate(
         &format!("  {} · {workspace}", row.status),
         usize::from(width),
     );
-    let selected_style = if focused {
-        theme::popup_selected()
-    } else {
-        Style::default().add_modifier(ratatui::style::Modifier::BOLD)
-    };
-    let title_style = if selected {
-        selected_style
-    } else {
-        Style::default()
-    };
     let detail_style = if selected {
         selected_style
     } else {
         theme::secondary_text()
     };
     [
-        Line::from(Span::styled(title, title_style)),
+        Line::from(vec![
+            Span::styled(lead, title_style),
+            Span::styled(marker, marker_style),
+            Span::styled(title, title_style),
+        ]),
         Line::from(Span::styled(details, detail_style)),
     ]
 }
@@ -400,41 +410,60 @@ fn row_line(row: &CommandCenterRow, selected: bool, width: u16, _is_zh: bool) ->
         &format!("{child}{}{}{}", row.title, unread, replay),
         title_budget.max(12),
     );
-    let left = format!(
-        "{prefix} {} {}",
-        row.marker,
-        pad_cell(title.as_str(), title_budget.max(12))
-    );
+    let title_cell = pad_cell(title.as_str(), title_budget.max(12));
     let workspace_name = truncate(&workspace, 14);
     let workspace_cell = pad_cell(workspace_name.as_str(), 16);
     let status = truncate(row.status.as_str(), 10);
     let stamp = truncate(row.updated_at.as_str(), 14);
     let base = if selected {
-        theme::popup_selected()
+        theme::task_selection(true)
     } else {
         Style::default()
+    };
+    let marker_style = if selected {
+        base
+    } else {
+        theme::task_status(row.status_code)
+    };
+    let leading = || {
+        vec![
+            Span::styled(format!("{prefix} "), base),
+            Span::styled(format!("{} ", row.marker), marker_style),
+            Span::styled(title_cell.clone(), base),
+        ]
     };
 
     // The workspace carries the same colour the desktop gives that folder, in
     // one leading dot. A narrow terminal sheds the right-hand columns first, so
     // the decorated form is only used when it actually fits.
     if let Some(color) = row.workspace_color.as_deref().and_then(workspace_color) {
-        let decorated = Line::from(vec![
-            Span::styled(left.clone(), base),
+        let mut spans = leading();
+        spans.extend([
             Span::styled("● ", base.fg(color)),
             Span::styled(pad_cell(workspace_name.as_str(), 14), base),
             Span::styled(format!("{status} {stamp}"), base),
         ]);
+        let decorated = Line::from(spans);
         if decorated.width() <= usize::from(width) {
             return decorated;
         }
     }
 
-    let content = truncate(
-        &format!("{left}{workspace_cell}{status} {stamp}"),
-        usize::from(width),
-    );
-    Line::from(Span::styled(content, base))
+    let mut spans = leading();
+    spans.extend([
+        Span::styled(workspace_cell, base),
+        Span::styled(status, base),
+        Span::styled(format!(" {stamp}"), base),
+    ]);
+    let line = Line::from(spans);
+    if line.width() <= usize::from(width) {
+        line
+    } else {
+        Line::from(Span::styled(
+            truncate(&line.to_string(), usize::from(width)),
+            base,
+        ))
+    }
 }
 
 /// Workspace colours travel as names (the desktop writes `blue`, `green`, …).
@@ -700,7 +729,8 @@ mod tests {
             session_id: "thread-a".into(),
             title: "测试线程标题很长且带有宽字符".repeat(8),
             status: "Needs you".into(),
-            marker: '!',
+            status_code: wunder_server::ThreadStatus::NeedsYou,
+            marker: '●',
             updated_at: "00:00".into(),
             workspace: Some("很长的中文工作区名字".into()),
             group: "/fixture".into(),
@@ -730,7 +760,16 @@ mod tests {
             assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
             assert!(lines[0].to_string().contains("[42]"));
             assert!(lines[1].to_string().contains("Needs you"));
+            assert!(lines[0]
+                .spans
+                .iter()
+                .all(|span| span.style == theme::task_selection(true)));
         }
+        let unselected = compact_row_lines(&row, false, true, 36);
+        assert_eq!(
+            unselected[0].spans[1].style,
+            theme::task_status(wunder_server::ThreadStatus::NeedsYou)
+        );
     }
 
     #[test]
@@ -739,6 +778,7 @@ mod tests {
             session_id: "thread-b".into(),
             title: "task".into(),
             status: "Ready".into(),
+            status_code: wunder_server::ThreadStatus::Ready,
             marker: '○',
             updated_at: "12:00".into(),
             workspace: Some("wunder".into()),

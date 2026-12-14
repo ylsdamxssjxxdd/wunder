@@ -2103,6 +2103,10 @@ pub(crate) async fn run_tool_outside_turn(
             .user_tool_manager
             .build_bindings(&config, &skills_snapshot, &runtime.user_id);
     let roots = build_tool_roots(&config, &skills_snapshot, Some(&bindings), &[]);
+    let workspace_scope = runtime
+        .state
+        .workspace
+        .scoped_user_id_for_workspace(&runtime.user_id, runtime.workspace_id());
     // A Client holds a connection pool and rustls state; building one per
     // command pays that setup on every `tool run` / `!cmd`.
     static TOOL_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -2111,7 +2115,7 @@ pub(crate) async fn run_tool_outside_turn(
     let tool_context = ToolContext {
         user_id: &runtime.user_id,
         session_id,
-        workspace_id: runtime.workspace_id(),
+        workspace_id: &workspace_scope,
         agent_id: None,
         // 轮次外的直接调用不属于任何一个模型回合：子智能体派发回落默认模型。
         model_name: None,

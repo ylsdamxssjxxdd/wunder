@@ -320,10 +320,10 @@ pub(crate) fn status_label(status: ThreadStatus, is_zh: bool) -> &'static str {
 pub(crate) fn status_marker(status: ThreadStatus) -> char {
     match status {
         ThreadStatus::Working => '●',
-        ThreadStatus::NeedsYou => '!',
+        ThreadStatus::NeedsYou => '●',
         ThreadStatus::Ready => '○',
         ThreadStatus::Failed => '✗',
-        ThreadStatus::Finished => '·',
+        ThreadStatus::Finished => '○',
     }
 }
 
@@ -403,7 +403,7 @@ mod tests {
         assert!(!ThreadStatusFilter::Working.matches(&ready));
         assert!(ThreadStatusFilter::Ready.matches(&ready));
         assert_eq!(status_label(ready.status, false), "Ready");
-        assert_eq!(status_marker(ThreadStatus::NeedsYou), '!');
+        assert_eq!(status_marker(ThreadStatus::NeedsYou), '●');
         // A failed thread is terminal, not merely idle.
         let failed = item("broken", ThreadStatus::Failed);
         assert!(ThreadStatusFilter::Inactive.matches(&failed));
