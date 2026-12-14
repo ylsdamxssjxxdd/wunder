@@ -19,7 +19,7 @@ export struct WorkspaceCard { workspace-id: string, name: string, icon: string, 
 // computed by the projection that builds the rows; the tree reads them off the
 // expanded header to keep it pinned while its threads scroll beneath.
 // `ended-at` is the unix second the thread's last turn settled (0 while live).
-export struct SidebarRow { kind: int, workspace-id: string, name: string, icon: string, color: string, thread-count: int, expanded: bool, selected: bool, thread-id: string, title: string, status: string, phase: int, ended-at: float, visited: bool, active: bool, payload: int, origin: string, archivable: bool, checked: bool, path: string, hint: string, group-top: float, group-end: float }
+export struct SidebarRow { kind: int, workspace-id: string, name: string, icon: string, color: string, thread-count: int, expanded: bool, selected: bool, thread-id: string, title: string, status: string, phase: int, ended-at: float, visited: bool, active: bool, payload: int, origin: string, archivable: bool, locked: bool, checked: bool, path: string, hint: string, group-top: float, group-end: float }
 // Bounded remote projection used by the cloud workspace branch of the same
 // sidebar tree. It remains separate from local `Conversation` storage: cloud
 // threads are addressed through the cloud façade and are never copied into the

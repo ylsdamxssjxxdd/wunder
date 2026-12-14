@@ -605,6 +605,7 @@ fn rebuild_rows(app: &MainWindow) {
                             // (`active`/`archived`), not a local runtime phase,
                             // so their gate stays "not archived".
                             archivable: !thread.status.eq_ignore_ascii_case("archived"),
+                            locked: false,
                             checked: false,
                             path: "".into(),
                             hint: "".into(),
@@ -648,6 +649,7 @@ fn rebuild_rows(app: &MainWindow) {
                 payload: wi as i32,
                 origin: "".into(),
                 archivable: false,
+                locked: false,
                 checked: false,
                 path: card.root_path.clone(),
                 hint: "".into(),
@@ -710,6 +712,7 @@ fn rebuild_rows(app: &MainWindow) {
                     payload: ci as i32,
                     origin: conv.origin.clone(),
                     archivable,
+                    locked: conv.locked,
                     checked,
                     path: "".into(),
                     hint: conv.time.clone(),
@@ -891,6 +894,7 @@ fn patch_thread_status(
         && row.ended_at == ended_at
         && row.visited == visited
         && row.archivable == archivable
+        && row.locked == locked
     {
         return false;
     }
@@ -899,6 +903,7 @@ fn patch_thread_status(
     row.ended_at = ended_at;
     row.visited = visited;
     row.archivable = archivable;
+    row.locked = locked;
     rows.set_row_data(index, row);
     true
 }
@@ -1003,6 +1008,7 @@ fn cloud_row(app: &MainWindow) -> SidebarRow {
         payload: -1,
         origin: "".into(),
         archivable: false,
+        locked: false,
         checked: false,
         path: "".into(),
         hint: "".into(),
@@ -1430,6 +1436,46 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
     });
     let weak = app.as_weak();
     let api = desktop.clone();
+    app.on_force_terminate_thread(move |id| {
+        let Some(_app) = weak.upgrade() else { return };
+        let id = id.trim().to_string();
+        if id.is_empty() {
+            return;
+        }
+        let api = api.clone();
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let result = api.force_terminate_session(&id);
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if let Err(error) = result {
+                    crate::feedback::failure(&app, format!("无法强制终止线程：{error}"));
+                    return;
+                }
+                let conversations = app.get_conversations();
+                for (index, row) in conversations.iter().enumerate() {
+                    if row.id != id {
+                        continue;
+                    }
+                    let mut row = row;
+                    row.locked = false;
+                    row.runtime_status = "cancelled".into();
+                    row.runtime_phase = crate::runtime_phase::Phase::Stopped.code();
+                    row.runtime_ended_at = crate::native_chat::settled_now() as f32;
+                    conversations.set_row_data(index, row);
+                    break;
+                }
+                rebuild_rows(&app);
+                app.invoke_refresh_chat();
+                crate::feedback::success(
+                    &app,
+                    "工作线程已强制终止，可重新打开",
+                    "Thread stopped; it can be reopened",
+                );
+            });
+        });
+    });
+    let weak = app.as_weak();
+    let api = desktop.clone();
     app.on_archive_thread(move |index| {
         let Some(app) = weak.upgrade() else {
             return;
@@ -1657,6 +1703,7 @@ mod tests {
             payload: 0,
             origin: "".into(),
             archivable: true,
+            locked: false,
             checked: false,
             path: "".into(),
             hint: "".into(),

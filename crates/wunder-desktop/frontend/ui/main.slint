@@ -88,6 +88,7 @@ export component MainWindow inherits Window {
     callback open-workspace-folder(string);
     callback rename-thread(int, string);
     callback archive-thread(string);
+    callback force-terminate-thread(string);
     callback cloud-rename-thread(string, string);
     callback cloud-archive-thread(string);
     callback cloud-open-trajectory(string);
@@ -1969,6 +1970,9 @@ export component MainWindow inherits Window {
             open-thread-split(index) => { root.open-thread-in-split(index); }
             archive-thread(id) => {
                 root.archive-thread(id);
+            }
+            force-terminate-thread(id) => {
+                root.force-terminate-thread(id);
             }
             rename-request(payload, title) => {
                 root.thread-rename-cloud-id = "";

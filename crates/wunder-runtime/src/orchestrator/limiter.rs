@@ -101,27 +101,25 @@ impl RequestLimiter {
         }
     }
 
-    /// 续期自己这一代执行锁；返回 false 表示锁已丢失（过期被接管或管理面清除）。
-    pub(super) async fn touch(&self, session_id: &str, lock_token: &str) -> bool {
+    /// 续期自己这一代执行锁；`Ok(false)` 表示锁已丢失（过期被接管或管理面清除）。
+    /// 存储错误与明确失权分开返回，避免一次数据库抖动误停仍在执行的任务。
+    pub(super) async fn touch(&self, session_id: &str, lock_token: &str) -> Result<bool> {
         let cleaned_session = session_id.trim();
         if cleaned_session.is_empty() {
-            return false;
+            return Ok(false);
         }
         let storage = self.storage.clone();
         let session_id = cleaned_session.to_string();
         let token = lock_token.to_string();
         let ttl = self.lock_ttl_s;
-        match blocking::run_db("orchestrator.limiter.touch", move || {
+        blocking::run_db("orchestrator.limiter.touch", move || {
             storage.touch_session_lock(&session_id, &token, ttl)
         })
         .await
-        {
-            Ok(kept) => kept,
-            Err(err) => {
-                warn!("failed to touch session lock for {cleaned_session}: {err}");
-                false
-            }
-        }
+        .map_err(|err| {
+            warn!("failed to touch session lock for {cleaned_session}: {err}");
+            err
+        })
     }
 
     pub(super) async fn release(&self, session_id: &str, lock_token: &str) {

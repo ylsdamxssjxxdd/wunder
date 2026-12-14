@@ -71,6 +71,7 @@ component ThreadRow inherits ContextMenuArea {
     // 抽屉（极窄窗）没有可靠的悬停区：行内动作常驻，和安卓版一致。
     in property <bool> actions-always: false;
     callback archive();
+    callback force-terminate();
     callback begin-rename();
     callback open-trajectory();
     callback open-split-view();
@@ -177,7 +178,31 @@ component ThreadRow inherits ContextMenuArea {
         // 三个按钮的悬停底板与字形都留在主色家族里：底板之上就是 accent-soft
         // 的行高亮，灰块会读成另一套配色；悬停的字形抬到 accent-ink，动作才
         // 像亮了，而不是像被按灰。
-        Rectangle {
+        if data.locked : Rectangle {
+            x: 8px;
+            y: (parent.height - 22px) / 2;
+            width: 68px;
+            height: 22px;
+            border-radius: SidebarMetrics.row-radius;
+            background: force-terminate-touch.has-hover ? Theme.danger-bg : transparent;
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: I18n.sb_thread_force_terminate;
+                color: Theme.danger;
+                font-size: Theme.font-xs;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            force-terminate-touch := TouchArea {
+                mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: I18n.sb_thread_force_terminate;
+                Tooltip { text: @markdown("\{I18n.sb_thread_force_terminate}"); }
+                clicked => { root.force-terminate(); }
+            }
+        }
+        if !data.locked : Rectangle {
             x: 8px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; border-radius: SidebarMetrics.row-radius;
             background: rename-touch.has-hover ? Theme.action-hover : transparent;
             Image { x: (parent.width - SidebarMetrics.icon-glyph) / 2; y: (parent.height - SidebarMetrics.icon-glyph) / 2; width: SidebarMetrics.icon-glyph; height: SidebarMetrics.icon-glyph; source: @image-url("../assets/icons/fa-pen-to-square.svg"); colorize: rename-touch.has-hover ? Theme.accent-ink : Theme.muted; }
@@ -194,7 +219,7 @@ component ThreadRow inherits ContextMenuArea {
                 clicked => { root.begin-rename(); }
             }
         }
-        Rectangle {
+        if !data.locked : Rectangle {
             x: 32px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; border-radius: SidebarMetrics.row-radius;
             background: trajectory-touch.has-hover ? Theme.action-hover : transparent;
             Image {
@@ -217,7 +242,7 @@ component ThreadRow inherits ContextMenuArea {
                 clicked => { root.open-trajectory(); }
             }
         }
-        Rectangle {
+        if !data.locked : Rectangle {
             x: 56px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; border-radius: SidebarMetrics.row-radius;
             background: archive-touch.has-hover && data.archivable ? Theme.action-hover : transparent;
             Image {
@@ -436,6 +461,7 @@ export component Sidebar inherits Rectangle {
     callback drop-thread-to-chat(int);
     callback open-thread-split(int);
     callback archive-thread(string);
+    callback force-terminate-thread(string);
     // Multi-select (web alignment): the tree enters selection mode from a
     // context menu, clicks toggle rows, the bar at the tree's foot
     // selects all / closes / archives. The native side owns the checked set,
@@ -681,6 +707,7 @@ export component Sidebar inherits Rectangle {
                             actions-always: root.drawer;
                             selecting: root.selection-mode;
                             archive => { root.archive-thread(row.thread-id); }
+                            force-terminate => { root.force-terminate-thread(row.thread-id); }
                             // Renaming needs a draft the user can still abandon, so
                             // the pen asks the shell for the prompt dialog instead
                             // of editing in place.

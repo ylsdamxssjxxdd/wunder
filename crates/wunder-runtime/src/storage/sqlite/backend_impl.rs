@@ -654,6 +654,23 @@ impl ThreadOpenLeaseStore for SqliteStorage {
         )
     }
 
+    fn takeover_thread_open_lease(
+        &self,
+        session_id: &str,
+        user_id: &str,
+        owner_instance_id: &str,
+        client_kind: &str,
+        ttl_s: f64,
+    ) -> Result<ThreadOpenLeaseStatus> {
+        self.takeover_thread_open_lease_impl(
+            session_id,
+            user_id,
+            owner_instance_id,
+            client_kind,
+            ttl_s,
+        )
+    }
+
     fn touch_thread_open_lease(
         &self,
         session_id: &str,
@@ -679,6 +696,10 @@ impl ThreadOpenLeaseStore for SqliteStorage {
         user_id: &str,
     ) -> Result<Option<ThreadOpenLeaseRecord>> {
         self.get_thread_open_lease_impl(session_id, user_id)
+    }
+
+    fn force_release_thread_open_lease(&self, session_id: &str, user_id: &str) -> Result<bool> {
+        self.force_release_thread_open_lease_impl(session_id, user_id)
     }
 
     fn purge_thread_open_leases(&self, client_kind: &str, owner_instance_id: &str) -> Result<i64> {

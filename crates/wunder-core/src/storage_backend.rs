@@ -615,6 +615,25 @@ pub trait ThreadOpenLeaseStore {
         );
         Ok(ThreadOpenLeaseStatus::Busy)
     }
+    /// 显式接管本地 UI 的写入租约，保留正在执行的 session lock。
+    fn takeover_thread_open_lease(
+        &self,
+        session_id: &str,
+        user_id: &str,
+        owner_instance_id: &str,
+        client_kind: &str,
+        ttl_s: f64,
+    ) -> Result<ThreadOpenLeaseStatus> {
+        let _ = (
+            self,
+            session_id,
+            user_id,
+            owner_instance_id,
+            client_kind,
+            ttl_s,
+        );
+        Ok(ThreadOpenLeaseStatus::Busy)
+    }
     fn touch_thread_open_lease(
         &self,
         session_id: &str,
@@ -632,6 +651,12 @@ pub trait ThreadOpenLeaseStore {
         fencing_token: u64,
     ) -> Result<bool> {
         let _ = (self, session_id, owner_instance_id, fencing_token);
+        Ok(false)
+    }
+    /// 本地用户显式强制终止时撤销任意实例的打开租约。执行锁由调用方先清除，
+    /// 因此本方法返回后新实例即可取得一个全新的 fencing token。
+    fn force_release_thread_open_lease(&self, session_id: &str, user_id: &str) -> Result<bool> {
+        let _ = (self, session_id, user_id);
         Ok(false)
     }
     fn get_thread_open_lease(

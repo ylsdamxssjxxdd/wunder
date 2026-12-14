@@ -3,7 +3,7 @@
 
 use std::sync::{Mutex, MutexGuard};
 use wunder_desktop::{args::DesktopArgs, NativeDesktop};
-use wunder_server::storage::{SessionLockStore, ThreadOpenLeaseStatus, ThreadOpenLeaseStore};
+use wunder_server::storage::ThreadOpenLeaseStatus;
 
 static RUNTIME_ENV: Mutex<()> = Mutex::new(());
 
@@ -72,5 +72,57 @@ fn restart_releases_dead_desktop_lease_and_orphan_session_lock() -> anyhow::Resu
         .storage
         .get_thread_open_lease(&session.id, &user)?;
     assert!(lease.is_some_and(|lease| lease.owner_instance_id != "dead-desktop-instance"));
+    Ok(())
+}
+
+#[test]
+fn force_terminate_releases_a_live_foreign_owner_for_immediate_reopen() -> anyhow::Result<()> {
+    let _guard: MutexGuard<'static, ()> = RUNTIME_ENV
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let directory = tempfile::tempdir()?;
+    let api = NativeDesktop::start_with_args(isolated_args(&directory)?)?;
+    let session = api.create_session(None)?;
+    let user = api.user_id().to_string();
+    let foreign_token = match api.state().storage.try_acquire_thread_open_lease(
+        &session.id,
+        &user,
+        "live-cli-instance",
+        "cli",
+        300.0,
+    )? {
+        ThreadOpenLeaseStatus::Acquired { fencing_token } => fencing_token,
+        ThreadOpenLeaseStatus::Busy => panic!("fixture lease should be acquired"),
+    };
+    api.state()
+        .storage
+        .try_acquire_session_lock(&session.id, &user, "agent", 300.0, 8)?;
+    assert!(api.open_session(&session.id).is_err());
+
+    api.force_terminate_session(&session.id)?;
+
+    assert!(api
+        .state()
+        .storage
+        .get_thread_open_lease(&session.id, &user)?
+        .is_none());
+    assert!(!api.state().storage.touch_thread_open_lease(
+        &session.id,
+        "live-cli-instance",
+        foreign_token,
+        300.0,
+    )?);
+    assert!(api
+        .state()
+        .storage
+        .list_session_locks_by_user(&user)?
+        .iter()
+        .all(|lock| lock.session_id != session.id));
+    api.open_session(&session.id)?;
+    assert!(api
+        .state()
+        .storage
+        .get_thread_open_lease(&session.id, &user)?
+        .is_some_and(|lease| lease.owner_instance_id != "live-cli-instance"));
     Ok(())
 }

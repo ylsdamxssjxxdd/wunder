@@ -2280,6 +2280,294 @@ async fn the_command_center_lays_out_for_every_sampled_terminal_width() {
     );
 }
 
+#[tokio::test]
+async fn startup_resume_takes_over_the_original_busy_thread() {
+    let root = TempRoot::new("startup_attach");
+    let app = fixture_app(root.path()).await;
+    let target = format!("{}-busy", app.session_id);
+    crate::ensure_cli_session_record(&app.runtime, target.as_str(), Some("busy thread"))
+        .await
+        .expect("seed busy thread");
+    let token = match app
+        .runtime
+        .state
+        .storage
+        .try_acquire_thread_open_lease(&target, &app.runtime.user_id, "foreign-cli", "cli", 300.0)
+        .expect("foreign lease")
+    {
+        ThreadOpenLeaseStatus::Acquired { fencing_token } => fencing_token,
+        ThreadOpenLeaseStatus::Busy => panic!("fixture lease should be acquired"),
+    };
+    app.runtime
+        .state
+        .storage
+        .try_acquire_session_lock(&target, &app.runtime.user_id, "agent", 300.0, 8)
+        .expect("foreign execution lock");
+
+    let taken_over = TuiApp::new(
+        app.runtime.clone(),
+        app.global.clone(),
+        Some(target.clone()),
+        app.frame_requester.clone(),
+    )
+    .await
+    .expect("take over on startup");
+
+    assert_eq!(taken_over.session_id, target);
+    assert!(taken_over.following_external_execution);
+    assert!(taken_over.open_lease_token > token);
+    assert!(taken_over.read_only_notice().is_none());
+    assert!(!app
+        .runtime
+        .state
+        .storage
+        .touch_thread_open_lease(&target, "foreign-cli", token, 300.0)
+        .unwrap());
+    drop(taken_over);
+    assert!(app
+        .runtime
+        .state
+        .storage
+        .get_thread_open_lease(&target, &app.runtime.user_id)
+        .unwrap()
+        .is_none());
+    assert!(app
+        .runtime
+        .state
+        .storage
+        .list_session_locks_by_user(&app.runtime.user_id)
+        .unwrap()
+        .iter()
+        .any(|lock| lock.session_id == target));
+}
+
+#[tokio::test]
+async fn taken_over_thread_replays_progress_and_keeps_execution_alive() {
+    let root = TempRoot::new("attach_takeover");
+    let mut app = fixture_app(root.path()).await;
+    let target = format!("{}-live", app.session_id);
+    crate::ensure_cli_session_record(&app.runtime, target.as_str(), Some("live thread"))
+        .await
+        .expect("seed live thread");
+    let foreign_token = match app
+        .runtime
+        .state
+        .storage
+        .try_acquire_thread_open_lease(&target, &app.runtime.user_id, "foreign-cli", "cli", 300.0)
+        .expect("foreign lease")
+    {
+        ThreadOpenLeaseStatus::Acquired { fencing_token } => fencing_token,
+        ThreadOpenLeaseStatus::Busy => panic!("fixture lease should be acquired"),
+    };
+    app.runtime
+        .state
+        .storage
+        .try_acquire_session_lock(&target, &app.runtime.user_id, "agent", 300.0, 8)
+        .expect("foreign execution lock");
+
+    app.switch_to_existing_session(&target)
+        .await
+        .expect("take over live thread");
+    assert!(app.following_external_execution);
+    assert_eq!(app.session_id, target);
+    assert!(app.busy);
+    assert!(app.open_lease_token > foreign_token);
+    assert!(app.read_only_notice().is_none());
+    assert!(!app
+        .runtime
+        .state
+        .storage
+        .touch_thread_open_lease(&target, "foreign-cli", foreign_token, 300.0)
+        .unwrap());
+    assert!(app.hold_thread_lease_for_send().await.unwrap());
+    let running_turn = app
+        .runtime
+        .state
+        .storage
+        .accept_thread_turn(
+            &app.runtime.user_id,
+            &target,
+            &json!({"content":"progress from the previous process"}),
+        )
+        .expect("accept cross-process progress");
+    freeze_fixture_instructions(&app).await;
+    app.runtime
+        .state
+        .storage
+        .append_thread_item(
+            &app.runtime.user_id,
+            &json!({"session_id": &target, "turn_id": running_turn["turn_id"].as_str().unwrap(),
+                "item_id": "external-progress", "kind": "user_message", "role": "user",
+                "visibility": "user", "status": "completed",
+                "content": "progress from the previous process"}),
+        )
+        .expect("publish cross-process progress");
+    app.handover_next_poll = Instant::now() - Duration::from_secs(1);
+    app.poll_execution_handover().await;
+    assert!(app
+        .logs
+        .iter()
+        .any(|entry| entry.text.contains("progress from the previous process")));
+    assert!(app
+        .runtime
+        .state
+        .storage
+        .list_session_locks_by_user(&app.runtime.user_id)
+        .unwrap()
+        .iter()
+        .any(|lock| lock.session_id == target));
+
+    app.runtime
+        .state
+        .storage
+        .force_release_session_lock(&target)
+        .expect("settle old execution lock");
+    app.handover_next_poll = Instant::now() - Duration::from_secs(1);
+    app.poll_execution_handover().await;
+
+    assert!(!app.following_external_execution);
+    assert!(app.read_only_notice().is_none());
+    assert!(app.open_lease_token > 0);
+    assert!(app
+        .runtime
+        .state
+        .storage
+        .get_thread_open_lease(&target, &app.runtime.user_id)
+        .unwrap()
+        .is_some_and(|lease| lease.owner_instance_id != "foreign-cli"));
+    assert!(app.hold_thread_lease_for_send().await.unwrap());
+}
+
+#[tokio::test]
+async fn previous_terminal_finishes_started_work_without_accepting_new_input() {
+    let root = TempRoot::new("handover_previous_owner");
+    let mut app = fixture_app(root.path()).await;
+    let target = format!("{}-previous", app.session_id);
+    crate::ensure_cli_session_record(&app.runtime, target.as_str(), Some("previous owner"))
+        .await
+        .expect("seed previous owner");
+    let foreign_token = match app
+        .runtime
+        .state
+        .storage
+        .try_acquire_thread_open_lease(&target, &app.runtime.user_id, "foreign-cli", "cli", 300.0)
+        .expect("foreign lease")
+    {
+        ThreadOpenLeaseStatus::Acquired { fencing_token } => fencing_token,
+        ThreadOpenLeaseStatus::Busy => panic!("fixture lease should be acquired"),
+    };
+    app.session_id = target.clone();
+    app.open_lease_token = foreign_token;
+    app.busy = true;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.lease_validation_rx = Some(rx);
+    tx.send((target.clone(), foreign_token, Ok(false))).unwrap();
+
+    app.poll_lease_validation();
+
+    assert!(app.detached_after_handover);
+    assert!(!app.should_quit());
+    assert!(app.read_only_notice().is_some());
+    assert!(!app.hold_thread_lease_for_send().await.unwrap());
+    app.busy = false;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.lease_validation_rx = Some(rx);
+    tx.send((target, foreign_token, Ok(false))).unwrap();
+    app.poll_lease_validation();
+    assert!(app.should_quit());
+}
+
+#[tokio::test]
+async fn command_center_force_stop_releases_the_thread_for_immediate_resume() {
+    let root = TempRoot::new("command_center_force_stop");
+    let mut app = fixture_app(root.path()).await;
+    let target = format!("{}-occupied", app.session_id);
+    crate::ensure_cli_session_record(&app.runtime, target.as_str(), Some("occupied thread"))
+        .await
+        .expect("seed occupied thread");
+    let foreign_token = match app
+        .runtime
+        .state
+        .storage
+        .try_acquire_thread_open_lease(&target, &app.runtime.user_id, "foreign-cli", "cli", 300.0)
+        .expect("acquire foreign lease")
+    {
+        ThreadOpenLeaseStatus::Acquired { fencing_token } => fencing_token,
+        ThreadOpenLeaseStatus::Busy => panic!("fixture lease should be acquired"),
+    };
+    app.runtime
+        .state
+        .storage
+        .try_acquire_session_lock(&target, &app.runtime.user_id, "agent", 300.0, 8)
+        .expect("acquire foreign execution lock");
+
+    app.open_command_center()
+        .await
+        .expect("open command center");
+    app.command_center.as_mut().unwrap().selected = app
+        .command_center
+        .as_ref()
+        .unwrap()
+        .sessions
+        .iter()
+        .position(|item| item.session_id == target)
+        .expect("target row");
+    app.handle_command_center_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .expect("request confirmation");
+    assert_eq!(
+        app.command_center
+            .as_ref()
+            .unwrap()
+            .force_terminate_pending
+            .as_deref(),
+        Some(target.as_str())
+    );
+    let confirmation = draw_rows(&mut app, 120, 30).join("\n");
+    assert!(
+        confirmation.contains("再次按 x") || confirmation.contains("Press x again"),
+        "confirmation footer must be visible: {confirmation}"
+    );
+    assert!(app
+        .runtime
+        .state
+        .storage
+        .get_thread_open_lease(&target, &app.runtime.user_id)
+        .unwrap()
+        .is_some());
+
+    app.handle_command_center_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .expect("confirm force stop");
+    assert!(app
+        .runtime
+        .state
+        .storage
+        .get_thread_open_lease(&target, &app.runtime.user_id)
+        .unwrap()
+        .is_none());
+    assert!(!app
+        .runtime
+        .state
+        .storage
+        .touch_thread_open_lease(&target, "foreign-cli", foreign_token, 300.0)
+        .unwrap());
+    assert!(app
+        .runtime
+        .state
+        .storage
+        .list_session_locks_by_user(&app.runtime.user_id)
+        .unwrap()
+        .iter()
+        .all(|lock| lock.session_id != target));
+
+    app.close_command_center();
+    app.resume_to_session(&target)
+        .await
+        .expect("resume stopped thread");
+    assert_eq!(app.session_id, target);
+}
+
 /// 空态也要有帧可查：没有可访问线程时，`←` 不开一层空列表，而是把原因落到转录里并留在
 /// 画面上，同时整屏仍然守宽。
 #[tokio::test]
@@ -7725,7 +8013,7 @@ async fn the_first_turn_names_the_window_but_a_rename_survives_it() {
 }
 
 #[tokio::test]
-async fn a_thread_the_desktop_holds_opens_a_fresh_one_with_a_notice() {
+async fn a_thread_the_desktop_holds_is_taken_over_with_a_notice() {
     let root = TempRoot::new("lease_busy_startup");
     let global = Cli::parse_from([
         "wunder-cli",
@@ -7755,16 +8043,18 @@ async fn a_thread_the_desktop_holds_opens_a_fresh_one_with_a_notice() {
         .await
         .expect("the terminal opens instead of exiting");
 
-    assert_ne!(app.session_id, "desktop-held", "it opened a thread it owns");
+    assert_eq!(app.session_id, "desktop-held");
+    assert!(app.open_lease_token > 0);
+    assert!(app.read_only_notice().is_none());
     let notice = app
         .logs
         .iter()
         .find(|entry| entry.text.contains("desktop-held"))
-        .expect("a notice explains the swap");
-    assert_eq!(notice.kind, LogKind::Error);
+        .expect("a notice explains the handover");
+    assert_eq!(notice.kind, LogKind::Info);
     assert!(
-        notice.text.contains("/resume"),
-        "the notice says how to get the thread back: {:?}",
+        notice.text.contains("took over") && notice.text.contains("queue the next prompt"),
+        "the notice explains continuity and immediate control: {:?}",
         notice.text
     );
 }

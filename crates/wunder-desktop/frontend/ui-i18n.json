@@ -513,6 +513,11 @@
   "en": "Archive"
  },
  {
+  "key": "sb_thread_force_terminate",
+  "zh": "强制终止",
+  "en": "Force stop"
+ },
+ {
   "key": "sb_thread_archive_hint",
   "zh": "线程正在运行或已被其他实例占用，无法归档",
   "en": "A running thread, or one owned by another instance, cannot be archived"

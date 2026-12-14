@@ -24,6 +24,8 @@ use uuid::Uuid;
 
 #[path = "agent_messages.rs"]
 mod agent_messages;
+#[path = "force_control.rs"]
+mod force_control;
 #[path = "queue_admin.rs"]
 mod queue_admin;
 #[path = "queue_tasks.rs"]

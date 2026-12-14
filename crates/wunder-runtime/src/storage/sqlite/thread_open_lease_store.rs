@@ -12,6 +12,14 @@ pub(super) trait SqliteThreadOpenLeaseStorage {
         client_kind: &str,
         ttl_s: f64,
     ) -> Result<ThreadOpenLeaseStatus>;
+    fn takeover_thread_open_lease_impl(
+        &self,
+        session_id: &str,
+        user_id: &str,
+        owner_instance_id: &str,
+        client_kind: &str,
+        ttl_s: f64,
+    ) -> Result<ThreadOpenLeaseStatus>;
     fn touch_thread_open_lease_impl(
         &self,
         session_id: &str,
@@ -25,6 +33,8 @@ pub(super) trait SqliteThreadOpenLeaseStorage {
         owner_instance_id: &str,
         fencing_token: u64,
     ) -> Result<bool>;
+    fn force_release_thread_open_lease_impl(&self, session_id: &str, user_id: &str)
+        -> Result<bool>;
     fn get_thread_open_lease_impl(
         &self,
         session_id: &str,
@@ -46,88 +56,34 @@ impl SqliteThreadOpenLeaseStorage for SqliteStorage {
         client_kind: &str,
         ttl_s: f64,
     ) -> Result<ThreadOpenLeaseStatus> {
-        self.ensure_initialized()?;
-        let session_id = session_id.trim();
-        let user_id = user_id.trim();
-        let owner_instance_id = owner_instance_id.trim();
-        let client_kind = client_kind.trim();
-        if session_id.is_empty() || user_id.is_empty() || owner_instance_id.is_empty() {
-            return Ok(ThreadOpenLeaseStatus::Busy);
-        }
-        let mut conn = self.open_queue()?;
-        let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-            Ok(tx) => tx,
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if matches!(
-                    err.code,
-                    ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
-                ) =>
-            {
-                return Ok(ThreadOpenLeaseStatus::Busy)
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let now: f64 = tx.query_row(
-            "SELECT (julianday('now') - 2440587.5) * 86400.0",
-            [],
-            |row| row.get(0),
-        )?;
-        let expires_at = now + ttl_s.max(1.0);
-        tx.execute(
-            "DELETE FROM thread_open_leases WHERE session_id = ? AND expires_at <= ?",
-            params![session_id, now],
-        )?;
-        let existing: Option<(String, u64)> = tx
-            .query_row(
-                "SELECT owner_instance_id, fencing_token FROM thread_open_leases WHERE session_id = ?",
-                params![session_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((owner, fencing_token)) = existing {
-            if owner != owner_instance_id {
-                tx.commit()?;
-                return Ok(ThreadOpenLeaseStatus::Busy);
-            }
-            tx.execute(
-                "UPDATE thread_open_leases SET updated_time = ?, expires_at = ?, client_kind = ? WHERE session_id = ? AND owner_instance_id = ?",
-                params![now, expires_at, client_kind, session_id, owner_instance_id],
-            )?;
-            tx.commit()?;
-            return Ok(ThreadOpenLeaseStatus::Acquired { fencing_token });
-        }
-        // Only a live execution lease blocks opening. Durable queue/turn rows
-        // are recoverable state: after a process crash they can remain in an
-        // active-looking status forever, so treating them as ownership would
-        // make the thread impossible to reopen or archive. The queue/runtime
-        // reconciler settles those rows when the owner is gone.
-        let running: i64 = tx.query_row(
-            "SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM session_locks
-                WHERE session_id = ? AND expires_at > ?
-            ) THEN 1 ELSE 0 END",
-            params![session_id, now],
-            |row| row.get(0),
-        )?;
-        if running > 0 {
-            tx.commit()?;
-            return Ok(ThreadOpenLeaseStatus::Busy);
-        }
-        tx.execute(
-            "INSERT INTO thread_open_lease_generations (session_id, last_token) VALUES (?, 1) ON CONFLICT(session_id) DO UPDATE SET last_token = last_token + 1",
-            params![session_id],
-        )?;
-        let fencing_token: u64 = tx.query_row(
-            "SELECT last_token FROM thread_open_lease_generations WHERE session_id = ?",
-            params![session_id],
-            |row| row.get(0),
-        )?;
-        tx.execute(
-            "INSERT INTO thread_open_leases (session_id, user_id, owner_instance_id, client_kind, fencing_token, updated_time, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params![session_id, user_id, owner_instance_id, client_kind, fencing_token, now, expires_at],
-        )?;
-        tx.commit()?;
-        Ok(ThreadOpenLeaseStatus::Acquired { fencing_token })
+        acquire_thread_open_lease(
+            self,
+            session_id,
+            user_id,
+            owner_instance_id,
+            client_kind,
+            ttl_s,
+            false,
+        )
+    }
+
+    fn takeover_thread_open_lease_impl(
+        &self,
+        session_id: &str,
+        user_id: &str,
+        owner_instance_id: &str,
+        client_kind: &str,
+        ttl_s: f64,
+    ) -> Result<ThreadOpenLeaseStatus> {
+        acquire_thread_open_lease(
+            self,
+            session_id,
+            user_id,
+            owner_instance_id,
+            client_kind,
+            ttl_s,
+            true,
+        )
     }
 
     fn touch_thread_open_lease_impl(
@@ -155,6 +111,19 @@ impl SqliteThreadOpenLeaseStorage for SqliteStorage {
         let changed = self.open_queue()?.execute(
             "DELETE FROM thread_open_leases WHERE session_id = ? AND owner_instance_id = ? AND fencing_token = ?",
             params![session_id.trim(), owner_instance_id.trim(), fencing_token],
+        )?;
+        Ok(changed > 0)
+    }
+
+    fn force_release_thread_open_lease_impl(
+        &self,
+        session_id: &str,
+        user_id: &str,
+    ) -> Result<bool> {
+        self.ensure_initialized()?;
+        let changed = self.open_queue()?.execute(
+            "DELETE FROM thread_open_leases WHERE session_id = ? AND user_id = ?",
+            params![session_id.trim(), user_id.trim()],
         )?;
         Ok(changed > 0)
     }
@@ -199,6 +168,104 @@ impl SqliteThreadOpenLeaseStorage for SqliteStorage {
         )?;
         Ok(removed as i64)
     }
+}
+
+fn acquire_thread_open_lease(
+    storage: &SqliteStorage,
+    session_id: &str,
+    user_id: &str,
+    owner_instance_id: &str,
+    client_kind: &str,
+    ttl_s: f64,
+    takeover: bool,
+) -> Result<ThreadOpenLeaseStatus> {
+    storage.ensure_initialized()?;
+    let session_id = session_id.trim();
+    let user_id = user_id.trim();
+    let owner_instance_id = owner_instance_id.trim();
+    let client_kind = client_kind.trim();
+    if session_id.is_empty() || user_id.is_empty() || owner_instance_id.is_empty() {
+        return Ok(ThreadOpenLeaseStatus::Busy);
+    }
+    let mut conn = storage.open_queue()?;
+    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+        Ok(tx) => tx,
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if matches!(
+                err.code,
+                ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+            ) =>
+        {
+            return Ok(ThreadOpenLeaseStatus::Busy)
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let now: f64 = tx.query_row(
+        "SELECT (julianday('now') - 2440587.5) * 86400.0",
+        [],
+        |row| row.get(0),
+    )?;
+    let expires_at = now + ttl_s.max(1.0);
+    tx.execute(
+        "DELETE FROM thread_open_leases WHERE session_id = ? AND expires_at <= ?",
+        params![session_id, now],
+    )?;
+    let existing: Option<(String, u64)> = tx
+        .query_row(
+            "SELECT owner_instance_id, fencing_token FROM thread_open_leases WHERE session_id = ?",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((owner, fencing_token)) = existing {
+        if owner == owner_instance_id {
+            tx.execute(
+                "UPDATE thread_open_leases SET updated_time = ?, expires_at = ?, client_kind = ? WHERE session_id = ? AND owner_instance_id = ?",
+                params![now, expires_at, client_kind, session_id, owner_instance_id],
+            )?;
+            tx.commit()?;
+            return Ok(ThreadOpenLeaseStatus::Acquired { fencing_token });
+        }
+        if !takeover {
+            tx.commit()?;
+            return Ok(ThreadOpenLeaseStatus::Busy);
+        }
+        // 接管只撤销 UI 写入租约；session_locks 刻意不动，旧执行器继续完成
+        // 已受理轮次。新代次同时阻止旧实例继续受理下一轮或释放新租约。
+        tx.execute(
+            "DELETE FROM thread_open_leases WHERE session_id = ? AND user_id = ?",
+            params![session_id, user_id],
+        )?;
+    }
+    if !takeover {
+        let running: i64 = tx.query_row(
+            "SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM session_locks
+                WHERE session_id = ? AND expires_at > ?
+            ) THEN 1 ELSE 0 END",
+            params![session_id, now],
+            |row| row.get(0),
+        )?;
+        if running > 0 {
+            tx.commit()?;
+            return Ok(ThreadOpenLeaseStatus::Busy);
+        }
+    }
+    tx.execute(
+        "INSERT INTO thread_open_lease_generations (session_id, last_token) VALUES (?, 1) ON CONFLICT(session_id) DO UPDATE SET last_token = last_token + 1",
+        params![session_id],
+    )?;
+    let fencing_token: u64 = tx.query_row(
+        "SELECT last_token FROM thread_open_lease_generations WHERE session_id = ?",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO thread_open_leases (session_id, user_id, owner_instance_id, client_kind, fencing_token, updated_time, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params![session_id, user_id, owner_instance_id, client_kind, fencing_token, now, expires_at],
+    )?;
+    tx.commit()?;
+    Ok(ThreadOpenLeaseStatus::Acquired { fencing_token })
 }
 
 #[cfg(test)]
@@ -260,6 +327,39 @@ mod tests {
     }
 
     #[test]
+    fn force_release_revokes_only_the_users_live_lease() {
+        let dir = tempdir().expect("tempdir");
+        let storage =
+            SqliteStorage::new(dir.path().join("force.db").to_string_lossy().into_owned());
+        let token = match storage
+            .try_acquire_thread_open_lease("thread", "user", "other-instance", "cli", 300.0)
+            .expect("fixture lease")
+        {
+            ThreadOpenLeaseStatus::Acquired { fencing_token } => fencing_token,
+            ThreadOpenLeaseStatus::Busy => panic!("fixture lease should be acquired"),
+        };
+        assert!(!storage
+            .force_release_thread_open_lease("thread", "another-user")
+            .expect("wrong user release"));
+        assert!(storage
+            .force_release_thread_open_lease("thread", "user")
+            .expect("forced release"));
+        assert!(storage
+            .get_thread_open_lease("thread", "user")
+            .expect("released lease read")
+            .is_none());
+        assert!(!storage
+            .touch_thread_open_lease("thread", "other-instance", token, 300.0)
+            .expect("stale heartbeat"));
+        assert!(matches!(
+            storage
+                .try_acquire_thread_open_lease("thread", "user", "new-instance", "desktop", 30.0)
+                .expect("takeover"),
+            ThreadOpenLeaseStatus::Acquired { .. }
+        ));
+    }
+
+    #[test]
     fn expired_same_owner_cannot_reuse_old_generation() {
         let dir = tempdir().unwrap();
         let storage =
@@ -316,6 +416,50 @@ mod tests {
                 .expect("open lease"),
             ThreadOpenLeaseStatus::Busy
         );
+    }
+
+    #[test]
+    fn takeover_replaces_only_the_open_lease_and_preserves_execution() {
+        let dir = tempdir().expect("tempdir");
+        let storage = SqliteStorage::new(
+            dir.path()
+                .join("takeover.db")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let old_token = match storage
+            .try_acquire_thread_open_lease("thread", "user", "old-instance", "cli", 300.0)
+            .expect("old lease")
+        {
+            ThreadOpenLeaseStatus::Acquired { fencing_token } => fencing_token,
+            ThreadOpenLeaseStatus::Busy => panic!("old lease should be acquired"),
+        };
+        storage
+            .try_acquire_session_lock("thread", "user", "agent", 300.0, 8)
+            .expect("execution lock");
+
+        let new_token = match storage
+            .takeover_thread_open_lease("thread", "user", "new-instance", "cli", 300.0)
+            .expect("takeover")
+        {
+            ThreadOpenLeaseStatus::Acquired { fencing_token } => fencing_token,
+            ThreadOpenLeaseStatus::Busy => panic!("takeover should preserve execution and succeed"),
+        };
+        assert!(new_token > old_token);
+        assert!(!storage
+            .touch_thread_open_lease("thread", "old-instance", old_token, 300.0)
+            .expect("old heartbeat"));
+        assert!(storage
+            .list_session_locks_by_user("user")
+            .expect("execution locks")
+            .iter()
+            .any(|lock| lock.session_id == "thread"));
+        assert!(storage
+            .accept_thread_turn("user", "thread", &serde_json::json!({"content":"old","local_open_lease":{"owner":"old-instance","token":old_token}}))
+            .is_err());
+        assert!(storage
+            .accept_thread_turn("user", "thread", &serde_json::json!({"content":"new","local_open_lease":{"owner":"new-instance","token":new_token}}))
+            .is_ok());
     }
 
     #[test]

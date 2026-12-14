@@ -104,6 +104,8 @@ pub(crate) struct CommandCenterState {
     pub(crate) searching: bool,
     pub(crate) help: bool,
     pub(crate) group: ThreadGroupMode,
+    /// 第一次按 x 后等待第二次确认；保存线程 id，选择变化时不会误停其它行。
+    pub(crate) force_terminate_pending: Option<String>,
 }
 
 impl CommandCenterState {
@@ -120,6 +122,7 @@ impl CommandCenterState {
             searching: false,
             help: false,
             group: ThreadGroupMode::Parent,
+            force_terminate_pending: None,
         }
     }
 

@@ -458,6 +458,9 @@ impl Orchestrator {
             let heartbeat_limiter = limiter.clone();
             if let Some(token) = lock_token.clone() {
                 let heartbeat_session = session_id.clone();
+                let heartbeat_user = user_id.clone();
+                let heartbeat_monitor = self.monitor.clone();
+                let heartbeat_runtime = self.task_runtime.read().clone();
                 heartbeat_task = Some(long_task::spawn(
                     "orchestrator.execute.session_lock_heartbeat",
                     async move {
@@ -466,12 +469,28 @@ impl Orchestrator {
                             SESSION_LOCK_HEARTBEAT_S,
                         ))
                         .await;
-                        // 失权（过期被接管或管理面清除）后代次失配，心跳转为空操作；
-                        // 执行的可见副作用拦截由打开租约与停止语义（FV-04）负责。
-                        if !heartbeat_limiter.touch(&heartbeat_session, &token).await {
-                            warn!(
-                                "session lock for {heartbeat_session} is no longer held by this execution"
-                            );
+                        match heartbeat_limiter.touch(&heartbeat_session, &token).await {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                warn!(
+                                    "session lock for {heartbeat_session} was lost; stopping the old local execution"
+                                );
+                                if let Some(runtime) = heartbeat_runtime.upgrade() {
+                                    runtime
+                                        .interrupt_local_execution_after_lock_loss(
+                                            &heartbeat_user,
+                                            &heartbeat_session,
+                                        )
+                                        .await;
+                                } else {
+                                    heartbeat_monitor.cancel_with_source(
+                                        &heartbeat_session,
+                                        "execution_lock_lost",
+                                    );
+                                }
+                                break;
+                            }
+                            Err(_) => {}
                         }
                     }
                     },

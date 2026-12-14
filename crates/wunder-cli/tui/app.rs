@@ -86,6 +86,7 @@ const SUPPRESSED_CLIPBOARD_PASTE_TIMEOUT: Duration = Duration::from_millis(1200)
 mod commands;
 #[path = "context_panel.rs"]
 pub(crate) mod context_panel;
+mod execution_handover;
 mod input_placeholders;
 mod input_selection;
 mod inquiry_panel;
@@ -126,50 +127,39 @@ pub(crate) const DEFAULT_REASONING_EFFORT: &str = "medium";
 /// disagree about why input is not accepted.
 pub(crate) fn read_only_notice(is_zh: bool, reason: &str) -> String {
     if is_zh {
-        format!("只读监视：该线程的写入权由蜂群运行持有，{reason}")
+        format!("只读监视：{reason}")
     } else {
-        format!("read-only watch: an orchestration run holds this thread's write access; {reason}")
+        format!("read-only watch: {reason}")
     }
 }
 
 pub(crate) fn read_only_refusal(is_zh: bool, reason: &str) -> String {
     if is_zh {
-        format!("该线程处于只读监视，无法发送：{reason}")
+        format!("当前为只读监视，无法发送：{reason}")
     } else {
-        format!("this thread is open in read-only watch; cannot send: {reason}")
+        format!("this thread is read-only; cannot send: {reason}")
     }
 }
 
-/// The lease is a write fence: a thread already open in another instance cannot
-/// be taken over, and saying so is the whole answer. `swapped` marks the startup
-/// case, where this terminal moves to a fresh thread instead of exiting.
-pub(crate) fn thread_busy_notice(is_zh: bool, session_id: &str, swapped: bool) -> String {
-    let mut text = if is_zh {
-        format!("无法打开线程 {session_id}：它正被桌面版或其他命令行实例打开。")
+/// A racing handover may still refuse one send. The explicit force-stop control
+/// stays separate from the default non-cancelling takeover action.
+pub(crate) fn thread_busy_notice(is_zh: bool, session_id: &str) -> String {
+    if is_zh {
+        format!(
+            "线程 {session_id} 刚被另一实例接管；可重新进入接管，或在任务中心按两次 x 强制终止。"
+        )
     } else {
         format!(
-            "cannot open thread {session_id}: it is open in the desktop or another CLI instance."
+            "thread {session_id} was just taken over elsewhere; reopen to take over, or press x twice in Threads to force-stop it"
         )
-    };
-    text.push_str(if is_zh {
-        if swapped {
-            "已在新线程中启动；关闭占用它的实例后用 /resume 重新打开该线程。"
-        } else {
-            "关闭占用它的实例后再试。"
-        }
-    } else if swapped {
-        " Started a fresh thread; close that instance and use /resume to reopen it."
-    } else {
-        " Close it and try again."
-    });
-    text
+    }
 }
 
 pub(crate) fn read_only_placeholder(is_zh: bool) -> &'static str {
     if is_zh {
-        "⊘ 只读监视：该线程的写入权由蜂群运行持有"
+        "⊘ 当前终端为只读状态"
     } else {
-        "⊘ read-only watch: an orchestration run holds this thread's write access"
+        "⊘ this terminal is read-only"
     }
 }
 
@@ -390,6 +380,7 @@ pub struct CommandCenterView {
     pub searching: bool,
     pub help: bool,
     pub group: String,
+    pub force_terminate_pending: bool,
     /// Node-level interlink tunnel state. Kept off the rows: a tunnel belongs to
     /// this process, not to any one thread.
     pub tunnel: crate::interlink_tunnel::TunnelSummary,
@@ -785,6 +776,11 @@ pub struct TuiApp {
     transcript_search: TranscriptSearch,
     open_instance_id: String,
     open_lease_token: u64,
+    /// This terminal owns the open lease and follows the previous owner's live execution.
+    following_external_execution: bool,
+    handover_next_poll: Instant,
+    /// Another terminal took the open lease; finish local work without accepting input.
+    detached_after_handover: bool,
     last_open_lease_touch: Instant,
     /// In-flight background lease touch/validation; the outcome is polled on a
     /// later frame so the key path never waits on storage. The session id and
@@ -994,6 +990,9 @@ impl TuiApp {
             transcript_search: TranscriptSearch::default(),
             open_instance_id: instance_id,
             open_lease_token: 0,
+            following_external_execution: false,
+            handover_next_poll: Instant::now(),
+            detached_after_handover: false,
             last_open_lease_touch: Instant::now(),
             lease_validation_rx: None,
             clipboard_paste_rx: None,
@@ -1001,20 +1000,18 @@ impl TuiApp {
             pending_clipboard_write: None,
             pending_shell_results: Vec::new(),
         };
-        // A thread open in the desktop (or another 命令行) keeps its write fence,
-        // so this instance starts on a fresh thread instead of exiting. The
-        // notice is queued until the banner is painted, so it reads as an answer
-        // to the request rather than as output above the welcome.
+        // A busy thread is handed over immediately: only the open lease changes,
+        // so the previous execution continues while this terminal accepts input.
         let mut startup_notice = None;
         if let Err(error) = app.acquire_thread_lease(session_id.as_str()).await {
             if !crate::thread_in_use(&error) {
                 return Err(error);
             }
-            app.adopt_fresh_thread_after_busy().await?;
-            startup_notice = Some(thread_busy_notice(
+            app.takeover_thread_lease(session_id.as_str()).await?;
+            app.mark_execution_handover();
+            startup_notice = Some(execution_handover::takeover_notice(
                 app.is_zh_language(),
                 session_id.as_str(),
-                true,
             ));
         }
         app.restore_engine_queue_follow().await;
@@ -1068,7 +1065,7 @@ impl TuiApp {
             build_welcome_banner_log(brand_summary, banner),
         );
         if let Some(notice) = startup_notice {
-            app.push_log(LogKind::Error, notice);
+            app.push_log(LogKind::Info, notice);
         }
         if !app.pending_attachments.is_empty() {
             app.push_log(
@@ -1098,8 +1095,8 @@ impl TuiApp {
         Ok(app)
     }
 
-    /// Lease acquires gate a thread switch, so the caller awaits the result;
-    /// the disk work itself runs on the engine's bounded blocking pool.
+    /// Lease acquisition chooses a normal open or an explicit non-cancelling
+    /// handover. Disk work runs on the engine's bounded blocking pool.
     async fn acquire_thread_lease(&mut self, session_id: &str) -> Result<()> {
         let session_id = session_id.trim().to_string();
         anyhow::ensure!(!session_id.is_empty(), "线程不存在");
@@ -1122,7 +1119,7 @@ impl TuiApp {
             }
         }
         Err(anyhow!(
-            "THREAD_IN_USE: 线程正在由其他桌面版或命令行实例打开，关闭占用实例后重试"
+            "THREAD_IN_USE: 线程正在由其他桌面版或命令行实例打开，可在任务中心选中该线程并按两次 x 强制终止"
         ))
     }
 
@@ -1141,6 +1138,31 @@ impl TuiApp {
             )
         })
         .await
+    }
+
+    async fn takeover_thread_lease(&mut self, session_id: &str) -> Result<()> {
+        let storage = self.runtime.state.storage.clone();
+        let user_id = self.runtime.user_id.clone();
+        let instance_id = self.open_instance_id.clone();
+        let lease_session = session_id.to_string();
+        let status = wunder_server::blocking::run_db("cli.lease.takeover", move || {
+            storage.takeover_thread_open_lease(
+                &lease_session,
+                &user_id,
+                &instance_id,
+                "cli",
+                LOCAL_THREAD_LEASE_TTL_S,
+            )
+        })
+        .await?;
+        match status {
+            ThreadOpenLeaseStatus::Acquired { fencing_token } => {
+                self.open_lease_token = fencing_token;
+                self.last_open_lease_touch = Instant::now();
+                Ok(())
+            }
+            ThreadOpenLeaseStatus::Busy => Err(anyhow!("THREAD_IN_USE: 线程接管失败，请重试")),
+        }
     }
 
     async fn reclaim_dead_thread_lease(&self, session_id: &str) -> bool {
@@ -1169,25 +1191,18 @@ impl TuiApp {
         .unwrap_or(false)
     }
 
-    /// The requested thread belongs to another instance, so this process opens
-    /// one it can own instead: a brand-new id is always writable, and the caller
-    /// explains the swap. Ending the terminal would lose the user's whole
-    /// session over a thread they can reopen in a moment.
-    async fn adopt_fresh_thread_after_busy(&mut self) -> Result<()> {
-        let fresh = uuid::Uuid::new_v4().simple().to_string();
-        self.acquire_thread_lease(fresh.as_str()).await?;
-        self.session_id = fresh;
-        self.session_title = crate::CLI_DEFAULT_SESSION_TITLE.to_string();
-        self.watch_only_reason = None;
-        self.thread_registry.activate(self.session_id.as_str());
-        Ok(())
-    }
-
     /// The send-path fence. A lapsed lease (this process slept past the TTL, or
     /// the thread moved to another instance) is re-taken once; a thread that
     /// really belongs to someone else is reported and the caller keeps the
     /// draft, because no message may be lost to a lease verdict.
     async fn hold_thread_lease_for_send(&mut self) -> Result<bool> {
+        if self.detached_after_handover {
+            self.push_log(
+                LogKind::Info,
+                execution_handover::detached_notice(self.is_zh_language()).to_string(),
+            );
+            return Ok(false);
+        }
         match self.validate_thread_lease_async().await {
             Ok(()) => return Ok(true),
             Err(error) if !crate::thread_in_use(&error) => return Err(error),
@@ -1218,12 +1233,15 @@ impl TuiApp {
     /// Report a thread another instance owns and leave the thread on screen
     /// exactly as it is.
     fn push_thread_busy_notice(&mut self, session_id: &str) {
-        let notice = thread_busy_notice(self.is_zh_language(), session_id, false);
+        let notice = thread_busy_notice(self.is_zh_language(), session_id);
         self.push_log(LogKind::Error, notice);
     }
 
     /// Switch-path release, awaited so the previous thread is freed in order.
     async fn release_thread_lease_async(&self, session_id: &str, fencing_token: u64) {
+        if fencing_token == 0 {
+            return;
+        }
         let storage = self.runtime.state.storage.clone();
         let session_id = session_id.to_string();
         let instance_id = self.open_instance_id.clone();
@@ -1236,6 +1254,9 @@ impl TuiApp {
     /// Shutdown release. Drop cannot await, and quitting must free the lease
     /// before the runtime stops, so this one stays synchronous.
     fn release_thread_lease(&self, session_id: &str, fencing_token: u64) {
+        if fencing_token == 0 {
+            return;
+        }
         let _ = self.runtime.state.storage.release_thread_open_lease(
             session_id,
             &self.open_instance_id,
@@ -1330,11 +1351,24 @@ impl TuiApp {
         if session_id != self.session_id || token != self.open_lease_token {
             return;
         }
+        if self.detached_after_handover {
+            if !self.thread_is_running(self.session_id.as_str()) {
+                self.should_quit = true;
+            }
+            return;
+        }
         let error = match result {
             Ok(true) => return,
             Ok(false) => anyhow!("THREAD_IN_USE: thread lease expired; reopen the thread"),
             Err(error) => error,
         };
+        if self.thread_is_running(self.session_id.as_str()) {
+            self.detached_after_handover = true;
+            let notice = execution_handover::detached_notice(self.is_zh_language());
+            self.watch_only_reason = Some(notice.to_string());
+            self.push_log(LogKind::Info, notice.to_string());
+            return;
+        }
         self.push_log(LogKind::Error, error.to_string());
         self.should_quit = true;
     }
@@ -1430,6 +1464,10 @@ impl TuiApp {
             self.frame_requester
                 .schedule_frame_in(Duration::from_millis(250));
             return;
+        }
+        if self.following_external_execution {
+            self.frame_requester
+                .schedule_frame_in(Duration::from_millis(500));
         }
         if self.key_paste_burst_active() {
             self.frame_requester.schedule_frame_in(PASTE_BURST_CHAR_GAP);
@@ -2416,6 +2454,9 @@ impl TuiApp {
             searching: center.searching,
             help: center.help,
             group: center.group.label(is_zh).to_string(),
+            force_terminate_pending: center.force_terminate_pending.as_deref().is_some()
+                && center.force_terminate_pending.as_deref()
+                    == center.selected_session_id().as_deref(),
             tunnel: self.tunnel.clone(),
         })
     }
@@ -3045,6 +3086,27 @@ impl TuiApp {
         Ok(())
     }
 
+    async fn force_terminate_thread(&mut self, session_id: String) -> Result<()> {
+        let user_id = self.runtime.user_id.clone();
+        self.runtime
+            .state
+            .kernel
+            .thread_runtime
+            .force_terminate_local_session(&user_id, &session_id)
+            .await?;
+        self.refresh_command_center().await?;
+        self.push_log(
+            LogKind::Info,
+            crate::locale::tr(
+                self.display_language.as_str(),
+                "线程已强制终止，现在可以重新打开",
+                "thread stopped; it can be reopened",
+            )
+            .to_string(),
+        );
+        Ok(())
+    }
+
     fn close_command_center(&mut self) {
         self.command_center = None;
     }
@@ -3094,6 +3156,11 @@ impl TuiApp {
             }
             return Ok(());
         }
+        let force_key =
+            matches!(key.code, KeyCode::Char('x') | KeyCode::Char('X')) && key.modifiers.is_empty();
+        if !force_key {
+            center.force_terminate_pending = None;
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => self.close_command_center(),
             KeyCode::Up => center.move_selection(-1),
@@ -3134,6 +3201,16 @@ impl TuiApp {
                 center.reconcile_selection();
             }
             KeyCode::Char('?') => center.help = true,
+            KeyCode::Char('x') | KeyCode::Char('X') if force_key => {
+                if let Some(target) = center.selected_session_id() {
+                    if center.force_terminate_pending.as_deref() == Some(target.as_str()) {
+                        center.force_terminate_pending = None;
+                        self.force_terminate_thread(target).await?;
+                    } else {
+                        center.force_terminate_pending = Some(target);
+                    }
+                }
+            }
             KeyCode::Char('t') => {
                 if let Some(target) = center.selected_session_id() {
                     self.open_trajectory_view(Some(target)).await?;
@@ -4294,6 +4371,7 @@ impl TuiApp {
         self.poll_trajectory_results();
         self.touch_thread_lease_if_due();
         self.poll_lease_validation();
+        self.poll_execution_handover().await;
         self.poll_clipboard_paste();
         self.poll_clipboard_write();
         self.poll_direct_shell_results().await;
@@ -6058,20 +6136,17 @@ impl TuiApp {
                 })?;
             self.thread_ui_cache.remove(evict);
         }
-        // Acquire the new lease only after all fallible reads and capacity
-        // checks have completed. If another instance owns it, the current
-        // thread remains untouched and no lease is leaked on a read error.
+        // A foreign owner is handed over, not cancelled: the new open lease
+        // fences future admissions while the previous execution keeps its lock.
         let previous_lease_token = self.open_lease_token;
-        if let Err(error) = self.acquire_thread_lease(session_id).await {
-            if !crate::thread_in_use(&error) {
-                return Err(error);
+        let handover = match self.acquire_thread_lease(session_id).await {
+            Ok(()) => false,
+            Err(error) if crate::thread_in_use(&error) => {
+                self.takeover_thread_lease(session_id).await?;
+                true
             }
-            // Another instance owns this thread. The thread on screen keeps its
-            // lease and its content; the user gets the reason instead of an
-            // exit code.
-            self.push_thread_busy_notice(session_id);
-            return Ok(());
-        }
+            Err(error) => return Err(error),
+        };
         let history = if cached_index.is_none() {
             match crate::load_session_history_entries(&self.runtime, session_id, 0).await {
                 Ok(history) => Some(history),
@@ -6104,6 +6179,7 @@ impl TuiApp {
                 .queue_approval(previous_session_id.as_str(), request);
         }
         self.session_id = session_id.to_string();
+        self.detached_after_handover = false;
         // The name belongs to the thread that is now on screen; the store read
         // below replaces the placeholder once the switch has settled.
         self.session_title = crate::CLI_DEFAULT_SESSION_TITLE.to_string();
@@ -6187,7 +6263,13 @@ impl TuiApp {
                 format!("resumed session: {} ({restored} messages)", self.session_id),
             );
         }
-        self.watch_only_reason = watch_only;
+        if handover {
+            self.watch_only_reason = watch_only;
+            self.mark_execution_handover();
+        } else {
+            self.following_external_execution = false;
+            self.watch_only_reason = watch_only;
+        }
         // Only the thread on screen holds a durable feed. The outgoing thread
         // catches up through the catalog watermark when it is opened again; the
         // incoming one resumes from the baseline above when work is still live.
@@ -6201,7 +6283,12 @@ impl TuiApp {
         let target = session_id.to_string();
         self.follow_durable_thread(target.as_str(), from).await;
         self.restore_engine_queue_follow().await;
-        if let Some(reason) = self.watch_only_reason.as_deref() {
+        if handover {
+            self.push_log(
+                LogKind::Info,
+                execution_handover::takeover_notice(self.is_zh_language(), session_id),
+            );
+        } else if let Some(reason) = self.watch_only_reason.as_deref() {
             self.push_log(
                 LogKind::Info,
                 read_only_notice(self.is_zh_language(), reason.as_ref()),
@@ -6259,6 +6346,10 @@ impl TuiApp {
 
     async fn restore_engine_queue_follow(&mut self) {
         let session = self.session_id.clone();
+        if self.following_external_execution {
+            self.ensure_engine_queue_follow().await;
+            return;
+        }
         if self.thread_registry.has_stream(&session) {
             return;
         }
@@ -6280,11 +6371,29 @@ impl TuiApp {
 
     pub async fn ensure_engine_queue_follow(&mut self) {
         let session = self.session_id.clone();
+        let runtime = self.runtime.state.kernel.thread_runtime.clone();
+        if self.following_external_execution {
+            let live_work = runtime
+                .session_has_live_work(&self.runtime.user_id, &session)
+                .await;
+            self.busy = live_work;
+            if !live_work {
+                self.following_external_execution = false;
+            }
+            self.thread_registry.set_status(
+                &session,
+                if live_work {
+                    crate::tui::thread_registry::ThreadRunState::Working
+                } else {
+                    crate::tui::thread_registry::ThreadRunState::Ready
+                },
+            );
+            return;
+        }
         let follows_runtime = self.runtime_follow_sessions.contains(&session);
         if self.thread_registry.has_stream(&session) && !follows_runtime {
             return;
         }
-        let runtime = self.runtime.state.kernel.thread_runtime.clone();
         let live_work = runtime
             .session_has_live_work(&self.runtime.user_id, &session)
             .await;
@@ -6542,10 +6651,10 @@ impl TuiApp {
 
     /// Heal durable `item_upsert` frames into the transcript. An `item_upsert`
     /// payload is the complete committed `thread_items` row (根治方案 I1), so the
-    /// text is authoritative and the identity is stable; snapshot recovery reads
-    /// the same row shape through the same projection. Only assistant and reasoning
-    /// bodies are healed here — tool, approval and model-private items stay in
-    /// storage and degrade to the readable transcript text.
+    /// bodies are healed here. A live handover also accepts durable user items:
+    /// unlike a locally submitted prompt, the previous process's new input has no
+    /// local echo. Tool, approval and model-private items stay in storage and
+    /// degrade to readable transcript text.
     fn apply_durable_heal_frames(&mut self, session_id: &str, frames: &[Value]) {
         for record in frames {
             let Some(data) = record.get("data") else {
@@ -6569,7 +6678,9 @@ impl TuiApp {
                 continue;
             };
             for (kind, text) in record_transcript_lines(&history_record) {
-                if matches!(kind, LogKind::Assistant | LogKind::Reasoning) {
+                if matches!(kind, LogKind::Assistant | LogKind::Reasoning)
+                    || (kind == LogKind::User && self.following_external_execution)
+                {
                     self.heal_durable_line(kind, text.as_str(), item_id);
                 }
             }

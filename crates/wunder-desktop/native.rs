@@ -1306,7 +1306,7 @@ impl NativeDesktop {
                     }
                 }
                 Err(anyhow!(
-                    "THREAD_IN_USE: 线程正在由{}打开或运行，关闭占用实例后重试",
+                    "THREAD_IN_USE: 线程正在由{}打开或运行，可在该工作线程条目点击强制终止后重试",
                     self.describe_thread_owner(session_id)
                 ))
             }
@@ -1334,10 +1334,9 @@ impl NativeDesktop {
 
     /// 线程打开租约的持有者，以及它是否还活着。
     ///
-    /// `None` 表示租约属于本进程（或不存在）。前端用它把两种完全不同的情况
-    /// 分开：外部实例**还活着**必须立刻告诉用户去关掉它；持有者已经消失
-    /// 只是上一进程没来得及释放租约，等它自己的 TTL 过期即可，不该弹一句
-    /// “被另一个实例占用”。
+    /// `None` 表示租约属于本进程（或不存在）。前端用它把两种情况分开：
+    /// 外部实例仍存活时显示强制终止入口；持有者已经消失时走自动回收，
+    /// 不把短暂的 TTL 窗口误画成永久锁。
     pub fn thread_open_owner(&self, session_id: &str) -> Option<(String, Option<bool>)> {
         let lease = self
             .state()
@@ -1358,7 +1357,7 @@ impl NativeDesktop {
         Some((kind.to_string(), alive))
     }
 
-    /// 给 THREAD_IN_USE 提示标明是哪种实例占着，方便用户直接去关掉它。
+    /// 给 THREAD_IN_USE 提示标明是哪种实例占着，帮助用户确认强制终止的目标。
     fn describe_thread_owner(&self, session_id: &str) -> &'static str {
         match self
             .state()
@@ -2498,6 +2497,37 @@ impl NativeDesktop {
             &self.desktop.user_id,
             session_id,
         ))
+    }
+
+    /// 强制结束线程在其他本地实例中的工作，并撤销它的打开租约。
+    /// 返回后调用方可直接走正常 `open_session` 取得新的 fencing token。
+    pub fn force_terminate_session(&self, session_id: &str) -> Result<()> {
+        let session_id = session_id.trim();
+        anyhow::ensure!(!session_id.is_empty(), "线程不存在");
+        let _operation = self
+            .lease_operations
+            .lock()
+            .map_err(|_| anyhow!("thread lease operation unavailable"))?;
+        self.runtime.block_on(
+            self.desktop
+                .state
+                .kernel
+                .thread_runtime
+                .force_terminate_local_session(&self.desktop.user_id, session_id),
+        )?;
+        if let Ok(mut leases) = self.open_threads.lock() {
+            leases.remove(session_id);
+        }
+        if let Ok(mut confirmed) = self.lease_confirmed.lock() {
+            confirmed.remove(session_id);
+        }
+        if let Ok(mut activity) = self.lease_activity.lock() {
+            activity.remove(session_id);
+        }
+        if let Ok(mut reapers) = self.lease_reapers.lock() {
+            reapers.remove(session_id);
+        }
+        Ok(())
     }
 
     /// The child-run cards of one parent thread, as the parent thread log's
