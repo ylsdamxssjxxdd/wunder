@@ -146,7 +146,7 @@ async fn run_loop(
                 // first tick after the turn settles sends the oldest one, so a
                 // queue advances even when the user never touches the keyboard.
                 app.flush_queued_prompts().await;
-                should_draw = app.durable_feed_pending() || app.has_queued_prompts();
+                should_draw = app.idle_tick_pending();
             }
             fill = recv_startup_fill(&mut startup_rx) => {
                 if let Some(fill) = fill {

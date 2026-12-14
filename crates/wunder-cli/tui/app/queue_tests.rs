@@ -291,6 +291,182 @@ async fn an_engine_queued_turn_streams_live_deltas_after_the_lock_releases() {
 }
 
 #[tokio::test]
+async fn an_execution_not_submitted_by_this_tui_still_gets_a_live_subscription() {
+    let (_root, mut app) = queue_fixture("queue_external_follow").await;
+    app.runtime
+        .state
+        .config_store
+        .update(|config| config.agent_queue.enabled = true)
+        .await
+        .expect("enable runtime queue");
+    let session = app.session_id.clone();
+    let request = crate::build_wunder_request(
+        &app.runtime,
+        &app.global,
+        "runtime-owned execution",
+        &session,
+        None,
+    )
+    .await
+    .expect("build request");
+    let outcome = app
+        .runtime
+        .state
+        .kernel
+        .thread_runtime
+        .submit_user_request(request)
+        .await
+        .expect("admit runtime execution");
+    let wunder_server::ThreadSubmitOutcome::Run(_, lease) = outcome else {
+        panic!("fixture should own a direct execution lease");
+    };
+    let _lease = lease;
+    assert!(!app.engine_queue_sessions.contains(&session));
+    assert!(!app.thread_registry.has_stream(&session));
+
+    app.ensure_engine_queue_follow().await;
+
+    assert!(app.thread_registry.has_stream(&session));
+    assert!(app.thread_is_running(&session));
+}
+
+#[tokio::test]
+async fn consecutive_runtime_owned_turns_stay_visible_until_the_last_one_settles() {
+    let root = super::snapshot_tests::TempRoot::new("queue_consecutive_external");
+    let global = Cli::parse_from([
+        "wunder-cli",
+        "--lang",
+        "en-US",
+        "--user",
+        "queue_user",
+        "--temp-root",
+        root.path().to_string_lossy().as_ref(),
+    ])
+    .global;
+    let runtime = super::snapshot_tests::fixture_runtime(root.path());
+    runtime
+        .state
+        .config_store
+        .update(|config| {
+            config.agent_queue.enabled = true;
+            config.llm.default = "offline".to_string();
+            config.llm.models.insert(
+                "offline".to_string(),
+                wunder_server::config::LlmModelConfig {
+                    provider: Some("virtual_replay".to_string()),
+                    max_context: Some(131_072),
+                    max_output: Some(512),
+                    ..Default::default()
+                },
+            );
+        })
+        .await
+        .expect("virtual model");
+    let (requester, _notifications) = crate::tui::frame_scheduler::spawn_frame_scheduler();
+    let mut app = TuiApp::new(
+        runtime.clone(),
+        global,
+        Some("queue-consecutive".to_string()),
+        requester,
+    )
+    .await
+    .expect("queue app");
+    let token = match runtime
+        .state
+        .storage
+        .try_acquire_session_lock("queue-consecutive", &runtime.user_id, "agent-a", 120.0, 8)
+        .expect("hold execution lock")
+    {
+        wunder_server::storage::SessionLockStatus::Acquired { lock_token } => lock_token,
+        other => panic!("expected execution lock: {other:?}"),
+    };
+    for prompt in ["1轮 first reply", "1轮 second reply"] {
+        let request = crate::build_wunder_request(
+            &app.runtime,
+            &app.global,
+            prompt,
+            "queue-consecutive",
+            None,
+        )
+        .await
+        .expect("build queued request");
+        let outcome = runtime
+            .state
+            .kernel
+            .thread_runtime
+            .submit_user_request(request)
+            .await
+            .expect("queue runtime-owned turn");
+        assert!(matches!(
+            outcome,
+            wunder_server::ThreadSubmitOutcome::Queued(_)
+        ));
+    }
+    app.ensure_engine_queue_follow().await;
+    assert!(app.thread_is_running("queue-consecutive"));
+    runtime
+        .state
+        .storage
+        .release_session_lock("queue-consecutive", &token)
+        .expect("release execution lock");
+    runtime.state.kernel.thread_runtime.clone().start();
+
+    let mut answers = 0usize;
+    for _ in 0..400 {
+        app.drain_stream_events().await;
+        app.ensure_engine_queue_follow().await;
+        answers = app
+            .logs
+            .iter()
+            .filter(|entry| {
+                entry.kind == LogKind::Assistant && entry.text.contains("本轮处理已完成")
+            })
+            .count();
+        if answers == 1 {
+            assert!(
+                app.thread_is_running("queue-consecutive"),
+                "the second queued run must not look idle between streams"
+            );
+        }
+        if answers == 2 && !app.thread_is_running("queue-consecutive") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(answers, 2, "both runtime-owned replies must be visible");
+    assert!(!app.thread_is_running("queue-consecutive"));
+    assert!(!app.thread_registry.has_stream("queue-consecutive"));
+}
+
+#[tokio::test]
+async fn a_lagged_broadcast_rebinds_instead_of_ignoring_a_lost_terminal() {
+    let (_root, mut app) = queue_fixture("queue_lagged_terminal").await;
+    let session = app.session_id.clone();
+    let (events, receiver) = tokio::sync::broadcast::channel(1);
+    for event in ["llm_output_delta", "final", "llm_request"] {
+        events
+            .send(StreamEvent {
+                event: event.to_string(),
+                data: serde_json::json!({"data": {"delta": "x", "answer": "x"}}),
+                id: None,
+                timestamp: None,
+            })
+            .expect("publish fixture event");
+    }
+    app.attach_engine_stream(session.clone(), receiver);
+    for _ in 0..20 {
+        app.drain_stream_events().await;
+        tokio::task::yield_now().await;
+    }
+
+    assert!(app.runtime_follow_sessions.contains(&session),);
+    assert!(
+        !app.thread_registry.has_stream(&session),
+        "the lagged subscription must be rebound against runtime liveness"
+    );
+}
+
+#[tokio::test]
 async fn the_queue_waits_while_the_thread_is_busy() {
     let (_root, mut app) = queue_fixture("queue_hold").await;
     mark_running(&mut app);

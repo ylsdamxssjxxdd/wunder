@@ -431,6 +431,9 @@ pub(crate) enum StreamMessage {
     Done {
         session_id: String,
     },
+    Lagged {
+        session_id: String,
+    },
 }
 
 /// Collected fields of `/model add`, filled one answer at a time.
@@ -735,6 +738,7 @@ pub struct TuiApp {
     thread_ui_cache: VecDeque<(String, ThreadUiState)>,
     active_stream_sessions: HashSet<String>,
     engine_queue_sessions: HashSet<String>,
+    runtime_follow_sessions: HashSet<String>,
     pending_thread_terminals: HashMap<String, StreamMessage>,
     /// Cloud composer notice (plan §6.2): queue/quota/expiry errors shown
     /// above the input until the next turn starts.
@@ -970,6 +974,7 @@ impl TuiApp {
             thread_ui_cache: VecDeque::new(),
             active_stream_sessions: HashSet::new(),
             engine_queue_sessions: HashSet::new(),
+            runtime_follow_sessions: HashSet::new(),
             pending_thread_terminals: HashMap::new(),
             cloud_error_notice: None,
             tunnel: crate::interlink_tunnel::TunnelSummary::default(),
@@ -2222,14 +2227,9 @@ impl TuiApp {
     fn live_thread_status(&self, session_id: &str) -> Option<wunder_server::ThreadStatus> {
         use super::thread_registry::ThreadRunState;
         use wunder_server::ThreadStatus;
-        if let Some(terminal) = self.thread_registry.terminal_status(session_id) {
-            return Some(match terminal {
-                ThreadRunState::Failed => ThreadStatus::Failed,
-                ThreadRunState::NeedsYou => ThreadStatus::NeedsYou,
-                ThreadRunState::Finished => ThreadStatus::Finished,
-                ThreadRunState::Working => ThreadStatus::Working,
-                ThreadRunState::Ready => ThreadStatus::Ready,
-            });
+        let terminal = self.thread_registry.terminal_status(session_id);
+        if terminal == Some(ThreadRunState::Failed) {
+            return Some(ThreadStatus::Failed);
         }
         let queued_approvals = self.thread_registry.pending_approval_count(session_id)
             + if session_id == self.session_id.as_str() {
@@ -2250,13 +2250,51 @@ impl TuiApp {
                     ThreadRunState::Failed => ThreadStatus::Failed,
                     ThreadRunState::Finished => ThreadStatus::Finished,
                 });
-        if observed == Some(ThreadStatus::NeedsYou) {
+        if terminal == Some(ThreadRunState::NeedsYou) || observed == Some(ThreadStatus::NeedsYou) {
             return Some(ThreadStatus::NeedsYou);
         }
-        if self.thread_has_live_work(session_id) {
+        let background = self
+            .runtime
+            .state
+            .control
+            .command_sessions
+            .background_task_count(&self.runtime.user_id, session_id)
+            > 0
+            || self
+                .runtime
+                .state
+                .monitor
+                .has_running_child_runs(session_id);
+        if self.thread_is_running(session_id) || background {
             return Some(ThreadStatus::Working);
         }
+        if let Some(terminal) = terminal {
+            return Some(match terminal {
+                ThreadRunState::Failed => ThreadStatus::Failed,
+                ThreadRunState::NeedsYou => ThreadStatus::NeedsYou,
+                ThreadRunState::Finished => ThreadStatus::Finished,
+                ThreadRunState::Working => ThreadStatus::Working,
+                ThreadRunState::Ready => ThreadStatus::Ready,
+            });
+        }
         observed
+    }
+
+    fn reconcile_thread_status(
+        catalog: wunder_server::ThreadStatus,
+        live: Option<wunder_server::ThreadStatus>,
+    ) -> wunder_server::ThreadStatus {
+        use wunder_server::ThreadStatus;
+        if catalog == ThreadStatus::NeedsYou || live == Some(ThreadStatus::NeedsYou) {
+            return ThreadStatus::NeedsYou;
+        }
+        if catalog == ThreadStatus::Working || live == Some(ThreadStatus::Working) {
+            return ThreadStatus::Working;
+        }
+        if catalog == ThreadStatus::Failed || live == Some(ThreadStatus::Failed) {
+            return ThreadStatus::Failed;
+        }
+        live.unwrap_or(catalog)
     }
 
     fn refresh_command_center_statuses(&mut self) {
@@ -2269,7 +2307,12 @@ impl TuiApp {
                 center
                     .sessions
                     .iter()
-                    .map(|item| self.live_thread_status(item.session_id.as_str()))
+                    .map(|item| {
+                        Self::reconcile_thread_status(
+                            item.status,
+                            self.live_thread_status(item.session_id.as_str()),
+                        )
+                    })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -2292,9 +2335,7 @@ impl TuiApp {
             return;
         };
         for (item, status) in center.sessions.iter_mut().zip(resolved) {
-            if let Some(status) = status {
-                item.status = status;
-            }
+            item.status = status;
         }
         center.reconcile_selection();
         for (session_id, change_seq) in lagging {
@@ -6231,54 +6272,61 @@ impl TuiApp {
             .ok()
             .and_then(|payload| payload.get("total").and_then(Value::as_u64))
             .unwrap_or(0);
-        if pending == 0 {
-            return;
+        if pending > 0 {
+            self.engine_queue_sessions.insert(session);
         }
-        self.engine_queue_sessions.insert(session.clone());
-        let events = self
-            .runtime
-            .state
-            .kernel
-            .orchestrator
-            .subscribe_thread_live(&session);
-        self.attach_engine_stream(session, events);
-        self.busy = true;
+        self.ensure_engine_queue_follow().await;
     }
 
     pub async fn ensure_engine_queue_follow(&mut self) {
         let session = self.session_id.clone();
-        if !self.engine_queue_sessions.contains(&session)
-            || self.thread_registry.has_stream(&session)
-        {
+        let follows_runtime = self.runtime_follow_sessions.contains(&session);
+        if self.thread_registry.has_stream(&session) && !follows_runtime {
             return;
         }
         let runtime = self.runtime.state.kernel.thread_runtime.clone();
         let live_work = runtime
             .session_has_live_work(&self.runtime.user_id, &session)
             .await;
-        let pending = runtime
-            .list_user_queue_tasks(&self.runtime.user_id, &session)
-            .await
-            .ok()
-            .and_then(|payload| payload.get("total").and_then(Value::as_u64))
-            .unwrap_or(0);
-        if live_work || pending > 0 {
-            let events = self
-                .runtime
-                .state
-                .kernel
-                .orchestrator
-                .subscribe_thread_live(&session);
-            self.attach_engine_stream(session, events);
+        if live_work {
+            if !self.thread_registry.has_stream(&session) {
+                let events = self
+                    .runtime
+                    .state
+                    .kernel
+                    .orchestrator
+                    .subscribe_thread_live(&session);
+                self.runtime_follow_sessions.insert(session.clone());
+                self.attach_engine_stream(session.clone(), events);
+            }
+            self.busy = true;
+            self.thread_registry.set_status(
+                &session,
+                crate::tui::thread_registry::ThreadRunState::Working,
+            );
+            self.request_redraw();
             return;
         }
-        self.engine_queue_sessions.remove(&session);
+        if self
+            .thread_registry
+            .stream_receiver_mut(&session)
+            .is_some_and(|receiver| !receiver.is_empty())
+        {
+            return;
+        }
+        self.thread_registry.remove_stream(&session);
+        let followed = self.runtime_follow_sessions.remove(&session);
+        let queued = self.engine_queue_sessions.remove(&session);
+        if !followed && !queued {
+            return;
+        }
         self.active_stream_sessions.remove(&session);
         self.busy = false;
         self.thread_registry.set_status(
             &session,
             crate::tui::thread_registry::ThreadRunState::Finished,
         );
+        self.request_redraw();
     }
 
     /// Whether the visible thread's feed has frames waiting. Used by the idle
@@ -6288,6 +6336,22 @@ impl TuiApp {
             .durable_feed_session_ids()
             .iter()
             .any(|id| self.thread_registry.durable_feed_depth(id) > 0)
+    }
+
+    pub fn idle_tick_pending(&self) -> bool {
+        let session = self.session_id.as_str();
+        self.durable_feed_pending()
+            || self.has_queued_prompts()
+            || self.thread_is_running(session)
+            || !self.pending_shell_results.is_empty()
+            || self.thread_registry.needs_replay(session)
+            || self
+                .runtime
+                .state
+                .control
+                .command_sessions
+                .background_task_count(&self.runtime.user_id, session)
+                > 0
     }
 
     /// Fold the durable feed of the thread on screen. Token deltas stay the fast
@@ -7623,8 +7687,9 @@ impl TuiApp {
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // The durable feeder repairs completed items; keep the
-                        // subscription for subsequent live deltas.
+                        let _ = tx.send(StreamMessage::Lagged { session_id }).await;
+                        frames.schedule_frame();
+                        return;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         let _ = tx.send(StreamMessage::Done { session_id }).await;
@@ -8510,9 +8575,10 @@ impl TuiApp {
         let terminal = match &message {
             StreamMessage::Done { session_id } => Some((session_id.clone(), false)),
             StreamMessage::Error { session_id, .. } => Some((session_id.clone(), true)),
-            StreamMessage::Event { .. } => None,
+            StreamMessage::Event { .. } | StreamMessage::Lagged { .. } => None,
         };
         if let Some((session_id, failed)) = terminal {
+            self.runtime_follow_sessions.remove(&session_id);
             if failed {
                 self.thread_registry
                     .record_terminal(&session_id, super::thread_registry::ThreadRunState::Failed);
@@ -8567,6 +8633,21 @@ impl TuiApp {
                 } else {
                     self.queue_background_event(session_id.as_str(), event);
                 }
+            }
+            StreamMessage::Lagged { session_id } => {
+                self.thread_registry.remove_stream(session_id.as_str());
+                self.active_stream_sessions.remove(session_id.as_str());
+                self.runtime_follow_sessions.insert(session_id.clone());
+                self.thread_registry
+                    .demand_durable_replay(session_id.as_str());
+                self.thread_registry.set_status(
+                    session_id.as_str(),
+                    super::thread_registry::ThreadRunState::Working,
+                );
+                if session_id == self.session_id {
+                    self.busy = true;
+                }
+                self.request_redraw();
             }
             StreamMessage::Error { session_id, error } => {
                 self.active_stream_sessions.remove(session_id.as_str());

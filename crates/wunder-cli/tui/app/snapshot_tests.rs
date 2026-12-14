@@ -1229,6 +1229,58 @@ async fn background_error_is_not_replaced_by_done_before_replay() {
 }
 
 #[tokio::test]
+async fn a_finished_terminal_does_not_hide_live_work_or_a_new_catalog_run() {
+    let root = TempRoot::new("status-next-run");
+    let mut app = fixture_app(root.path()).await;
+    let session_id = app.session_id.clone();
+    app.busy = true;
+    app.active_stream_sessions.insert(session_id.clone());
+    app.thread_registry.record_terminal(
+        &session_id,
+        super::super::thread_registry::ThreadRunState::Finished,
+    );
+    assert_eq!(
+        app.live_thread_status(&session_id),
+        Some(wunder_server::ThreadStatus::Working),
+        "a terminal marker cannot settle events that are still being folded"
+    );
+
+    app.busy = false;
+    app.active_stream_sessions.remove(&session_id);
+    let row = wunder_server::ThreadSnapshot {
+        session_id: session_id.clone(),
+        title: "next run".to_string(),
+        status: wunder_server::ThreadStatus::Working,
+        agent_id: None,
+        workspace_id: None,
+        workspace_name: None,
+        workspace_color: None,
+        parent_session_id: None,
+        spawn_label: None,
+        spawned_by: None,
+        updated_at: 2.0,
+        last_message_at: 2.0,
+        child_threads: 0,
+        user_round: 2,
+        turn_status: "running".to_string(),
+        last_activity: None,
+        context_tokens: 0,
+        consumed_tokens: 0,
+        tool_calls: 0,
+        model_rounds: None,
+        change_seq: 2,
+        pending_reason: None,
+    };
+    app.command_center = Some(CommandCenterState::new(vec![row], &session_id));
+    app.refresh_command_center_statuses();
+    assert_eq!(
+        app.command_center.as_ref().unwrap().sessions[0].status,
+        wunder_server::ThreadStatus::Working,
+        "the previous run's terminal must not mask the catalog's newer run"
+    );
+}
+
+#[tokio::test]
 async fn waiting_terminal_is_preserved_and_new_submission_clears_old_failure() {
     let root = TempRoot::new("status-restart");
     let mut app = fixture_app(root.path()).await;

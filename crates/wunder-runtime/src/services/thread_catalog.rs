@@ -486,8 +486,8 @@ fn build_snapshot(
                 record: "",
                 monitor: "",
                 turn: head,
-                runtime: "",
-                running: false,
+                runtime: runtime_status,
+                running: activity.running,
                 background: activity.background,
             }
             .resolve()
@@ -1146,6 +1146,58 @@ mod tests {
         let row = build_snapshot(&record, Some(&tail), Some(&usage), &activity, None);
         assert_eq!(row.status, ThreadStatus::Working);
         assert_eq!(row.last_activity.as_deref(), Some("tool: read_file"));
+    }
+
+    #[test]
+    fn live_execution_head_does_not_replace_a_newer_runtime_snapshot() {
+        let record = sample_record("active");
+        let tail = ThreadTurnTail {
+            session_id: "s-1".to_string(),
+            user_round: 2,
+            turn_status: "completed".to_string(),
+            runtime_head: Some(wunder_core::thread_view::ThreadExecutionHead {
+                active_turn_id: String::new(),
+                status_turn_id: "previous-turn".to_string(),
+                runtime_status: "completed".to_string(),
+                epoch: 1,
+                view_seq: 12,
+            }),
+            last_activity: "previous turn done".to_string(),
+            change_seq: 12,
+        };
+        let activity = ChatSessionActivity {
+            runtime: Some(json!({"thread_status": "running"})),
+            running: true,
+            background: false,
+        };
+        let row = build_snapshot(&record, Some(&tail), None, &activity, None);
+        assert_eq!(row.status, ThreadStatus::Working);
+    }
+
+    #[test]
+    fn queued_runtime_snapshot_also_beats_the_previous_execution_head() {
+        let record = sample_record("active");
+        let tail = ThreadTurnTail {
+            session_id: "s-1".to_string(),
+            user_round: 2,
+            turn_status: "completed".to_string(),
+            runtime_head: Some(wunder_core::thread_view::ThreadExecutionHead {
+                active_turn_id: String::new(),
+                status_turn_id: "previous-turn".to_string(),
+                runtime_status: "completed".to_string(),
+                epoch: 1,
+                view_seq: 12,
+            }),
+            last_activity: "previous turn done".to_string(),
+            change_seq: 12,
+        };
+        let activity = ChatSessionActivity {
+            runtime: Some(json!({"thread_status": "queued"})),
+            running: false,
+            background: false,
+        };
+        let row = build_snapshot(&record, Some(&tail), None, &activity, None);
+        assert_eq!(row.status, ThreadStatus::Working);
     }
 
     #[test]
