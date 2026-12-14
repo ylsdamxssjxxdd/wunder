@@ -1353,7 +1353,7 @@ impl Orchestrator {
                         }
                     }
                 };
-                // 本轮是否是“思考预算触顶→断流→关思考重发”。它会让重发请求的
+                // 本轮是否是“思考预算触顶→断流→恢复重发”。它可能让重发请求的
                 // 提示词不再包含此前的思考内容，是上下文数字骤降的已知成因，
                 // 必须在 observe 消费 output 之前留下。
                 let transport_recovery_used = output.transport_recovery_used;

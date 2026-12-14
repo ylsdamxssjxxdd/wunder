@@ -34,6 +34,8 @@ mod provider;
 mod response;
 mod responses;
 mod responses_prefix;
+#[cfg(test)]
+mod thinking_replay_tests;
 pub(crate) use responses::REPLAY_FIELD as RESPONSES_REASONING_FIELD;
 pub(crate) use responses::{uses_openai_action_tools, uses_openai_responses};
 pub(crate) use responses_prefix::ResponsesPrefix;
@@ -279,6 +281,18 @@ fn backfill_reasoning_content(messages: &mut [ChatMessage], config: &LlmModelCon
     }
 }
 
+fn should_retry_deepseek_without_thinking(
+    status: u16,
+    body: &str,
+    config: &LlmModelConfig,
+) -> bool {
+    if status != 400 || !uses_deepseek_messages(config) || disable_thinking_requested(config) {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("content[].thinking") && lower.contains("must be passed back")
+}
+
 // Detect provider-side rejection of the requested reasoning effort. vLLM
 // answers 422 for values outside its protocol vocabulary and 400 for values
 // outside the model chat template vocabulary; both bodies name the effort.
@@ -468,7 +482,7 @@ pub(crate) fn reasoning_budget_notice() -> String {
 /// CJK 码点按 1 token 计；其余按全项目统一的 4 字节/token 计。
 ///
 /// 扁平按字节估算会把中文思考低估约两倍：用户设 1000 token 预算，实际
-/// 大约 400 个汉字就触顶断流，白白多一次关思考重发。思考预算直接决定
+/// 大约 400 个汉字就触顶断流，白白多一次恢复重发。思考预算直接决定
 /// 「是否中断当前响应流」，比上下文裁剪更需要贴近真实 tokenizer，因此
 /// 这里单独用 CJK 感知口径，最终裁剪与增量遮蔽共用同一函数。
 fn is_cjk(ch: char) -> bool {
@@ -526,7 +540,7 @@ pub(crate) fn trim_reasoning_to_budget(reasoning: String, budget_tokens: Option<
 
 /// 思考预算的增量遮蔽器。部分提供方不识别预算字段（OpenAI、DeepSeek 等），
 /// 模型仍可能继续思考；超出预算的思考文本不再交给上层，保证线程记录不超过
-/// 用户设置。流式请求的"触顶断流并关思考重发"由 `stream_attempt` 的预算
+/// 用户设置。流式请求的"触顶断流并恢复重发"由 `stream_attempt` 的预算
 /// 包装层负责，本结构用于非流式响应与最终落库的裁剪。
 pub(crate) struct ReasoningBudgetCap {
     budget_tokens: Option<u32>,
@@ -578,7 +592,7 @@ enum StreamAttempt {
     },
 }
 
-/// 服务端把整个输出预算耗在思考上、正文为空的信号；转关思考重发可以补救，
+/// 服务端把整个输出预算耗在思考上、正文为空的信号；恢复重发可以补救，
 /// 否则调用方只会拿到一条空回答。
 fn reasoning_consumed_entire_response(response: &LlmResponse) -> bool {
     matches!(
@@ -593,7 +607,7 @@ fn reasoning_consumed_entire_response(response: &LlmResponse) -> bool {
 }
 
 /// 触顶后的重发结果合成：保留被截断的思考并附提示，正文、工具调用与结束
-/// 原因取关思考重发的响应，用量按两次请求求和。
+/// 原因取重发响应，用量按两次请求求和。
 fn merge_reasoning_capped_response(
     base_usage: Option<TokenUsage>,
     partial_reasoning: String,
@@ -714,7 +728,7 @@ pub struct LlmResponse {
     pub anthropic_thinking_blocks: Option<Value>,
     pub responses_reasoning: Option<Value>,
     /// A streaming attempt whose thinking budget was exhausted already
-    /// resent the request once with thinking disabled. Recovery is a
+    /// resent the request once using the provider's recovery mode. Recovery is a
     /// once-per-turn budget shared with `EmptyOutputGuard`, so the
     /// orchestrator must not grant a second retry for the same empty answer.
     pub transport_recovery_used: bool,
@@ -1514,6 +1528,16 @@ impl LlmClient {
                 )
                 .await;
             }
+            if should_retry_deepseek_without_thinking(status.as_u16(), &body_text, &self.config) {
+                warn!(
+                    "DeepSeek history is missing signed thinking; retrying with thinking disabled"
+                );
+                return Box::pin(
+                    self.with_reasoning_effort(Some("none".to_string()))
+                        .complete_with_tools(messages, tools),
+                )
+                .await;
+            }
             if self.prompt_cache_key.is_some()
                 && should_retry_without_prompt_cache_key(status.as_u16(), &body_text)
             {
@@ -1592,8 +1616,8 @@ impl LlmClient {
         Fut: Future<Output = Result<()>>,
     {
         // 首次尝试携带用户设置的思考预算：触顶即断流（连接关闭，提供方随之
-        // 停止生成），随后关思考重发一次，让模型直接产出正文，而不是在本地
-        // 遮蔽增量、干等提供方把剩余思考跑完。
+        // 停止生成），随后按提供方协议重发一次，让模型直接产出正文或保留可回传的
+        // 签名思考块，而不是在本地遮蔽增量、干等提供方把剩余思考跑完。
         let budget_tokens = explicit_thinking_token_budget(&self.config);
         let first = self
             .stream_attempt(messages, tools, &mut on_delta, budget_tokens, true)
@@ -1603,7 +1627,7 @@ impl LlmClient {
                 if !reasoning_consumed_entire_response(&response) {
                     return Ok(response);
                 }
-                // 服务端把整个输出预算耗在思考上、正文为空；同样转关思考重发。
+                // 服务端把整个输出预算耗在思考上、正文为空；同样转恢复重发。
                 let usage = response.usage.clone();
                 (response.reasoning.clone(), Some(response), usage)
             }
@@ -1614,6 +1638,8 @@ impl LlmClient {
         };
         // 本地端点（gufo/llama.cpp）把 effort 渲染进 prompt，切成 none 会让整条
         // 前缀从第一个 token 起失效；这类端点改用服务端预算收敛，effort 不变。
+        // Anthropic 协议类端点则必须保留思考模式：关思考响应没有签名思考块，
+        // 后续工具结果续传时会被 DeepSeek 等提供方拒绝。
         let budget_retry = (budget_tokens.is_none() && self.prefers_thinking_budget_retry())
             .then(|| self.with_thinking_budget(DEFAULT_THINKING_TOKEN_BUDGET))
             .and_then(|client| {
@@ -1624,6 +1650,10 @@ impl LlmClient {
             Some((client, budget)) => {
                 warn!("thinking budget exhausted; retrying once with server budget {budget}");
                 (client, Some(budget))
+            }
+            None if self.is_anthropic_provider() => {
+                warn!("thinking budget exhausted; retrying once with signed thinking replay preserved");
+                (self.clone(), budget_tokens)
             }
             None => {
                 warn!("thinking budget exhausted; retrying once with thinking disabled");
@@ -1677,7 +1707,7 @@ impl LlmClient {
     }
 
     /// 单次流式尝试：建立连接并读取 SSE 直到完成；思考预算触顶时主动断流。
-    /// `abort_on_budget` 为 false 时超限增量仅在本地遮蔽（关思考重发与降级
+    /// `abort_on_budget` 为 false 时超限增量仅在本地遮蔽（思考恢复与降级
     /// 路径使用），保证不会二次触发断流。
     async fn stream_attempt<F, Fut>(
         &self,
@@ -1723,6 +1753,20 @@ impl LlmClient {
                         budget_tokens,
                         abort_on_budget,
                     ))
+                    .await;
+                }
+                if should_retry_deepseek_without_thinking(status.as_u16(), &text, &self.config) {
+                    warn!("DeepSeek history is missing signed thinking; retrying with thinking disabled");
+                    return Box::pin(
+                        self.with_reasoning_effort(Some("none".to_string()))
+                            .stream_attempt(
+                                messages,
+                                tools,
+                                on_delta,
+                                budget_tokens,
+                                abort_on_budget,
+                            ),
+                    )
                     .await;
                 }
                 if self.prompt_cache_key.is_some()
