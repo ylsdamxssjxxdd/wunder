@@ -99,6 +99,7 @@ impl ThreadStatusFilter {
 pub(crate) struct CommandCenterState {
     pub(crate) sessions: Vec<ThreadSnapshot>,
     pub(crate) selected: usize,
+    pub(crate) focused: bool,
     pub(crate) filter: ThreadStatusFilter,
     pub(crate) search: String,
     pub(crate) searching: bool,
@@ -117,6 +118,7 @@ impl CommandCenterState {
         Self {
             sessions,
             selected,
+            focused: true,
             filter: ThreadStatusFilter::All,
             search: String::new(),
             searching: false,

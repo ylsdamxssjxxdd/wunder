@@ -374,6 +374,7 @@ pub struct CommandCenterRow {
 pub struct CommandCenterView {
     pub rows: Vec<CommandCenterRow>,
     pub selected_session_id: Option<String>,
+    pub focused: bool,
     pub filter: String,
     pub filter_counts: Vec<(String, usize)>,
     pub search: String,
@@ -697,6 +698,8 @@ pub struct TuiApp {
     workspace_git_branch: Option<String>,
     transcript_mouse_region: Rect,
     input_mouse_region: Rect,
+    command_center_mouse_region: Rect,
+    command_center_mouse_rows: Vec<(String, Rect)>,
     app_hints: Vec<String>,
     skill_hints: Vec<String>,
     enabled_skill_names: HashSet<String>,
@@ -943,6 +946,8 @@ impl TuiApp {
             workspace_git_branch: None,
             transcript_mouse_region: Rect::default(),
             input_mouse_region: Rect::default(),
+            command_center_mouse_region: Rect::default(),
+            command_center_mouse_rows: Vec::new(),
             app_hints: Vec::new(),
             skill_hints: Vec::new(),
             enabled_skill_names: HashSet::new(),
@@ -1480,7 +1485,7 @@ impl TuiApp {
     }
 
     pub fn input_focus_active(&self) -> bool {
-        self.focus_area == FocusArea::Input
+        self.focus_area == FocusArea::Input && !self.command_center_focused()
     }
 
     pub fn input_is_empty(&self) -> bool {
@@ -2440,6 +2445,7 @@ impl TuiApp {
         Some(CommandCenterView {
             rows,
             selected_session_id: center.selected_session_id(),
+            focused: center.focused,
             filter: center.filter.label(is_zh).to_string(),
             filter_counts: ThreadStatusFilter::ALL
                 .iter()
@@ -2463,6 +2469,28 @@ impl TuiApp {
 
     pub fn command_center_open(&self) -> bool {
         self.command_center.is_some()
+    }
+
+    pub fn command_center_focused(&self) -> bool {
+        self.command_center
+            .as_ref()
+            .is_some_and(|center| center.focused)
+    }
+
+    fn focus_command_center(&mut self) {
+        if let Some(center) = self.command_center.as_mut() {
+            center.focused = true;
+        }
+        self.request_redraw();
+    }
+
+    fn focus_conversation(&mut self) {
+        if let Some(center) = self.command_center.as_mut() {
+            center.focused = false;
+        }
+        self.focus_area = FocusArea::Input;
+        self.transcript_selected = None;
+        self.request_redraw();
     }
 
     /// Why this thread refuses input, when it does. The composer uses it to state
@@ -2594,6 +2622,11 @@ impl TuiApp {
     pub fn set_mouse_regions(&mut self, transcript: Rect, input: Rect) {
         self.transcript_mouse_region = transcript;
         self.input_mouse_region = input;
+    }
+
+    pub fn set_command_center_mouse_regions(&mut self, area: Rect, rows: Vec<(String, Rect)>) {
+        self.command_center_mouse_region = area;
+        self.command_center_mouse_rows = rows;
     }
 
     pub fn set_input_viewport(&mut self, width: u16) {
@@ -3033,6 +3066,11 @@ impl TuiApp {
     }
 
     async fn open_command_center(&mut self) -> Result<()> {
+        if self.command_center.is_some() {
+            self.refresh_command_center().await?;
+            self.focus_command_center();
+            return Ok(());
+        }
         let sessions = crate::list_recent_sessions(&self.runtime, 120).await?;
         if sessions.is_empty() {
             self.push_log(
@@ -3055,7 +3093,7 @@ impl TuiApp {
 
     async fn refresh_command_center(&mut self) -> Result<()> {
         let Some(previous) = self.command_center.take() else {
-            return self.open_command_center().await;
+            return Ok(());
         };
         let selected_session_id = previous.selected_session_id();
         let search = previous.search.trim().to_string();
@@ -3067,6 +3105,7 @@ impl TuiApp {
             crate::list_recent_sessions_searched(&self.runtime, 100, Some(&search)).await?
         };
         let mut refreshed = CommandCenterState::new(sessions, self.session_id.as_str());
+        refreshed.focused = previous.focused;
         refreshed.filter = previous.filter;
         refreshed.search = previous.search;
         refreshed.searching = previous.searching;
@@ -3109,6 +3148,10 @@ impl TuiApp {
 
     fn close_command_center(&mut self) {
         self.command_center = None;
+        self.command_center_mouse_region = Rect::default();
+        self.command_center_mouse_rows.clear();
+        self.focus_area = FocusArea::Input;
+        self.request_redraw();
     }
 
     async fn handle_command_center_key(&mut self, key: KeyEvent) -> Result<()> {
@@ -3162,7 +3205,9 @@ impl TuiApp {
             center.force_terminate_pending = None;
         }
         match key.code {
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => self.close_command_center(),
+            KeyCode::Esc | KeyCode::Right => self.focus_conversation(),
+            KeyCode::Char('l') if key.modifiers.is_empty() => self.focus_conversation(),
+            KeyCode::Char('q') if key.modifiers.is_empty() => self.close_command_center(),
             KeyCode::Up => center.move_selection(-1),
             KeyCode::Down => center.move_selection(1),
             KeyCode::PageUp => center.move_selection(-8),
@@ -3218,7 +3263,7 @@ impl TuiApp {
             }
             KeyCode::Enter => {
                 if let Some(target) = center.selected_session_id() {
-                    self.close_command_center();
+                    self.focus_conversation();
                     self.resume_to_session(target.as_str()).await?;
                 }
             }
@@ -5313,7 +5358,7 @@ impl TuiApp {
             return Ok(());
         }
 
-        if self.command_center_open() {
+        if self.command_center_focused() {
             self.reset_plain_char_burst();
             self.handle_command_center_key(key).await?;
             return Ok(());
@@ -6820,6 +6865,9 @@ impl TuiApp {
             self.trajectory_mouse(mouse);
             return;
         }
+        if self.handle_command_center_mouse(mouse) {
+            return;
+        }
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right)) {
             // The right button copies what is marked, the way a terminal does it, and only
             // reaches for the clipboard when nothing is. Either region's mark goes through
@@ -6910,6 +6958,59 @@ impl TuiApp {
         }
     }
 
+    fn handle_command_center_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if !self.command_center_open() {
+            return false;
+        }
+        let point = Position::new(mouse.column, mouse.row);
+        let on_tasks = self.command_center_mouse_region.contains(point);
+        if let Some(direction) = wheel_direction(mouse.kind) {
+            if !on_tasks {
+                return false;
+            }
+            let rows = self.wheel.notch(direction);
+            if rows != 0 {
+                if let Some(center) = self.command_center.as_mut() {
+                    center.move_selection(rows.signum());
+                    center.force_terminate_pending = None;
+                }
+                self.request_redraw();
+            }
+            return true;
+        }
+        if on_tasks {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                self.focus_command_center();
+                let target = self
+                    .command_center_mouse_rows
+                    .iter()
+                    .find(|(_, area)| area.contains(point))
+                    .map(|(session_id, _)| session_id.clone());
+                if let (Some(center), Some(target)) = (self.command_center.as_mut(), target) {
+                    if let Some(index) = center
+                        .sessions
+                        .iter()
+                        .position(|item| item.session_id == target)
+                    {
+                        center.selected = index;
+                        center.force_terminate_pending = None;
+                    }
+                }
+                self.request_redraw();
+            }
+            return true;
+        }
+        if self.command_center_focused()
+            && matches!(
+                mouse.kind,
+                MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+            )
+        {
+            self.focus_conversation();
+        }
+        false
+    }
+
     /// Signed wheel delta to a transcript move. The wheel owns a single signed
     /// row count; turning it into two separate clamped moves here keeps the
     /// tail-follow boundary identical for mouse and keyboard scrolling.
@@ -6927,7 +7028,7 @@ impl TuiApp {
     fn modal_surface_open(&mut self) -> bool {
         self.trajectory_view_open()
             || self.context_panel_open()
-            || self.command_center.is_some()
+            || self.command_center_focused()
             || self.resume_picker.is_some()
             || self.shortcuts_visible
             || self.active_approval.is_some()

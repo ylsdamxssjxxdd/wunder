@@ -9,6 +9,41 @@ pub(crate) const CONTENT_GUTTER_COLS: u16 = 2;
 /// different surfaces; without this row the last card reads as part of the input.
 pub(crate) const COMPOSER_TOP_GAP_ROWS: u16 = 1;
 
+pub(crate) const COMMAND_CENTER_WIDTH: u16 = 36;
+const COMMAND_CENTER_GUTTER_COLS: u16 = 2;
+const COMMAND_CENTER_MIN_CHAT_COLS: u16 = 48;
+const COMMAND_CENTER_MIN_SPLIT_COLS: u16 =
+    COMMAND_CENTER_WIDTH + COMMAND_CENTER_GUTTER_COLS + COMMAND_CENTER_MIN_CHAT_COLS;
+
+pub(crate) struct CommandCenterLayout {
+    pub(crate) tasks: Option<Rect>,
+    pub(crate) divider: Option<Rect>,
+    pub(crate) chat: Option<Rect>,
+}
+
+pub(crate) fn command_center_layout(area: Rect, tasks_focused: bool) -> CommandCenterLayout {
+    if area.width < COMMAND_CENTER_MIN_SPLIT_COLS {
+        return CommandCenterLayout {
+            tasks: tasks_focused.then_some(area),
+            divider: None,
+            chat: (!tasks_focused).then_some(area),
+        };
+    }
+    let sections = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Length(COMMAND_CENTER_WIDTH.min(area.width)),
+            Constraint::Length(COMMAND_CENTER_GUTTER_COLS),
+            Constraint::Min(COMMAND_CENTER_MIN_CHAT_COLS),
+        ])
+        .split(area);
+    CommandCenterLayout {
+        tasks: Some(sections[0]),
+        divider: Some(sections[1]),
+        chat: Some(sections[2]),
+    }
+}
+
 pub(crate) struct MainLayout {
     pub(crate) transcript: Rect,
     /// The one row between the transcript and the composer band. It is reserved whether or
@@ -129,5 +164,27 @@ mod tests {
         let layout = build_layout(Rect::new(0, 0, 3, 10), 0, false, 3);
         assert!(layout.transcript.width >= 1);
         assert!(layout.transcript.right() <= 3);
+    }
+
+    #[test]
+    fn command_center_docks_at_codex_width_and_preserves_the_chat() {
+        let layout = command_center_layout(Rect::new(0, 0, 120, 30), true);
+        let tasks = layout.tasks.expect("task dock");
+        let chat = layout.chat.expect("chat pane");
+        assert_eq!(tasks.width, COMMAND_CENTER_WIDTH);
+        assert_eq!(layout.divider.expect("divider").width, 2);
+        assert_eq!(chat.x, 38);
+        assert_eq!(chat.width, 82);
+    }
+
+    #[test]
+    fn narrow_command_center_paints_only_the_focused_pane() {
+        let area = Rect::new(0, 0, 60, 24);
+        let tasks = command_center_layout(area, true);
+        assert_eq!(tasks.tasks, Some(area));
+        assert_eq!(tasks.chat, None);
+        let chat = command_center_layout(area, false);
+        assert_eq!(chat.tasks, None);
+        assert_eq!(chat.chat, Some(area));
     }
 }

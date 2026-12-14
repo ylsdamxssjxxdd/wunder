@@ -8,7 +8,13 @@ use unicode_width::UnicodeWidthStr;
 use crate::tui::app::{CommandCenterRow, CommandCenterView};
 use crate::tui::theme;
 
-pub(crate) fn draw(frame: &mut Frame, area: Rect, view: CommandCenterView, is_zh: bool) {
+pub(crate) fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    view: CommandCenterView,
+    is_zh: bool,
+    docked: bool,
+) -> Vec<(String, Rect)> {
     frame.render_widget(Clear, area);
     if area.width < 32 || area.height < 8 {
         let text = if is_zh {
@@ -17,20 +23,21 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, view: CommandCenterView, is_zh
             "Terminal too small for the thread center"
         };
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
-        return;
+        return Vec::new();
     }
     let sections = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(4),
+            Constraint::Length(if docked { 5 } else { 4 }),
             Constraint::Min(4),
             Constraint::Length(2),
         ])
         .split(area);
-    draw_header(frame, sections[0], &view, is_zh);
-    if view.help {
+    draw_header(frame, sections[0], &view, is_zh, docked);
+    let rows = if view.help {
         draw_help(frame, sections[1], is_zh);
-    } else if sections[1].width >= 90 {
+        Vec::new()
+    } else if !docked && sections[1].width >= 90 {
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
@@ -39,19 +46,28 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, view: CommandCenterView, is_zh
                 Constraint::Percentage(42),
             ])
             .split(sections[1]);
-        draw_rows(frame, columns[0], &view, is_zh);
-        frame.render_widget(
-            Paragraph::new("│").style(theme::secondary_text()),
-            columns[1],
-        );
+        let rows = draw_rows(frame, columns[0], &view, is_zh, false);
+        draw_divider(frame, columns[1]);
         draw_details(frame, columns[2], &view, is_zh);
+        rows
     } else {
-        draw_rows(frame, sections[1], &view, is_zh);
-    }
-    draw_footer(frame, sections[2], &view, is_zh);
+        draw_rows(frame, sections[1], &view, is_zh, docked)
+    };
+    draw_footer(frame, sections[2], &view, is_zh, docked);
+    rows
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: bool) {
+pub(crate) fn draw_divider(frame: &mut Frame, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let lines = (0..area.height)
+        .map(|_| Line::from(Span::styled("│", theme::secondary_text())))
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_header(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: bool, docked: bool) {
     let title = if is_zh { "任务中心" } else { "Threads" };
     let tabs = view
         .filter_counts
@@ -60,41 +76,72 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: b
             if name == &view.filter {
                 format!("[{name} {count}]")
             } else {
-                format!(" {name} {count} ")
+                format!("{name} {count}")
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let lines = vec![
-        Line::from(vec![
-            Span::styled(
-                title,
-                Style::default().add_modifier(ratatui::style::Modifier::BOLD),
+        .collect::<Vec<_>>();
+    let mut title_spans = vec![Span::styled(
+        title,
+        Style::default().add_modifier(ratatui::style::Modifier::BOLD),
+    )];
+    if !docked {
+        title_spans.push(Span::styled(
+            format!(
+                "  {}: {}",
+                if is_zh { "筛选" } else { "Filter" },
+                view.filter
             ),
-            Span::styled(
-                format!(
-                    "  {}: {}",
-                    if is_zh { "筛选" } else { "Filter" },
-                    view.filter
-                ),
-                theme::secondary_text(),
-            ),
-            Span::styled(
-                format!("  {}: {}", if is_zh { "分组" } else { "Group" }, view.group),
-                theme::secondary_text(),
-            ),
-        ]),
-        Line::from(Span::styled(tabs, theme::secondary_text())),
-        Line::from(Span::styled(
-            truncate(&view.tunnel.line(is_zh), area.width as usize),
-            tunnel_tone(view.tunnel.phase, view.tunnel.dropped_frames),
-        )),
-        Line::from(Span::styled(
-            "─".repeat(area.width as usize),
             theme::secondary_text(),
-        )),
-    ];
+        ));
+    }
+    title_spans.push(Span::styled(
+        format!("  {}: {}", if is_zh { "分组" } else { "Group" }, view.group),
+        theme::secondary_text(),
+    ));
+    let mut lines = vec![Line::from(title_spans)];
+    if docked {
+        lines.extend(
+            wrap_tab_labels(&tabs, area.width)
+                .into_iter()
+                .map(|row| Line::from(Span::styled(row, theme::secondary_text()))),
+        );
+    } else {
+        lines.push(Line::from(Span::styled(
+            tabs.join(" "),
+            theme::secondary_text(),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        truncate(&view.tunnel.line(is_zh), area.width as usize),
+        tunnel_tone(view.tunnel.phase, view.tunnel.dropped_frames),
+    )));
+    lines.push(Line::from(Span::styled(
+        "─".repeat(area.width as usize),
+        theme::secondary_text(),
+    )));
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn wrap_tab_labels(labels: &[String], width: u16) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for label in labels {
+        let current = rows.last_mut().expect("one tab row");
+        let gap = usize::from(!current.is_empty());
+        if !current.is_empty()
+            && UnicodeWidthStr::width(current.as_str())
+                + gap
+                + UnicodeWidthStr::width(label.as_str())
+                > usize::from(width)
+        {
+            rows.push(label.clone());
+        } else {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(label);
+        }
+    }
+    rows
 }
 
 /// Congestion is the one condition that must not read as a healthy link.
@@ -105,7 +152,16 @@ fn tunnel_tone(phase: crate::interlink_tunnel::TunnelPhase, dropped_frames: u64)
     theme::secondary_text()
 }
 
-fn draw_rows(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: bool) {
+fn draw_rows(
+    frame: &mut Frame,
+    area: Rect,
+    view: &CommandCenterView,
+    is_zh: bool,
+    compact: bool,
+) -> Vec<(String, Rect)> {
+    if compact {
+        return draw_compact_rows(frame, area, view, is_zh);
+    }
     let header = if view.searching {
         format!(
             "{} › {}",
@@ -133,18 +189,120 @@ fn draw_rows(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: boo
         .position(|row| view.selected_session_id.as_deref() == Some(row.session_id.as_str()))
         .unwrap_or(0);
     let start = selected.saturating_sub(capacity.saturating_sub(1));
-    for row in view.rows.iter().skip(start).take(capacity) {
+    let mut hits = Vec::new();
+    for (offset, row) in view.rows.iter().skip(start).take(capacity).enumerate() {
         lines.push(row_line(
             row,
             view.selected_session_id.as_deref() == Some(row.session_id.as_str()),
             area.width,
             is_zh,
         ));
+        hits.push((
+            row.session_id.clone(),
+            Rect::new(area.x, area.y + 1 + offset as u16, area.width, 1),
+        ));
     }
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().borders(Borders::NONE)),
         area,
     );
+    hits
+}
+
+fn draw_compact_rows(
+    frame: &mut Frame,
+    area: Rect,
+    view: &CommandCenterView,
+    is_zh: bool,
+) -> Vec<(String, Rect)> {
+    let header = if view.searching {
+        format!(
+            "{} › {}",
+            if is_zh { "搜索" } else { "Search" },
+            view.search
+        )
+    } else if view.rows.is_empty() {
+        if is_zh {
+            "没有匹配的任务".to_string()
+        } else {
+            "No matching tasks".to_string()
+        }
+    } else if is_zh {
+        "任务".to_string()
+    } else {
+        "Tasks".to_string()
+    };
+    let mut lines = vec![Line::from(Span::styled(header, theme::secondary_text()))];
+    let capacity = usize::from(area.height.saturating_sub(1)) / 2;
+    let selected = view
+        .rows
+        .iter()
+        .position(|row| view.selected_session_id.as_deref() == Some(row.session_id.as_str()))
+        .unwrap_or(0);
+    let start = selected.saturating_sub(capacity.saturating_sub(1));
+    let mut hits = Vec::new();
+    for (offset, row) in view.rows.iter().skip(start).take(capacity).enumerate() {
+        let selected = view.selected_session_id.as_deref() == Some(row.session_id.as_str());
+        lines.extend(compact_row_lines(row, selected, view.focused, area.width));
+        hits.push((
+            row.session_id.clone(),
+            Rect::new(
+                area.x,
+                area.y + 1 + (offset * 2) as u16,
+                area.width,
+                2.min(area.height.saturating_sub(1 + (offset * 2) as u16)),
+            ),
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+    hits
+}
+
+fn compact_row_lines(
+    row: &CommandCenterRow,
+    selected: bool,
+    focused: bool,
+    width: u16,
+) -> [Line<'static>; 2] {
+    let prefix = if selected { "›" } else { " " };
+    let child = if row.parent.is_some() { "↳ " } else { "" };
+    let unread = if row.unread_events > 0 {
+        format!("[{}] ", row.unread_events.min(999))
+    } else {
+        String::new()
+    };
+    let replay = if row.needs_replay { " ↻" } else { "" };
+    let title = truncate(
+        &format!(
+            "{prefix} {} {unread}{child}{}{replay}",
+            row.marker, row.title
+        ),
+        usize::from(width),
+    );
+    let workspace = row.workspace.as_deref().unwrap_or("-");
+    let details = truncate(
+        &format!("  {} · {workspace}", row.status),
+        usize::from(width),
+    );
+    let selected_style = if focused {
+        theme::popup_selected()
+    } else {
+        Style::default().add_modifier(ratatui::style::Modifier::BOLD)
+    };
+    let title_style = if selected {
+        selected_style
+    } else {
+        Style::default()
+    };
+    let detail_style = if selected {
+        selected_style
+    } else {
+        theme::secondary_text()
+    };
+    [
+        Line::from(Span::styled(title, title_style)),
+        Line::from(Span::styled(details, detail_style)),
+    ]
 }
 
 fn row_line(row: &CommandCenterRow, selected: bool, width: u16, _is_zh: bool) -> Line<'static> {
@@ -379,35 +537,44 @@ fn format_tokens(tokens: i64) -> String {
     }
 }
 
-fn draw_footer(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: bool) {
+fn draw_footer(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: bool, docked: bool) {
     let text = if view.searching {
         if is_zh {
             "输入搜索词  Enter 完成  Esc 清除"
         } else {
             "Type to search  Enter done  Esc clear"
         }
+    } else if view.force_terminate_pending && docked && is_zh {
+        "再次按 x 确认强制终止；其他键取消"
+    } else if view.force_terminate_pending && docked {
+        "Press x again to force stop; any other key cancels"
     } else if view.force_terminate_pending {
         if is_zh {
             "再次按 x 确认强制终止选中线程  按其他键取消"
         } else {
             "Press x again to force-stop the selected thread  Any other key cancels"
         }
+    } else if docked && is_zh {
+        "↑↓ 选择  Enter 打开  → 聊天  ? 帮助"
+    } else if docked {
+        "↑↓ move  Enter open  → chat  ? help"
     } else if is_zh {
-        "↑↓ 选择  Enter 切换  Tab 筛选  g 分组  / 搜索  r 刷新  t 轨迹  x 强制终止  ? 帮助  ← 返回"
+        "↑↓ 选择  Enter 打开  →/Esc 聊天  q 关闭  ? 帮助"
     } else {
-        "↑↓ select  Enter switch  Tab filter  g group  / search  r refresh  t trajectory  x force stop  ? help  ← back"
+        "↑↓ select  Enter open  →/Esc chat  q close  ? help"
     };
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(text, theme::secondary_text()))),
+        Paragraph::new(Line::from(Span::styled(text, theme::secondary_text())))
+            .wrap(Wrap { trim: false }),
         area,
     );
 }
 
 fn draw_help(frame: &mut Frame, area: Rect, is_zh: bool) {
     let text = if is_zh {
-        "任务中心\n\n↑↓ / PageUp PageDown：选择任务\nEnter：进入选中任务\nTab / Shift+Tab：切换状态筛选\ng：循环父子谱系、状态、工作区分组\n/：搜索标题、工作区或会话\nt：查看选中线程轨迹\nx：强制终止选中线程（再按一次 x 确认，其他键取消）\nr：刷新任务目录\n← 或 Esc：返回会话\n\n按 Esc 或 ? 返回"
+        "任务中心\n\n宽终端左侧显示任务，右侧保持当前会话；窄终端按焦点切换两区。\n\n↑↓ / PageUp PageDown：选择任务\nEnter：打开选中任务并聚焦聊天，任务区保持显示\n→ / l 或 Esc：聚焦右侧聊天\n←：从空白输入框重新聚焦任务区\nTab / Shift+Tab：切换状态筛选\ng：循环父子谱系、状态、工作区分组\n/：搜索标题、工作区或会话\nt：查看选中线程轨迹\nx：强制终止选中线程（再按一次 x 确认，其他键取消）\nr：刷新任务目录\nq：关闭任务中心\n\n按 Esc 或 ? 返回"
     } else {
-        "Threads\n\n↑↓ / PageUp PageDown: select a task\nEnter: switch to the selected task\nTab / Shift+Tab: change the status filter\ng: cycle parent/status/workspace grouping\n/: search title, workspace, or session\nt: inspect selected trajectory\nx: force-stop the selected thread (press x again to confirm; any other key cancels)\nr: refresh the task directory\n← or Esc: return to the conversation\n\nPress Esc or ? to return"
+        "Threads\n\nWide terminals keep tasks on the left and the current chat on the right; narrow terminals switch between them by focus.\n\n↑↓ / PageUp PageDown: select a task\nEnter: open the selected task and focus chat; keep the task dock visible\n→ / l or Esc: focus the chat\n←: focus tasks again from an empty composer\nTab / Shift+Tab: change the status filter\ng: cycle parent/status/workspace grouping\n/: search title, workspace, or session\nt: inspect selected trajectory\nx: force-stop the selected thread (press x again to confirm; any other key cancels)\nr: refresh the task directory\nq: close the task center\n\nPress Esc or ? to return"
     };
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
 }
@@ -464,6 +631,12 @@ mod tests {
         for width in [32, 40, 60, 90] {
             assert!(row_line(&row, true, width, true).width() <= usize::from(width));
         }
+        for width in [24, 36, 48] {
+            let lines = compact_row_lines(&row, true, true, width);
+            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+            assert!(lines[0].to_string().contains("[42]"));
+            assert!(lines[1].to_string().contains("Needs you"));
+        }
     }
 
     #[test]
@@ -501,6 +674,22 @@ mod tests {
             unnamed.contains(" - "),
             "an unknown workspace shows a dash: {unnamed}"
         );
+    }
+
+    #[test]
+    fn docked_filter_tabs_wrap_without_losing_a_filter() {
+        let labels = [
+            "[All 2]",
+            "Needs you 1",
+            "Working 3",
+            "Ready 4",
+            "Inactive 5",
+        ]
+        .map(str::to_string);
+        let rows = wrap_tab_labels(&labels, 36);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|row| row.width() <= 36));
+        assert_eq!(rows.join(" "), labels.join(" "));
     }
 
     #[test]

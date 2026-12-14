@@ -221,7 +221,7 @@ pub(crate) fn draw_input(frame: &mut Frame, area: Rect, app: &mut TuiApp, is_zh:
         }
     }
 
-    if text_area.width > 0 && text_area.height > 0 {
+    if !app.command_center_focused() && text_area.width > 0 && text_area.height > 0 {
         let x = text_area.x + view.cursor_x.min(text_area.width.saturating_sub(1));
         let y = text_area.y + view.cursor_y.min(text_area.height.saturating_sub(1));
         frame.set_cursor_position((x, y));

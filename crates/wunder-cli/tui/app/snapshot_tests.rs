@@ -2207,8 +2207,7 @@ async fn a_diff_row_keeps_its_tint_across_the_number_column() {
     );
 }
 
-/// §7 的快照矩阵要求 command center 的宽/窄布局与空态都落在真帧上：120 列是列表 + 分隔线
-/// + 详情双栏，60 列退回单栏，24 列直接拒绝而不是挤成一团；没有线程时给的是空态而不是报错。
+/// 任务中心宽屏停靠在左侧并保留右侧会话；窄屏聚焦时占用单栏，过窄时明确拒绝。
 #[tokio::test]
 async fn the_command_center_lays_out_for_every_sampled_terminal_width() {
     let root = TempRoot::new("command_center");
@@ -2242,10 +2241,18 @@ async fn the_command_center_lays_out_for_every_sampled_terminal_width() {
         "the wide frame keeps its two-column divider: {wide_text}"
     );
     assert!(
-        wide_text.contains("Task details") || wide_text.contains("线程详情"),
-        "the wide frame shows the selected thread's detail pane: {wide_text}"
+        wide_text.contains("Three tests pass; the flaky gate is now disabled."),
+        "the wide frame keeps the live chat beside the tasks: {wide_text}"
+    );
+    assert!(
+        !wide_text.contains("Task details") && !wide_text.contains("线程详情"),
+        "the dock spends its width on tasks rather than a separate detail pane: {wide_text}"
     );
     assert!(wide_text.contains('›'), "one row is selected: {wide_text}");
+    assert!(
+        wide_text.contains("Ready 2") && wide_text.contains("Inactive 0"),
+        "all filters remain visible in the dock: {wide_text}"
+    );
 
     let medium = draw_rows(&mut app, 60, 30);
     assert!(
@@ -2278,6 +2285,126 @@ async fn the_command_center_lays_out_for_every_sampled_terminal_width() {
         !narrow_text.contains("Filter") && !narrow_text.contains("筛选"),
         "and does not draw the list anyway: {narrow_text}"
     );
+}
+
+#[tokio::test]
+async fn command_center_keeps_the_dock_open_after_switching_to_a_task() {
+    let root = TempRoot::new("command_center_docked_switch");
+    let mut app = fixture_app(root.path()).await;
+    let target = format!("{}-next", app.session_id);
+    crate::ensure_cli_session_record(&app.runtime, target.as_str(), Some("next task"))
+        .await
+        .expect("seed target thread");
+    app.open_command_center()
+        .await
+        .expect("open command center");
+    app.command_center.as_mut().unwrap().selected = app
+        .command_center
+        .as_ref()
+        .unwrap()
+        .sessions
+        .iter()
+        .position(|item| item.session_id == target)
+        .expect("target row");
+
+    app.handle_command_center_key(key(KeyCode::Enter))
+        .await
+        .expect("open selected task");
+
+    assert_eq!(app.session_id, target);
+    assert!(app.command_center_open());
+    assert!(!app.command_center_focused());
+    app.on_key(key(KeyCode::Char('x')))
+        .await
+        .expect("the chat owns typing after a switch");
+    assert_eq!(app.input, "x");
+    let frame = draw_rows(&mut app, 120, 30).join("\n");
+    assert!(frame.contains("next task"), "{frame}");
+    assert!(frame.contains('│'), "{frame}");
+
+    app.close_command_center();
+    assert!(!app.command_center_open());
+}
+
+#[tokio::test]
+async fn narrow_command_center_switches_between_tasks_and_chat_by_focus() {
+    let root = TempRoot::new("command_center_narrow_focus");
+    let mut app = fixture_app(root.path()).await;
+    crate::ensure_cli_session_record(&app.runtime, app.session_id.as_str(), Some("current task"))
+        .await
+        .expect("seed current thread");
+    app.open_command_center()
+        .await
+        .expect("open command center");
+
+    let tasks = draw_rows(&mut app, 60, 24).join("\n");
+    assert!(tasks.contains("Group: Parent"), "{tasks}");
+    assert!(!tasks.contains("Three tests pass"), "{tasks}");
+
+    app.handle_command_center_key(key(KeyCode::Esc))
+        .await
+        .expect("focus chat");
+    assert!(app.command_center_open());
+    assert!(!app.command_center_focused());
+    let chat = draw_rows(&mut app, 60, 24).join("\n");
+    assert!(chat.contains("Three tests pass"), "{chat}");
+    assert!(!chat.contains("Group: Parent"), "{chat}");
+
+    app.on_key(key(KeyCode::Left))
+        .await
+        .expect("focus tasks from the empty composer");
+    assert!(app.command_center_focused());
+    app.handle_command_center_key(key(KeyCode::Char('q')))
+        .await
+        .expect("close the dock");
+    assert!(!app.command_center_open());
+}
+
+#[tokio::test]
+async fn command_center_mouse_selects_tasks_and_returns_to_chat() {
+    let root = TempRoot::new("command_center_mouse");
+    let mut app = fixture_app(root.path()).await;
+    crate::ensure_cli_session_record(&app.runtime, app.session_id.as_str(), Some("current task"))
+        .await
+        .expect("seed current thread");
+    let other = format!("{}-other", app.session_id);
+    crate::ensure_cli_session_record(&app.runtime, other.as_str(), Some("other task"))
+        .await
+        .expect("seed other thread");
+    app.open_command_center()
+        .await
+        .expect("open command center");
+    let _ = draw_rows(&mut app, 120, 30);
+    let (target, area) = app
+        .command_center_mouse_rows
+        .iter()
+        .find(|(id, _)| id == &other)
+        .cloned()
+        .expect("painted target row");
+
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: area.x + 1,
+        row: area.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(
+        app.command_center
+            .as_ref()
+            .and_then(CommandCenterState::selected_session_id)
+            .as_deref(),
+        Some(target.as_str())
+    );
+    assert!(app.command_center_focused());
+
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: app.transcript_mouse_region.x + 2,
+        row: app.transcript_mouse_region.y + 1,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(!app.command_center_focused());
+    assert!(app.command_center_open());
 }
 
 #[tokio::test]

@@ -7,6 +7,7 @@ mod popup;
 mod transcript;
 
 use super::app::TuiApp;
+use ratatui::layout::Rect;
 use ratatui::Frame;
 
 pub fn draw(frame: &mut Frame, app: &mut TuiApp) {
@@ -20,26 +21,57 @@ pub fn draw(frame: &mut Frame, app: &mut TuiApp) {
         draw_blocking_choice(frame, app);
         return;
     }
-    if let Some(view) = app.command_center_view() {
-        command_center::draw(frame, frame.area(), view, is_zh);
+    if app.command_center_open() {
+        let dock = layout::command_center_layout(frame.area(), app.command_center_focused());
+        if let Some(area) = dock.tasks {
+            if let Some(view) = app.command_center_view() {
+                let rows = command_center::draw(frame, area, view, is_zh, dock.chat.is_some());
+                app.set_command_center_mouse_regions(area, rows);
+            }
+        } else {
+            app.set_command_center_mouse_regions(Rect::default(), Vec::new());
+        }
+        if let Some(area) = dock.divider {
+            command_center::draw_divider(frame, area);
+        }
+        if let Some(area) = dock.chat {
+            draw_conversation(frame, app, area, is_zh, !app.command_center_focused());
+        }
+        draw_overlays(frame, app, is_zh);
         return;
     }
     if app.transcript_view_open() {
         transcript::draw_view(frame, frame.area(), app, is_zh);
         return;
     }
+    draw_conversation(frame, app, frame.area(), is_zh, true);
+    draw_overlays(frame, app, is_zh);
+}
+
+fn draw_conversation(
+    frame: &mut Frame,
+    app: &mut TuiApp,
+    area: Rect,
+    is_zh: bool,
+    interactive: bool,
+) {
     let popup_view = app.popup_view();
     let activity_visible = app.activity_visible();
+    let popup_len = if interactive {
+        popup_view.lines.len()
+    } else {
+        0
+    };
     let layout = layout::build_layout(
-        frame.area(),
-        popup_view.lines.len(),
+        area,
+        popup_len,
         activity_visible,
-        app.composer_height(frame.area().width, frame.area().height),
+        app.composer_height(area.width, area.height),
     );
 
     transcript::draw(frame, layout.transcript, layout.transcript, app, is_zh);
 
-    if let Some(popup_area) = layout.popup {
+    if let Some(popup_area) = layout.popup.filter(|_| interactive) {
         popup::draw(
             frame,
             popup_area,
@@ -53,14 +85,12 @@ pub fn draw(frame: &mut Frame, app: &mut TuiApp) {
         composer::draw_activity(frame, layout.activity, app);
     }
 
-    // The reading control's row sits between the transcript and the band, in a slot the
-    // layout reserved before either was drawn: the row is always there, its content is
-    // what comes and goes.
     composer::draw_gap(frame, layout.gap, app, is_zh);
-
     app.set_mouse_regions(layout.transcript, layout.input);
     composer::draw_input(frame, layout.input, app, is_zh);
+}
 
+fn draw_overlays(frame: &mut Frame, app: &mut TuiApp, is_zh: bool) {
     draw_blocking_choice(frame, app);
 
     if app.shortcuts_visible() {

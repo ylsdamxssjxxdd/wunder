@@ -54,7 +54,9 @@ There are **no** `cloud`, `cron`, `channel`, `memory` or `knowledge` slash comma
 | `Ctrl+L` | clear the screen and start a new session |
 | `Esc` | interrupt the current turn; clear the draft when idle |
 | `F4` | switch mouse mode (capture ↔ native) |
-| `←` | task center |
+| `←` | focus the task center from an empty composer; wide terminals keep tasks on the left and chat on the right |
+| `Enter` in the task center | open the selected task and focus chat while keeping the task dock visible |
+| `→` / `Esc` in the task center | focus chat; `q` closes the task center |
 | `?` | shortcut panel |
 | `Ctrl+C` | quit |
 
