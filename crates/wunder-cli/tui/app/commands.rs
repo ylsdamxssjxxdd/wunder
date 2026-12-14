@@ -2339,7 +2339,6 @@ impl TuiApp {
         self.transcript_selected = None;
         self.resume_picker = None;
         self.active_inquiry_panel = None;
-        self.inquiry_selected_index = 0;
         self.command_sessions = CommandSessionDisplayState::default();
         self.command_log_indices.clear();
         self.tool_log_indices.clear();

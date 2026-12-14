@@ -1,18 +1,17 @@
+import {
+  CRUISE_DISTANCE, CRUISE_VIEW, createCruise, createCruiseHull,
+} from "./wunder-cruise.js?v=20261213-01";
+
 const MAX_MODEL_BYTES = 64 * 1024 * 1024;
-const AUTO_ROTATE_SPEED = 0.08;
-const COORDINATE_INTERVAL_MS = 120;
+const CRUISE_FRAME_MS = 1000 / 30;
 const DEFAULT_MODEL = {
   id: "wunder",
   url: "models/wunder.glb?v=20261108-01",
-  view: [0.02, -4.88, 0.01],
-  // Largest model dimension in world units. The default camera sits at 4.88,
-  // so a distant, small subject reads as "gazing at the ship" instead of a
-  // close-up inspection.
-  size: 0.6,
+  ao: "models/wunder-ao.bin?v=20261213-01",
 };
 
 /**
- * Mount the bridge's static Wunder model. The viewer owns one WebGL context for
+ * Mount the bridge's continuous white-sea flight. The viewer owns one WebGL context for
  * its lifetime; changing panels pauses frames without throwing the decoded GLB
  * and GPU resources away. That keeps navigation immediate while producing no
  * background rendering work.
@@ -47,29 +46,27 @@ export function mountWunderModelViewer(host, { assetBase = "/third/", labels, mo
   let controls = null;
   let scene = null;
   let camera = null;
-  let model = null;
+  let cruise = null;
   let observer = null;
   let frame = 0;
-  let rendering = false;
+  let viewChanged = true;
   let lastFrameAt = 0;
-  let lastCoordinateAt = 0;
+  let nextCruiseAt = 0;
   let coordinateText = "";
   let attempt = 0;
   let loadAbort = null;
   let homePosition = null;
+  let hasSize = false;
 
   const cancelRender = () => {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
   };
-  const canRender = () => active && !disposed && !document.hidden && renderer && scene && camera;
-  const updateCoordinates = (force = false) => {
+  const canRender = () => active && !disposed && !document.hidden && hasSize && cruise && root.dataset.state === "ready";
+  const updateCoordinates = () => {
     if (!coordinates || !camera) return;
-    const now = performance.now();
-    if (!force && now - lastCoordinateAt < COORDINATE_INTERVAL_MS) return;
     const position = camera.position;
     const nextText = `X ${position.x.toFixed(3)} · Y ${position.y.toFixed(3)} · Z ${position.z.toFixed(3)}`;
-    lastCoordinateAt = now;
     if (nextText === coordinateText) return;
     coordinateText = nextText;
     coordinates.textContent = nextText;
@@ -77,20 +74,21 @@ export function mountWunderModelViewer(host, { assetBase = "/third/", labels, mo
   const render = (time) => {
     frame = 0;
     if (!canRender()) return;
-    // OrbitControls treats an omitted delta as a 60 Hz frame. Supplying the
-    // real interval keeps the established 0.08 turntable speed identical on
-    // 60, 120 and 144 Hz displays.
-    const delta = lastFrameAt ? Math.min((time - lastFrameAt) / 1000, 0.05) : 1 / 60;
-    lastFrameAt = time;
-    rendering = true;
-    controls?.update(delta);
-    rendering = false;
-    renderer.render(scene, camera);
-    updateCoordinates();
+    // Match the film at rest, but respond to orbit and zoom on the very next frame.
+    if (viewChanged || time >= nextCruiseAt - 0.5) {
+      const delta = lastFrameAt ? Math.min((time - lastFrameAt) / 1000, 0.1) : 0;
+      lastFrameAt = time;
+      nextCruiseAt = Math.max(time, Math.min(time + CRUISE_FRAME_MS, nextCruiseAt + CRUISE_FRAME_MS));
+      if (viewChanged) updateCoordinates();
+      viewChanged = false;
+      cruise(delta);
+      renderer.render(scene, camera);
+    }
     if (canRender() && !frame) frame = requestAnimationFrame(render);
   };
   const invalidate = () => {
-    if (!rendering && canRender() && !frame) frame = requestAnimationFrame(render);
+    viewChanged = true;
+    if (canRender() && !frame) frame = requestAnimationFrame(render);
   };
   const setStatus = (key, canRetry = false) => {
     status.hidden = false;
@@ -116,6 +114,7 @@ export function mountWunderModelViewer(host, { assetBase = "/third/", labels, mo
     const geometries = new Set();
     const materials = new Set();
     object?.traverse((node) => {
+      if (node.isInstancedMesh) node.dispose();
       if (node.geometry) geometries.add(node.geometry);
       for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
         if (material) materials.add(material);
@@ -130,8 +129,10 @@ export function mountWunderModelViewer(host, { assetBase = "/third/", labels, mo
     observer = null;
     controls?.dispose();
     controls = null;
-    disposeModel(model);
-    model = null;
+    cruise = null;
+    lastFrameAt = 0;
+    hasSize = false;
+    disposeModel(scene);
     homePosition = null;
     renderer?.dispose();
     renderer?.forceContextLoss();
@@ -142,20 +143,25 @@ export function mountWunderModelViewer(host, { assetBase = "/third/", labels, mo
   };
   const reset = () => {
     if (!camera || !controls || !homePosition) return;
-    controls.autoRotate = false;
     controls.target.set(0, 0, 0);
     camera.position.copy(homePosition);
     controls.update();
-    controls.autoRotate = true;
-    updateCoordinates(true);
+    updateCoordinates();
     invalidate();
   };
   const resize = () => {
     if (!renderer || !camera) return;
     const { width, height } = stage.getBoundingClientRect();
-    if (width < 1 || height < 1) return;
+    hasSize = width >= 1 && height >= 1;
+    if (!hasSize) {
+      cancelRender();
+      lastFrameAt = 0;
+      return;
+    }
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
+    // The narrower dimension controls framing on portrait displays too.
+    camera.fov = 2 * Math.atan(Math.tan(Math.PI / 10) / Math.min(1, camera.aspect)) * 180 / Math.PI;
     camera.updateProjectionMatrix();
     invalidate();
   };
@@ -181,71 +187,66 @@ export function mountWunderModelViewer(host, { assetBase = "/third/", labels, mo
       // pixel keeps the moving model from competing with navigation rendering.
       nextRenderer.setPixelRatio(1);
       nextRenderer.outputColorSpace = THREE.SRGBColorSpace;
-      nextRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-      nextRenderer.toneMappingExposure = entry.exposure ?? 0.9;
       renderer = nextRenderer;
       stage.append(nextRenderer.domElement);
       scene = new THREE.Scene();
       camera = new THREE.PerspectiveCamera(36, 1, 0.01, 100);
       controls = new OrbitControls(camera, nextRenderer.domElement);
-      controls.enableDamping = false;
-      controls.enablePan = true;
-      controls.autoRotate = true;
-      controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
+      // Only orbit and dolly. The origin is the ship's pivot on every frame.
+      controls.enablePan = false;
+      controls.autoRotate = false;
+      controls.zoomToCursor = false;
+      controls.maxPolarAngle = Math.PI * 0.49;
+      controls.minDistance = 1.65;
+      controls.maxDistance = CRUISE_DISTANCE * 2.5;
       controls.addEventListener("change", invalidate);
-      scene.add(new THREE.HemisphereLight(0xe5efff, 0x858b95, 2.1));
-      const keyLight = new THREE.DirectionalLight(0xffffff, 2.7);
-      keyLight.position.set(3, 4, 5);
-      scene.add(keyLight);
-      const rimLight = new THREE.DirectionalLight(0xa6c9ff, 1.6);
-      rimLight.position.set(-4, 2, -3);
-      scene.add(rimLight);
+      homePosition = new THREE.Vector3(...CRUISE_VIEW).setLength(CRUISE_DISTANCE);
+      reset();
       observer = new ResizeObserver(resize);
       observer.observe(stage);
       nextRenderer.domElement.addEventListener("webglcontextlost", (event) => {
         event.preventDefault();
         if (disposed || event.target !== renderer?.domElement) return;
+        ++attempt;
+        controller.abort();
         cancelRender();
         root.dataset.state = "error";
         setStatus("unavailable", true);
       });
       resize();
 
-      const response = await fetch(assetUrl(entry.url), { signal: controller.signal });
+      const request = { signal: controller.signal };
+      // Occlusion enhances the panel recesses but must never block the model on a missing asset.
+      const ao = entry.ao ? fetch(assetUrl(entry.ao), request)
+        .then((res) => res.ok ? res.arrayBuffer() : null)
+        .catch(() => null) : null;
+      const response = await fetch(assetUrl(entry.url), request);
       if (!response.ok) throw new Error("model-request-failed");
       if (Number(response.headers.get("content-length")) > MAX_MODEL_BYTES) throw new Error("model-too-large");
       const bytes = await response.arrayBuffer();
       if (bytes.byteLength > MAX_MODEL_BYTES) throw new Error("model-too-large");
       if (disposed || currentAttempt !== attempt) return;
-      const gltf = await new GLTFLoader().parseAsync(bytes, assetUrl("models/"));
+      const [gltf, occlusion] = await Promise.all([
+        new GLTFLoader().parseAsync(bytes, assetUrl("models/")), ao,
+      ]);
       if (disposed || currentAttempt !== attempt) {
         disposeModel(gltf.scene);
         return;
       }
-      const sourceBounds = new THREE.Box3().setFromObject(gltf.scene, true);
-      const sourceSize = sourceBounds.getSize(new THREE.Vector3());
-      const extent = Math.max(sourceSize.x, sourceSize.y, sourceSize.z);
-      if (!Number.isFinite(extent) || extent <= 0) throw new Error("empty-model");
-      gltf.scene.position.sub(sourceBounds.getCenter(new THREE.Vector3()));
-      model = new THREE.Group();
-      model.scale.setScalar((entry.size ?? DEFAULT_MODEL.size) / extent);
-      model.add(gltf.scene);
-      scene.add(model);
-      const bounds = new THREE.Box3().setFromObject(model, true);
-      const sphere = bounds.getBoundingSphere(new THREE.Sphere());
-      if (!Number.isFinite(sphere.radius) || sphere.radius <= 0) throw new Error("empty-model");
-      homePosition = new THREE.Vector3().fromArray(entry.view || DEFAULT_MODEL.view);
-      camera.position.copy(homePosition);
-      controls.target.set(0, 0, 0);
-      controls.minDistance = Math.max(sphere.radius * 0.5, 0.01);
-      controls.maxDistance = Math.max(homePosition.length() * 4, controls.minDistance * 2);
-      reset();
+      try {
+        const vessel = createCruiseHull(THREE, gltf, occlusion && new Uint8Array(occlusion));
+        cruise = createCruise(THREE, scene, camera, vessel);
+      } finally {
+        // The normalized hull has its own buffers and material.
+        disposeModel(gltf.scene);
+      }
       status.hidden = true;
       root.dataset.state = "ready";
       resize();
       invalidate();
     } catch {
       if (disposed || currentAttempt !== attempt) return;
+      controller.abort();
       const key = renderer ? "loadFailed" : "unavailable";
       releaseScene();
       root.dataset.state = "error";

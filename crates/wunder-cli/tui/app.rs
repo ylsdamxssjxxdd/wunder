@@ -88,6 +88,8 @@ mod commands;
 pub(crate) mod context_panel;
 mod input_placeholders;
 mod input_selection;
+mod inquiry_panel;
+use inquiry_panel::{InquiryAction, InquiryPanelState};
 mod plan_panel;
 mod text_selection;
 mod thread_ui_state;
@@ -511,48 +513,6 @@ struct HistorySearchState {
     original_input: String,
 }
 
-#[derive(Debug, Clone)]
-struct InquiryRoute {
-    label: String,
-    description: Option<String>,
-    recommended: bool,
-}
-
-/// 一题：问题正文 + 候选路线 + 是否多选。一次问询可含多题，终端里按全局编号
-/// 连续出题，云端版前端则按页展示。
-#[derive(Debug, Clone)]
-struct InquiryQuestion {
-    question: String,
-    routes: Vec<InquiryRoute>,
-    multiple: bool,
-}
-
-#[derive(Debug, Clone)]
-struct InquiryPanelState {
-    inquiry_turn_id: Option<String>,
-    questions: Vec<InquiryQuestion>,
-}
-
-impl InquiryPanelState {
-    /// 展平后的 (题序, 路线)，供全局编号、上下键移动与越界校验使用。
-    fn flat_routes(&self) -> Vec<(usize, &InquiryRoute)> {
-        self.questions
-            .iter()
-            .enumerate()
-            .flat_map(|(question_index, question)| {
-                question
-                    .routes
-                    .iter()
-                    .map(move |route| (question_index, route))
-            })
-            .collect()
-    }
-
-    fn route_count(&self) -> usize {
-        self.questions.iter().map(|item| item.routes.len()).sum()
-    }
-}
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 struct InputHistoryStore {
     entries: Vec<String>,
@@ -724,7 +684,6 @@ pub struct TuiApp {
     resume_picker: Option<ResumePickerState>,
     command_center: Option<CommandCenterState>,
     active_inquiry_panel: Option<InquiryPanelState>,
-    inquiry_selected_index: usize,
     tool_phase_notice_emitted: bool,
     stream_catchup_mode: bool,
     stream_catchup_enter_since: Option<Instant>,
@@ -968,7 +927,6 @@ impl TuiApp {
             resume_picker: None,
             command_center: None,
             active_inquiry_panel: None,
-            inquiry_selected_index: 0,
             tool_phase_notice_emitted: false,
             stream_catchup_mode: false,
             stream_catchup_enter_since: None,
@@ -1552,10 +1510,20 @@ impl TuiApp {
         }
 
         if self.active_inquiry_panel.is_some() {
-            return if is_zh {
-                "路由面板已打开 · ↑↓ 选择 · Enter 发送 · Esc 关闭".to_string()
+            return if self.inquiry_options_visible() {
+                self.inquiry_key_hint()
+            } else if self.input.is_empty() {
+                crate::locale::tr(
+                    &self.display_language,
+                    "输入答复或选项编号 · Esc 返回选项",
+                    "Type a reply or option numbers · Esc returns to choices",
+                )
             } else {
-                "Inquiry panel open · Up/Down select · Enter send · Esc close".to_string()
+                crate::locale::tr(
+                    &self.display_language,
+                    "Enter 发送问询答复",
+                    "Enter sends the inquiry reply",
+                )
             };
         }
 
@@ -2482,607 +2450,6 @@ impl TuiApp {
         })
     }
 
-    /// codex 的居中选择面板：问询把题目放头部，候选路线全局编号、描述列
-    /// 变暗、推荐项带标记；`左右` 在多题之间切换，`esc` 关闭。
-    pub fn inquiry_modal_spec(&self) -> Option<CenteredListSpec> {
-        let panel = self.active_inquiry_panel.as_ref()?;
-        let flat = panel.flat_routes();
-        if flat.is_empty() {
-            return None;
-        }
-        let is_zh = self.is_zh_language();
-        let language = self.display_language.as_str();
-        let selected = self.inquiry_selected_index.min(flat.len() - 1);
-        let question_total = panel.questions.len();
-        let mut body = Vec::new();
-        let mut rows = Vec::new();
-        let mut global_index = 0usize;
-        for (question_index, question) in panel.questions.iter().enumerate() {
-            if !question.routes.is_empty() {
-                if !body.is_empty() {
-                    body.push(BodyLine::dim(String::new()));
-                }
-                let label = if question_total > 1 {
-                    self.format_inquiry_question_label(
-                        question_index,
-                        question_total,
-                        &question.question,
-                    )
-                } else {
-                    question.question.clone()
-                };
-                body.push(BodyLine::accent(label));
-            }
-            for route in &question.routes {
-                let mut name = route.label.clone();
-                if route.recommended {
-                    name.push_str(if is_zh {
-                        "（推荐）"
-                    } else {
-                        " (recommended)"
-                    });
-                }
-                rows.push(PickerRow::numbered(
-                    global_index,
-                    name,
-                    route
-                        .description
-                        .clone()
-                        .filter(|text| !text.trim().is_empty()),
-                ));
-                global_index += 1;
-            }
-        }
-        Some(CenteredListSpec {
-            title: crate::locale::tr(language, "需要你的选择", "Your input is needed"),
-            subtitle: None,
-            body,
-            rows,
-            selected,
-            footer_note: None,
-            footer_hint: Some(crate::locale::tr(
-                language,
-                "enter 选择 · 左右 切换问题 · esc 关闭",
-                "enter select · left/right switch question · esc close",
-            )),
-            max_visible_rows: MAX_VISIBLE_ROWS,
-        })
-    }
-
-    fn format_inquiry_question_label(
-        &self,
-        question_index: usize,
-        question_total: usize,
-        question: &str,
-    ) -> String {
-        if self.is_zh_language() {
-            format!(
-                "问题 {}/{}：{}",
-                question_index + 1,
-                question_total,
-                question
-            )
-        } else {
-            format!(
-                "Question {}/{}: {}",
-                question_index + 1,
-                question_total,
-                question
-            )
-        }
-    }
-
-    fn is_same_inquiry_panel(&self, left: &InquiryPanelState, right: &InquiryPanelState) -> bool {
-        if left.questions.len() != right.questions.len() {
-            return false;
-        }
-        left.questions
-            .iter()
-            .zip(right.questions.iter())
-            .all(|(a, b)| {
-                a.question.trim() == b.question.trim()
-                    && a.multiple == b.multiple
-                    && a.routes.len() == b.routes.len()
-                    && a.routes
-                        .iter()
-                        .zip(b.routes.iter())
-                        .all(|(x, y)| x.label == y.label && x.description == y.description)
-            })
-    }
-
-    fn activate_inquiry_panel(&mut self, panel: InquiryPanelState, emit_log: bool) {
-        let already_same = self
-            .active_inquiry_panel
-            .as_ref()
-            .map(|existing| self.is_same_inquiry_panel(existing, &panel))
-            .unwrap_or(false);
-        let recommended_index = panel
-            .questions
-            .iter()
-            .flat_map(|question| question.routes.iter())
-            .position(|route| route.recommended)
-            .unwrap_or(0);
-        self.inquiry_selected_index = recommended_index;
-        self.active_inquiry_panel = Some(panel.clone());
-        self.thread_registry.set_status(
-            &self.session_id,
-            super::thread_registry::ThreadRunState::NeedsYou,
-        );
-        if emit_log && !already_same {
-            self.show_inquiry_panel_prompt(&panel);
-        }
-    }
-
-    fn parse_inquiry_panel_state(&self, payload: &Value) -> Option<InquiryPanelState> {
-        let raw_items: Vec<Value> = match payload.get("questions").and_then(Value::as_array) {
-            Some(items) => items.clone(),
-            // 旧版扁平单题写法（含历史线程里的面板）。
-            None => vec![payload.clone()],
-        };
-        let questions = raw_items
-            .iter()
-            .filter_map(|item| self.parse_inquiry_question(item))
-            .collect::<Vec<_>>();
-        if questions.is_empty() {
-            return None;
-        }
-        Some(InquiryPanelState {
-            inquiry_turn_id: payload
-                .get("turn_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            questions,
-        })
-    }
-
-    fn parse_inquiry_question(&self, payload: &Value) -> Option<InquiryQuestion> {
-        let question = payload
-            .get("question")
-            .or_else(|| payload.get("prompt"))
-            .or_else(|| payload.get("title"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let routes = payload
-            .get("options")
-            .or_else(|| payload.get("routes"))
-            .or_else(|| payload.get("choices"))
-            .and_then(Value::as_array)?;
-        let mut normalized_routes = Vec::new();
-        for item in routes {
-            let (label, description, recommended) = match item {
-                Value::String(value) => (value.trim().to_string(), None, false),
-                Value::Object(map) => {
-                    let label = map
-                        .get("label")
-                        .or_else(|| map.get("title"))
-                        .or_else(|| map.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string();
-                    let description = map
-                        .get("description")
-                        .or_else(|| map.get("detail"))
-                        .or_else(|| map.get("desc"))
-                        .or_else(|| map.get("summary"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(ToString::to_string);
-                    let recommended = map
-                        .get("recommended")
-                        .or_else(|| map.get("preferred"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    (label, description, recommended)
-                }
-                _ => continue,
-            };
-            if label.is_empty() {
-                continue;
-            }
-            normalized_routes.push(InquiryRoute {
-                label,
-                description,
-                recommended,
-            });
-        }
-        if normalized_routes.is_empty() {
-            return None;
-        }
-        let question = if question.is_empty() {
-            crate::locale::tr(
-                self.display_language.as_str(),
-                "请选择继续方式",
-                "Choose a route to continue",
-            )
-        } else {
-            question
-        };
-        let multiple = payload
-            .get("multiple")
-            .or_else(|| payload.get("allow_multiple"))
-            .or_else(|| payload.get("multi"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        Some(InquiryQuestion {
-            question,
-            routes: normalized_routes,
-            multiple,
-        })
-    }
-
-    fn parse_inquiry_panel_from_tool_result(&self, payload: &Value) -> Option<InquiryPanelState> {
-        self.parse_inquiry_panel_state(payload)
-            .or_else(|| {
-                payload
-                    .get("result")
-                    .and_then(|value| self.parse_inquiry_panel_state(value))
-            })
-            .or_else(|| {
-                payload
-                    .get("output")
-                    .and_then(|value| self.parse_inquiry_panel_state(value))
-            })
-            .or_else(|| {
-                payload
-                    .get("data")
-                    .and_then(|value| self.parse_inquiry_panel_state(value))
-            })
-            .map(|mut panel| {
-                panel.inquiry_turn_id = panel.inquiry_turn_id.or_else(|| {
-                    payload
-                        .get("turn_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
-                panel
-            })
-    }
-
-    fn show_inquiry_panel_prompt(&mut self, panel: &InquiryPanelState) {
-        let question_total = panel.questions.len();
-        let mut global_index = 0usize;
-        for (question_index, question) in panel.questions.iter().enumerate() {
-            let header = if question_index == 0 && question_total == 1 {
-                if self.is_zh_language() {
-                    format!("[问询面板] {}", question.question)
-                } else {
-                    format!("[Inquiry Panel] {}", question.question)
-                }
-            } else {
-                self.format_inquiry_question_label(
-                    question_index,
-                    question_total,
-                    &question.question,
-                )
-            };
-            self.push_log(LogKind::Inquiry, header);
-            for route in &question.routes {
-                let badge = if route.recommended {
-                    if self.is_zh_language() {
-                        "（推荐）"
-                    } else {
-                        " (recommended)"
-                    }
-                } else {
-                    ""
-                };
-                let line = if let Some(description) = route.description.as_deref() {
-                    if self.is_zh_language() {
-                        format!(
-                            "  {}. {}{}：{}",
-                            global_index + 1,
-                            route.label,
-                            badge,
-                            description
-                        )
-                    } else {
-                        format!(
-                            "  {}. {}{}: {}",
-                            global_index + 1,
-                            route.label,
-                            badge,
-                            description
-                        )
-                    }
-                } else {
-                    format!("  {}. {}{}", global_index + 1, route.label, badge)
-                };
-                self.push_log(LogKind::Inquiry, line);
-                global_index += 1;
-            }
-        }
-        let mut hint = if panel.questions.iter().any(|item| item.multiple) {
-            crate::locale::tr(
-                self.display_language.as_str(),
-                "输入多个编号并用逗号分隔（如 1,3）后回车；也可以直接输入自由文本继续。",
-                "Type option numbers separated by commas (e.g. 1,3) then Enter; or send free text to continue.",
-            )
-        } else {
-            crate::locale::tr(
-                self.display_language.as_str(),
-                "输入编号（如 1）后回车；也可以直接输入自由文本继续。",
-                "Type an option number (e.g. 1) then Enter; or send free text to continue.",
-            )
-        };
-        if question_total > 1 {
-            hint.push_str(if self.is_zh_language() {
-                " 编号跨题连续，未作答的题记为无偏好。"
-            } else {
-                " Numbers run across questions; questions left blank count as no preference."
-            });
-        }
-        self.push_log(LogKind::Inquiry, hint);
-    }
-
-    fn try_handle_inquiry_panel_navigation_key(&mut self, key: KeyEvent) -> Option<Option<String>> {
-        let panel = self.active_inquiry_panel.as_ref()?;
-        if !self.input.trim().is_empty() {
-            return None;
-        }
-        let route_len = panel.route_count();
-        if route_len == 0 {
-            return None;
-        }
-        match key.code {
-            KeyCode::Up => {
-                self.inquiry_selected_index = self.inquiry_selected_index.saturating_sub(1);
-                Some(None)
-            }
-            KeyCode::Down => {
-                self.inquiry_selected_index =
-                    (self.inquiry_selected_index + 1).min(route_len.saturating_sub(1));
-                Some(None)
-            }
-            KeyCode::Char('k') if key.modifiers.is_empty() => {
-                self.inquiry_selected_index = self.inquiry_selected_index.saturating_sub(1);
-                Some(None)
-            }
-            KeyCode::Char('j') if key.modifiers.is_empty() => {
-                self.inquiry_selected_index =
-                    (self.inquiry_selected_index + 1).min(route_len.saturating_sub(1));
-                Some(None)
-            }
-            // codex moves between queued questions with the horizontal arrows
-            // and the page keys; a question switch lands on its first option.
-            KeyCode::Left | KeyCode::PageUp => {
-                self.inquiry_move_question(-1);
-                Some(None)
-            }
-            KeyCode::Right | KeyCode::PageDown => {
-                self.inquiry_move_question(1);
-                Some(None)
-            }
-            KeyCode::Char('h') if key.modifiers.is_empty() => {
-                self.inquiry_move_question(-1);
-                Some(None)
-            }
-            KeyCode::Char('l') if key.modifiers.is_empty() => {
-                self.inquiry_move_question(1);
-                Some(None)
-            }
-            KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
-                self.inquiry_move_question(-1);
-                Some(None)
-            }
-            KeyCode::Char('n') if key.modifiers == KeyModifiers::CONTROL => {
-                self.inquiry_move_question(1);
-                Some(None)
-            }
-            KeyCode::Enter => Some(Some((self.inquiry_selected_index + 1).to_string())),
-            KeyCode::Esc => {
-                self.active_inquiry_panel = None;
-                self.inquiry_selected_index = 0;
-                Some(None)
-            }
-            // Backspace and Delete drop the highlight back to the first option,
-            // the way codex clears a selection before retyping an answer.
-            KeyCode::Backspace | KeyCode::Delete => {
-                self.inquiry_selected_index = 0;
-                Some(None)
-            }
-            KeyCode::Char(ch)
-                if key.modifiers == KeyModifiers::NONE && ch.is_ascii_digit() && ch != '0' =>
-            {
-                let index = (ch as usize).saturating_sub('1' as usize);
-                if index < route_len {
-                    self.inquiry_selected_index = index;
-                    Some(Some((index + 1).to_string()))
-                } else {
-                    Some(None)
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// Remove the question holding the highlight. When the last question goes,
-    /// the panel closes and the thread returns to whatever state it was in.
-    fn inquiry_skip_current_question(&mut self) {
-        let Some(panel) = self.active_inquiry_panel.as_mut() else {
-            return;
-        };
-        let flat = panel.flat_routes();
-        if flat.is_empty() {
-            self.active_inquiry_panel = None;
-            self.inquiry_selected_index = 0;
-            return;
-        }
-        let question_index = flat[self.inquiry_selected_index.min(flat.len() - 1)].0;
-        panel.questions.remove(question_index);
-        self.inquiry_selected_index = 0;
-        if panel.questions.iter().all(|item| item.routes.is_empty()) {
-            self.active_inquiry_panel = None;
-        }
-        if self.active_inquiry_panel.is_none() {
-            self.push_log(
-                LogKind::Inquiry,
-                crate::locale::tr(
-                    self.display_language.as_str(),
-                    "已跳过剩余问题，按无偏好继续",
-                    "skipped the remaining questions; continuing with no preference",
-                ),
-            );
-            self.thread_registry.set_status(
-                &self.session_id,
-                if self.thread_is_running(&self.session_id) {
-                    super::thread_registry::ThreadRunState::Working
-                } else {
-                    super::thread_registry::ThreadRunState::Ready
-                },
-            );
-        }
-    }
-
-    /// Move the highlight to the first option of the previous or next question.
-    /// Questions are the unit codex pages through; individual options stay on
-    /// the vertical keys.
-    fn inquiry_move_question(&mut self, delta: isize) {
-        let Some(panel) = self.active_inquiry_panel.as_ref() else {
-            return;
-        };
-        let flat = panel.flat_routes();
-        if flat.is_empty() {
-            return;
-        }
-        let current_question = flat[self.inquiry_selected_index.min(flat.len() - 1)].0;
-        let target_question = if delta < 0 {
-            current_question.saturating_sub(delta.unsigned_abs())
-        } else {
-            (current_question.saturating_add(delta as usize)).min(panel.questions.len() - 1)
-        };
-        if let Some(index) = flat
-            .iter()
-            .position(|(question, _)| *question == target_question)
-        {
-            self.inquiry_selected_index = index;
-        }
-    }
-
-    fn parse_inquiry_selection_indexes(
-        &self,
-        input: &str,
-        max_routes: usize,
-    ) -> Option<Vec<usize>> {
-        let normalized = input.replace(['，', '、', ';', '；'], ",");
-        let mut selected = Vec::new();
-        for token in normalized.split(|ch: char| ch == ',' || ch.is_whitespace()) {
-            let trimmed = token.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if !trimmed.chars().all(|ch| ch.is_ascii_digit()) {
-                return None;
-            }
-            let Ok(index) = trimmed.parse::<usize>() else {
-                return Some(Vec::new());
-            };
-            if index == 0 || index > max_routes {
-                return Some(Vec::new());
-            }
-            let normalized_index = index - 1;
-            if !selected.contains(&normalized_index) {
-                selected.push(normalized_index);
-            }
-        }
-        if selected.is_empty() {
-            return None;
-        }
-        Some(selected)
-    }
-
-    fn try_convert_inquiry_input(&mut self, input: &str) -> Option<String> {
-        let panel = self.active_inquiry_panel.clone()?;
-        let route_len = panel.route_count();
-        let selected_indexes = self.parse_inquiry_selection_indexes(input, route_len)?;
-        if selected_indexes.is_empty() {
-            self.push_log(
-                LogKind::Error,
-                crate::locale::tr(
-                    self.display_language.as_str(),
-                    "问询选择无效：编号超出范围。",
-                    "invalid inquiry selection: index out of range.",
-                ),
-            );
-            return Some(String::new());
-        }
-        // 全局编号 → (题序, 选项序)
-        let mut flat: Vec<(usize, usize)> = Vec::with_capacity(route_len);
-        for (question_index, question) in panel.questions.iter().enumerate() {
-            for route_index in 0..question.routes.len() {
-                flat.push((question_index, route_index));
-            }
-        }
-        let mut picks: Vec<Vec<usize>> = vec![Vec::new(); panel.questions.len()];
-        for index in selected_indexes {
-            if let Some((question_index, route_index)) = flat.get(index) {
-                picks[*question_index].push(*route_index);
-            }
-        }
-        for (question_index, routes) in picks.iter().enumerate() {
-            if routes.len() > 1 && !panel.questions[question_index].multiple {
-                let message = if self.is_zh_language() {
-                    format!("第 {} 题仅支持单选，请只提供一个编号。", question_index + 1)
-                } else {
-                    format!(
-                        "question {} is single-select; provide one index only.",
-                        question_index + 1
-                    )
-                };
-                self.push_log(LogKind::Error, message);
-                return Some(String::new());
-            }
-        }
-        let question_total = panel.questions.len();
-        let mut lines = Vec::new();
-        if self.is_zh_language() {
-            lines.push("[问询面板选择]".to_string());
-        } else {
-            lines.push("[Inquiry Panel Selection]".to_string());
-        }
-        for (question_index, question) in panel.questions.iter().enumerate() {
-            lines.push(if question_total > 1 {
-                self.format_inquiry_question_label(
-                    question_index,
-                    question_total,
-                    &question.question,
-                )
-            } else if self.is_zh_language() {
-                format!("问题：{}", question.question)
-            } else {
-                format!("Question: {}", question.question)
-            });
-            if picks[question_index].is_empty() {
-                lines.push(if self.is_zh_language() {
-                    "- 无偏好".to_string()
-                } else {
-                    "- No preference".to_string()
-                });
-                continue;
-            }
-            for route_index in &picks[question_index] {
-                let Some(route) = question.routes.get(*route_index) else {
-                    continue;
-                };
-                if let Some(description) = route.description.as_deref() {
-                    if self.is_zh_language() {
-                        lines.push(format!("- {}：{}", route.label, description));
-                    } else {
-                        lines.push(format!("- {}: {}", route.label, description));
-                    }
-                } else {
-                    lines.push(format!("- {}", route.label));
-                }
-            }
-        }
-        self.active_inquiry_panel = None;
-        self.inquiry_selected_index = 0;
-        Some(lines.join("\n"))
-    }
-
     /// The keys that insert a newline in the console the app is running in.
     /// A console that cannot report a modified Enter gets the Alt form, which
     /// it sends as `ESC CR`; elsewhere Shift+Enter arrives through the kitty
@@ -3113,7 +2480,7 @@ impl TuiApp {
                 "Ctrl + T 完整转录 · Alt + R 原始输出（纯文本，便于复制）".to_string(),
                 "Esc 中断当前轮次 · 空闲时清空输入草稿".to_string(),
                 "F3 聚焦活动并选中卡片 · Enter 展开或收起 · F2 运行提醒 · F4 切换鼠标（原生滚轮 / 应用点击）".to_string(),
-                "问询面板：↑↓ 或 j/k 选选项 · ←→ PgUp PgDn 切题 · 数字直选".to_string(),
+                "问询面板：↑↓ 或 j/k 移动 · 空格 多选 · enter 确认 · 数字直选".to_string(),
                 "Ctrl + ] 跳过当前问题 · Backspace 清除选择".to_string(),
                 "列表与转录：j/k 移动 · Ctrl + B/F 翻页 · Ctrl + U/D 半页".to_string(),
                 "Home / End 跳首尾 · q 退出转录 · Esc 关闭快捷键".to_string(),
@@ -3135,7 +2502,7 @@ impl TuiApp {
             "ctrl + t for the full transcript              alt + r for raw, copy-friendly output".to_string(),
             "esc to interrupt a running round              ctrl + c to exit".to_string(),
             "f3 focuses activity and selects cards         f2 run notices     f4 mouse mode (native wheel / app clicks)".to_string(),
-            "questions: up/down or j/k choose              left/right, pgup/pgdn switch question".to_string(),
+            "questions: up/down or j/k move · space multi-select · enter confirms · left/right switches".to_string(),
             "digits pick an option      ctrl + ] skips the question      backspace clears".to_string(),
             "lists: j/k move            ctrl + b/ctrl + f page           ctrl + u/ctrl + d half page".to_string(),
             "home / end jump            q leaves the transcript          esc closes shortcuts".to_string(),
@@ -5598,8 +4965,8 @@ impl TuiApp {
 
         if self.trajectory_view_open() {
             if let Some(action) = self.try_handle_inquiry_panel_navigation_key(key) {
-                if let Some(selection) = action {
-                    self.submit_line(selection).await?;
+                if action == InquiryAction::Submit {
+                    self.submit_composer_line(String::new(), true).await?;
                 }
                 return Ok(());
             }
@@ -5762,11 +5129,6 @@ impl TuiApp {
                     self.yank_kill_buffer();
                     return Ok(());
                 }
-                // Ctrl+] skips the focused question in an open inquiry panel.
-                KeyCode::Char(']') if self.active_inquiry_panel.is_some() => {
-                    self.inquiry_skip_current_question();
-                    return Ok(());
-                }
                 _ => {}
             }
         }
@@ -5844,22 +5206,10 @@ impl TuiApp {
             return Ok(());
         }
 
-        // codex's `skip_question` binding: drop the focused question and keep
-        // the rest. A skipped question is answered as "no preference", which is
-        // the same outcome the panel logs for a question left blank.
-        if self.active_inquiry_panel.is_some()
-            && key.modifiers == KeyModifiers::CONTROL
-            && matches!(key.code, KeyCode::Char(']'))
-        {
-            self.reset_plain_char_burst();
-            self.inquiry_skip_current_question();
-            return Ok(());
-        }
-
         if let Some(action) = self.try_handle_inquiry_panel_navigation_key(key) {
             self.reset_plain_char_burst();
-            if let Some(selection) = action {
-                self.submit_line(selection).await?;
+            if action == InquiryAction::Submit {
+                self.submit_composer_line(String::new(), true).await?;
             }
             return Ok(());
         }
@@ -6752,7 +6102,6 @@ impl TuiApp {
         self.focus_area = FocusArea::Input;
         self.resume_picker = None;
         self.active_inquiry_panel = None;
-        self.inquiry_selected_index = 0;
         self.context_panel = None;
         self.context_unobserved_after_compaction = false;
         if let Some(request) = self.thread_registry.take_pending_approval(session_id) {
@@ -7649,6 +6998,10 @@ impl TuiApp {
     }
 
     pub async fn submit_line(&mut self, line: String) -> Result<()> {
+        self.submit_composer_line(line, false).await
+    }
+
+    async fn submit_composer_line(&mut self, line: String, submit_choices: bool) -> Result<()> {
         if !self.hold_thread_lease_for_send().await? {
             self.restore_draft(line);
             return Ok(());
@@ -7658,8 +7011,8 @@ impl TuiApp {
         let visible_line = line.trim_end().to_string();
         let expanded_line =
             expand_large_paste_placeholders(visible_line.as_str(), &self.pending_large_pastes);
-        self.pending_large_pastes.clear();
         if self.model_wizard.is_some() {
+            self.pending_large_pastes.clear();
             return self.handle_model_wizard_input(expanded_line.trim()).await;
         }
         self.shortcuts_visible = false;
@@ -7677,32 +7030,13 @@ impl TuiApp {
         .trim_end()
         .to_string();
         let mut user_echo = visible_line;
-        if prompt.trim().is_empty() && !has_attachments {
+        if !submit_choices && prompt.trim().is_empty() && !has_attachments {
             return Ok(());
         }
-        let is_command = slash_command::is_command_input(&prompt);
-        let inquiry_turn_id = self
-            .active_inquiry_panel
-            .as_ref()
-            .filter(|_| !is_command)
-            .and_then(|panel| panel.inquiry_turn_id.clone());
-        if let Some(converted) = self.try_convert_inquiry_input(prompt.as_str()) {
-            if converted.trim().is_empty() && !has_attachments {
-                return Ok(());
-            }
-            prompt = converted.clone();
-            if !has_attachments {
-                user_echo = converted;
-            }
-        } else if self.active_inquiry_panel.is_some() && !is_command {
-            self.active_inquiry_panel = None;
-            self.inquiry_selected_index = 0;
-        }
-
-        self.scroll_transcript_to_bottom();
-        self.track_popup_tokens_from_text(prompt.as_str());
-
-        if is_command {
+        if slash_command::is_command_input(&prompt) {
+            self.pending_large_pastes.clear();
+            self.scroll_transcript_to_bottom();
+            self.track_popup_tokens_from_text(prompt.as_str());
             return self.handle_slash_command(prompt.trim().to_string()).await;
         }
         // `!<command>` runs a shell command directly, without spending a model
@@ -7710,16 +7044,35 @@ impl TuiApp {
         if let Some(command) = prompt.trim_start().strip_prefix('!') {
             let command = command.trim().to_string();
             if !command.is_empty() {
-                if !prompt.trim().is_empty() {
-                    self.push_history(user_echo.trim());
-                }
+                self.pending_large_pastes.clear();
+                self.scroll_transcript_to_bottom();
+                self.track_popup_tokens_from_text(prompt.as_str());
+                self.push_history(user_echo.trim());
                 self.run_direct_shell_command(command, user_echo.trim().to_string())
                     .await;
                 return Ok(());
             }
         }
-        if !prompt.trim().is_empty() {
-            self.push_history(user_echo.trim());
+
+        let answering_inquiry = self.active_inquiry_panel.is_some();
+        let inquiry_turn_id = self
+            .active_inquiry_panel
+            .as_ref()
+            .and_then(|panel| panel.inquiry_turn_id.clone());
+        match self.format_inquiry_reply(prompt.trim(), submit_choices) {
+            Ok(Some(reply)) => {
+                if !has_attachments {
+                    user_echo.clone_from(&reply);
+                }
+                prompt = reply;
+            }
+            Ok(None) if submit_choices => return Ok(()),
+            Ok(None) => {}
+            Err(message) => {
+                self.push_log(LogKind::Error, message);
+                self.restore_draft(line);
+                return Ok(());
+            }
         }
 
         let request_attachments =
@@ -7730,7 +7083,19 @@ impl TuiApp {
             request_attachments.as_deref(),
         ) {
             self.push_log(LogKind::Error, err.to_string());
+            if answering_inquiry {
+                self.restore_draft(line);
+            } else {
+                self.pending_large_pastes.clear();
+            }
             return Ok(());
+        }
+
+        self.pending_large_pastes.clear();
+        self.scroll_transcript_to_bottom();
+        self.track_popup_tokens_from_text(prompt.as_str());
+        if !prompt.trim().is_empty() {
+            self.push_history(user_echo.trim());
         }
 
         // A follow-up typed mid-turn is not a mistake and is never dropped: hold
@@ -7738,6 +7103,7 @@ impl TuiApp {
         // prompt). The running card's state is left exactly as it is, so the
         // queue costs this turn nothing.
         if self.thread_is_running(self.session_id.as_str()) {
+            self.active_inquiry_panel = None;
             self.enqueue_prompt(prompt, user_echo, request_attachments, inquiry_turn_id);
             return Ok(());
         }
@@ -8072,7 +7438,6 @@ impl TuiApp {
         self.ctrl_c_hint_deadline = None;
         self.turn_was_interrupted = false;
         self.active_inquiry_panel = None;
-        self.inquiry_selected_index = 0;
         self.push_log(LogKind::User, user_echo);
         self.busy = true;
         self.active_stream_sessions.insert(self.session_id.clone());

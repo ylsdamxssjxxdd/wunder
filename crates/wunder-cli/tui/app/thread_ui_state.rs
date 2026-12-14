@@ -27,7 +27,6 @@ pub(super) struct ThreadUiState {
     turn_final_stop_reason: Option<String>,
     tool_phase_notice_emitted: bool,
     active_inquiry_panel: Option<InquiryPanelState>,
-    inquiry_selected_index: usize,
     last_usage: Option<String>,
     turn_started_at: Option<Instant>,
     turn_llm_started_at: Option<Instant>,
@@ -70,7 +69,6 @@ impl ThreadUiState {
             turn_final_stop_reason: std::mem::take(&mut app.turn_final_stop_reason),
             tool_phase_notice_emitted: std::mem::take(&mut app.tool_phase_notice_emitted),
             active_inquiry_panel: std::mem::take(&mut app.active_inquiry_panel),
-            inquiry_selected_index: std::mem::take(&mut app.inquiry_selected_index),
             last_usage: std::mem::take(&mut app.last_usage),
             turn_started_at: std::mem::take(&mut app.turn_started_at),
             turn_llm_started_at: std::mem::take(&mut app.turn_llm_started_at),
@@ -112,7 +110,6 @@ impl ThreadUiState {
         app.turn_final_stop_reason = self.turn_final_stop_reason;
         app.tool_phase_notice_emitted = self.tool_phase_notice_emitted;
         app.active_inquiry_panel = self.active_inquiry_panel;
-        app.inquiry_selected_index = self.inquiry_selected_index;
         app.last_usage = self.last_usage;
         app.turn_started_at = self.turn_started_at;
         app.turn_llm_started_at = self.turn_llm_started_at;

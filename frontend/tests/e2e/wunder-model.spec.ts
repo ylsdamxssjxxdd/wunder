@@ -39,8 +39,6 @@ test.afterAll(async () => {
 async function prepareBridge(page: Page, scope = 'admin') {
   await page.addInitScript(scope => {
     localStorage.setItem('wunder_admin_auth', JSON.stringify({ token: 'fixture-token', scope }));
-    // Legacy preferences must not override the shared landing page.
-    localStorage.setItem('wunder_app_config', JSON.stringify({ defaultPanel: 'monitor' }));
   }, scope);
   await page.route(url => url.pathname.startsWith('/wunder/'), route => route.fulfill({ json:
     route.request().url().endsWith('/auth/me')
@@ -49,19 +47,19 @@ async function prepareBridge(page: Page, scope = 'admin') {
   }));
   await page.goto(bridgeUrl);
   await expect(page.locator('#adminLoginModal')).toHaveAttribute('aria-hidden', 'true');
+  await page.locator('#sidebarTitle').click();
 }
 
-test('admin opens on the full model page, rotates, and releases the context on navigation', async ({ page }) => {
+test('admin follows the ship, orbits around it and pauses the scene on navigation', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await prepareBridge(page);
   await expect(page.locator('#wunderModelPanel .wunder-model-viewer')).toHaveAttribute('data-state', 'ready', { timeout: 25000 });
   await expect(page.locator('#sidebarCollapse')).toHaveCount(0);
-  await expect(page.locator('.nav-group.is-collapsed')).toHaveCount(4);
   const canvas = page.locator('#wunderModelPanel canvas');
   await expect(page.locator('#wunderModelPanel h1')).toHaveCount(0);
   await expect(page.locator('[data-model-coordinates]')).toContainText('X');
-  await expect(page.locator('[data-model-coordinates]')).toContainText('Y -4.88');
+  await expect(page.locator('[data-model-coordinates]')).toHaveText(/X -[0-9.]+ · Y [1-9][0-9.]* · Z -[0-9.]+/);
   await expect(page.locator('.wunder-model-brand')).toHaveText('AAA wunder 心舰');
   await expect(page.locator('.wunder-model-hint')).toHaveCount(0);
   await expect(page.locator('.wunder-model-credit')).toHaveCount(0);
@@ -69,9 +67,11 @@ test('admin opens on the full model page, rotates, and releases the context on n
   await expect(page.locator('[data-action="rotate"]')).toHaveCount(0);
   const coordinates = page.locator('[data-model-coordinates]');
   const initialCoordinates = await coordinates.textContent();
-  await expect(async () => expect(await coordinates.textContent()).not.toBe(initialCoordinates)).toPass();
+  expect(initialCoordinates).toBeTruthy();
   const initial = await canvas.screenshot();
   await expect(async () => expect(Buffer.compare(initial, await canvas.screenshot())).not.toBe(0)).toPass();
+  // The world advances without spinning the camera or changing its distance.
+  await expect(coordinates).toHaveText(initialCoordinates!);
   const box = (await canvas.boundingBox())!;
   const content = (await page.locator('.content').boundingBox())!;
   expect(box.x).toBeCloseTo(content.x, 0);
@@ -82,20 +82,32 @@ test('admin opens on the full model page, rotates, and releases the context on n
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 140, box.y + box.height / 2 + 45, { steps: 8 });
   await page.mouse.up();
-  const rotated = await canvas.screenshot();
-  await page.mouse.wheel(0, -120);
-  expect(Buffer.compare(rotated, await canvas.screenshot())).not.toBe(0);
-  await canvas.screenshot({ path: 'test-results/wunder-model-bridge.png' });
+  await expect(coordinates).not.toHaveText(initialCoordinates!);
+  const rotated = await coordinates.textContent();
+  await page.mouse.wheel(0, -240);
+  await expect(coordinates).not.toHaveText(rotated!);
+  await page.locator('.wunder-model-stage').press('r');
+  await expect(coordinates).toHaveText(initialCoordinates!);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(box.x + 80, 120, { steps: 4 });
+  await page.mouse.up({ button: 'right' });
+  await expect(coordinates).toHaveText(initialCoordinates!);
+  await canvas.screenshot({ path: test.info().outputPath('wunder-model-bridge.png') });
   await expect(page.locator('#wunderModelPanel')).toBeVisible();
-  await page.locator('.nav-group[data-group="system"] .nav-group-btn').click();
+  if (await page.locator('.nav-group[data-group="system"].is-collapsed').count()) {
+    await page.locator('.nav-group[data-group="system"] .nav-group-btn').click();
+  }
   const context = await canvas.evaluateHandle(element => (element as HTMLCanvasElement).getContext('webgl2'));
   await page.locator('#navMonitor').click();
-  await expect(canvas).toHaveCount(0);
-  expect(await context.evaluate(value => value?.isContextLost())).toBe(true);
+  await expect(canvas).toBeHidden();
+  await expect(page.locator('.wunder-model-viewer')).toHaveAttribute('data-paused', 'true');
+  expect(await context.evaluate(value => value?.isContextLost())).toBe(false);
   await page.locator('#sidebarTitle').click();
-  await expect(page.locator('.wunder-model-viewer')).toHaveAttribute('data-state', 'ready', { timeout: 25000 });
+  await expect(page.locator('.wunder-model-viewer')).toHaveAttribute('data-paused', 'false');
+  await expect(canvas).toBeVisible();
   await expect(page.locator('[data-action="rotate"]')).toHaveCount(0);
   await page.reload();
+  await page.locator('#sidebarTitle').click();
   await expect(page.locator('#wunderModelPanel .wunder-model-viewer')).toHaveAttribute('data-state', 'ready', { timeout: 25000 });
   expect(errors).toEqual([]);
 });
@@ -114,11 +126,13 @@ test('admin model load failure can be retried', async ({ page }) => {
   await expect(page.locator('.wunder-model-viewer')).toHaveAttribute('data-state', 'ready', { timeout: 25000 });
 });
 
-test('leader scope also lands on the model while retaining its navigation permissions', async ({ page }) => {
+test('leader scope can view the ship while retaining its navigation permissions', async ({ page }) => {
   await prepareBridge(page, 'leader');
   await expect(page.locator('#wunderModelPanel .wunder-model-viewer')).toHaveAttribute('data-state', 'ready', { timeout: 25000 });
   await expect(page.locator('#navMonitor')).toBeHidden();
-  await page.locator('.nav-group[data-group="system"] .nav-group-btn').click();
+  if (await page.locator('.nav-group[data-group="system"].is-collapsed').count()) {
+    await page.locator('.nav-group[data-group="system"] .nav-group-btn').click();
+  }
   await expect(page.locator('#navOrgUnits')).toBeVisible();
 });
 
@@ -132,14 +146,14 @@ test('standalone admin model loads without a management session', async ({ page 
   await page.goto(`${bridgeUrl}/bridge/wunder-model.html`);
   await expect(page.locator('.wunder-model-viewer')).toHaveAttribute('data-state', 'ready', { timeout: 25000 });
   await expect(page.locator('#adminLoginModal')).toHaveCount(0);
-  await expect(page.locator('[data-model-coordinates]')).toContainText('Y -4.88');
+  await expect(page.locator('[data-model-coordinates]')).toHaveText(/X -[0-9.]+ · Y [1-9][0-9.]* · Z -[0-9.]+/);
   const canvas = page.locator('canvas');
   const box = (await canvas.boundingBox())!;
   expect(box.x).toBe(0);
   expect(box.y).toBe(0);
   expect(box.width).toBe(1440);
   expect(box.height).toBe(900);
-  await canvas.screenshot({ path: 'test-results/wunder-model-standalone.png' });
+  await canvas.screenshot({ path: test.info().outputPath('wunder-model-standalone.png') });
   const first = await canvas.screenshot();
   await expect(async () => expect(Buffer.compare(first, await canvas.screenshot())).not.toBe(0)).toPass();
   expect(apiRequests).toEqual([]);
