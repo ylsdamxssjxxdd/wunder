@@ -187,6 +187,9 @@ impl Orchestrator {
         // restricts its tool list, otherwise an armed goal could never
         // report completion.
         let mut allowed = allowed;
+        if is_default {
+            crate::tools::read_audio_tool::remove_from(&mut allowed);
+        }
         for name in crate::services::goal::goal_tool_specs() {
             allowed.insert(name.name);
         }
@@ -196,9 +199,9 @@ impl Orchestrator {
     pub(super) fn filter_tools_for_model_capability(
         &self,
         allowed_tool_names: HashSet<String>,
-        support_vision: Option<bool>,
+        model: Option<&LlmModelConfig>,
     ) -> HashSet<String> {
-        filter_tool_names_by_model_capability(allowed_tool_names, support_vision)
+        filter_tool_names_by_model_capability(allowed_tool_names, model)
     }
 
     pub(super) fn apply_preview_skill_tool_policy(
@@ -542,7 +545,7 @@ impl Orchestrator {
         // property of the thread. Freezing it here would let one control turn
         // permanently remove an authorized tool such as the image reader.
         let allowed = self.apply_preview_skill_tool_policy(allowed, request.preview_skill);
-        let allowed = self.filter_tools_for_model_capability(allowed, llm_config.support_vision);
+        let allowed = self.filter_tools_for_model_capability(allowed, Some(&llm_config));
         let mode = self
             .resolve_frozen_session_tool_call_mode(user_id, session_id, &llm_config)
             .await?;

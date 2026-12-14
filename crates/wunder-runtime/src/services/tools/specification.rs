@@ -363,7 +363,7 @@ fn tool_profile(name: &str) -> ToolProfile {
         }
         "子智能体控制" => ToolProfile::Development,
         "网页抓取" | "网页搜索" => ToolProfile::Research,
-        "读取图片" | "读图工具" | "语音生成" | "声转文" | "图像生成" | "视频生成" => {
+        "读取图片" | "读图工具" | "听音工具" | "语音生成" | "声转文" | "图像生成" | "视频生成" => {
             ToolProfile::Media
         }
         "桌面控制" | "手机控制" => ToolProfile::Desktop,
@@ -375,7 +375,7 @@ fn tool_profile(name: &str) -> ToolProfile {
 fn tool_effect(name: &str) -> ToolEffect {
     match name {
         "列出文件" | "文件名匹配" | "搜索内容" | "读取文件" | "读取图片" | "读图工具"
-        | "技能调用" | "网页抓取" | "网页搜索" => ToolEffect::Read,
+        | "听音工具" | "技能调用" | "网页抓取" | "网页搜索" => ToolEffect::Read,
         "goal" => ToolEffect::Mixed,
         "写入文件" | "文本编辑" | "计划面板" => ToolEffect::Write,
         "执行命令" | "命令会话" => ToolEffect::Execute,

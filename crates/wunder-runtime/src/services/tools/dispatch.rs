@@ -11,7 +11,7 @@ use super::search_content_tool::search_content;
 use super::skill_call;
 use super::{
     android_notifications, android_screen, browser_tool, desktop_control, phone_control,
-    read_image_tool, web_fetch_tool, web_search_tool,
+    read_audio_tool, read_image_tool, web_fetch_tool, web_search_tool,
 };
 use super::{
     execute_mcp_tool, execute_memory_manager_tool, execute_thread_control_tool, execute_user_tool,
@@ -28,6 +28,9 @@ use std::collections::HashMap;
 pub async fn execute_tool(context: &ToolContext<'_>, name: &str, args: &Value) -> Result<Value> {
     let _ = context.session_id;
     let canonical = resolve_tool_name(name);
+    if canonical == read_audio_tool::NAME {
+        return execute_builtin_tool(context, &canonical, args).await;
+    }
     if let Some(bindings) = context.user_tool_bindings {
         if let Some(alias) = bindings.alias_map.get(&canonical) {
             return execute_user_tool(context, alias, args).await;
@@ -86,6 +89,7 @@ pub async fn execute_builtin_tool(
         glob_tool::TOOL_GLOB => glob_tool::glob_files(context, args).await,
         "读取文件" => file_tool::read_files(context, args).await,
         read_image_tool::TOOL_READ_IMAGE => read_image_tool::tool_read_image(context, args).await,
+        read_audio_tool::NAME => read_audio_tool::execute(context, args).await,
         multimodal_generation_tool::TOOL_GENERATE_SPEECH => {
             multimodal_generation_tool::tool_generate_speech(context, args).await
         }

@@ -18,6 +18,7 @@ const TOOL_ICON_RULES = [
   { keywords: ["记忆管理", "memory_manager", "memory_manage", "memory manager"], icon: "fa-memory" },
   { keywords: ["a2ui"], icon: "fa-image" },
   { keywords: ["读图工具", "read_image", "read image", "view_image", "view image"], icon: "fa-eye" },
+  { keywords: ["听音工具", "read_audio", "read audio"], icon: "fa-ear-listen" },
   { keywords: ["声转文", "语音转文", "transcribe_speech", "transcribe speech", "speech_to_text", "speech to text", "asr", "audio transcription"], icon: "fa-microphone-lines" },
   { keywords: ["文转声", "语音生成", "generate_speech", "speech generation", "text_to_speech", "text to speech", "tts"], icon: "fa-wave-square" },
   { keywords: ["图像生成", "绘图生成", "generate_image", "image generation", "text_to_image", "text to image"], icon: "fa-paintbrush" },

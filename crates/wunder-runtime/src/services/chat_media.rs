@@ -1061,7 +1061,7 @@ async fn extract_video_frames(
     output_pattern: &Path,
     frame_rate: f64,
 ) -> Result<()> {
-    let binary = resolve_binary(FFMPEG_BIN_ENV, "ffmpeg");
+    let binary = ffmpeg_binary();
     let fps_value = format!("{frame_rate:.6}");
     let output = run_command(
         &binary,
@@ -1089,7 +1089,7 @@ async fn extract_video_frames(
 }
 
 async fn extract_video_audio(source_path: &Path, output_path: &Path) -> Result<()> {
-    let binary = resolve_binary(FFMPEG_BIN_ENV, "ffmpeg");
+    let binary = ffmpeg_binary();
     let output = run_command(
         &binary,
         vec![
@@ -2219,6 +2219,10 @@ fn extract_workspace_id_from_public_path(raw: &str) -> Option<String> {
     } else {
         Some(workspace_id.to_string())
     }
+}
+
+pub(crate) fn ffmpeg_binary() -> String {
+    resolve_binary(FFMPEG_BIN_ENV, "ffmpeg")
 }
 
 fn resolve_binary(env_name: &str, fallback: &str) -> String {

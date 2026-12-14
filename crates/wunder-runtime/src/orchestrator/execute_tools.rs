@@ -759,6 +759,11 @@ impl Orchestrator {
                         );
                     }
                 }
+                let audio_followup = if name == crate::tools::read_audio_tool::NAME && result.ok {
+                    crate::tools::read_audio_tool::take_followup(&mut result.data)
+                } else {
+                    None
+                };
                 result = orchestrator.normalize_tool_result_payload(&name, result);
                 super::tool_result_recovery::clear_provider_recovery_metadata(&mut result, &name, &args);
                 if super::tool_exec::tool_result_exceeds_transport_limit(&result) {
@@ -767,7 +772,7 @@ impl Orchestrator {
                     ).await;
                 }
                 result = orchestrator.finalize_tool_result(result, started_at);
-                Ok(ToolExecutionOutcome { call, name, result })
+                Ok(ToolExecutionOutcome { call, name, result, audio_followup })
                 }.await;
                 if let Err(err) = &outcome {
                     let mut payload = ToolResultPayload::error(err.message().to_string(), json!({}));

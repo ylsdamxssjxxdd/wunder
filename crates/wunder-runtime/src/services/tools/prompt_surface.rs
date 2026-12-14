@@ -205,6 +205,12 @@ const SURFACE_RULES: &[SurfaceRule] = &[
         drop_fields: &[],
     },
     SurfaceRule {
+        tool: "听音工具",
+        brief_en: "Listen to local audio or a video's first audio track, not a transcript. start/end in seconds, default from 0, max 60s per clip, two clips per round. Use next_start to continue.",
+        drop_actions: &[],
+        drop_fields: &[],
+    },
+    SurfaceRule {
         tool: "语音生成",
         brief_en: "Synthesize speech from text with voice/speed; path sets the output file, reference_path clones a voice. For multi-segment output keep the configured voice: omit voice/reference_path unless the user asks for another voice.",
         drop_actions: &[],

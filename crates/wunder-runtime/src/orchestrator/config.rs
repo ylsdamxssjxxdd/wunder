@@ -69,7 +69,23 @@ impl Orchestrator {
         };
         let mut base_value = serde_json::to_value(&base).unwrap_or(Value::Null);
         merge_json(&mut base_value, overrides);
-        serde_json::from_value::<Config>(base_value).unwrap_or(base)
+        let Ok(mut effective) = serde_json::from_value::<Config>(base_value) else {
+            return base;
+        };
+        for (name, model) in &mut effective.llm.models {
+            if model.support_hearing == Some(true)
+                && !base.llm.models.get(name).is_some_and(|configured| {
+                    crate::tools::read_audio_tool::supported(configured)
+                        && configured.model == model.model
+                        && configured.provider == model.provider
+                        && configured.base_url == model.base_url
+                        && configured.api_mode == model.api_mode
+                })
+            {
+                model.support_hearing = Some(false);
+            }
+        }
+        effective
     }
 }
 

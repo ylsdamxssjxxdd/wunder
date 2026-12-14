@@ -44,6 +44,7 @@ mod panel_tools;
 mod phone_control;
 pub(crate) mod pipeline;
 mod prompt_surface;
+pub(crate) mod read_audio_tool;
 mod read_file_guard;
 mod read_image_tool;
 mod read_indentation;

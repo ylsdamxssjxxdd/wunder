@@ -49,6 +49,7 @@ pub fn tool_label(tool: &str) -> String {
         "问询面板" | "question_panel" | "ask_panel" => "问询",
         "计划面板" | "update_plan" | "plan_update" => "计划",
         "读图工具" | "读图" | "read_image" | "view_image" => "看图",
+        "听音工具" | "read_audio" => "听音",
         "技能调用" | "skill_call" | "skill_get" => "技能",
         "定时任务" | "schedule_task" => "定时",
         "上下文压缩" | "context_compaction" | "compact" => "压缩",
@@ -193,6 +194,8 @@ pub fn tool_target(entry: &NativeWorkflowEntry) -> (String, bool) {
             | "view_image"
             | "读图"
             | "读图工具"
+            | "read_audio"
+            | "听音工具"
             | "查看图片"
     ) {
         // A bounded preview at its limit may contain only a path prefix.

@@ -40,6 +40,7 @@ pub fn default_tool_candidates() -> Vec<String> {
             let mut names = Vec::new();
             for spec in crate::tools::builtin_tool_specs() {
                 if crate::services::goal::is_goal_tool_name(&spec.name)
+                    || spec.name == crate::tools::read_audio_tool::NAME
                     || is_temporarily_hidden_tool_name(&spec.name)
                 {
                     continue;

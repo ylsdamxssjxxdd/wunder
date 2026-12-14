@@ -449,6 +449,42 @@ fn extract_container_id_from_workspace_id_recovers_suffix() {
 }
 
 #[test]
+fn read_audio_requires_hearing_and_limits_each_batch_across_aliases() {
+    let names = HashSet::from(["听音工具".into(), "read_audio".into(), "读取文件".into()]);
+    let calls = || {
+        ["read_audio", "听音工具", "read_audio"]
+            .into_iter()
+            .map(|name| ToolCall {
+                id: None,
+                name: name.into(),
+                function_name: None,
+                arguments: json!({"path":"clip.wav"}),
+            })
+            .collect()
+    };
+    for hearing in [None, Some(false), Some(true)] {
+        let model = LlmModelConfig {
+            support_hearing: hearing,
+            support_vision: Some(false),
+            ..Default::default()
+        };
+        let allowed = filter_tool_names_by_model_capability(names.clone(), Some(&model));
+        assert!(allowed.contains("读取文件"));
+        let plan = build_planned_tool_calls(calls(), &allowed, None);
+        if hearing == Some(true) {
+            assert_eq!(plan.planned.len(), 3);
+            assert!(plan.planned[..2]
+                .iter()
+                .all(|call| call.argument_error.is_none()));
+            assert!(plan.planned[2].argument_error.is_some());
+        } else {
+            assert_eq!(plan.rejected.len(), 3);
+            assert!(plan.planned.is_empty());
+        }
+    }
+}
+
+#[test]
 fn build_planned_tool_calls_filters_disallowed_name() {
     let allowed = HashSet::from([resolve_tool_name("read_file")]);
     let calls = vec![

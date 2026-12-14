@@ -1,7 +1,7 @@
 ---
 title: Tools
 summary: How the four layers — tools, skills, capabilities, and user tools — are told apart, canonical names and aliases, dispatch order for dynamic registration, default sets and visibility gates, and the two result-trimming tracks.
-updated_at: 2026-11-08
+updated_at: 2026-12-15
 ---
 
 The agent's ability to act is collectively called "tools," but tools, skills, capabilities, and user tools are four different layers, and conflating them is the most common cause of broken configuration.
@@ -33,6 +33,7 @@ Most of the tool names the model sees are Chinese canonical names, with English 
 | `计划面板` | `update_plan` | `问询面板` | `question_panel`, `ask_panel` |
 | `定时任务` | `schedule_task` | `记忆管理` | `memory_manager`, `memory_manage` |
 | `子智能体控制` | `subagent_control` | `网页抓取` | `web_fetch` |
+| `读图工具` | `read_image` | `听音工具` | `read_audio` |
 
 When a tool is written down in configuration, logs, or documentation, give both the canonical name and the alias; writing only one makes the two easy to mismatch.
 
@@ -48,7 +49,7 @@ The names that enter the model's tool list are assembled from four kinds of dyna
 | Knowledge base | The knowledge base name | Registered one base at a time, replacing the old single knowledge tool |
 | User-tool alias | The alias | Dispatch routes by alias first; a hit goes straight to the user tool |
 
-Dispatch order is alias → skill → MCP → knowledge base → built-in tools, and a hit earlier in the chain short-circuits the rest.
+Dispatch normally stops at the first match: alias → skill → MCP → knowledge base → built-in tools. The names `听音工具` and `read_audio` are reserved so the built-in tool always checks permissions and handles the call.
 
 ## Default sets and per-form differences
 
@@ -68,6 +69,7 @@ Visibility also runs through a few real gates.
 | Gate | Effect |
 | --- | --- |
 | The model has no vision | Filters out `读图工具` and the desktop tools |
+| Audio input is not explicitly enabled | `听音工具` (`read_audio`) is withheld from the model and calls are rejected. The tool is off by default in agent settings and Admin. |
 | The matching model or service is not configured | Speech generation, speech-to-text, image generation, and video generation each go unavailable |
 | Configuration not enabled | `网页抓取`, `网页搜索`, `browser`, and the desktop tools |
 | Form | The desktop form filters out the hidden set |

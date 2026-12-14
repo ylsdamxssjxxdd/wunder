@@ -140,12 +140,13 @@ pub(crate) fn resolve_child_session_tool_names(
 }
 
 pub(crate) fn apply_tool_overrides(
-    allowed: HashSet<String>,
+    mut allowed: HashSet<String>,
     overrides: &[String],
     config: &Config,
     skills: &SkillRegistry,
 ) -> HashSet<String> {
     if overrides.is_empty() {
+        super::read_audio_tool::remove_from(&mut allowed);
         return allowed;
     }
     if overrides.iter().any(|name| name == TOOL_OVERRIDE_NONE) {

@@ -2959,6 +2959,38 @@
     "en-US": "Local visual media path, relative to workspace or an allowed absolute path.",
     "zh-CN": "本地视觉媒体路径，可使用工作区相对路径或允许的绝对路径。"
   },
+  "tool.spec.read_audio.description": {
+    "en-US": "Listen directly to a local audio file or the first audio track of a video, without transcription. Requires audio input on the selected model. Up to two 60-second clips per round. Continue at next_start when present.",
+    "zh-CN": "让当前模型直接听取本地音频或视频的第一条音轨，不做文字转写。需在模型设置中勾选「支持听觉」。每轮最多两段，每段最长 60 秒，长音频可从返回的 next_start 继续。"
+  },
+  "tool.spec.read_audio.path": {
+    "en-US": "Readable local audio or video file path, not a URL.",
+    "zh-CN": "可读取的本地音频或视频文件路径，不支持网络地址。"
+  },
+  "tool.spec.read_audio.start": {
+    "en-US": "Start in seconds, default 0. Fractional values allowed.",
+    "zh-CN": "起始秒数，默认 0，可用小数。"
+  },
+  "tool.spec.read_audio.end": {
+    "en-US": "Exclusive end in seconds; omit for up to 60 seconds from start.",
+    "zh-CN": "结束秒数（不含），省略时从起点起最多听取 60 秒。"
+  },
+  "tool.read_audio.disabled": {
+    "en-US": "Listening requires a compatible chat model with audio input explicitly enabled.",
+    "zh-CN": "听音工具需要兼容音频输入的对话模型，请在当前模型设置中勾选「支持听觉」。"
+  },
+  "tool.read_audio.range": {
+    "en-US": "Use nonnegative start and a clip length of 0.025 to 60 seconds.",
+    "zh-CN": "起始时间不能为负，片段长度须为 0.025 至 60 秒。"
+  },
+  "tool.read_audio.invalid": {
+    "en-US": "No decodable audio at this position. Check the file, audio track and range (minimum 25 ms).",
+    "zh-CN": "指定位置没有可解码的音频，请检查文件、音轨和时间范围（至少 25 毫秒）。"
+  },
+  "tool.read_audio.timeout": {
+    "en-US": "Audio decoding timed out. Try a shorter clip.",
+    "zh-CN": "音频解码超时，请缩短片段后重试。"
+  },
   "tool.spec.read_image.description": {
     "en-US": "Read a local image, GIF, or video into the current model context; not a web image-search tool. The default view is auto-fitted for the model (long side <=2048px, ~2500 patches); heavy reduction makes small text and 1px lines unreliable. crop=x,y,w,h means left/top/width/height, not corners; for corner coordinates use crop_xyxy=x1,y1,x2,y2. Add scale to inspect original-resolution details. stats returns region numbers (mean luma, non-background/edge pixel ratios); stats_only returns numbers without pixels. Videos use frame_rate to extract frames. Images stay in context across rounds; re-read the path only when you need the pixels again (e.g. after compaction). To edit or retouch this image, pass its path in the image generation tool's input_paths array; for clarity enhancement keep the source dimensions and do not pass size. Animated GIFs: reading without frame parameters returns a labelled contact sheet instead of only the first frame; frame=N returns one exact 0-based frame, frames=[...] up to 8, frame_start=N pages a long animation. For before/after checks pass compare_with, plus compare_mode=diff for SSIM metrics and a red change heatmap.",
     "zh-CN": "读取本地图片、GIF 或视频并送入当前模型上下文，不是联网看图工具。默认视图会自动压到适合模型的尺寸（长边 ≤2048px、约 2500 个 32px patch），大幅缩小后小字与 1px 细线不可靠。crop=x,y,w,h 是左上角+宽高，不是对角坐标；对角坐标必须显式用 crop_xyxy=x1,y1,x2,y2，二者不可同传。可配合 scale 放大原尺寸细节。stats 附带区域平均亮度、非背景/边缘像素占比等数值，stats_only 只返回数值不回图。视频用 frame_rate 抽帧。图像随上下文保留，不必每轮重读；确实需要再看像素时（如压缩清退后）再按路径重读。需要修改或修图（换背景、去杂物、降噪、增强清晰度等）时，把这张图的路径放进图像生成工具的 input_paths 数组；高清化保持原图尺寸，不要传 size。动图：不带取帧参数时返回带帧号的联系表，而不是只有首帧；frame=N 取某一精确帧，frames=[...] 一次最多 8 帧，frame_start=N 分页看长动画。判断两版差异时传 compare_with，再加 compare_mode=diff 可得到 SSIM 指标与红色变化热力图。"

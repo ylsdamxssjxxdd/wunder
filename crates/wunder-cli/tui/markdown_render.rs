@@ -11,6 +11,7 @@ use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
 use pulldown_cmark::TagEnd;
+use ratatui::style::Color;
 use ratatui::style::Modifier;
 use ratatui::style::Style;
 use ratatui::text::Line;
@@ -252,38 +253,27 @@ impl Default for MarkdownStyles {
     fn default() -> Self {
         use ratatui::style::Stylize;
 
-        let themed = |scopes: &[&str]| {
-            super::theme::semantic_text(super::highlight::markup_style(scopes).unwrap_or_default())
-        };
+        let semantic =
+            |(r, g, b)| super::theme::semantic_text(Style::new().fg(Color::Rgb(r, g, b)));
+        let heading = (249, 226, 175);
+        let pink = (245, 194, 231);
+        let green = (166, 227, 161);
+        let blue = (137, 180, 250);
         Self {
-            h1: themed(&["markup.heading.1.markdown", "markup.heading.markdown"])
-                .bold()
-                .underlined(),
-            h2: themed(&["markup.heading.2.markdown", "markup.heading.markdown"]).bold(),
-            h3: themed(&["markup.heading.3.markdown", "markup.heading.markdown"])
-                .bold()
-                .italic(),
-            h4: themed(&["markup.heading.4.markdown", "markup.heading.markdown"]).italic(),
-            h5: themed(&["markup.heading.5.markdown", "markup.heading.markdown"]).italic(),
-            h6: themed(&["markup.heading.6.markdown", "markup.heading.markdown"]).italic(),
-            code: super::theme::code_text().patch(themed(&[
-                "markup.inline.raw.string.markdown",
-                "markup.raw.inline.markdown",
-            ])),
-            emphasis: themed(&["markup.italic.markdown"]).italic(),
-            strong: themed(&["markup.bold.markdown"]).bold(),
+            h1: semantic(heading).bold().underlined(),
+            h2: semantic(heading).bold(),
+            h3: semantic(heading).bold().italic(),
+            h4: semantic(heading).italic(),
+            h5: semantic(heading).italic(),
+            h6: semantic(heading).italic(),
+            code: semantic(green),
+            emphasis: semantic(pink).italic(),
+            strong: semantic(pink).bold(),
             strikethrough: Style::new().crossed_out(),
-            ordered_list_marker: Style::new()
-                .light_blue()
-                .patch(themed(&["markup.list.numbered.markdown"])),
-            unordered_list_marker: themed(&[
-                "markup.list.unnumbered.markdown",
-                "markup.list.bullet.markdown",
-            ]),
-            link: super::theme::link_text().patch(themed(&["markup.underline.link.markdown"])),
-            blockquote: Style::new()
-                .green()
-                .patch(themed(&["markup.quote.markdown"])),
+            ordered_list_marker: semantic(blue),
+            unordered_list_marker: semantic(pink),
+            link: semantic(blue).underlined(),
+            blockquote: semantic(green),
         }
     }
 }
@@ -1160,7 +1150,7 @@ mod tests {
             .iter()
             .find(|span| span.content == "ok")
             .expect("code cell span");
-        assert_eq!(code.style, crate::tui::theme::code_text());
+        assert_eq!(code.style, MarkdownStyles::default().code);
     }
 
     #[test]
@@ -1210,9 +1200,13 @@ mod tests {
         assert_eq!(span("italic").style, styles.emphasis);
         assert_eq!(span("code").style, styles.code);
         assert_eq!(span("https://example.com").style, styles.link);
-        assert!(styles.h1.fg.is_some());
-        assert!(styles.strong.fg.is_some());
-        assert!(styles.code.fg.is_some());
+        let expected = |rgb| crate::tui::theme::semantic_text(Style::new().fg(rgb)).fg;
+        assert_eq!(styles.h1.fg, expected(Color::Rgb(249, 226, 175)));
+        assert_eq!(styles.strong.fg, expected(Color::Rgb(245, 194, 231)));
+        assert_eq!(styles.emphasis.fg, expected(Color::Rgb(245, 194, 231)));
+        assert_eq!(styles.code.fg, expected(Color::Rgb(166, 227, 161)));
+        assert_eq!(styles.link.fg, expected(Color::Rgb(137, 180, 250)));
+        assert_eq!(styles.blockquote.fg, expected(Color::Rgb(166, 227, 161)));
         assert!(text.lines.iter().any(|line| line.to_string() == "☑ done"));
         assert!(text.lines.iter().any(|line| line.to_string() == "———"));
         let quote = text

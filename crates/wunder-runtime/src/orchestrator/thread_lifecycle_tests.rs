@@ -300,6 +300,108 @@ fn fixture_llm_config(config: &mut Config, address: &std::net::SocketAddr) {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_audio_sends_a_real_clip_once_and_rechecks_the_model_on_switch() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("clip.wav");
+    let generated = std::process::Command::new(crate::services::chat_media::ffmpeg_binary())
+        .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1"])
+        .arg(&path)
+        .status();
+    if matches!(&generated, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        return;
+    }
+    assert!(generated.unwrap().success());
+    let requests = Arc::new(ParkingMutex::new(Vec::new()));
+    let received = requests.clone();
+    let app = Router::new().route("/v1/responses", post(move |Json(request): Json<Value>| {
+        let mut recorded = received.lock();
+        let first = recorded.is_empty();
+        recorded.push(request);
+        let output = if first {
+            json!({"type":"function_call", "name":"read_audio", "call_id":"clip-call",
+                "arguments":json!({"path":path,"start":0.25,"end":0.5}).to_string()})
+        } else {
+            json!({"type":"message", "role":"assistant", "content":[{"type":"output_text","text":"done"}]})
+        };
+        async move { Json(json!({"status":"completed", "output":[output],
+            "usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}})) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut config = Config::default();
+    fixture_llm_config(&mut config, &address);
+    config.security.allow_paths = vec![root.path().to_string_lossy().into_owned()];
+    config.tools.builtin.enabled = vec![resolve_tool_name("read_audio")];
+    let model = config.llm.models.get_mut("fixture-model").unwrap();
+    model.api_mode = Some("responses".into());
+    model.stream = Some(false);
+    model.support_hearing = Some(true);
+    let mut silent = model.clone();
+    silent.support_hearing = Some(false);
+    config.llm.models.insert("silent".into(), silent);
+    let state = fixture_state(&root, config).await;
+    for (model, overrides) in [
+        ("fixture-model", None),
+        (
+            "silent",
+            Some(json!({"llm":{"models":{"silent":{"support_hearing":true}}}})),
+        ),
+        (
+            "fixture-model",
+            Some(json!({"llm":{"models":{"fixture-model":{"model":"other"}}}})),
+        ),
+    ] {
+        let mut request: WunderRequest = serde_json::from_value(json!({
+            "user_id":"fixture-user", "session_id":"fixture-thread", "question":"input",
+            "stream":false, "model_name":model, "tool_names":["read_audio"]
+        }))
+        .unwrap();
+        request.is_admin = true;
+        request.config_overrides = overrides;
+        let response = state.kernel.orchestrator.run(request).await.unwrap();
+        assert_eq!(response.answer, "done");
+    }
+    server.abort();
+    let recorded = requests.lock();
+    assert_eq!(recorded.len(), 4);
+    let offered = |request: &Value| {
+        request["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "read_audio"))
+    };
+    assert!(offered(&recorded[0]));
+    let inputs = recorded[1]["input"].as_array().unwrap();
+    let clip = &inputs.last().unwrap()["content"][1];
+    assert_eq!(clip["type"], "input_audio");
+    let wav = STANDARD
+        .decode(
+            clip["audio_url"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("data:audio/wav;base64,")
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(wav.len(), 44 + 12_000);
+    assert!(wav[44..].iter().any(|byte| *byte != 0));
+    assert!(inputs.iter().any(|item| item["output"]
+        .as_str()
+        .is_some_and(|text| text.contains("next_start") && !text.contains("audio_wav"))));
+    for request in &recorded[2..] {
+        assert!(!offered(request));
+        let replay = request.to_string();
+        assert!(
+            !replay.contains("input_audio")
+                && !replay.contains("audio_wav")
+                && !replay.contains("UklGR")
+        );
+    }
+}
+
 fn collect_stream(
     stream: impl Stream<Item = Result<StreamEvent, std::convert::Infallible>> + Send + 'static,
 ) -> (

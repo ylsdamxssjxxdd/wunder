@@ -516,6 +516,50 @@ async fn final_assistant_table_uses_the_completed_markdown_layout() {
 }
 
 #[tokio::test]
+async fn assistant_markdown_is_deferred_until_the_final_answer() {
+    let root = TempRoot::new("assistant_markdown_deferred");
+    let mut app = fixture_app(root.path()).await;
+    app.logs.clear();
+    app.transcript_rows.clear();
+    app.set_transcript_viewport(80, 40);
+    let source = "# Heading\n\n**bold** and `code`";
+    app.merge_assistant_delta(source);
+    let index = app.active_assistant.expect("assistant entry");
+
+    let streaming = app
+        .render_entry_lines(index, false, 80)
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(streaming.contains("**bold** and `code`"), "{streaming}");
+    assert!(app.assistant_markdown_stream.is_some());
+
+    app.set_transcript_viewport(60, 40);
+    let resized = app
+        .render_entry_lines(index, false, 60)
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(resized.contains("**bold** and `code`"), "{resized}");
+
+    app.merge_final_answer(source);
+    let finished = app.render_entry_lines(index, false, 60);
+    let visible = finished
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !visible.contains("**bold**") && !visible.contains("`code`"),
+        "{visible}"
+    );
+    assert!(visible.contains("bold and code"), "{visible}");
+    assert!(app.assistant_markdown_stream.is_none());
+}
+
+#[tokio::test]
 async fn assistant_markdown_blocks_keep_codex_shape_after_streaming() {
     let root = TempRoot::new("assistant_markdown_blocks");
     let mut app = fixture_app(root.path()).await;
@@ -807,12 +851,12 @@ async fn live_reasoning_streams_inline_and_stays_available_in_the_transcript() {
             10102 + index,
         );
     }
-    // Codex shows the thought inline instead of hiding the whole block behind a
-    // disclosure; a long stream still folds instead of flooding the frame.
+    // The live view follows the newest thought; the complete transcript retains
+    // the full stream for review after the round settles.
     let frame = draw_rows(&mut app, 60, 18).join("\n");
     assert!(
-        frame.contains("private-thought-000"),
-        "the live thought is on screen: {frame}"
+        frame.contains("private-thought-059"),
+        "the latest live thought is on screen: {frame}"
     );
     app.finalize_all_markdown_streams();
     assert!(app.handle_transcript_view_key(ctrl(KeyCode::Char('t'))));

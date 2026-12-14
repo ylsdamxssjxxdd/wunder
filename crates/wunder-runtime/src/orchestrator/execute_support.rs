@@ -27,6 +27,7 @@ pub(super) struct ToolExecutionOutcome {
     pub(super) call: ToolCall,
     pub(super) name: String,
     pub(super) result: ToolResultPayload,
+    pub(super) audio_followup: Option<Value>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -167,6 +168,7 @@ pub(super) fn build_planned_tool_calls(
 ) -> ToolPlanningResult {
     let mut planned = Vec::new();
     let mut rejected = Vec::new();
+    let mut audio_clips = 0;
     for mut call in calls {
         let name = call.name.trim();
         if name.is_empty() {
@@ -213,9 +215,17 @@ pub(super) fn build_planned_tool_calls(
             });
             continue;
         }
-        let argument_error = tooling
+        let mut argument_error = tooling
             .and_then(|tooling| tooling.action_bindings.get(&function_name))
             .and_then(|binding| binding.bind(&mut call.arguments).err());
+        if resolved == crate::tools::read_audio_tool::NAME && argument_error.is_none() {
+            audio_clips += 1;
+            if audio_clips > crate::tools::read_audio_tool::MAX_CLIPS_PER_ROUND {
+                argument_error = Some(
+                    "Listen to at most two clips per round; request the rest next round.".into(),
+                );
+            }
+        }
         call.name = resolved.clone();
         planned.push(PlannedToolCall {
             call,

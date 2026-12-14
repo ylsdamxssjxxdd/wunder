@@ -1,8 +1,8 @@
 use super::mcp_pack;
 use super::{
     android_notifications, android_screen, browser_tool, desktop_control,
-    multimodal_generation_tool, phone_control, read_image_tool, thread_control_tool,
-    web_fetch_tool, web_search_tool,
+    multimodal_generation_tool, phone_control, read_audio_tool, read_image_tool,
+    thread_control_tool, web_fetch_tool, web_search_tool,
 };
 use crate::config::Config;
 use crate::core::json_schema::normalize_tool_input_schema;
@@ -757,6 +757,7 @@ pub(crate) fn builtin_tool_specs_with_language(language: &str) -> Vec<ToolSpec> 
                     .optional(),
             ]),
         },
+        read_audio_tool::spec(language),
         ToolSpec {
             name: multimodal_generation_tool::TOOL_GENERATE_SPEECH.to_string(),
             title: None,
@@ -1267,6 +1268,7 @@ pub fn builtin_aliases() -> HashMap<String, String> {
     map.insert("glob".to_string(), "文件名匹配".to_string());
     map.insert("search_content".to_string(), "搜索内容".to_string());
     map.insert("read_file".to_string(), "读取文件".to_string());
+    map.insert(read_audio_tool::ALIAS.into(), read_audio_tool::NAME.into());
     map.insert(
         read_image_tool::TOOL_READ_IMAGE_ALIAS.to_string(),
         read_image_tool::TOOL_READ_IMAGE.to_string(),
@@ -1553,14 +1555,17 @@ fn desktop_builtin_tool_names() -> &'static HashSet<String> {
 }
 
 pub fn filter_tool_names_by_model_capability(
-    allowed_tool_names: HashSet<String>,
-    support_vision: Option<bool>,
+    mut allowed_tool_names: HashSet<String>,
+    model: Option<&crate::config::LlmModelConfig>,
 ) -> HashSet<String> {
+    if !model.is_some_and(read_audio_tool::supported) {
+        read_audio_tool::remove_from(&mut allowed_tool_names);
+    }
     // An omitted capability is common for OpenAI-compatible desktop models.
     // Keep desktop control available until the provider explicitly declares
     // that it cannot accept images; otherwise the desktop checkbox silently
     // disappears from the model tool list.
-    if support_vision != Some(false) {
+    if model.and_then(|model| model.support_vision) != Some(false) {
         return allowed_tool_names;
     }
     allowed_tool_names
@@ -1583,6 +1588,7 @@ pub fn filter_tool_names_by_model_capability(
 mod model_capability_tests {
     use super::filter_tool_names_by_model_capability;
     use super::read_image_tool::TOOL_READ_IMAGE;
+    use crate::config::LlmModelConfig;
     use std::collections::HashSet;
 
     #[test]
@@ -1596,7 +1602,7 @@ mod model_capability_tests {
     #[test]
     fn explicitly_unsupported_vision_removes_desktop_visual_tools() {
         let names = HashSet::from(["桌面控制".to_string(), TOOL_READ_IMAGE.to_string()]);
-        let filtered = filter_tool_names_by_model_capability(names, Some(false));
+        let filtered = without_vision(names);
         assert!(!filtered.contains("桌面控制"));
         assert!(!filtered.contains(TOOL_READ_IMAGE));
     }
@@ -1604,7 +1610,7 @@ mod model_capability_tests {
     #[test]
     fn unsupported_vision_also_removes_phone_frames() {
         let names = HashSet::from(["手机控制".to_string(), TOOL_READ_IMAGE.to_string()]);
-        let filtered = filter_tool_names_by_model_capability(names, Some(false));
+        let filtered = without_vision(names);
         assert!(filtered.is_empty());
     }
 
@@ -1621,9 +1627,17 @@ mod model_capability_tests {
     #[test]
     fn unsupported_vision_also_removes_android_screen_frames() {
         let names = HashSet::from(["安卓屏幕".to_string(), "安卓通知".to_string()]);
-        let filtered = filter_tool_names_by_model_capability(names, Some(false));
+        let filtered = without_vision(names);
         assert!(!filtered.contains("安卓屏幕"));
         assert!(filtered.contains("安卓通知"));
+    }
+
+    fn without_vision(names: HashSet<String>) -> HashSet<String> {
+        let model = LlmModelConfig {
+            support_vision: Some(false),
+            ..Default::default()
+        };
+        filter_tool_names_by_model_capability(names, Some(&model))
     }
 
     #[test]
@@ -2716,6 +2730,11 @@ mod tests {
                 .collect();
             rows.sort_by(|left, right| right.0.cmp(&left.0));
             let total: usize = rows.iter().map(|row| row.0).sum();
+            let audio_chars = rows.iter().find(|row| row.1 == "听音工具").unwrap().0;
+            assert!(
+                audio_chars < 400,
+                "opt-in audio spec grew to {audio_chars} chars"
+            );
             // Ceilings apply to the model-facing projection, not the
             // authoritative schemas. A verbose new tool must not silently
             // add another few thousand tokens to every first turn.
@@ -2741,8 +2760,9 @@ mod tests {
                 "largest model-facing tool spec is {largest} chars in {language}"
             );
             assert!(
-                total < 21_700,
-                "model-facing tool catalogue grew to {total} chars in {language}"
+                total - audio_chars < 21_700,
+                "default model-facing tool catalogue grew to {} chars in {language}",
+                total - audio_chars
             );
             let authoritative_chars: usize = authoritative
                 .iter()

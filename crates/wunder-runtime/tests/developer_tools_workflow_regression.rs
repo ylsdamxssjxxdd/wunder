@@ -106,6 +106,75 @@ async fn invoke(fixture: &ToolFixture, name: &str, args: Value) -> Value {
 }
 
 #[tokio::test]
+async fn read_audio_dispatch_checks_the_actual_model_before_touching_the_file() {
+    use wunder_server::user_tools::{UserToolAlias, UserToolBindings, UserToolKind};
+    let mut bindings = UserToolBindings::default();
+    bindings.alias_map.insert(
+        "听音工具".into(),
+        UserToolAlias {
+            kind: UserToolKind::Skill,
+            owner_id: USER_ID.into(),
+            target: "other".into(),
+        },
+    );
+    let mut fixture = ToolFixture::new();
+    fixture.config.llm.default = "enabled".into();
+    fixture.config.llm.models.insert(
+        "enabled".into(),
+        wunder_server::config::LlmModelConfig {
+            support_hearing: Some(true),
+            ..Default::default()
+        },
+    );
+    for hearing in [None, Some(false)] {
+        fixture
+            .config
+            .llm
+            .models
+            .entry("current".into())
+            .or_default()
+            .support_hearing = hearing;
+        for model in [None, Some("unknown"), Some("current")] {
+            let mut context = fixture.context();
+            context.model_name = model;
+            context.user_tool_bindings = Some(&bindings);
+            for name in ["read_audio", "听音工具"] {
+                let error = execute_tool(&context, name, &json!({"model_name":"enabled"}))
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    wunder_server::i18n::prompt_t("tool.read_audio.disabled")
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn read_audio_dispatch_requires_server_enablement_even_with_hearing() {
+    let mut fixture = ToolFixture::new();
+    fixture.config.server.mode = "server".into();
+    fixture.config.tools.builtin.enabled.clear();
+    let model = fixture
+        .config
+        .llm
+        .models
+        .entry("current".into())
+        .or_default();
+    model.support_hearing = Some(true);
+    let mut context = fixture.context();
+    context.model_name = Some("current");
+    let error = execute_tool(&context, "read_audio", &json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        wunder_server::i18n::prompt_t("error.tool_disabled_or_unavailable")
+    );
+}
+
+#[tokio::test]
 async fn common_developer_tools_complete_a_real_workspace_workflow() {
     let fixture = ToolFixture::new();
 

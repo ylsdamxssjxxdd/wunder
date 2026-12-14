@@ -94,9 +94,9 @@ pub async fn ensure_external_embed_agent_with_runtime(
         tool_access,
         org_units: user_store.list_org_units().unwrap_or_default(),
     };
-    let mut tool_names = compute_allowed_tool_names(user, &context)
-        .into_iter()
-        .collect::<Vec<_>>();
+    let mut allowed = compute_allowed_tool_names(user, &context);
+    crate::tools::read_audio_tool::remove_from(&mut allowed);
+    let mut tool_names = allowed.into_iter().collect::<Vec<_>>();
     tool_names.sort();
 
     let icon = preset

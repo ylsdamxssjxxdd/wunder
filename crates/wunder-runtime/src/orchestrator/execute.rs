@@ -663,7 +663,7 @@ impl Orchestrator {
             );
             let allowed_tool_names = self.filter_tools_for_model_capability(
                 allowed_tool_names,
-                llm_config.support_vision,
+                Some(&llm_config),
             );
             let tool_call_mode = self
                 .resolve_frozen_session_tool_call_mode(&user_id, &session_id, &llm_config)
@@ -858,6 +858,7 @@ impl Orchestrator {
                 .workspace
                 .load_session_context_limit_hint_async(&user_id, &session_id)
                 .await;
+            let mut pending_audio = Vec::new();
             loop {
                 self.yield_queue_slot(&session_id, &emitter, last_round_info).await?;
                 if let Some(max_rounds) = max_rounds {
@@ -1157,7 +1158,9 @@ impl Orchestrator {
                     );
                 }
                 let (mut content, reasoning, usage, mut tool_calls_payload, round_speed, mut output) = loop {
-                    match Box::pin(self.call_llm(
+                    let history_len = messages.len();
+                    messages.append(&mut pending_audio);
+                    let response = Box::pin(self.call_llm(
                             &apply_context_window_limit_hint(
                                 &llm_config,
                                 merge_context_window_limit_hint(context_window_limit_hint, adaptive_recovery_limit_hint),
@@ -1175,8 +1178,13 @@ impl Orchestrator {
                             empty_output_guard.config_override(&llm_config),
                             Some(question.as_str()),
                         ))
-                        .await
-                    {
+                        .await;
+                    if response.is_err() {
+                        pending_audio = messages.split_off(history_len);
+                    } else {
+                        messages.truncate(history_len);
+                    }
+                    match response {
                         Ok(response) => {
                             // 一次请求会短暂持有整份请求体（多 MB）；发完就回收空闲页，
                             // 别让高水位留在进程里。
@@ -1958,6 +1966,7 @@ impl Orchestrator {
                                 call: planned.call,
                                 name: planned.name,
                                 result,
+                                audio_followup: None,
                             });
                         } else {
                             executable_calls.push(planned);
@@ -2022,6 +2031,7 @@ impl Orchestrator {
                             call,
                             name,
                             mut result,
+                            audio_followup,
                         } = outcome;
                         let ToolCall {
                             id,
@@ -2222,6 +2232,12 @@ impl Orchestrator {
                             return Err(OrchestratorError::internal(error.to_string()));
                         }
                         unsettled_tool_calls.complete(event_tool_call_id.as_deref());
+                        if let Some(mut message) = audio_followup.filter(|_| result.ok) {
+                            self.mark_internal_model_context_message(
+                                &mut message, "read_audio_followup", round_info,
+                            );
+                            pending_audio.push(message);
+                        }
                         if let Some(followup_message) = read_image_followup {
                             let mut followup_message = followup_message;
                             self.mark_internal_model_context_message(

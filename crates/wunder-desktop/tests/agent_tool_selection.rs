@@ -107,6 +107,24 @@ fn tool_selection_persists_for_default_agent() {
 }
 
 #[test]
+fn read_audio_is_visible_and_requires_explicit_selection() {
+    let runtime = start_isolated().expect("isolated runtime");
+    let tools = runtime.list_tools().expect("tools");
+    let audio = tools.iter().find(|tool| tool.name == "听音工具").unwrap();
+    assert_eq!(audio.category, "内置工具");
+    assert_eq!(audio.title, "听音工具");
+    let mut selected = runtime.default_agent().unwrap().tool_names;
+    assert!(!selected.contains(&audio.name));
+    selected.push(audio.name.clone());
+    save_tools(&runtime, selected);
+    assert!(runtime
+        .default_agent()
+        .unwrap()
+        .tool_names
+        .contains(&audio.name));
+}
+
+#[test]
 fn desktop_control_is_listed_and_enabled_by_default() {
     let runtime = start_isolated().expect("isolated runtime");
     let tools = runtime.list_tools().expect("tools");

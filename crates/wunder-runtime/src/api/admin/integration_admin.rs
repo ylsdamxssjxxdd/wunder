@@ -1474,6 +1474,23 @@ mod tests {
     }
 
     #[test]
+    fn read_audio_is_visible_but_requires_explicit_admin_enablement() {
+        let mut config = Config::default();
+        let (_, tools) = build_builtin_tools_payload(&config);
+        assert!(tools.iter().any(|tool| {
+            tool["name"]
+                .as_str()
+                .is_some_and(|name| resolve_tool_name(name) == "听音工具")
+                && tool["enabled"] == false
+        }));
+        apply_builtin_tools_update(&mut config, &["read_audio".into()]);
+        assert!(tool_enabled(
+            &build_builtin_tools_payload(&config).1,
+            "听音工具"
+        ));
+    }
+
+    #[test]
     fn apply_builtin_tools_update_moves_browser_toggle_to_dedicated_flag() {
         let mut config = Config::default();
         let browser_tool = admin_browser_tool_name();

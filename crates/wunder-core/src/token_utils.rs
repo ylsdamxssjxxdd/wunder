@@ -180,6 +180,12 @@ pub fn estimate_content_tokens(content: &Value) -> i64 {
             if part_type == "image_url" || map.contains_key("image_url") {
                 return IMAGE_TOKEN_ESTIMATE;
             }
+            if part_type == "input_audio" {
+                if let Some(data) = content.pointer("/input_audio/data").and_then(Value::as_str) {
+                    const WAV_BASE64_BYTES_PER_SECOND: usize = 24_000 * 2 * 4 / 3;
+                    return data.len().div_ceil(WAV_BASE64_BYTES_PER_SECOND / 10) as i64;
+                }
+            }
             if let Some(text) = map.get("text").and_then(Value::as_str) {
                 return approx_token_count(text);
             }

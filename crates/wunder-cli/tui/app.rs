@@ -191,7 +191,7 @@ struct MarkdownCache {
 struct StreamedMarkdownState {
     index: usize,
     wrap_width: usize,
-    collector: super::markdown_stream::MarkdownStreamCollector,
+    collector: super::plain_text_stream::PlainTextStreamCollector,
     preview_lines: Vec<Line<'static>>,
 }
 
@@ -2668,8 +2668,15 @@ impl TuiApp {
     pub fn set_transcript_viewport(&mut self, width: u16, height: u16) {
         let width = width.max(1);
         let height = height.max(1);
-        if self.transcript_viewport_width != width {
-            self.finalize_all_markdown_streams();
+        let width_changed = self.transcript_viewport_width != width;
+        let mut active_streams = Vec::new();
+        if width_changed {
+            if let Some(state) = self.assistant_markdown_stream.as_ref() {
+                active_streams.push((LogKind::Assistant, state.index));
+            }
+            if let Some(state) = self.reasoning_markdown_stream.as_ref() {
+                active_streams.push((LogKind::Reasoning, state.index));
+            }
             for index in [self.active_assistant, self.active_reasoning]
                 .into_iter()
                 .flatten()
@@ -2679,10 +2686,16 @@ impl TuiApp {
                 }
             }
         }
-        if self.transcript_viewport_width != width || self.transcript_viewport_height != height {
+        if width_changed || self.transcript_viewport_height != height {
             self.transcript_viewport_width = width;
             self.transcript_viewport_height = height;
             self.invalidate_transcript_metrics();
+        }
+        for (kind, index) in active_streams {
+            let source = self.logs.get(index).map(|entry| entry.text.clone());
+            if let Some(source) = source {
+                self.stream_markdown_delta(kind, index, source.as_str());
+            }
         }
     }
 
@@ -2826,9 +2839,9 @@ impl TuiApp {
                     self.assistant_markdown_stream = Some(StreamedMarkdownState {
                         index,
                         wrap_width,
-                        collector: super::markdown_stream::MarkdownStreamCollector::new(Some(
+                        collector: super::plain_text_stream::PlainTextStreamCollector::new(
                             wrap_width,
-                        )),
+                        ),
                         preview_lines: Vec::new(),
                     });
                 }
@@ -2843,9 +2856,9 @@ impl TuiApp {
                     self.reasoning_markdown_stream = Some(StreamedMarkdownState {
                         index,
                         wrap_width,
-                        collector: super::markdown_stream::MarkdownStreamCollector::new(Some(
+                        collector: super::plain_text_stream::PlainTextStreamCollector::new(
                             wrap_width,
-                        )),
+                        ),
                         preview_lines: Vec::new(),
                     });
                 }
@@ -2876,11 +2889,10 @@ impl TuiApp {
     fn finalize_markdown_stream_for(&mut self, kind: LogKind, index: usize) {
         match kind {
             LogKind::Assistant => {
-                if let Some(mut state) = self.assistant_markdown_stream.take() {
+                if let Some(state) = self.assistant_markdown_stream.take() {
                     if state.index == index {
-                        let remaining = state.collector.finalize_and_drain();
-                        if !remaining.is_empty() {
-                            self.append_stream_lines(kind, index, remaining);
+                        if let Some(entry) = self.logs.get_mut(index) {
+                            entry.markdown_cache = None;
                         }
                     } else {
                         self.assistant_markdown_stream = Some(state);
@@ -2888,11 +2900,10 @@ impl TuiApp {
                 }
             }
             LogKind::Reasoning => {
-                if let Some(mut state) = self.reasoning_markdown_stream.take() {
+                if let Some(state) = self.reasoning_markdown_stream.take() {
                     if state.index == index {
-                        let remaining = state.collector.finalize_and_drain();
-                        if !remaining.is_empty() {
-                            self.append_stream_lines(kind, index, remaining);
+                        if let Some(entry) = self.logs.get_mut(index) {
+                            entry.markdown_cache = None;
                         }
                     } else {
                         self.reasoning_markdown_stream = Some(state);
@@ -2904,18 +2915,14 @@ impl TuiApp {
     }
 
     fn finalize_all_markdown_streams(&mut self) {
-        if let Some(mut state) = self.assistant_markdown_stream.take() {
-            let index = state.index;
-            let remaining = state.collector.finalize_and_drain();
-            if !remaining.is_empty() {
-                self.append_stream_lines(LogKind::Assistant, index, remaining);
+        if let Some(state) = self.assistant_markdown_stream.take() {
+            if let Some(entry) = self.logs.get_mut(state.index) {
+                entry.markdown_cache = None;
             }
         }
-        if let Some(mut state) = self.reasoning_markdown_stream.take() {
-            let index = state.index;
-            let remaining = state.collector.finalize_and_drain();
-            if !remaining.is_empty() {
-                self.append_stream_lines(LogKind::Reasoning, index, remaining);
+        if let Some(state) = self.reasoning_markdown_stream.take() {
+            if let Some(entry) = self.logs.get_mut(state.index) {
+                entry.markdown_cache = None;
             }
         }
     }

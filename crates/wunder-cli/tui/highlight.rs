@@ -110,42 +110,6 @@ fn theme() -> &'static Theme {
 }
 
 #[cfg(not(target_vendor = "win7"))]
-pub(crate) fn markup_style(scope_names: &[&str]) -> Option<Style> {
-    let highlighter = syntect::highlighting::Highlighter::new(theme());
-    for name in scope_names {
-        let Ok(scope) = syntect::parsing::Scope::new(name) else {
-            continue;
-        };
-        let style = highlighter.style_mod_for_stack(&[scope]);
-        if style.foreground.is_none() && style.font_style.is_none() {
-            continue;
-        }
-        let mut output = Style::default();
-        if let Some(color) = style.foreground {
-            output = output.fg(Color::Rgb(color.r, color.g, color.b));
-        }
-        if let Some(font) = style.font_style {
-            if font.contains(FontStyle::BOLD) {
-                output = output.add_modifier(Modifier::BOLD);
-            }
-            if font.contains(FontStyle::ITALIC) {
-                output = output.add_modifier(Modifier::ITALIC);
-            }
-            if font.contains(FontStyle::UNDERLINE) {
-                output = output.add_modifier(Modifier::UNDERLINED);
-            }
-        }
-        return Some(output);
-    }
-    None
-}
-
-#[cfg(target_vendor = "win7")]
-pub(crate) fn markup_style(_scope_names: &[&str]) -> Option<ratatui::style::Style> {
-    None
-}
-
-#[cfg(not(target_vendor = "win7"))]
 fn syntect_to_ratatui(style: SyntectStyle) -> Style {
     let mut output = Style::default().fg(Color::Rgb(
         style.foreground.r,

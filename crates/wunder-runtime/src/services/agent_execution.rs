@@ -132,11 +132,12 @@ pub(crate) fn normalize_tool_overrides(values: Vec<String>) -> Vec<String> {
 }
 
 pub(crate) fn apply_tool_overrides(
-    allowed: HashSet<String>,
+    mut allowed: HashSet<String>,
     overrides: &[String],
     agent_defaults: &[String],
 ) -> HashSet<String> {
     if overrides.is_empty() {
+        crate::tools::read_audio_tool::remove_from(&mut allowed);
         return allowed;
     }
     if overrides.iter().any(|name| name == TOOL_OVERRIDE_NONE) {

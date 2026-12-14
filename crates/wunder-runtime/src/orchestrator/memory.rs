@@ -1408,7 +1408,7 @@ impl Orchestrator {
                 &skills_snapshot,
                 Some(&user_tool_bindings),
             ),
-            llm_config.support_vision,
+            Some(&llm_config),
         );
         let preview_skill = preview_skill_override.unwrap_or_else(|| {
             agent_id

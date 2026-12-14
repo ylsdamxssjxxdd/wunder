@@ -296,6 +296,18 @@ fn convert_responses_content_part(part: &Value) -> Option<Value> {
             ) {
                 return Some(part.clone());
             }
+            if raw_type == "input_audio" {
+                let audio = map.get("input_audio")?;
+                let format = audio.get("format")?.as_str()?;
+                let data = audio.get("data")?.as_str()?;
+                if !matches!(format, "wav" | "mp3") || data.is_empty() {
+                    return None;
+                }
+                let mime = if format == "mp3" { "mpeg" } else { "wav" };
+                return Some(json!({
+                    "type": "input_audio", "audio_url": format!("data:audio/{mime};base64,{data}")
+                }));
+            }
             if matches!(raw_type.as_str(), "text" | "output_text") {
                 if let Some(text) = map.get("text").and_then(Value::as_str) {
                     return Some(json!({ "type": "input_text", "text": text }));

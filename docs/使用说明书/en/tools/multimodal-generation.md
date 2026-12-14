@@ -1,7 +1,7 @@
 ---
 title: Multimodal Generation
 summary: Model dependencies, arguments, artifact landing rules, returned fields, and failure handling for the speech-generation / speech-to-text / image-generation / video-generation tools.
-updated_at: 2026-11-13
+updated_at: 2026-12-15
 ---
 
 # Multimodal Generation
@@ -33,6 +33,12 @@ You can name a specific model profile or use the default for that type; if neith
 - Required: the text to synthesize (must not be blank after trimming).
 - Optional: output path, model, voice, style instruction, response format, speed.
 - For voice cloning, provide a reference audio clip (a workspace path, or a direct audio URL / path) together with its reference text — both must be supplied together or it errors; an empty reference audio errors immediately.
+
+### Listen to audio
+
+For tone, music or background sounds, enable the separate `read_audio` tool (ear icon) in agent settings. It is off by default. On the server, an administrator must also enable it under built-in tools. The active chat model must accept native audio and have audio input explicitly enabled, or the call is refused. Start a new thread after changing the agent's tool selection. No ASR model is needed.
+
+Provide a readable local `path` and optional `start` and `end` in seconds. FFmpeg extracts the first audio track of an audio or video file. Clips start at zero by default and last 0.025–60 seconds, with at most two clips per model round. Use `next_start`, when returned, to continue. Only the next model request carries the clip to the configured provider. History retains the path and time range, not the recording. Call the tool again to listen again.
 
 ### Speech to text
 
@@ -79,7 +85,7 @@ All four tools use the shared envelope on success, with artifact paths, byte cou
 
 - Do not use it to generate "temporary decoration images" for an answer: artifacts land in the workspace and consume storage.
 - There is no declared length cap on the argument surface: text and prompts are bounded by the upstream model API, and the platform does not truncate them for you.
-- Artifacts are workspace-relative paths; read them back with [Read file](/docs/en/tools/workspace-files/) or [Read image](/docs/en/tools/read-image/). Do not read audio or video directly into the context.
+- Use workspace-relative paths with [Read image](/docs/en/tools/read-image/) for visuals, `read_audio` for sound, or `transcribe_speech` for a transcript.
 - In the Cloud form, generation and landing are also constrained by the sandbox and workspace ownership; they write into the current user's directory.
 - Generation calls are generally slow and expensive: call once per task, adjust parameters as indicated on failure, and do not loop over the same request.
 

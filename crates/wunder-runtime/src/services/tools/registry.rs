@@ -83,6 +83,12 @@ pub(crate) const DESCRIPTORS: &[ToolDescriptor] = &[
         parallel_safe: true,
         arg_aliases: &[("path", "file_path")],
     },
+    ToolDescriptor {
+        canonical: super::read_audio_tool::NAME,
+        kind: ToolKind::Read,
+        parallel_safe: true,
+        arg_aliases: &[("path", "file_path")],
+    },
 ];
 
 /// 按名字（自动解析别名）查找描述符。

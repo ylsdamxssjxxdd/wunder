@@ -230,17 +230,6 @@ pub(crate) fn tool_fold_hint() -> Style {
     secondary_text()
 }
 
-/// Inline code and fenced blocks. A saturated cyan turned every snippet into a
-/// block of neon once a tool result carried one; this is the same blue family as
-/// the accent, stepped back far enough to stay a reading surface.
-pub(crate) fn code_text() -> Style {
-    if rich_color_supported() {
-        degrade(Style::default().fg(Color::Rgb(150, 176, 204)))
-    } else {
-        degrade(Style::default().add_modifier(Modifier::DIM))
-    }
-}
-
 pub(crate) fn success_text() -> Style {
     degrade(Style::default().fg(Color::Green))
 }

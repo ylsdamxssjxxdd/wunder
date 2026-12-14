@@ -91,6 +91,7 @@ const TOOL_RULES: &[(&[&str], &str)] = &[
         ],
         "eye",
     ),
+    (&["听音工具", "read_audio", "read audio"], "ear-listen"),
     (
         &[
             "声转文",
@@ -653,6 +654,12 @@ pub fn tool_card_visual(name: &str, description: &str, category: &str) -> Abilit
     }
     let normalized = match_key(&text);
     let name_normalized = match_key(&name_text);
+    if matches!(name_text.as_str(), "听音工具" | "read_audio" | "read audio") {
+        return AbilityVisual {
+            icon: "ear-listen",
+            tone: "search",
+        };
+    }
     // read_image / generate_image 的专属图标只按工具身份判定：读取文件的
     // 描述会写明「图片请用 read_image」，把描述算进来会让它也变成眼睛。
     if name_text.contains("read_image")
@@ -728,6 +735,7 @@ mod tests {
         assert_eq!(workflow_icon("execute_command"), "terminal");
         assert_eq!(workflow_icon("执行命令"), "terminal");
         assert_eq!(workflow_icon("read_file"), "file-lines");
+        assert_eq!(workflow_icon("read_audio"), "ear-listen");
         assert_eq!(workflow_icon("列出文件"), "folder-open");
         assert_eq!(workflow_icon("web_search"), "magnifying-glass");
         assert_eq!(workflow_icon("generate_image"), "paintbrush");
@@ -791,6 +799,7 @@ mod tests {
             ("浏览器", "window-maximize", "search"),
             ("网页搜索", "magnifying-glass", "general"),
             ("读图工具", "eye", "search"),
+            ("听音工具", "ear-listen", "search"),
             ("图像生成", "paintbrush", "search"),
             ("桌面控制", "computer-mouse", "general"),
             ("手机控制", "smartphone", "general"),
