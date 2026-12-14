@@ -475,25 +475,45 @@ fn should_run_tui(global: &GlobalArgs) -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
 }
 
+async fn query_recent_session_page(
+    runtime: &CliRuntime,
+    offset: usize,
+    limit: i64,
+    search: Option<&str>,
+    workspace_id: Option<&str>,
+) -> Result<wunder_server::ThreadPage> {
+    let catalog = wunder_server::ThreadCatalogService::new((*runtime.state).clone());
+    catalog
+        .list(wunder_server::ThreadListQuery {
+            user_id: runtime.user_id.clone(),
+            offset: offset.min(i64::MAX as usize) as i64,
+            limit,
+            search: search.map(str::to_string),
+            workspace_id: workspace_id.map(str::to_string),
+            ..Default::default()
+        })
+        .await
+}
+
 async fn query_recent_sessions(
     runtime: &CliRuntime,
     limit: i64,
     search: Option<&str>,
     workspace_id: Option<&str>,
 ) -> Result<Vec<wunder_server::ThreadSnapshot>> {
-    let catalog = wunder_server::ThreadCatalogService::new((*runtime.state).clone());
-    let page = catalog
-        .list(wunder_server::ThreadListQuery {
-            user_id: runtime.user_id.clone(),
-            limit,
-            search: search.map(str::to_string),
-            workspace_id: workspace_id.map(str::to_string),
-            ..Default::default()
-        })
-        .await?;
+    let page = query_recent_session_page(runtime, 0, limit, search, workspace_id).await?;
     // The catalog snapshot is the thread directory record; the TUI must not flatten the
     // typed status back into a string, because that is where a second state machine starts.
     Ok(page.items)
+}
+
+pub(crate) async fn list_recent_session_page(
+    runtime: &CliRuntime,
+    offset: usize,
+    limit: usize,
+    search: Option<&str>,
+) -> Result<wunder_server::ThreadPage> {
+    query_recent_session_page(runtime, offset, limit.clamp(1, 100) as i64, search, None).await
 }
 
 /// Threads of one workspace — the resume default. `None` lists every workspace.
@@ -505,22 +525,6 @@ pub(crate) async fn list_recent_sessions_in(
 ) -> Result<Vec<wunder_server::ThreadSnapshot>> {
     let limit = limit.clamp(1, 200) as i64;
     query_recent_sessions(runtime, limit, search, workspace_id).await
-}
-
-pub(crate) async fn list_recent_sessions(
-    runtime: &CliRuntime,
-    limit: usize,
-) -> Result<Vec<wunder_server::ThreadSnapshot>> {
-    list_recent_sessions_searched(runtime, limit, None).await
-}
-
-pub(crate) async fn list_recent_sessions_searched(
-    runtime: &CliRuntime,
-    limit: usize,
-    search: Option<&str>,
-) -> Result<Vec<wunder_server::ThreadSnapshot>> {
-    let limit = limit.clamp(1, 200) as i64;
-    query_recent_sessions(runtime, limit, search, None).await
 }
 
 pub(crate) async fn session_exists(runtime: &CliRuntime, session_id: &str) -> Result<bool> {

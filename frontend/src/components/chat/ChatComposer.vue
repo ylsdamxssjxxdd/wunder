@@ -183,7 +183,7 @@
       <div class="composer-action-row">
         <div class="composer-action-group">
           <!-- 「+」放预设问题（点一下即填入草稿）；常驻状态格只列后台任务与子智能体。 -->
-          <div v-if="!sendRemote" ref="plusMenuAnchorRef" class="composer-anchor">
+          <div ref="plusMenuAnchorRef" class="composer-anchor">
             <button
               class="composer-plus-btn"
               type="button"
@@ -226,11 +226,11 @@
                   <span>{{ t('chat.commandMenu.presetQuestions') }}</span>
                   <i class="fa-solid fa-chevron-right composer-plus-action-caret" aria-hidden="true"></i>
                 </button>
-                <button class="composer-plus-action" type="button" @click="pickWorkspaceFiles">
+                <button v-if="!sendRemote" class="composer-plus-action" type="button" @click="pickWorkspaceFiles">
                   <i class="fa-solid fa-paperclip composer-plus-action-icon" aria-hidden="true"></i>
                   <span>{{ t('chat.composer.uploadFile') }}</span>
                 </button>
-                <button class="composer-plus-action" type="button" @click="pickPhonePhoto">
+                <button v-if="!sendRemote" class="composer-plus-action" type="button" @click="pickPhonePhoto">
                   <i class="fa-solid fa-camera composer-plus-action-icon" aria-hidden="true"></i>
                   <span>{{ t('chat.composer.takePhoto') }}</span>
                 </button>

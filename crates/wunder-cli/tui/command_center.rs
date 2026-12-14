@@ -38,10 +38,10 @@ impl ThreadGroupMode {
         match (self, is_zh) {
             (Self::Parent, true) => "父子谱系",
             (Self::Status, true) => "状态",
-            (Self::Workspace, true) => "工作区",
+            (Self::Workspace, true) => "工作目录",
             (Self::Parent, false) => "Parent",
             (Self::Status, false) => "Status",
-            (Self::Workspace, false) => "Workspace",
+            (Self::Workspace, false) => "Directory",
         }
     }
 }
@@ -99,6 +99,8 @@ impl ThreadStatusFilter {
 pub(crate) struct CommandCenterState {
     pub(crate) sessions: Vec<ThreadSnapshot>,
     pub(crate) selected: usize,
+    pub(crate) show_more_selected: bool,
+    pub(crate) total: usize,
     pub(crate) focused: bool,
     pub(crate) filter: ThreadStatusFilter,
     pub(crate) search: String,
@@ -115,15 +117,18 @@ impl CommandCenterState {
             .iter()
             .position(|item| item.session_id == active_session_id)
             .unwrap_or(0);
+        let total = sessions.len();
         Self {
             sessions,
             selected,
+            show_more_selected: false,
+            total,
             focused: true,
             filter: ThreadStatusFilter::All,
             search: String::new(),
             searching: false,
             help: false,
-            group: ThreadGroupMode::Parent,
+            group: ThreadGroupMode::Workspace,
             force_terminate_pending: None,
         }
     }
@@ -147,14 +152,26 @@ impl CommandCenterState {
         indices
     }
 
+    pub(crate) fn has_more(&self) -> bool {
+        self.sessions.len() < self.total
+    }
+
     pub(crate) fn reconcile_selection(&mut self) {
         let visible = self.visible_indices();
+        if self.show_more_selected && self.has_more() {
+            return;
+        }
+        self.show_more_selected = false;
         if !visible.contains(&self.selected) {
             self.selected = visible.first().copied().unwrap_or(0);
+            self.show_more_selected = visible.is_empty() && self.has_more();
         }
     }
 
     pub(crate) fn selected_session_id(&self) -> Option<String> {
+        if self.show_more_selected {
+            return None;
+        }
         self.visible_indices()
             .contains(&self.selected)
             .then(|| self.sessions.get(self.selected))
@@ -164,20 +181,30 @@ impl CommandCenterState {
 
     pub(crate) fn move_selection(&mut self, step: isize) {
         let visible = self.visible_indices();
-        if visible.is_empty() {
+        let show_more = usize::from(self.has_more());
+        if visible.is_empty() && show_more == 0 {
             self.selected = 0;
+            self.show_more_selected = false;
             return;
         }
-        let current = visible
-            .iter()
-            .position(|index| *index == self.selected)
-            .unwrap_or(0);
+        let current = if self.show_more_selected && self.has_more() {
+            visible.len()
+        } else {
+            visible
+                .iter()
+                .position(|index| *index == self.selected)
+                .unwrap_or(0)
+        };
+        let last = visible.len().saturating_sub(1) + show_more;
         let next = if step < 0 {
             current.saturating_sub(step.unsigned_abs())
         } else {
-            current.saturating_add(step as usize).min(visible.len() - 1)
+            current.saturating_add(step as usize).min(last)
         };
-        self.selected = visible[next];
+        self.show_more_selected = next == visible.len() && self.has_more();
+        if let Some(index) = visible.get(next) {
+            self.selected = *index;
+        }
     }
 
     pub(crate) fn filter_count(&self, filter: ThreadStatusFilter) -> usize {
@@ -198,9 +225,42 @@ fn group_key(mode: ThreadGroupMode, item: &ThreadSnapshot) -> String {
         // Threads of one workspace stay together; a legacy row without a
         // workspace sorts last instead of being hidden.
         ThreadGroupMode::Workspace => item
-            .workspace_id
+            .workspace_path
             .clone()
+            .or_else(|| item.workspace_name.clone())
+            .or_else(|| item.workspace_id.clone())
             .unwrap_or_else(|| "~unassigned".to_string()),
+    }
+}
+
+pub(crate) fn group_label(mode: ThreadGroupMode, item: &ThreadSnapshot, is_zh: bool) -> String {
+    match mode {
+        ThreadGroupMode::Parent => item.parent_session_id.clone().unwrap_or_else(|| {
+            if is_zh {
+                "主任务".to_string()
+            } else {
+                "Main tasks".to_string()
+            }
+        }),
+        ThreadGroupMode::Status => status_label(item.status, is_zh).to_string(),
+        ThreadGroupMode::Workspace => item
+            .workspace_path
+            .as_deref()
+            .map(|path| {
+                crate::path_display::format_directory_display(
+                    std::path::Path::new(path),
+                    None,
+                    None,
+                )
+            })
+            .or_else(|| workspace_cell(item))
+            .unwrap_or_else(|| {
+                if is_zh {
+                    "未分配工作目录".to_string()
+                } else {
+                    "Unassigned directory".to_string()
+                }
+            }),
     }
 }
 
@@ -280,11 +340,12 @@ pub(crate) fn pending_reason_label(reason: ThreadPendingReason, is_zh: bool) -> 
 
 fn searchable_text(item: &ThreadSnapshot) -> String {
     format!(
-        "{} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {}",
         item.session_id,
         item.title,
         item.status.as_str(),
         item.workspace_name.as_deref().unwrap_or_default(),
+        item.workspace_path.as_deref().unwrap_or_default(),
         item.workspace_id.as_deref().unwrap_or_default(),
         item.spawn_label.as_deref().unwrap_or_default(),
         item.parent_session_id.as_deref().unwrap_or_default(),
@@ -305,6 +366,7 @@ mod tests {
             agent_id: None,
             workspace_id: Some("ws_fixture".to_string()),
             workspace_name: Some("fixture".to_string()),
+            workspace_path: Some("/fixture".to_string()),
             workspace_color: Some("blue".to_string()),
             parent_session_id: None,
             spawn_label: None,
@@ -408,24 +470,58 @@ mod tests {
     }
 
     #[test]
+    fn show_more_is_a_selectable_tail_row() {
+        let mut state = CommandCenterState::new(
+            vec![
+                item("a", ThreadStatus::Ready),
+                item("b", ThreadStatus::Ready),
+            ],
+            "a",
+        );
+        state.total = 3;
+        state.move_selection(1);
+        assert_eq!(state.selected_session_id().as_deref(), Some("b"));
+        state.move_selection(1);
+        assert!(state.show_more_selected);
+        assert_eq!(state.selected_session_id(), None);
+        state.move_selection(1);
+        assert!(state.show_more_selected, "the tail clamps at Show more");
+        state.move_selection(-1);
+        assert_eq!(state.selected_session_id().as_deref(), Some("b"));
+        state.show_more_selected = true;
+        state.total = 2;
+        state.reconcile_selection();
+        assert!(!state.show_more_selected);
+        assert_eq!(state.selected_session_id().as_deref(), Some("b"));
+    }
+
+    #[test]
     fn workspace_grouping_replaces_the_agent_grouping() {
         // Three labels, and the third is the workspace: agent identity is gone.
         assert_eq!(ThreadGroupMode::Parent.next(), ThreadGroupMode::Status);
         assert_eq!(ThreadGroupMode::Status.next(), ThreadGroupMode::Workspace);
         assert_eq!(ThreadGroupMode::Workspace.next(), ThreadGroupMode::Parent);
-        assert_eq!(ThreadGroupMode::Workspace.label(true), "工作区");
+        assert_eq!(ThreadGroupMode::Workspace.label(true), "工作目录");
 
         let mut alpha = item("alpha-one", ThreadStatus::Ready);
         alpha.workspace_id = Some("ws_alpha".to_string());
         alpha.workspace_name = Some("alpha".to_string());
+        alpha.workspace_path = Some("/work/alpha".to_string());
         let mut beta = item("beta-one", ThreadStatus::Ready);
         beta.workspace_id = Some("ws_beta".to_string());
         beta.workspace_name = Some("beta".to_string());
+        beta.workspace_path = Some("/work/beta".to_string());
         let mut legacy = item("legacy", ThreadStatus::Ready);
         legacy.workspace_id = None;
         legacy.workspace_name = None;
+        legacy.workspace_path = None;
 
         let state = CommandCenterState::new(vec![beta, alpha, legacy], "none");
+        assert_eq!(state.group, ThreadGroupMode::Workspace);
+        assert_eq!(
+            group_label(state.group, &state.sessions[1], false),
+            "/work/alpha"
+        );
         let state = {
             let mut state = state;
             state.group = ThreadGroupMode::Workspace;

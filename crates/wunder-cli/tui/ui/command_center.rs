@@ -152,6 +152,77 @@ fn tunnel_tone(phase: crate::interlink_tunnel::TunnelPhase, dropped_frames: u64)
     theme::secondary_text()
 }
 
+enum TaskDisplayRow {
+    Group { label: String, count: usize },
+    Task(usize),
+    ShowMore,
+}
+
+impl TaskDisplayRow {
+    fn height(&self, compact: bool) -> usize {
+        match self {
+            Self::Task(_) if compact => 2,
+            _ => 1,
+        }
+    }
+}
+
+fn display_rows(view: &CommandCenterView) -> Vec<TaskDisplayRow> {
+    let mut counts = std::collections::HashMap::new();
+    for row in &view.rows {
+        *counts.entry(row.group.as_str()).or_insert(0usize) += 1;
+    }
+    let mut entries = Vec::new();
+    let mut previous_group = None;
+    for (index, row) in view.rows.iter().enumerate() {
+        if previous_group != Some(row.group.as_str()) {
+            let count = counts.get(row.group.as_str()).copied().unwrap_or(0);
+            entries.push(TaskDisplayRow::Group {
+                label: row.group.clone(),
+                count,
+            });
+            previous_group = Some(row.group.as_str());
+        }
+        entries.push(TaskDisplayRow::Task(index));
+    }
+    if view.show_more {
+        entries.push(TaskDisplayRow::ShowMore);
+    }
+    entries
+}
+
+fn display_page(
+    entries: &[TaskDisplayRow],
+    selected: usize,
+    capacity: usize,
+    compact: bool,
+) -> (usize, usize) {
+    if entries.is_empty() || capacity == 0 {
+        return (0, 0);
+    }
+    let selected = selected.min(entries.len() - 1);
+    let mut start = selected;
+    let mut end = selected + 1;
+    let mut used = entries[selected].height(compact).min(capacity);
+    while start > 0 {
+        let height = entries[start - 1].height(compact);
+        if used + height > capacity {
+            break;
+        }
+        start -= 1;
+        used += height;
+    }
+    while end < entries.len() {
+        let height = entries[end].height(compact);
+        if used + height > capacity {
+            break;
+        }
+        used += height;
+        end += 1;
+    }
+    (start, end)
+}
+
 fn draw_rows(
     frame: &mut Frame,
     area: Rect,
@@ -159,102 +230,108 @@ fn draw_rows(
     is_zh: bool,
     compact: bool,
 ) -> Vec<(String, Rect)> {
-    if compact {
-        return draw_compact_rows(frame, area, view, is_zh);
-    }
     let header = if view.searching {
         format!(
             "{} › {}",
             if is_zh { "搜索" } else { "Search" },
             view.search
         )
-    } else if view.rows.is_empty() {
-        if is_zh {
-            "没有匹配的线程".to_string()
-        } else {
-            "No matching threads".to_string()
-        }
-    } else {
-        if is_zh {
-            "任务                          工作区           状态       更新时间".to_string()
-        } else {
-            "Tasks                         Workspace        Status     Updated".to_string()
-        }
-    };
-    let mut lines = vec![Line::from(Span::styled(header, theme::secondary_text()))];
-    let capacity = usize::from(area.height.saturating_sub(1));
-    let selected = view
-        .rows
-        .iter()
-        .position(|row| view.selected_session_id.as_deref() == Some(row.session_id.as_str()))
-        .unwrap_or(0);
-    let start = selected.saturating_sub(capacity.saturating_sub(1));
-    let mut hits = Vec::new();
-    for (offset, row) in view.rows.iter().skip(start).take(capacity).enumerate() {
-        lines.push(row_line(
-            row,
-            view.selected_session_id.as_deref() == Some(row.session_id.as_str()),
-            area.width,
-            is_zh,
-        ));
-        hits.push((
-            row.session_id.clone(),
-            Rect::new(area.x, area.y + 1 + offset as u16, area.width, 1),
-        ));
-    }
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::NONE)),
-        area,
-    );
-    hits
-}
-
-fn draw_compact_rows(
-    frame: &mut Frame,
-    area: Rect,
-    view: &CommandCenterView,
-    is_zh: bool,
-) -> Vec<(String, Rect)> {
-    let header = if view.searching {
-        format!(
-            "{} › {}",
-            if is_zh { "搜索" } else { "Search" },
-            view.search
-        )
-    } else if view.rows.is_empty() {
+    } else if view.rows.is_empty() && !view.show_more {
         if is_zh {
             "没有匹配的任务".to_string()
         } else {
             "No matching tasks".to_string()
         }
-    } else if is_zh {
+    } else if compact || is_zh {
         "任务".to_string()
     } else {
-        "Tasks".to_string()
+        "Tasks                         Workspace        Status     Updated".to_string()
     };
+    let entries = display_rows(view);
+    let selected = if view.show_more_selected {
+        entries.len().saturating_sub(1)
+    } else {
+        entries
+            .iter()
+            .position(|entry| {
+                matches!(entry, TaskDisplayRow::Task(index) if view.rows.get(*index).is_some_and(|row| {
+                    view.selected_session_id.as_deref() == Some(row.session_id.as_str())
+                }))
+            })
+            .unwrap_or(0)
+    };
+    let capacity = usize::from(area.height.saturating_sub(1));
+    let (start, end) = display_page(&entries, selected, capacity, compact);
     let mut lines = vec![Line::from(Span::styled(header, theme::secondary_text()))];
-    let capacity = usize::from(area.height.saturating_sub(1)) / 2;
-    let selected = view
-        .rows
-        .iter()
-        .position(|row| view.selected_session_id.as_deref() == Some(row.session_id.as_str()))
-        .unwrap_or(0);
-    let start = selected.saturating_sub(capacity.saturating_sub(1));
     let mut hits = Vec::new();
-    for (offset, row) in view.rows.iter().skip(start).take(capacity).enumerate() {
-        let selected = view.selected_session_id.as_deref() == Some(row.session_id.as_str());
-        lines.extend(compact_row_lines(row, selected, view.focused, area.width));
-        hits.push((
-            row.session_id.clone(),
-            Rect::new(
-                area.x,
-                area.y + 1 + (offset * 2) as u16,
-                area.width,
-                2.min(area.height.saturating_sub(1 + (offset * 2) as u16)),
-            ),
-        ));
+    for entry in &entries[start..end] {
+        match entry {
+            TaskDisplayRow::Group { label, count } => {
+                let count = count.to_string();
+                let budget = usize::from(area.width).saturating_sub(count.width() + 2);
+                let label = if view.group_is_directory {
+                    crate::path_display::format_directory_display(
+                        std::path::Path::new(label),
+                        None,
+                        Some(budget),
+                    )
+                } else {
+                    truncate(label, budget)
+                };
+                lines.push(Line::from(Span::styled(
+                    format!("{label}  {count}"),
+                    theme::secondary_text(),
+                )));
+            }
+            TaskDisplayRow::Task(index) => {
+                let row = &view.rows[*index];
+                let selected = view.selected_session_id.as_deref() == Some(row.session_id.as_str());
+                if compact {
+                    lines.extend(compact_row_lines(row, selected, view.focused, area.width));
+                } else {
+                    lines.push(row_line(row, selected, area.width, is_zh));
+                }
+                let height = entry.height(compact) as u16;
+                let row = lines.len() - usize::from(height);
+                hits.push((
+                    view.rows[*index].session_id.clone(),
+                    Rect::new(area.x, area.y + row as u16, area.width, height),
+                ));
+            }
+            TaskDisplayRow::ShowMore => {
+                let selected = view.show_more_selected;
+                let style = if selected {
+                    theme::popup_selected()
+                } else {
+                    Style::default()
+                };
+                let marker = if selected { "›" } else { " " };
+                let label = if view.search.trim().is_empty() {
+                    if is_zh {
+                        "显示更多"
+                    } else {
+                        "Show more"
+                    }
+                } else if is_zh {
+                    "显示更多匹配"
+                } else {
+                    "Show more matches"
+                };
+                lines.push(Line::from(Span::styled(
+                    truncate(&format!("{marker}   {label}"), usize::from(area.width)),
+                    style,
+                )));
+                hits.push((
+                    String::new(),
+                    Rect::new(area.x, area.y + (lines.len() - 1) as u16, area.width, 1),
+                ));
+            }
+        }
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::NONE)),
+        area,
+    );
     hits
 }
 
@@ -555,13 +632,13 @@ fn draw_footer(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: b
             "Press x again to force-stop the selected thread  Any other key cancels"
         }
     } else if docked && is_zh {
-        "↑↓ 选择  Enter 打开  → 聊天  ? 帮助"
+        "↑↓  Enter 打开  → 聊天  Esc 退出"
     } else if docked {
-        "↑↓ move  Enter open  → chat  ? help"
+        "↑↓  Enter open  → chat  Esc exit"
     } else if is_zh {
-        "↑↓ 选择  Enter 打开  →/Esc 聊天  q 关闭  ? 帮助"
+        "↑↓ 选择  Enter 打开  → 聊天  Esc 退出  ? 帮助"
     } else {
-        "↑↓ select  Enter open  →/Esc chat  q close  ? help"
+        "↑↓ select  Enter open  → chat  Esc exit  ? help"
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(text, theme::secondary_text())))
@@ -572,9 +649,9 @@ fn draw_footer(frame: &mut Frame, area: Rect, view: &CommandCenterView, is_zh: b
 
 fn draw_help(frame: &mut Frame, area: Rect, is_zh: bool) {
     let text = if is_zh {
-        "任务中心\n\n宽终端左侧显示任务，右侧保持当前会话；窄终端按焦点切换两区。\n\n↑↓ / PageUp PageDown：选择任务\nEnter：打开选中任务并聚焦聊天，任务区保持显示\n→ / l 或 Esc：聚焦右侧聊天\n←：从空白输入框重新聚焦任务区\nTab / Shift+Tab：切换状态筛选\ng：循环父子谱系、状态、工作区分组\n/：搜索标题、工作区或会话\nt：查看选中线程轨迹\nx：强制终止选中线程（再按一次 x 确认，其他键取消）\nr：刷新任务目录\nq：关闭任务中心\n\n按 Esc 或 ? 返回"
+        "任务中心\n\n宽终端左侧显示任务，右侧保持当前会话；窄终端按焦点切换两区。\n\n↑↓ / PageUp PageDown：选择任务\nEnter：打开选中任务并聚焦聊天，任务区保持显示\n→ / l：聚焦右侧聊天并保留任务区\nEsc：退出任务中心并恢复完整聊天\n←：从空白输入框重新聚焦任务区\nTab / Shift+Tab：切换状态筛选\ng：循环父子谱系、状态、工作目录分组\n/：搜索标题、工作区或会话\nt：查看选中线程轨迹\nx：强制终止选中线程（再按一次 x 确认，其他键取消）\nr：刷新任务目录\nq：关闭任务中心\n\n按 Esc 或 ? 返回"
     } else {
-        "Threads\n\nWide terminals keep tasks on the left and the current chat on the right; narrow terminals switch between them by focus.\n\n↑↓ / PageUp PageDown: select a task\nEnter: open the selected task and focus chat; keep the task dock visible\n→ / l or Esc: focus the chat\n←: focus tasks again from an empty composer\nTab / Shift+Tab: change the status filter\ng: cycle parent/status/workspace grouping\n/: search title, workspace, or session\nt: inspect selected trajectory\nx: force-stop the selected thread (press x again to confirm; any other key cancels)\nr: refresh the task directory\nq: close the task center\n\nPress Esc or ? to return"
+        "Threads\n\nWide terminals keep tasks on the left and the current chat on the right; narrow terminals switch between them by focus.\n\n↑↓ / PageUp PageDown: select a task\nEnter: open the selected task and focus chat; keep the task dock visible\n→ / l: focus chat and keep the task dock\nEsc: close the task center and restore the full chat\n←: focus tasks again from an empty composer\nTab / Shift+Tab: change the status filter\ng: cycle parent/status/directory grouping\n/: search title, workspace, or session\nt: inspect selected trajectory\nx: force-stop the selected thread (press x again to confirm; any other key cancels)\nr: refresh the task directory\nq: close the task center\n\nPress Esc or ? to return"
     };
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
 }
@@ -602,6 +679,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grouped_pages_keep_the_selected_row_and_show_more_reachable() {
+        let entries = vec![
+            TaskDisplayRow::Group {
+                label: "/work/alpha".into(),
+                count: 2,
+            },
+            TaskDisplayRow::Task(0),
+            TaskDisplayRow::Task(1),
+            TaskDisplayRow::ShowMore,
+        ];
+        assert_eq!(display_page(&entries, 1, 4, true), (0, 2));
+        assert_eq!(display_page(&entries, 3, 4, true), (2, 4));
+        assert_eq!(display_page(&entries, 3, 5, true), (1, 4));
+    }
+
+    #[test]
     fn narrow_rows_never_exceed_terminal_columns() {
         let row = CommandCenterRow {
             session_id: "thread-a".into(),
@@ -610,6 +703,7 @@ mod tests {
             marker: '!',
             updated_at: "00:00".into(),
             workspace: Some("很长的中文工作区名字".into()),
+            group: "/fixture".into(),
             workspace_color: Some("blue".into()),
             workspace_id: Some("ws_fixture".into()),
             parent: Some("parent".into()),
@@ -648,6 +742,7 @@ mod tests {
             marker: '○',
             updated_at: "12:00".into(),
             workspace: Some("wunder".into()),
+            group: "/fixture".into(),
             workspace_color: None,
             workspace_id: None,
             parent: None,

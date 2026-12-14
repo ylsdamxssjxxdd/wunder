@@ -3,7 +3,7 @@ export default {
   'interlink.operation.waitApproval': '等待本地设备确认',
   'interlink.operation.expired': '设备未及时确认，请重新发起操作',
   'interlink.operation.timeout': '等待设备响应超时，请先核对操作结果再重试',
-  'interlink.operation.sendHint': '发送到所选设备，需在该设备上确认',
+  'interlink.operation.sendHint': '发送到所选设备的工作线程',
   'interlink.operation.noUpload': '远程线程不支持上传附件，请使用设备工作区中的文件。',
   'chat.subagentPool.title': '子智能体',
   'chat.subagentPool.empty': '暂无子智能体',

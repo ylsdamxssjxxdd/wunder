@@ -451,20 +451,23 @@ pub async fn issue(
         .unwrap_or_else(|| format!("cmd_{}", Uuid::new_v4().simple()));
     let _command = command_lock(&command_id).lock().await;
 
-    // Approval precedence (docs §7.3 2): admin force > hard rule > server
-    // default list > kind default.
-    // Driving one's own cloud thread is ordinary authenticated chat admission.
-    // The local-device approval boundary applies to C2L; cloud workspace writes
-    // still require an explicit ticket, and in-thread tool approvals stay intact.
+    // Authenticated cloud-to-local control does not pause for a local prompt;
+    // the capability intersection and per-device disable policy still gate it.
+    // Other directions retain the documented approval precedence:
+    // admin force > hard rule > server default list > kind default.
+    // Driving one's own cloud thread is ordinary authenticated chat admission;
+    // tool approvals inside that thread remain governed by its approval mode.
+    // Cloud-side workspace writes retain their explicit approval ticket.
     let own_cloud_thread = spec.to_node == "cloud" && command_level(kind) == "L1";
-    let requires_approval = node.policy.forces_approval(kind)
-        || (!own_cloud_thread
-            && (requires_hard_approval(kind)
-                || limits
-                    .require_approval_defaults
-                    .iter()
-                    .any(|item| item == kind)
-                || default_approval));
+    let requires_approval = spec.direction != DIRECTION_C2L
+        && (node.policy.forces_approval(kind)
+            || (!own_cloud_thread
+                && (requires_hard_approval(kind)
+                    || limits
+                        .require_approval_defaults
+                        .iter()
+                        .any(|item| item == kind)
+                    || default_approval)));
 
     let args_digest_base = digest::digest_args(kind, spec.args);
 

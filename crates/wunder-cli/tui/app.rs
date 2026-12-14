@@ -27,6 +27,8 @@ use wunder_server::user_tools::UserMcpServer;
 use wunder_server::ThreadChangeFrame;
 
 const LOCAL_THREAD_LEASE_TTL_S: f64 = 15.0;
+const COMMAND_CENTER_PAGE_SIZE: usize = 20;
+const COMMAND_CENTER_MAX_LOADED: usize = 200;
 
 use crate::args::GlobalArgs;
 use crate::command_session_display::{
@@ -347,6 +349,7 @@ pub struct CommandCenterRow {
     /// Workspace cell: the folder's display name, its colour, and the id it
     /// groups under. `agent` is gone with multi-agent: the row is a task.
     pub workspace: Option<String>,
+    pub group: String,
     pub workspace_color: Option<String>,
     pub workspace_id: Option<String>,
     pub parent: Option<String>,
@@ -375,6 +378,9 @@ pub struct CommandCenterView {
     pub rows: Vec<CommandCenterRow>,
     pub selected_session_id: Option<String>,
     pub focused: bool,
+    pub show_more: bool,
+    pub show_more_selected: bool,
+    pub group_is_directory: bool,
     pub filter: String,
     pub filter_counts: Vec<(String, usize)>,
     pub search: String,
@@ -2403,6 +2409,7 @@ impl TuiApp {
                 marker,
                 updated_at: format_session_timestamp(item.updated_at.max(item.last_message_at)),
                 workspace: crate::tui::command_center::workspace_cell(item),
+                group: crate::tui::command_center::group_label(center.group, item, is_zh),
                 workspace_color: item.workspace_color.clone(),
                 workspace_id: item.workspace_id.clone(),
                 parent: item.parent_session_id.clone(),
@@ -2446,6 +2453,10 @@ impl TuiApp {
             rows,
             selected_session_id: center.selected_session_id(),
             focused: center.focused,
+            show_more: center.has_more(),
+            show_more_selected: center.show_more_selected && center.has_more(),
+            group_is_directory: center.group
+                == crate::tui::command_center::ThreadGroupMode::Workspace,
             filter: center.filter.label(is_zh).to_string(),
             filter_counts: ThreadStatusFilter::ALL
                 .iter()
@@ -3071,8 +3082,10 @@ impl TuiApp {
             self.focus_command_center();
             return Ok(());
         }
-        let sessions = crate::list_recent_sessions(&self.runtime, 120).await?;
-        if sessions.is_empty() {
+        let page =
+            crate::list_recent_session_page(&self.runtime, 0, COMMAND_CENTER_PAGE_SIZE, None)
+                .await?;
+        if page.items.is_empty() {
             self.push_log(
                 LogKind::Info,
                 crate::locale::tr(
@@ -3086,7 +3099,9 @@ impl TuiApp {
         }
         self.shortcuts_visible = false;
         self.resume_picker = None;
-        self.command_center = Some(CommandCenterState::new(sessions, self.session_id.as_str()));
+        let mut center = CommandCenterState::new(page.items, self.session_id.as_str());
+        center.total = (page.total.max(0) as usize).min(COMMAND_CENTER_MAX_LOADED);
+        self.command_center = Some(center);
         self.refresh_command_center_statuses();
         Ok(())
     }
@@ -3099,13 +3114,22 @@ impl TuiApp {
         let search = previous.search.trim().to_string();
         // Keyword search runs at the catalog service level so matches beyond
         // the first store page are reachable; an empty term lists normally.
-        let sessions = if search.is_empty() {
-            crate::list_recent_sessions(&self.runtime, 120).await?
-        } else {
-            crate::list_recent_sessions_searched(&self.runtime, 100, Some(&search)).await?
-        };
-        let mut refreshed = CommandCenterState::new(sessions, self.session_id.as_str());
+        let limit = previous
+            .sessions
+            .len()
+            .max(COMMAND_CENTER_PAGE_SIZE)
+            .min(100);
+        let page = crate::list_recent_session_page(
+            &self.runtime,
+            0,
+            limit,
+            (!search.is_empty()).then_some(search.as_str()),
+        )
+        .await?;
+        let mut refreshed = CommandCenterState::new(page.items, self.session_id.as_str());
+        refreshed.total = (page.total.max(0) as usize).min(COMMAND_CENTER_MAX_LOADED);
         refreshed.focused = previous.focused;
+        refreshed.show_more_selected = previous.show_more_selected;
         refreshed.filter = previous.filter;
         refreshed.search = previous.search;
         refreshed.searching = previous.searching;
@@ -3122,6 +3146,48 @@ impl TuiApp {
         }
         refreshed.reconcile_selection();
         self.command_center = Some(refreshed);
+        Ok(())
+    }
+
+    async fn show_more_command_center(&mut self) -> Result<()> {
+        let Some((offset, search)) = self.command_center.as_ref().map(|center| {
+            (
+                center.sessions.len(),
+                (!center.search.trim().is_empty()).then(|| center.search.trim().to_string()),
+            )
+        }) else {
+            return Ok(());
+        };
+        if offset >= COMMAND_CENTER_MAX_LOADED {
+            return Ok(());
+        }
+        let page = crate::list_recent_session_page(
+            &self.runtime,
+            offset,
+            COMMAND_CENTER_PAGE_SIZE,
+            search.as_deref(),
+        )
+        .await?;
+        let Some(center) = self.command_center.as_mut() else {
+            return Ok(());
+        };
+        let known = center
+            .sessions
+            .iter()
+            .map(|item| item.session_id.clone())
+            .collect::<HashSet<_>>();
+        center.sessions.extend(
+            page.items
+                .into_iter()
+                .filter(|item| !known.contains(&item.session_id)),
+        );
+        center.total = (page.total.max(0) as usize).min(COMMAND_CENTER_MAX_LOADED);
+        center.show_more_selected = center.has_more();
+        if !center.show_more_selected {
+            center.selected = center.visible_indices().last().copied().unwrap_or(0);
+        }
+        center.reconcile_selection();
+        self.request_redraw();
         Ok(())
     }
 
@@ -3205,7 +3271,8 @@ impl TuiApp {
             center.force_terminate_pending = None;
         }
         match key.code {
-            KeyCode::Esc | KeyCode::Right => self.focus_conversation(),
+            KeyCode::Esc => self.close_command_center(),
+            KeyCode::Right => self.focus_conversation(),
             KeyCode::Char('l') if key.modifiers.is_empty() => self.focus_conversation(),
             KeyCode::Char('q') if key.modifiers.is_empty() => self.close_command_center(),
             KeyCode::Up => center.move_selection(-1),
@@ -3213,9 +3280,13 @@ impl TuiApp {
             KeyCode::PageUp => center.move_selection(-8),
             KeyCode::PageDown => center.move_selection(8),
             KeyCode::Home => {
-                center.selected = center.visible_indices().first().copied().unwrap_or(0)
+                center.selected = center.visible_indices().first().copied().unwrap_or(0);
+                center.show_more_selected = false;
             }
-            KeyCode::End => center.selected = center.visible_indices().last().copied().unwrap_or(0),
+            KeyCode::End => {
+                center.selected = center.visible_indices().last().copied().unwrap_or(0);
+                center.show_more_selected = center.has_more();
+            }
             KeyCode::Tab => {
                 center.filter = center
                     .filter
@@ -3262,7 +3333,9 @@ impl TuiApp {
                 }
             }
             KeyCode::Enter => {
-                if let Some(target) = center.selected_session_id() {
+                if center.show_more_selected && center.has_more() {
+                    self.show_more_command_center().await?;
+                } else if let Some(target) = center.selected_session_id() {
                     self.focus_conversation();
                     self.resume_to_session(target.as_str()).await?;
                 }
@@ -6987,14 +7060,17 @@ impl TuiApp {
                     .find(|(_, area)| area.contains(point))
                     .map(|(session_id, _)| session_id.clone());
                 if let (Some(center), Some(target)) = (self.command_center.as_mut(), target) {
-                    if let Some(index) = center
+                    if target.is_empty() {
+                        center.show_more_selected = center.has_more();
+                    } else if let Some(index) = center
                         .sessions
                         .iter()
                         .position(|item| item.session_id == target)
                     {
                         center.selected = index;
-                        center.force_terminate_pending = None;
+                        center.show_more_selected = false;
                     }
+                    center.force_terminate_pending = None;
                 }
                 self.request_redraw();
             }

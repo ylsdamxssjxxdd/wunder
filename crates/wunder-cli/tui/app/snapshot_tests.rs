@@ -1254,6 +1254,7 @@ async fn a_finished_terminal_does_not_hide_live_work_or_a_new_catalog_run() {
         agent_id: None,
         workspace_id: None,
         workspace_name: None,
+        workspace_path: None,
         workspace_color: None,
         parent_session_id: None,
         spawn_label: None,
@@ -2338,26 +2339,136 @@ async fn narrow_command_center_switches_between_tasks_and_chat_by_focus() {
         .expect("open command center");
 
     let tasks = draw_rows(&mut app, 60, 24).join("\n");
-    assert!(tasks.contains("Group: Parent"), "{tasks}");
+    assert!(tasks.contains("Group: Directory"), "{tasks}");
     assert!(!tasks.contains("Three tests pass"), "{tasks}");
 
-    app.handle_command_center_key(key(KeyCode::Esc))
+    app.handle_command_center_key(key(KeyCode::Right))
         .await
         .expect("focus chat");
     assert!(app.command_center_open());
     assert!(!app.command_center_focused());
     let chat = draw_rows(&mut app, 60, 24).join("\n");
     assert!(chat.contains("Three tests pass"), "{chat}");
-    assert!(!chat.contains("Group: Parent"), "{chat}");
+    assert!(!chat.contains("Group: Directory"), "{chat}");
 
     app.on_key(key(KeyCode::Left))
         .await
         .expect("focus tasks from the empty composer");
     assert!(app.command_center_focused());
-    app.handle_command_center_key(key(KeyCode::Char('q')))
+    app.handle_command_center_key(key(KeyCode::Esc))
         .await
-        .expect("close the dock");
+        .expect("Esc restores the full chat");
     assert!(!app.command_center_open());
+    assert!(!app.command_center_focused());
+    let restored = draw_rows(&mut app, 60, 24).join("\n");
+    assert!(restored.contains("Three tests pass"), "{restored}");
+    assert!(!restored.contains("Group: Directory"), "{restored}");
+}
+
+#[tokio::test]
+async fn command_center_groups_tasks_by_workspace_directory() {
+    let root = TempRoot::new("command_center_directories");
+    let mut app = fixture_app(root.path()).await;
+    app.runtime
+        .state
+        .storage
+        .upsert_workspace(&wunder_server::storage::WorkspaceRecord {
+            workspace_id: app.runtime.workspace.workspace_id.clone(),
+            user_id: app.runtime.user_id.clone(),
+            name: app.runtime.workspace.name.clone(),
+            root_path: app
+                .runtime
+                .workspace
+                .root_path
+                .to_string_lossy()
+                .to_string(),
+            icon: "folder".to_string(),
+            color: "blue".to_string(),
+            sort_index: 0,
+            created_at: 0.0,
+            updated_at: 0.0,
+        })
+        .expect("persist current workspace");
+    crate::ensure_cli_session_record(&app.runtime, app.session_id.as_str(), Some("current task"))
+        .await
+        .expect("seed current workspace");
+    let other_root = root.path().join("other-workspace");
+    fs::create_dir_all(&other_root).expect("create other workspace");
+    app.runtime
+        .state
+        .workspace
+        .register_workspace_root("ws_other", other_root.to_string_lossy().as_ref());
+    let mut other_runtime = app.runtime.clone();
+    other_runtime.workspace = CliWorkspace {
+        workspace_id: "ws_other".to_string(),
+        root_path: other_root,
+        name: "other".to_string(),
+    };
+    other_runtime
+        .state
+        .storage
+        .upsert_workspace(&wunder_server::storage::WorkspaceRecord {
+            workspace_id: other_runtime.workspace.workspace_id.clone(),
+            user_id: other_runtime.user_id.clone(),
+            name: other_runtime.workspace.name.clone(),
+            root_path: other_runtime
+                .workspace
+                .root_path
+                .to_string_lossy()
+                .to_string(),
+            icon: "folder".to_string(),
+            color: "green".to_string(),
+            sort_index: 1,
+            created_at: 0.0,
+            updated_at: 0.0,
+        })
+        .expect("persist other workspace");
+    crate::ensure_cli_session_record(&other_runtime, "other-thread", Some("other task"))
+        .await
+        .expect("seed other workspace");
+
+    app.open_command_center()
+        .await
+        .expect("open command center");
+    let frame = draw_rows(&mut app, 120, 30).join("\n");
+    assert!(frame.contains("Group: Directory"), "{frame}");
+    assert!(frame.contains("other-workspace  1"), "{frame}");
+    assert!(frame.contains("workspace  1"), "{frame}");
+}
+
+#[tokio::test]
+async fn command_center_show_more_loads_the_next_catalog_page() {
+    let root = TempRoot::new("command_center_show_more");
+    let mut app = fixture_app(root.path()).await;
+    for index in 0..25 {
+        let id = format!("{}-page-{index:02}", app.session_id);
+        let title = format!("page task {index:02}");
+        crate::ensure_cli_session_record(&app.runtime, id.as_str(), Some(title.as_str()))
+            .await
+            .expect("seed paged thread");
+    }
+
+    app.open_command_center()
+        .await
+        .expect("open command center");
+    let center = app.command_center.as_ref().expect("command center");
+    assert_eq!(center.sessions.len(), 20);
+    assert_eq!(center.total, 25);
+    assert!(center.has_more());
+    app.command_center.as_mut().unwrap().show_more_selected = true;
+    let before = draw_rows(&mut app, 120, 30).join("\n");
+    assert!(before.contains("›   Show more"), "{before}");
+
+    app.handle_command_center_key(key(KeyCode::Enter))
+        .await
+        .expect("load the next page");
+
+    let center = app.command_center.as_ref().expect("command center");
+    assert_eq!(center.sessions.len(), 25);
+    assert!(!center.has_more());
+    assert!(!center.show_more_selected);
+    let after = draw_rows(&mut app, 120, 30).join("\n");
+    assert!(!after.contains("Show more"), "{after}");
 }
 
 #[tokio::test]

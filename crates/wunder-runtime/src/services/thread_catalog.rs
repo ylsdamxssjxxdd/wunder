@@ -82,8 +82,9 @@ pub struct ThreadSnapshot {
     pub agent_id: Option<String>,
     /// Workspace this thread belongs to; `None` only for legacy rows.
     pub workspace_id: Option<String>,
-    /// Workspace display name and colour, resolved once per page.
+    /// Workspace display name, root directory and colour, resolved once per page.
     pub workspace_name: Option<String>,
+    pub workspace_path: Option<String>,
     pub workspace_color: Option<String>,
     pub parent_session_id: Option<String>,
     pub spawn_label: Option<String>,
@@ -505,9 +506,8 @@ fn build_snapshot(
         status,
         agent_id: record.agent_id.clone(),
         workspace_id: record.workspace_id.clone(),
-        // The name is what a thread center lists; the workspace directory is
-        // already the row's identity for grouping, so no path is duplicated here.
         workspace_name: workspace.map(|item| item.name.clone()),
+        workspace_path: workspace.map(|item| item.root_path.clone()),
         workspace_color: workspace.map(|item| item.color.clone()),
         parent_session_id: record.parent_session_id.clone(),
         spawn_label: record.spawn_label.clone(),

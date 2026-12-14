@@ -51,7 +51,7 @@ export default {
   'interlink.operation.waitApproval': 'Waiting for approval on the local device',
   'interlink.operation.expired': 'Approval expired. Request the operation again.',
   'interlink.operation.timeout': 'The device did not respond in time. Check the result before retrying.',
-  'interlink.operation.sendHint': 'Send to the selected device for approval',
+  'interlink.operation.sendHint': 'Send to the selected device thread',
   'interlink.operation.noUpload': 'Remote threads do not support uploads. Use files in the device workspace instead.',
   'interlink.reason.disabled': 'Cloud interlink is disabled for this device',
   'interlink.reason.offline': 'The device is offline, so this action is unavailable',

@@ -195,8 +195,8 @@ mod tests {
     fn per_client_kinds_are_tracked_independently() {
         let service = PresenceService::new();
         service.connect_client("alice", "conn-web", CLIENT_WEB, 10.0);
-        service.connect_client("alice", "conn-desk", CLIENT_DESKTOP, 10.5);
-        service.connect_client("bob", "conn-cli", CLIENT_CLI, 11.0);
+        service.connect_client("alice", "conn-desk", client_kind_from_device("desktop"), 10.5);
+        service.connect_client("bob", "conn-cli", client_kind_from_device("cli"), 11.0);
         let snapshot = service
             .user_snapshot("alice", 12.0)
             .expect("alice presence should exist");
@@ -225,13 +225,13 @@ mod tests {
 
     #[test]
     fn client_kind_derives_from_device_client() {
-        assert_eq!(client_kind_from_device("desktop"), CLIENT_DESKTOP);
-        assert_eq!(client_kind_from_device("cli"), CLIENT_CLI);
+        assert_eq!(client_kind_from_device("desktop"), "desktop_tunnel");
+        assert_eq!(client_kind_from_device("cli"), "cli_tunnel");
         // Matches `api::interlink::map_client`: anything naming a cli is a cli.
-        assert_eq!(client_kind_from_device("CLI"), CLIENT_CLI);
-        assert_eq!(client_kind_from_device("desktop-cli"), CLIENT_CLI);
-        assert_eq!(client_kind_from_device("Desktop"), CLIENT_DESKTOP);
-        assert_eq!(client_kind_from_device(""), CLIENT_DESKTOP);
+        assert_eq!(client_kind_from_device("CLI"), "cli_tunnel");
+        assert_eq!(client_kind_from_device("desktop-cli"), "cli_tunnel");
+        assert_eq!(client_kind_from_device("Desktop"), "desktop_tunnel");
+        assert_eq!(client_kind_from_device(""), "desktop_tunnel");
     }
 
     #[test]

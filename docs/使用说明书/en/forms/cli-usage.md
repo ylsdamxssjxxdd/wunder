@@ -55,10 +55,13 @@ There are **no** `cloud`, `cron`, `channel`, `memory` or `knowledge` slash comma
 | `Esc` | interrupt the current turn; clear the draft when idle |
 | `F4` | switch mouse mode (capture ↔ native) |
 | `←` | focus the task center from an empty composer; wide terminals keep tasks on the left and chat on the right |
-| `Enter` in the task center | open the selected task and focus chat while keeping the task dock visible |
-| `→` / `Esc` in the task center | focus chat; `q` closes the task center |
+| `Enter` in the task center | open the selected task, or load the next page when “Show more” is selected |
+| `→` in the task center | focus chat while keeping the task dock visible |
+| `Esc` / `q` in the task center | close the task center and restore the full chat |
 | `?` | shortcut panel |
 | `Ctrl+C` | quit |
+
+The task center groups tasks by working directory, with the path and loaded-task count in each heading. It loads 20 tasks initially; press `End` to select “Show more” and Enter to load 20 more, up to 200 loaded tasks.
 
 ## CLI-only and missing
 

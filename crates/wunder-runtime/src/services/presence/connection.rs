@@ -12,6 +12,8 @@ const GC_INTERVAL_SECS: f64 = 60.0;
 pub const CLIENT_WEB: &str = "web";
 pub const CLIENT_DESKTOP: &str = "desktop";
 pub const CLIENT_CLI: &str = "cli";
+const CLIENT_DESKTOP_TUNNEL: &str = "desktop_tunnel";
+const CLIENT_CLI_TUNNEL: &str = "cli_tunnel";
 
 /// Map a session scope (`user_web` / `admin_web` / `local_desktop` / `local_cli`
 /// / `default` / custom) to a presence client kind.
@@ -28,18 +30,17 @@ pub fn client_kind_from_scope(scope: Option<&str>) -> &'static str {
     }
 }
 
-/// Map a persisted cloud device `client` name (`desktop` / `cli`) to a presence
-/// client kind. Used by the interlink tunnel (docs §2.4) so a live tunnel marks
-/// the owning desktop/cli surface online on the admin user list, mirroring the
-/// web surface which is tracked from its websocket connections.
+/// Map a persisted cloud device `client` name (`desktop` / `cli`) to a tunnel
+/// presence kind. The admin device columns follow interlink liveness rather
+/// than unrelated authenticated API or chat websocket activity.
 pub fn client_kind_from_device(client: &str) -> &'static str {
     // Android phones share the desktop presence bucket until the admin surface
     // grows a dedicated phone column; the interlink directory still labels
     // them with the `phone` node type.
     if client.to_ascii_lowercase().contains("cli") {
-        CLIENT_CLI
+        CLIENT_CLI_TUNNEL
     } else {
-        CLIENT_DESKTOP
+        CLIENT_DESKTOP_TUNNEL
     }
 }
 
@@ -239,8 +240,8 @@ impl ConnectionPresenceService {
             last_seen_at: entry.last_seen_at,
             connection_count: entry.connections.len() as i64,
             web_online: kind_online(CLIENT_WEB),
-            desktop_online: kind_online(CLIENT_DESKTOP),
-            cli_online: kind_online(CLIENT_CLI),
+            desktop_online: entry.count_kind(CLIENT_DESKTOP_TUNNEL) > 0,
+            cli_online: entry.count_kind(CLIENT_CLI_TUNNEL) > 0,
         }
     }
 
