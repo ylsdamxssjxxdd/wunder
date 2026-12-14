@@ -762,6 +762,12 @@ mod tests {
                 "list-lazy-continuation",
                 "- item one\nlazy tail text\n- item two\n\nafter\n",
             ),
+            (
+                "semantic-document",
+                "# Heading\n\n**bold** *italic* `code` [site](https://example.com)\n\n\
+                 > quoted\n\n1. first\n- bullet\n- [ ] open\n- [x] done\n\n---\n\n\
+                 | Name | State |\n| --- | --- |\n| demo | **ready** |\n",
+            ),
         ]
     }
 

@@ -155,15 +155,13 @@ fn tunnel_tone(phase: crate::interlink_tunnel::TunnelPhase, dropped_frames: u64)
 enum TaskDisplayRow {
     Group { label: String, count: usize },
     Task(usize),
+    Gap,
     ShowMore,
 }
 
 impl TaskDisplayRow {
-    fn height(&self, compact: bool) -> usize {
-        match self {
-            Self::Task(_) if compact => 2,
-            _ => 1,
-        }
+    fn height(&self) -> usize {
+        1
     }
 }
 
@@ -176,6 +174,9 @@ fn display_rows(view: &CommandCenterView) -> Vec<TaskDisplayRow> {
     let mut previous_group = None;
     for (index, row) in view.rows.iter().enumerate() {
         if previous_group != Some(row.group.as_str()) {
+            if !entries.is_empty() {
+                entries.push(TaskDisplayRow::Gap);
+            }
             let count = counts.get(row.group.as_str()).copied().unwrap_or(0);
             entries.push(TaskDisplayRow::Group {
                 label: row.group.clone(),
@@ -186,26 +187,24 @@ fn display_rows(view: &CommandCenterView) -> Vec<TaskDisplayRow> {
         entries.push(TaskDisplayRow::Task(index));
     }
     if view.show_more {
+        if !entries.is_empty() {
+            entries.push(TaskDisplayRow::Gap);
+        }
         entries.push(TaskDisplayRow::ShowMore);
     }
     entries
 }
 
-fn display_page(
-    entries: &[TaskDisplayRow],
-    selected: usize,
-    capacity: usize,
-    compact: bool,
-) -> (usize, usize) {
+fn display_page(entries: &[TaskDisplayRow], selected: usize, capacity: usize) -> (usize, usize) {
     if entries.is_empty() || capacity == 0 {
         return (0, 0);
     }
     let selected = selected.min(entries.len() - 1);
     let mut start = selected;
     let mut end = selected + 1;
-    let mut used = entries[selected].height(compact).min(capacity);
+    let mut used = entries[selected].height().min(capacity);
     while start > 0 {
-        let height = entries[start - 1].height(compact);
+        let height = entries[start - 1].height();
         if used + height > capacity {
             break;
         }
@@ -213,7 +212,7 @@ fn display_page(
         used += height;
     }
     while end < entries.len() {
-        let height = entries[end].height(compact);
+        let height = entries[end].height();
         if used + height > capacity {
             break;
         }
@@ -261,7 +260,7 @@ fn draw_rows(
             .unwrap_or(0)
     };
     let capacity = usize::from(area.height.saturating_sub(1));
-    let (start, end) = display_page(&entries, selected, capacity, compact);
+    let (start, end) = display_page(&entries, selected, capacity);
     let mut lines = vec![Line::from(Span::styled(header, theme::secondary_text()))];
     let mut hits = Vec::new();
     for entry in &entries[start..end] {
@@ -283,15 +282,16 @@ fn draw_rows(
                     theme::secondary_text(),
                 )));
             }
+            TaskDisplayRow::Gap => lines.push(Line::from(" ")),
             TaskDisplayRow::Task(index) => {
                 let row = &view.rows[*index];
                 let selected = view.selected_session_id.as_deref() == Some(row.session_id.as_str());
                 if compact {
-                    lines.extend(compact_row_lines(row, selected, view.focused, area.width));
+                    lines.push(compact_row_line(row, selected, view.focused, area.width));
                 } else {
                     lines.push(row_line(row, selected, area.width, is_zh));
                 }
-                let height = entry.height(compact) as u16;
+                let height = entry.height() as u16;
                 let row = lines.len() - usize::from(height);
                 let row_area = Rect::new(area.x, area.y + row as u16, area.width, height);
                 if selected {
@@ -340,12 +340,12 @@ fn draw_rows(
     hits
 }
 
-fn compact_row_lines(
+fn compact_row_line(
     row: &CommandCenterRow,
     selected: bool,
     focused: bool,
     width: u16,
-) -> [Line<'static>; 2] {
+) -> Line<'static> {
     let prefix = if selected { "›" } else { " " };
     let child = if row.parent.is_some() { "↳ " } else { "" };
     let unread = if row.unread_events > 0 {
@@ -358,7 +358,7 @@ fn compact_row_lines(
     let title_style = if selected {
         selected_style
     } else {
-        Style::default()
+        theme::task_title(row.session_id.as_str())
     };
     let marker_style = if selected {
         selected_style
@@ -372,24 +372,11 @@ fn compact_row_lines(
         &format!("{unread}{child}{}{replay}", row.title),
         title_budget,
     );
-    let workspace = row.workspace.as_deref().unwrap_or("-");
-    let details = truncate(
-        &format!("  {} · {workspace}", row.status),
-        usize::from(width),
-    );
-    let detail_style = if selected {
-        selected_style
-    } else {
-        theme::secondary_text()
-    };
-    [
-        Line::from(vec![
-            Span::styled(lead, title_style),
-            Span::styled(marker, marker_style),
-            Span::styled(title, title_style),
-        ]),
-        Line::from(Span::styled(details, detail_style)),
-    ]
+    Line::from(vec![
+        Span::styled(lead, title_style),
+        Span::styled(marker, marker_style),
+        Span::styled(title, title_style),
+    ])
 }
 
 fn row_line(row: &CommandCenterRow, selected: bool, width: u16, _is_zh: bool) -> Line<'static> {
@@ -425,11 +412,16 @@ fn row_line(row: &CommandCenterRow, selected: bool, width: u16, _is_zh: bool) ->
     } else {
         theme::task_status(row.status_code)
     };
+    let title_style = if selected {
+        base
+    } else {
+        theme::task_title(row.session_id.as_str())
+    };
     let leading = || {
         vec![
             Span::styled(format!("{prefix} "), base),
             Span::styled(format!("{} ", row.marker), marker_style),
-            Span::styled(title_cell.clone(), base),
+            Span::styled(title_cell.clone(), title_style),
         ]
     };
 
@@ -718,9 +710,9 @@ mod tests {
             TaskDisplayRow::Task(1),
             TaskDisplayRow::ShowMore,
         ];
-        assert_eq!(display_page(&entries, 1, 4, true), (0, 2));
-        assert_eq!(display_page(&entries, 3, 4, true), (2, 4));
-        assert_eq!(display_page(&entries, 3, 5, true), (1, 4));
+        assert_eq!(display_page(&entries, 1, 2), (0, 2));
+        assert_eq!(display_page(&entries, 3, 2), (2, 4));
+        assert_eq!(display_page(&entries, 3, 3), (1, 4));
     }
 
     #[test]
@@ -756,19 +748,24 @@ mod tests {
             assert!(row_line(&row, true, width, true).width() <= usize::from(width));
         }
         for width in [24, 36, 48] {
-            let lines = compact_row_lines(&row, true, true, width);
-            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
-            assert!(lines[0].to_string().contains("[42]"));
-            assert!(lines[1].to_string().contains("Needs you"));
-            assert!(lines[0]
+            let line = compact_row_line(&row, true, true, width);
+            assert!(line.width() <= usize::from(width));
+            assert!(line.to_string().contains("[42]"));
+            assert!(!line.to_string().contains("Needs you"));
+            assert!(!line.to_string().contains("很长的中文工作区名字"));
+            assert!(line
                 .spans
                 .iter()
                 .all(|span| span.style == theme::task_selection(true)));
         }
-        let unselected = compact_row_lines(&row, false, true, 36);
+        let unselected = compact_row_line(&row, false, true, 36);
         assert_eq!(
-            unselected[0].spans[1].style,
+            unselected.spans[1].style,
             theme::task_status(wunder_server::ThreadStatus::NeedsYou)
+        );
+        assert_eq!(
+            unselected.spans[2].style,
+            theme::task_title(row.session_id.as_str())
         );
     }
 

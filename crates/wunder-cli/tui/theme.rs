@@ -37,6 +37,10 @@ pub(crate) fn secondary_text() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
+pub(crate) fn semantic_text(style: Style) -> Style {
+    degrade(style)
+}
+
 /// The interactive accent on a dark terminal. A saturated ANSI cyan shouts next
 /// to dim body text and reads as an error highlight once three cards carry it;
 /// Codex paints its controls with ChatGPT Blue 200 (#63A8F8), so the same tone
@@ -368,6 +372,46 @@ pub(crate) fn task_selection(focused: bool) -> Style {
     )
 }
 
+const TASK_TITLE_RGB: [(u8, u8, u8); 8] = [
+    (137, 180, 250),
+    (166, 227, 161),
+    (203, 166, 247),
+    (249, 226, 175),
+    (137, 220, 235),
+    (245, 194, 231),
+    (250, 179, 135),
+    (148, 226, 213),
+];
+const TASK_TITLE_ANSI: [Color; 8] = [
+    Color::Blue,
+    Color::Green,
+    Color::Magenta,
+    Color::Yellow,
+    Color::Cyan,
+    Color::LightMagenta,
+    Color::LightYellow,
+    Color::LightCyan,
+];
+
+fn task_title_color(session_id: &str) -> Color {
+    let hash = session_id
+        .bytes()
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    let index = (hash % TASK_TITLE_RGB.len() as u64) as usize;
+    if rich_color_supported() {
+        let (r, g, b) = TASK_TITLE_RGB[index];
+        Color::Rgb(r, g, b)
+    } else {
+        TASK_TITLE_ANSI[index]
+    }
+}
+
+pub(crate) fn task_title(session_id: &str) -> Style {
+    degrade(Style::default().fg(task_title_color(session_id)))
+}
+
 pub(crate) fn task_status(status: wunder_server::ThreadStatus) -> Style {
     match status {
         wunder_server::ThreadStatus::Working => degrade(Style::default().fg(Color::Green)),
@@ -521,5 +565,17 @@ mod tests {
         let dimmed = degrade_forced(diff_added_prefix(), true);
         assert_eq!(dimmed.fg, Some(Color::Reset));
         assert!(dimmed.add_modifier.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn task_title_colors_are_stable_and_cover_the_palette() {
+        let colors = (0..64)
+            .map(|index| task_title_color(&format!("thread-{index}")))
+            .collect::<std::collections::HashSet<_>>();
+        assert!(colors.len() > 1);
+        assert_eq!(
+            task_title_color("same-thread"),
+            task_title_color("same-thread")
+        );
     }
 }

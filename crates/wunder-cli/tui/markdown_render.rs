@@ -252,23 +252,38 @@ impl Default for MarkdownStyles {
     fn default() -> Self {
         use ratatui::style::Stylize;
 
+        let themed = |scopes: &[&str]| {
+            super::theme::semantic_text(super::highlight::markup_style(scopes).unwrap_or_default())
+        };
         Self {
-            h1: Style::new().bold().underlined(),
-            h2: Style::new().bold(),
-            h3: Style::new().bold().italic(),
-            h4: Style::new().italic(),
-            h5: Style::new().italic(),
-            h6: Style::new().italic(),
-            // Reading surfaces stay quiet: code, list numbers and quotes carry
-            // structure, not emphasis, so they step back from the answer text.
-            code: super::theme::code_text(),
-            emphasis: Style::new().italic(),
-            strong: Style::new().bold(),
+            h1: themed(&["markup.heading.1.markdown", "markup.heading.markdown"])
+                .bold()
+                .underlined(),
+            h2: themed(&["markup.heading.2.markdown", "markup.heading.markdown"]).bold(),
+            h3: themed(&["markup.heading.3.markdown", "markup.heading.markdown"])
+                .bold()
+                .italic(),
+            h4: themed(&["markup.heading.4.markdown", "markup.heading.markdown"]).italic(),
+            h5: themed(&["markup.heading.5.markdown", "markup.heading.markdown"]).italic(),
+            h6: themed(&["markup.heading.6.markdown", "markup.heading.markdown"]).italic(),
+            code: super::theme::code_text().patch(themed(&[
+                "markup.inline.raw.string.markdown",
+                "markup.raw.inline.markdown",
+            ])),
+            emphasis: themed(&["markup.italic.markdown"]).italic(),
+            strong: themed(&["markup.bold.markdown"]).bold(),
             strikethrough: Style::new().crossed_out(),
-            ordered_list_marker: super::theme::secondary_text(),
-            unordered_list_marker: Style::new(),
-            link: super::theme::link_text(),
-            blockquote: super::theme::secondary_text().add_modifier(Modifier::ITALIC),
+            ordered_list_marker: Style::new()
+                .light_blue()
+                .patch(themed(&["markup.list.numbered.markdown"])),
+            unordered_list_marker: themed(&[
+                "markup.list.unnumbered.markdown",
+                "markup.list.bullet.markdown",
+            ]),
+            link: super::theme::link_text().patch(themed(&["markup.underline.link.markdown"])),
+            blockquote: Style::new()
+                .green()
+                .patch(themed(&["markup.quote.markdown"])),
         }
     }
 }
@@ -1175,6 +1190,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn semantic_blocks_and_inline_spans_use_codex_theme_styles() {
+        let source = "# Title\n\n**bold** *italic* `code` [site](https://example.com)\n\n\
+                      > quoted\n\n1. first\n- bullet\n- [x] done\n\n---\n";
+        let text = render_markdown_text_with_width(source, Some(80));
+        let styles = MarkdownStyles::default();
+        let span = |content: &str| {
+            text.lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .find(|span| span.content == content)
+                .unwrap_or_else(|| panic!("missing span {content}: {:?}", text.lines))
+        };
+        assert_eq!(span("Title").style, styles.h1);
+        assert_eq!(span("bold").style, styles.strong);
+        assert_eq!(span("italic").style, styles.emphasis);
+        assert_eq!(span("code").style, styles.code);
+        assert_eq!(span("https://example.com").style, styles.link);
+        assert!(styles.h1.fg.is_some());
+        assert!(styles.strong.fg.is_some());
+        assert!(styles.code.fg.is_some());
+        assert!(text.lines.iter().any(|line| line.to_string() == "☑ done"));
+        assert!(text.lines.iter().any(|line| line.to_string() == "———"));
+        let quote = text
+            .lines
+            .iter()
+            .find(|line| line.to_string().contains("quoted"))
+            .expect("quote line");
+        assert_eq!(quote.style, styles.blockquote);
     }
 
     #[test]

@@ -516,6 +516,42 @@ async fn final_assistant_table_uses_the_completed_markdown_layout() {
 }
 
 #[tokio::test]
+async fn assistant_markdown_blocks_keep_codex_shape_after_streaming() {
+    let root = TempRoot::new("assistant_markdown_blocks");
+    let mut app = fixture_app(root.path()).await;
+    app.logs.clear();
+    app.transcript_rows.clear();
+    app.set_transcript_viewport(80, 40);
+    let source = "# Heading\n\n**bold** and *italic* with `code`\n\n> quoted\n\n\
+                  - [ ] open\n- [x] done\n\n---\n\n| State | Result |\n| --- | --- |\n| ready | ok |\n";
+    for line in source.split_inclusive('\n') {
+        app.merge_assistant_delta(line);
+    }
+    app.merge_final_answer(source);
+
+    let index = app.active_assistant.expect("assistant entry");
+    let lines = app
+        .render_entry_lines(index, false, 80)
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let visible = lines.join("\n");
+    assert!(visible.contains("# Heading"), "{visible}");
+    assert!(visible.contains("> quoted"), "{visible}");
+    assert!(
+        visible.contains("☐ open") && visible.contains("☑ done"),
+        "{visible}"
+    );
+    assert!(visible.contains("———"), "{visible}");
+    assert!(visible.contains('━'), "{visible}");
+    assert!(
+        !visible.contains("[ ]") && !visible.contains("[x]"),
+        "{visible}"
+    );
+    assert!(!visible.contains("```"), "{visible}");
+}
+
+#[tokio::test]
 async fn complete_reasoning_frames_do_not_duplicate_the_streamed_block() {
     let root = TempRoot::new("reasoning_full_frame");
     let mut app = fixture_app(root.path()).await;
@@ -2468,10 +2504,29 @@ async fn command_center_groups_tasks_by_workspace_directory() {
     app.open_command_center()
         .await
         .expect("open command center");
-    let frame = draw_rows(&mut app, 120, 30).join("\n");
+    let grouped = draw_rows(&mut app, 120, 30);
+    let frame = grouped.join("\n");
     assert!(frame.contains("Group: Directory"), "{frame}");
     assert!(frame.contains("other-workspace  1"), "{frame}");
     assert!(frame.contains("workspace  1"), "{frame}");
+    let mut headings = ["other-workspace  1", "/workspace  1"]
+        .iter()
+        .map(|heading| {
+            grouped
+                .iter()
+                .position(|row| row.contains(heading))
+                .expect("directory heading")
+        })
+        .collect::<Vec<_>>();
+    headings.sort_unstable();
+    for index in headings.into_iter().skip(1) {
+        let left = grouped[index - 1]
+            .split('│')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        assert!(index > 0 && left.is_empty(), "{grouped:?}");
+    }
 
     let previous_root = app.runtime.launch_dir.clone();
     app.command_center.as_mut().unwrap().selected = app
