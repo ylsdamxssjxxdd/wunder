@@ -1,36 +1,20 @@
 ---
-title: Quota and Token Usage
-summary: How the 1-credit-per-model-request and 1000-per-day grant are issued and deducted, and what the token metrics observe.
-updated_at: 2026-10-16
+title: Check request quota and tokens
+nav_title: Check and restore quota
+summary: Quota is the number of model requests available. Tokens measure input, output and context size.
+updated_at: 2026-12-15
 ---
 
-Quota limits how many model requests you can make. Regular users receive **1000 credits** per day, the same regardless of organization or level.
+# Check request quota and tokens
 
-- Unused credits accumulate. The grant is applied once on the day's first use or account adjustment; days when nothing was used are **not** backfilled.
-- Each real model request costs **1 credit**, including the next model call inside a tool loop, compaction summaries, and failed retries.
-- Streaming chunks, standalone tool execution, and history replay cost **no** credits.
-- A request consumes a credit even if it fails; when the balance is insufficient, no new model request is dispatched.
-- Administrators and unregistered virtual users are not limited by quota.
+## Cloud reports insufficient quota
 
-## Viewing and Adjusting
+1. Open **Settings → Account** and check your balance and daily grant below the usage statistics. Regular users receive 1,000 units each day; unused units carry over. The daily grant is applied on the first use or quota adjustment that day. Missed days aren't backfilled.
+2. Check other threads and scheduled tasks under the same account. One message can trigger multiple model requests. An actual request costs one unit, including failed calls, requests to compact context, and retries.
+3. Wait for quota to return or ask an administrator to adjust it in **User Accounts**. Check the original thread for results once the balance is restored and retry only the unfinished steps.
 
-On the user side, "My Profile" shows the current balance and the daily grant. Administrators can set the balance directly in "User management → Settings", or grant and deduct credits:
+All threads share the account balance. Running a tool or loading history does not itself use quota. Administrators can be exempt. Check model provider billing in the provider's portal.
 
-- A value set directly is the final balance after the day's grant is carried over.
-- A grant increases "cumulative granted", while a deduction counts toward "cumulative used"; an operation is rejected when the balance is insufficient.
+## When context use is high
 
-The account shows several numbers: available credits, cumulative granted, cumulative used and administrative deductions, the daily grant, and the most recent grant date.
-
-Multiple sessions share one user credit account, and concurrent requests cannot overdraw it. User levels still accumulate experience but no longer award credits. On the first upgrade, an old token-balance account is initialized to 1000 credits and is **not** converted from its historical token count; a restart afterward does not reset the balance either.
-
-## Token Observation
-
-Token usage describes a model's input, output, reasoning, and context size, and it **never affects the credit deduction**. A short request and a long request both cost 1 credit.
-
-The token metrics you can see include:
-
-- Context occupancy: the context size most recently observed.
-- The cumulative model tokens consumed within one user request.
-- Model usage events, plus the request count, whether it was charged, the credit consumed in that turn, and the account snapshot for each real model request.
-
-In a session, "model request count" and "credit consumption" are two different metrics: for a regular user, one billable model request normally increases each by one; in an exempt case such as an administrator, the request count still increases but credit consumption stays at zero. The account snapshot only shows the balance at that moment and does not represent how much this request deducted. Old credit records are kept only for reading history.
+Check the context or usage indicator in the conversation. Long attachments, pasting the same text repeatedly and large tool results take up space. Ask the agent to read a smaller range. When starting a new thread, carry over the task, constraints and output paths. See [context compaction](core-context-compression.md).

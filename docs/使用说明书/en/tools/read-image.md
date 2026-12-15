@@ -1,109 +1,46 @@
 ---
-title: Read Image
-summary: The `read_image` path, frame (index/step/sheet) and comparison arguments, how static images, GIFs, and video enter context, and the returned fields.
-updated_at: 2026-11-20
+title: Image Reader
+summary: Bring local images, screenshots, GIFs and videos into the current conversation; view frames, intervals or contact sheets, crop and scale, read numeric stats and compare versions, with troubleshooting.
+updated_at: 2026-12-15
 ---
 
-# Read Image
+# Image Reader
 
-Read Image sends local material into the current conversation by path: screenshots, photos, and design drafts, as well as animated GIFs and local video.
+Image Reader reads local images, screenshots, design drafts, GIFs and videos by path and brings the picture into the current conversation for the model to understand. It is not a networked image fetcher: the path must point inside the current workspace or an allowed local location. To modify an image (replace a background, remove objects, inpaint, upscale), use Image Generation under [Multimodal Generation](multimodal-generation.md). For a text transcript use speech-to-text; to judge tone, music or ambient sound use the audio-listening tool.
 
-## Arguments
+## Typical requests
 
-Pass a file path:
+- "Look at `screenshots/error.png` and quote the exact error text in the dialog."
+- "The buttons in this UI screenshot look misaligned; help me spot the layout issue."
+- "Turn `captures/demo.gif` into a contact sheet for an overview, then show frame 12 on its own."
+- "Compare `renders/v1.png` and `renders/v2.png`, point out what changed, and give a numeric difference."
+- "Check whether these frames contain large blank areas; report numbers only, no images."
+- "Watch `captures/demo.mp4` at one frame per second and find the second where the scene changes."
 
-```json
-{
-  "path": "screenshots/demo.png"
-}
-```
+## Pictures in the conversation
 
-For a GIF you can read one exact frame; indices are 0-based and match the numbers stamped on contact-sheet cells:
+Static images are automatically scaled to a model-friendly size, with a long edge of at most 2048 pixels and about 2500 32-pixel patches. After heavy downscaling, small text and 1-pixel lines are unreliable; crop and scale for detail. Images stay in context so they do not need to be reread every turn; if context compaction drops the image, read the same path again. The numeric-only stats mode does not inline an image and suits bulk checks.
 
-```json
-{
-  "path": "captures/pelican.gif",
-  "frame": 12
-}
-```
+GIFs are never sent whole. Without frame parameters the result is a contact sheet labelled with 0-based frame numbers; a specific frame returns that frame as a full-resolution PNG; an interval extracts frames at that step; at most 8 frames can be requested at once. Videos become a sequence of image frames, with a transcript attached when there is an audio track; you can also use a per-second frame rate or one contact sheet for the whole clip.
 
-To read several frames at once, pass an array (up to 8):
+A contact sheet samples the whole clip uniformly into at most 16 frames, at most 4 columns; videos are reduced to 16 frames first. Cells follow the true frame aspect ratio without stretching or cropping, and each cell shows its 0-based frame number at the lower left. When sampled frames differ in size, one scale factor applies to all of them so small frames are not blown up independently. `sheet.frame_indices` lists each cell's source frame number in row-major order, `sheet.frame_sizes` gives source frame sizes, and videos warn which cell corresponds roughly to which second. Use the starting frame parameter to page through long animations.
 
-```json
-{
-  "path": "captures/pelican.gif",
-  "frames": [0, 6, 12]
-}
-```
+## Parameters at a glance
 
-Sampling by interval still works; for video you set how many frames to take per second:
+- `path`: local visual media path, workspace-relative or an allowed absolute path.
+- Static detail: `crop` uses `x,y,w,h` (left, top, width, height); `crop_xyxy` uses `x1,y1,x2,y2` (bottom-right excluded). They are mutually exclusive. Crops that run past the image edge clamp to the boundary and report the actual region; only a start point completely outside the image fails.
+- `scale`: display scale after cropping, such as 2 for double size or 0.5 for half, up to 16; output side is capped at 6000 pixels.
+- `stats`: adds dimensions, mean luminance, estimated background color at the corners, non-background pixel ratio and edge pixel ratio; numbers remain as text even if the image is omitted from context. `stats_only` returns numbers without inlining the image.
+- GIF frames: `frame` for one 0-based frame; `frames` for up to 8 frame numbers; `frame_step` for interval sampling (0 means first frame only, 2 means frames 1, 3, 5...); `sheet` for a contact sheet; `frame_start` for the sampling start of a sheet.
+- Video frames: `frame_rate` sets frames per second and also works for GIFs; `sheet` works the same way.
+- Comparison: `compare_with` names a second image and returns a side-by-side image by default (left is `path`, right is `compare_with`). With `compare_mode` set to `diff` it returns a triptych (left image, red difference heatmap, right image) plus SSIM, mean absolute difference and changed-pixel ratio; a differently sized right image is scaled to the left. `compare_with` cannot combine with crop, scale or stats. For a GIF comparison, use `compare_frame` for the comparison image and `frame` for the main image.
+- `frames` cannot combine with sheet, crop, scale, stats or comparison; `frame` and `frames` are mutually exclusive.
 
-```json
-{
-  "path": "captures/demo.gif",
-  "frame_step": 2
-}
-```
+## When something goes wrong
 
-```json
-{
-  "path": "captures/demo.mp4",
-  "frame_rate": 1
-}
-```
-
-To see the whole motion first, pass `sheet`: it works for GIFs and video and returns one labelled contact sheet of at most 4 columns and 16 cells. For a long animation, `frame_start` pages the sheet from a later frame.
-
-```json
-{
-  "path": "captures/demo.mp4",
-  "sheet": true
-}
-```
-
-## Handling by material type
-
-- A static image enters the context as image input unchanged; the model only needs the path, and the intent to look comes from the current conversation.
-- A GIF is not handed to the model whole: without frame arguments it returns a labelled contact sheet (no longer just the first frame). `frame` / `frames` read exact frames, `frame_step` samples at an interval.
-- A video is organized into a series of image frames; if the video has an audio track, the transcript is attached as well.
-- With `sheet: true` the frames are not returned one by one: the whole clip is sampled into a single contact sheet. For video the sampling is capped at 16 frames, cells are laid out in rows, and each frame is scaled to fit without stretching.
-- Cell aspect follows the real frame aspect (16:9 stays 16:9), so no picture band is cropped to fit a fixed cell; each cell is stamped with its 0-based frame index.
-- One contact sheet uses a single scale: when sampled frames differ in size (video, or some GIFs), a small frame is never blown up to fill its cell, so differing picture sizes reflect the source frames rather than the sheet. `sheet.frame_sizes` lists each cell's source size, and `warnings` explains it when `sheet.mixed_frame_sizes` is `true`.
-- `frame: N` on its own returns that frame as a PNG at native resolution (no contact sheet); `frame_scope` reports the index, timestamp and total frames. Add `crop` / `scale` / `stats` to inspect a single frame in detail.
-
-## Comparing two images
-
-To judge how a new version differs from the previous one, put the other image in `compare_with`:
-
-```json
-{
-  "path": "renders/v2.png",
-  "compare_with": "renders/v1.png"
-}
-```
-
-The default is one side-by-side image. Add `compare_mode: "diff"` to get three panels (left image, red diff heatmap, right image) plus SSIM, mean absolute difference, and the changed-pixel ratio:
-
-```json
-{
-  "path": "renders/v2.png",
-  "compare_with": "renders/v1.png",
-  "compare_mode": "diff"
-}
-```
-
-GIF frames compare too: pick the left frame with `frame` and, when the right side is also an animation, pick its frame with `compare_frame`.
-
-## Return value
-
-The result states the material's type and size, but that only means the material is ready, not that the model has analyzed it: once it is ready, ask about it.
-
-A contact sheet also reports `sheet.columns`, `sheet.rows`, `sheet.cell_width`, `sheet.cell_height`, and `sheet.frame_indices`, the row-major source frame index of each cell; for video the `warnings` also state roughly which second cell k falls on.
-
-Reading by frame index reports `frame_scope`: total frames, total duration, and each frame's index, timestamp, and saved path. A diff comparison reports `compare.metrics` (`ssim`, `mean_abs_diff`, `changed_ratio`).
-
-## Errors
-
-Look at the result first: whether the path resolved to a real file, whether the material type is right, and whether the byte size is what you expect. A wrong path or an unsupported material type reports an error directly.
-
-A crop (`crop` / `crop_xyxy`) that runs past the image edge is clamped to the boundary and the actual region is reported; only a crop that starts completely outside the image is an error.
+- **Cannot read or unsupported**: confirm the path is accessible, the file exists, and it is an image, GIF or video; a single file may be up to 128 MiB. Download web images into the workspace first.
+- **Text or detail is unclear**: do not reread the whole image repeatedly; crop the problem area and scale it up. Tiny text after heavy downscaling is not reliable evidence.
+- **An animation shows one sheet**: that is the default. Use a frame number for an exact frame, an array for several frames, or a contact sheet with `frame_start` to inspect rhythm.
+- **Comparison fails**: check for mixed crop, scale or stats parameters and confirm the comparison path; for animated comparisons supply the comparison frame.
+- **Stats look different from expectation**: stats are computed inside the crop region; use `stats_only` for precise numeric checks without spending vision budget.
+- **Model has no vision**: when the active model explicitly rejects image input, Image Reader is filtered or refused. Switch to a vision model or process the content as text first.

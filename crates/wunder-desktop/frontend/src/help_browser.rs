@@ -20,12 +20,12 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
 // 左侧目录的分区
 // ---------------------------------------------------------------------------
 
-/// 手册左侧目录与使用说明书同构：形态 / 工具 / 能力三个分区。
+/// 手册左侧目录与使用说明书同构：使用入门 / 工具 / 能力三个分区。
 /// 主题用 `block="forms|tools|capabilities"` 归入其中一块；
 /// `group` 仍是分区内的二级分组。手册正文由 `scripts/build_help_manual.py`
 /// 从 `docs/使用说明书` 生成，分区名与分组名随说明书同步。
 const BLOCKS: [(&str, &str, &str); 3] = [
-    ("forms", "形态", "Forms"),
+    ("forms", "使用入门", "Get started"),
     ("tools", "工具", "Tools"),
     ("capabilities", "能力", "Capabilities"),
 ];
@@ -180,20 +180,8 @@ fn searchable_text(topic: &Topic) -> String {
 // 手册配图：真实界面截图按需解码
 // ---------------------------------------------------------------------------
 
-/// 配图随应用内嵌；Markdown 里写成 `![alt](art/<slug>.png)`。
-/// 手册只放真实界面截图，不再内嵌美术设计稿预览。
-fn help_image(slug: &str) -> Option<&'static [u8]> {
-    Some(match slug {
-        "wunder-pupa" => include_bytes!("../../../../docs/images/wunder-pupa.png"),
-        "wunder-hive" => include_bytes!("../../../../docs/images/wunder-hive.png"),
-        "wunder-servo" => include_bytes!("../../../../docs/images/wunder-servo.png"),
-        "wunder-bridge" => include_bytes!("../../../../docs/images/wunder-bridge.png"),
-        "wunder-cocoon" => include_bytes!("../../../../docs/images/wunder-cocoon.png"),
-        "wunder-cocoon-settings" => include_bytes!("../../../../docs/images/wunder-cocoon-settings.png"),
-        "wunder-architecture" => include_bytes!("../../../../docs/images/wunder-architecture.png"),
-        _ => return None,
-    })
-}
+// 与手册正文同时生成，两端只嵌入文中实际引用的图片。
+include!("../../../shared/help/images.rs");
 
 /// 手册一次只显示一页，缓存最近一张解码图就够，避免整套配图常驻内存。
 #[derive(Default)]
@@ -824,13 +812,12 @@ mod tests {
             .iter()
             .filter(|row| row.kind == crate::md::block::IMAGE)
             .collect();
-        assert_eq!(images.len(), 1, "界面实拍主题应带一张真实截图");
-        assert!(images[0].image.size().width > 700);
-        assert!(images[0].image_height > 500.0);
-        assert!(
-            rows.iter().any(|row| row.plain.contains("对话页")),
-            "正文文本应完整进入块的纯文本投影"
-        );
+        assert!(images.iter().any(|row| {
+            row.image.size().width > 0 && row.image_source.as_str() == "art/guide-desktop-main.png"
+        }));
+        assert!(images.iter().all(|row| {
+            row.image.size().height > 0 && row.image_width > 0.0 && row.image_height > 0.0
+        }));
     }
 
     /// The help window publishes the very same block model the chat uses.

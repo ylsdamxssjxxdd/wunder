@@ -154,7 +154,7 @@ import {
 } from '@/api/stressThreads';
 
 const props = defineProps<{ controller: MessengerControllerContext }>();
-const { t } = useI18n();
+const { t, language } = useI18n();
 const authStore = useAuthStore();
 
 // 与后端 UserStore::is_admin 同一判定口径：admin / super_admin。
@@ -187,12 +187,15 @@ const MessengerSettingsPanel = props.controller.MessengerSettingsPanel;
 // 弹窗被拦截时给出提示，成功后切断 opener 引用避免反向操控。
 const openHelpDocs = () => {
   const apiBase = String(resolveApiBase() || '').trim();
-  let docsUrl = '/docs/';
+  const docsPath = language.value === 'en-US'
+    ? '/docs/en/forms/cloud-usage/'
+    : '/docs/zh-CN/forms/cloud-usage/';
+  let docsUrl = docsPath;
   if (/^https?:\/\//i.test(apiBase)) {
     try {
-      docsUrl = `${new URL(apiBase).origin}/docs/`;
+      docsUrl = `${new URL(apiBase).origin}${docsPath}`;
     } catch {
-      docsUrl = '/docs/';
+      docsUrl = docsPath;
     }
   }
   const opened = window.open(docsUrl, '_blank', 'width=1180,height=860');

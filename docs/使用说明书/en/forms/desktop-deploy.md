@@ -1,30 +1,51 @@
 ---
 title: Desktop Deployment
-nav_title: Deployment
-summary: Desktop deployment: OS requirements, installer packages, install root and local data.
-updated_at: 2026-12-07
+nav_title: Install and migrate
+summary: Desktop system requirements, installers, first launch, data locations, migration and uninstall.
+updated_at: 2026-12-15
 ---
 
 # Desktop Deployment
 
-## Deployment
+wunder Desktop is the local AI workbench and the default entry point for individuals. It runs on your computer with the app and engine in one process, needs no Server, and does not listen on any port.
 
-### OS and installer
+## Systems and installers
 
-- **OS**: Windows 7 x86 (legacy devices) and Windows 10/11 x64 (modern devices); Linux (ubuntu 18.04 baseline) x64 / arm64.
-- **Packages**: `wunder-desktop-*-win7-x86-setup.exe` for Windows 7, `wunder-desktop-*-win10-x64-setup.exe` for Windows 10/11 x64, `wunder-desktop-*-linux-*.run` (Desktop, `wunder-cli` and the runtime in one pass, no FUSE or admin rights needed), plus `.tar.gz` and `.portable`.
-- **Install root**: `~/.wunder` by default (Linux `--home=PATH`, changeable in the Windows wizard); the executable lands in `bin/wunder-desktop`.
-- **Menu and commands**: the installer adds `bin` to PATH on Windows or links it into `~/.local/bin` on Linux, so `wunder-cli` and `wunder-desktop` work from a new terminal.
-- No port and no required arguments; the bundled supplement installs the browser, Python 3, Git, rg and ffmpeg.
+| Platform | Requirements | Artifact |
+| --- | --- | --- |
+| Windows 7 | 32-bit x86 (older devices) | `wunder-desktop-<version>-win7-x86-setup.exe` |
+| Windows 10/11 | 64-bit x64 | `wunder-desktop-<version>-win10-x64-setup.exe` |
+| Linux | x64 / arm64, Ubuntu 18.04 baseline | `wunder-desktop-<version>-linux-x64.run` or `wunder-desktop-<version>-linux-arm64.run` |
 
-### Local data
+- **Windows**: run the installer. The component page selects Desktop, CLI and all supplements (Python, Node, Git, ripgrep, FFmpeg, 7-Zip, PowerShell, etc.) by default; clear what you don't need. Selecting Desktop creates desktop and Start menu shortcuts. The default install directory is `%USERPROFILE%\.wunder`, and can be changed.
+- **Linux**: make the `.run` file executable and run it. Installation asks no questions: Desktop, CLI and all supplements are installed together, with an application menu entry and desktop icon; neither FUSE nor administrator rights is needed. It installs to `~/.wunder` by default; pass `--home=PATH` or set a non-empty `WUNDER_HOME` for another directory. An existing installation is upgraded in place, keeping configuration, sessions and workspaces. Installation needs `xz` (included on Ubuntu 18.04 and newer; install `xz-utils` on minimal systems).
+- Desktop also offers the `.portable` single file, which unpacks to the same layout on first launch, and a `.tar.gz` directory archive.
+- After installation the Desktop executable is `bin/wunder-desktop` (`bin\wunder-desktop.exe` on Windows) and the CLI is `bin/wunder-cli`. The Linux installer links `wunder-desktop`, `wunder-cli` and `wunder` into `~/.local/bin`; when CLI is selected, the Windows installer adds `bin` to the current user's `PATH`, so a new terminal can run them directly.
 
-| Content | Location |
+## First launch
+
+1. Start wunder Desktop; it opens the Default workspace with a new session.
+2. With no model configured, a banner above the composer asks you to add one. **Set up model** opens Settings → Models and creates a model config; you can also open Settings → Models → Add model yourself. See [Desktop Usage](desktop-usage.md).
+3. The default workspace's working directory is empty. Drop files into the Working directory panel in the left sidebar, or create a workspace bound to a local folder. See [Desktop Interface](desktop-ui.md).
+
+## Local data
+
+| Item | Location |
 | --- | --- |
-| Root | the install root (`WUNDER_HOME`; `~/.wunder` by default, marked by `.wunder-home`) |
-| Workspace | `<root>/workspace` |
-| Temp directory | `<root>/temp` (override with `WUNDER_DESKTOP_TEMP_ROOT` or `--temp-root`) |
-| Desktop settings | `<root>/config/desktop.settings.json` |
-| Sessions and tool logs | local SQLite |
+| Install root | Root directory (`WUNDER_HOME`), default `%USERPROFILE%\.wunder` or `~/.wunder`; a non-empty `WUNDER_HOME` wins |
+| Workspaces | `<root>/workspace` (default workspace; workspaces added in the UI may point to other local folders) |
+| Configuration | `<root>/config` (`desktop.settings.json`, `wunder.yaml`, skills and prompts) |
+| Session data | `<root>/data` (SQLite) |
+| Temp files | `<root>/temp` (`WUNDER_DESKTOP_TEMP_ROOT` or `--temp-root` overrides) |
+| Supplements | `<root>/opt` (shared by Desktop and CLI) |
+| Local backups | `<root>/backups` (latest 5 kept) |
+| Logs | `<root>/logs` (startup and crash logs) |
 
-Moving to another machine means copying the whole install root. On startup it scans the work tree (up to 4096 items) and restores tasks that never finished. "Local first" means data stays on your machine; it does not stop you from calling remote models or web pages.
+Back up and restore from Settings → Data & recovery; backups include `config` and the local databases only, never workspace files. Back up workspace files separately with your file manager. Steps are in [Desktop Usage](desktop-usage.md).
+
+## Migration and uninstall
+
+- **Migration**: copy the whole install root to move configuration, sessions, workspaces and `opt/` components together. Keeping the same install path on the new machine (default `~/.wunder`) is simplest; if the root or username changes, check the workspace's working directory in the left sidebar after launch and create a workspace pointing at the new location if needed.
+- **Startup recovery**: on startup Desktop restores unfinished task state and merges legacy temporary directories into `<root>/temp`.
+- **Uninstall**: on Windows uninstall from the "心舰" Start menu group or system settings; on Linux run `<root>/uninstall.sh`. Uninstalling removes the programs, selected components, command links and shortcuts, and keeps user data such as `config`, `data`, `workspace` and `logs`.
+- Online updates are covered in [Desktop Usage](desktop-usage.md); see [Desktop Runtime](desktop-runtime.md) for components and versions.

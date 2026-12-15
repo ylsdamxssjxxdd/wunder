@@ -1,97 +1,85 @@
 ---
 title: Tools
-summary: How the four layers — tools, skills, capabilities, and user tools — are told apart, canonical names and aliases, dispatch order for dynamic registration, default sets and visibility gates, and the two result-trimming tracks.
+summary: The four layers — tools, skills, capabilities, and user tools — canonical names and aliases, dispatch order, default sets and visibility gates, result trimming, and approval tiers.
 updated_at: 2026-12-15
 ---
 
-The agent's ability to act is collectively called "tools," but tools, skills, capabilities, and user tools are four different layers, and conflating them is the most common cause of broken configuration.
+# Tools
 
-![Tools layer diagram: tool description, execution layer, model input results, and display projection—four related layers](/docs/assets/manual/core-tools.svg)
+An agent's abilities are collectively called "tools", but tools, skills, capabilities, and user tools are four distinct layers. Mixing them up is the most common cause of configuration problems.
 
 ## The four layers
 
-| Layer | What it is | Who uses it | How to tell |
+| Layer | What it is | Who uses it | How it is identified |
 | --- | --- | --- | --- |
-| **Tool** | Executor: one call reads a file, runs a command, or sends a request | The model calls it directly; the engine dispatches and runs it | Registered in the tool catalog and carries a dispatch branch |
-| **Skill** | Knowledge-and-script package: a directory holding the `SKILL.md` body and an entry script | The model can call it by skill name, or read the body through the skill-call action | Registered in the skill catalog |
-| **Capability** | Selection unit on the governance side: a unified descriptor an administrator uses to choose what an agent may use | Configured on the admin side; never enters the execution chain | Its source is built-in, MCP, skill, knowledge base, user MCP, user skill, user knowledge base, or shared |
-| **User tool** | An extension the user connects, in three kinds: MCP, skill, knowledge base | Mounted per user; the alias enters the routing table | Registered in the user tool catalog |
+| **Tool** | Executor: one call reads a file, runs a command, or sends a request | The model calls it directly; the system dispatches it | Registered in the built-in or external tool catalog and dispatchable |
+| **Skill** | Knowledge and script package: a directory with `SKILL.md` and an entry script | The model can call it by skill name or read its body with the skill-call action | Registered in the skill directory |
+| **Capability** | A selection unit for governance: the unified descriptor an administrator grants to an agent | Configured on the admin side; not part of the execution chain | Sources include built-in, MCP, skills, knowledge bases, and user-provided items |
+| **User tool** | An extension the user connects, in three kinds: MCP, skill, knowledge base | Mounted per user; its alias enters routing | Registered in the user tool directory |
 
-A capability being selected does not mean an executor exists, and an executor existing does not mean the model can see it.
+Selecting a capability does not mean its executor exists; an executor existing does not mean the model can see it.
 
-## Canonical names and aliases
+## Naming and routing
 
-Most of the tool names the model sees are Chinese canonical names, with English aliases alongside, and a normalization pass runs before every invocation.
+The model mostly sees Chinese canonical names, while common English aliases are also accepted. A call is normalized to the canonical name, then dispatched in this order: user alias → skill → MCP → knowledge base → built-in tool. The first match wins. `听音工具` and `read_audio` are reserved names; the built-in tool always checks permission and executes them.
 
 | Canonical | Common aliases | Canonical | Common aliases |
 | --- | --- | --- | --- |
 | `执行命令` | `execute_command` | `读取文件` | `read_file` |
-| `命令会话` | `command_session`, `write_command_stdin` | `写入文件` | `write_file` |
-| `网页搜索` | `web_search` | `文本编辑` | `edit`, `patch`, `apply_patch`, `应用补丁` |
-| `列出文件` | `list_files` | `搜索内容` | `search_content` |
-| `文件名匹配` | `glob` | `技能调用` | `skill_call`, `skill_get` |
-| `计划面板` | `update_plan` | `问询面板` | `question_panel`, `ask_panel` |
-| `定时任务` | `schedule_task` | `记忆管理` | `memory_manager`, `memory_manage` |
-| `子智能体控制` | `subagent_control` | `网页抓取` | `web_fetch` |
-| `读图工具` | `read_image` | `听音工具` | `read_audio` |
+| `命令会话` | `command_session` | `写入文件` | `write_file` |
+| `文本编辑` | `edit`, `apply_patch` | `列出文件` | `list_files` |
+| `搜索内容` | `search_content` | `文件名匹配` | `glob` |
+| `网页抓取` | `web_fetch` | `技能调用` | `skill_call` |
+| `计划面板` | `update_plan` | `问询面板` | `question_panel` |
+| `定时任务` | `schedule_task` | `记忆管理` | `memory_manager` |
+| `子智能体控制` | `subagent_control` | `读图工具` | `read_image` |
+| `听音工具` | `read_audio` | `网页搜索` | `web_search`, currently hidden |
 
-When a tool is written down in configuration, logs, or documentation, give both the canonical name and the alias; writing only one makes the two easy to mismatch.
+MCP tools are named `server@tool`. When a server is marked as packed, it folds into one tool with actions for listing, getting details, and calling. Duplicate names across servers gain a server-name segment; duplicates within one server gain a runtime suffix. Knowledge bases register one by one under their own names; there is no single "knowledge base" tool.
 
-## Dynamic registration
-
-The names that enter the model's tool list are assembled from four kinds of dynamic registration.
-
-| Source | Name on the model side | Notes |
-| --- | --- | --- |
-| MCP server | `server@tool` | Registered tool by tool; on a name clash the display name gains a server-name or hash suffix |
-| Packed MCP | `server@__mcp_pack__` | A server marked as packed folds into a single tool whose actions are list, get, and call |
-| Skill | The skill name itself | A skill name can be called directly; the skill-call action reads the body and substitutes the skill root-path placeholder |
-| Knowledge base | The knowledge base name | Registered one base at a time, replacing the old single knowledge tool |
-| User-tool alias | The alias | Dispatch routes by alias first; a hit goes straight to the user tool |
-
-Dispatch normally stops at the first match: alias → skill → MCP → knowledge base → built-in tools. The names `听音工具` and `read_audio` are reserved so the built-in tool always checks permissions and handles the call.
-
-## Default sets and per-form differences
-
-Default tool sets, the desktop hidden set, and the desktop extra set all have a single registration; do not keep a second copy in the docs or the configuration.
+## Default sets and form differences
 
 | Set | Contents |
 | --- | --- |
-| Default built-ins (12) | `定时任务`, `记忆管理`, `执行命令`, `命令会话`, `列出文件`, `文件名匹配`, `搜索内容`, `读取文件`, `网页抓取`, `技能调用`, `写入文件`, `文本编辑` |
-| Default skills | `技能创建器`, `公文写作`, `文稿校对`, `3D网页`, `知识短片` |
-| Desktop hidden (neither selectable nor on by default) | `goal` (`action=get|edit|pause|resume|complete|blocked`, injected automatically by the runtime per session; the model cannot create goals), `会话线程控制` |
-| Local-form extras (Desktop / CLI), on by default | `读图工具`, `桌面控制`, `子智能体控制` |
+| Default built-ins | Schedule task, memory manager, execute command, command session, list files, glob, search content, read file, web fetch, skill call, write file, text edit |
+| Default skills | Skill creator, official document writing, proofreading, 3D web pages, knowledge shorts, diagram design |
+| Desktop hidden | Goal management and thread control are not selectable by users; the runtime injects them as needed |
+| Local-form extras | Read image, desktop control, subagent control |
 
-`网页搜索` is **temporarily withdrawn, not deleted**: the code is kept and dispatch still recognizes it, but the availability check returns unavailable, so neither the model nor the user can see it. `ptc` has been removed entirely.
+Android also provides phone control, Android screen, and Android notifications as device tools, depending on device capabilities and switches. `网页搜索` is temporarily withdrawn: the implementation remains, but it is neither shown to the model nor to users. `ptc` has been removed.
 
-Visibility also runs through a few real gates.
+Visibility is also constrained by these gates:
 
-| Gate | Effect |
-| --- | --- |
-| The model has no vision | Filters out `读图工具` and the desktop tools |
-| Audio input is not explicitly enabled | `听音工具` (`read_audio`) is withheld from the model and calls are rejected. The tool is off by default in agent settings and Admin. |
-| The matching model or service is not configured | Speech generation, speech-to-text, image generation, and video generation each go unavailable |
-| Configuration not enabled | `网页抓取`, `网页搜索`, `browser`, and the desktop tools |
-| Form | The desktop form filters out the hidden set |
+- When the model has no vision capability, read-image and desktop tools are filtered out.
+- When audio input is not enabled, read-audio is not provided and direct calls are rejected.
+- Speech generation, speech-to-text, image generation, and video generation need the corresponding model or service; each is unavailable until configured.
+- Web fetch, browser, and desktop tools need their configuration enabled.
+- Desktop mode filters the hidden set; Cloud and Server follow administrator authorization.
 
-Browser is one strict tool: once enabled the model calls `browser(action=...)`, and each action exposes only its required fields. The aggregate display name "Browser" represents that same capability.
+Browser is provided as a single tool. The model calls `browser(action=...)`, and each action exposes only its required fields; the "Browser" aggregate in the interface represents the same capability.
 
-## Result trimming
+## Result trimming and context
 
-**Display trimming and model-input trimming are separate and do not affect each other**.
+Display trimming and model-input trimming are separate mechanisms and do not affect each other.
 
-| Track | Rule | Affects |
+| Track | Rule | Effect |
 | --- | --- | --- |
-| Display | A preview of at most 2,400 characters or 16 lines, with an ellipsis past that | Only the client display; the raw result is kept in full and can be copied |
-| Model input | Trimmed by budget, with reproducible old observations compressed | What the model sees at the next step |
+| Display | Preview up to 2,400 characters or 16 lines, with an ellipsis beyond | Affects only interface display; the raw result remains intact and copyable |
+| Model input | Trim head and tail by budget, and reorganize old tool results during context compression | Determines what the model sees at the next step |
 
-Seeing "…" in the UI does not mean the model sees that same truncated copy; and when the model's context has been compressed to a preview, the UI may still show the full content. To judge context pressure, look at the compression page and the usage page, not the collapsing in the UI.
+Oversized model input keeps 10,000 characters at the head and 10,000 at the tail. Arrays keep at most 128 items, with 48 from the head and 16 from the tail. Paginated results keep at most 500 items, with 180 from the head and 60 from the tail. Trimmed content carries a "truncated" marker, so the model knows it is seeing a trimmed result.
 
-## Approval tiers
+An ellipsis in the interface does not mean the model sees the same thing; when the model's context has been compressed into a summary, the interface may still show the full content. Check context pressure in compression records and usage display, not by UI folding.
 
-Approvals are filed by the tool's risk category, and there are four categories: read-only, file write, running a command or a script, and controlling host capabilities.
+## Approval and risk
 
-- Pending requests are registered in two kinds by source: chat connection and channel.
-- The cache that lets one approval cover a short window lasts 600 seconds within the same session.
-- Execution policy has three states: allow, audit, and enforce; under enforce, high-risk actions must have human approval.
-- A front-end confirmation cannot replace back-end authorization.
+Approvals are grouped by tool risk: read-only, file write, command or script execution, and host capability control. Pending requests are registered separately for chat connections and channels and do not handle each other's requests.
+
+An approval is cached per tool category within the same session for 600 seconds, so similar operations do not prompt again during that window. Execution policy has three modes: allow, audit, and enforce; under enforce, high-risk actions require human approval. Confirmation in the interface cannot replace server-side authorization.
+
+## Boundaries
+
+- Capability selection, executor existence, and model visibility are three different things; when a tool is missing, check authorization, registration, and capability gates in order.
+- Business failure inside a tool is returned as a normal result with a reason and next-step hint; it is not a protocol failure of the call.
+- A truncated display does not affect the raw record and does not mean the model input was truncated.
+- The default set stays small; grant more tools per task to avoid similar tools being selected by mistake.

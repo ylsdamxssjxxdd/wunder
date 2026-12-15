@@ -1,84 +1,86 @@
 ---
-title: Multi-Device Interlink
-summary: Device states after signing in to the Server, the workspace shadow projection, capability grants for cross-device control, and the drop and permission boundaries.
-updated_at: 2026-12-12
+title: Interlink
+summary: Device status after signing in to the Server, workspace shadow projection, capability grants for cross-device control, disconnect recovery, and permission boundaries.
+updated_at: 2026-12-15
 ---
 
-# Multi-Device Interlink
+# Interlink
 
-Desktop and Android are first of all local workbenches that run offline. After signing in to the Server you can reach cloud agents and threads without opening a local port; once the user enables local sharing, Cloud can go through the Server relay to view and operate that device's workspaces and threads within the granted scope. The CLI exposes the same ability for hands-on and scripted use.
+Desktop and Android are offline-capable local workbenches first. After signing in to the Server, they reach Cloud agents and threads without opening a local port. Once the user explicitly enables local sharing, Cloud can view and operate that device's workspaces and threads through the Server relay, within the granted scope. The CLI offers the same capability for manual and scripted use.
 
-## Access a local device from Cloud
+Use these entry points when accessing a local workspace, thread, or file from Cloud or another device. To use Cloud threads on the local machine only, sign in to the same account; local sharing can stay off.
 
-1. On the target Desktop or Android device, open Settings → Account. Sign in to the same Server and account as Cloud. Stop here if you only want to use cloud threads on the device.
-2. Turn on **Allow remote local access** to share a device summary only. To let Cloud read files and threads, also turn on **Share workspace and threads**. Keep the app running and online.
-3. In Cloud, select the device at the top of the sidebar, then a workspace. Open a thread or use **+** next to the workspace to create one. Interlink operations and remote thread turns no longer wait for per-operation approval on the device. The device can still cancel a thread at any time.
-4. If you cannot enter the workspace, refresh Settings → My devices in Cloud. Check the connection and the device switch. If an administrator disabled access, contact them. If the device is disconnected, check both local switches.
+## First access from Cloud
 
-**Upgrading:** Earlier sessions could not distinguish automatic sharing from explicit consent. Choose your sharing level again on the device. Turning local access off and back on starts with a summary only. Previously disabled Server records remain disabled until an administrator re-enables them.
+1. On the target Desktop or Android device, open Settings → Account and sign in to the same Server with the same account. Stop here if you only need Cloud threads locally.
+2. Turn on "Allow remote access to this device" to share only the device summary. To let Cloud read files and threads, also turn on "Share workspaces and threads". Keep the target device running and online.
+3. In Cloud, select the device at the top of the sidebar, then choose a workspace. Open an existing thread to view it, or click "+" next to a workspace to create one. Interlink actions and remote thread turns no longer wait for per-item confirmation on the device; the target device can still stop a thread at any time.
+4. If access fails, refresh under Settings → My devices in Cloud and check the connection and interlink switches. If it says an administrator disabled interlink, contact the administrator; if the device is offline, check the two switches on the target device first.
 
-## Three states, not one
+After an upgrade, older sessions cannot distinguish automatic sharing from explicit user authorization; choose again on the local device. Turning local remote access off and on again starts from the summary. Interlink records disabled by an older Server are treated as administrator-disabled and must be restored by an administrator first.
+
+## States and permissions
 
 | State | Meaning |
 | --- | --- |
-| Signed in | Cloud resources are reachable |
-| Tunnel online | The device is connected, but may share only a summary |
-| This operation is authorized | The specific write or exec is allowed |
+| Signed in | Can access Cloud resources |
+| Tunnel online | The device is connected and may share only the summary |
+| Operation authorized | Whether a specific write or execute is allowed |
 
-An operation must be allowed by local sharing, the user's switch in Cloud and the administrator's grants. Re-enabling access in Admin does not override a user's decision to turn it off. Changing grants triggers a reconnect.
+Effective permission is the intersection of the local sharing scope, the Cloud user switches, and the administrator's capability ceiling. Re-enabling interlink as an administrator does not turn on switches the user has turned off. Changing permission triggers a reconnect.
 
-## Device states
+## Device status
 
-`online` (idle), `busy` (running), `away` (online but idle for a while), `reconnecting`, `offline`. The Server records the signed-in session, the tunnel connection and the available capabilities separately, so the three can disagree.
+`online` is idle and available, `busy` is executing, `away` is connected but idle, `reconnecting` is recovering from a drop, and `offline` is disconnected. The Server records login sessions, tunnel connections, and available capabilities separately, so the three may disagree.
 
 ## Capabilities
 
-| Capability | What it means |
+| Capability | Description |
 | --- | --- |
-| Mutual workspace view | A local workspace appears in Cloud as a shadow projection of metadata (thread index, directory summary, scheduled tasks, usage); file contents are not mirrored and are pulled on demand over the tunnel |
-| Cloud controls local | Interlink operations and remote thread turns need no per-operation approval; local sharing, Admin capability grants and local tool permissions still apply, and actions are audited |
-| Local controls Cloud | Desktop, Android and the CLI treat Cloud as a peer node: switch device, browse Cloud threads, send messages, read the event stream |
-| Several devices | My devices lists Desktop, Android and CLI devices, not browser sessions. Signing in does not mean the tunnel is online |
+| Workspace visibility | Local workspaces appear in Cloud as a shadow projection of metadata summaries (thread list, directory-tree summary, scheduled tasks, usage). File contents are not mirrored; they are fetched on demand through the tunnel. |
+| Cloud controls local | Signed-in interlink operations and remote thread turns skip per-item approval. Local sharing, administrator capability grants, local tool permissions, and audit logging still apply. |
+| Local controls Cloud | Desktop, Android, and CLI treat Cloud as a peer node: switch device, browse Cloud threads, send messages, and read event streams. |
+| Devices | My devices lists Desktop, Android, and CLI, excluding browser login sessions. Signing in does not mean the tunnel is online. |
 
 ## Entry points
 
 | Form | Entry |
 | --- | --- |
-| Desktop | Settings → Account for local sharing; sidebar to switch between local and cloud work; view and cancel local threads |
-| Android | Settings → Account for local sharing; sidebar for cloud threads. The file pane is local only. Other devices show status only; operate them from Cloud |
-| Cloud | Switch devices at the top of the sidebar. Workspaces, threads and files follow the selection. Settings → My devices manages access and stored shadows |
-| Admin | User management → Devices shows sign-ins and connections separately. Set grants or disable access here. Remote file changes require the Modify files grant |
-| CLI | `cloud` subcommands: `devices`, `ws`, `threads`, `thread`, `send`, `watch`, `audit`, `approve`; `cloud status` summarises tunnel, pending approvals, other devices and usage |
+| Desktop | Settings → Account manages local sharing; switch between local and Cloud in the sidebar; view and stop local threads. |
+| Android | Settings → Account manages local sharing; the sidebar can switch to Cloud threads, while the file panel stays local. Other devices show status only; operate them from Cloud. |
+| Cloud | Switch devices at the top of the sidebar; workspaces, threads, and directories follow the selection. Settings → My devices manages connection, stops interlink, or clears the Cloud shadow. |
+| Admin | User Management → Device Interlink shows login and connection status, adjusts capability ceilings, or disables interlink. Remote file changes require "Modify files" to be allowed first. |
+| CLI | `cloud` subcommands: `devices`, `ws`, `threads`, `thread`, `send`, `watch`, `audit`, `approve`; `cloud status` summarizes tunnels, pending approvals, other devices, and usage. |
 
-## Capabilities and approval
+## Levels and approval
 
-| Tier | Operations | When Cloud controls the local device |
+| Level | Operations | When Cloud controls local |
 | --- | --- | --- |
-| Read-only | device summary, shadow refresh, workspace list / search / read, thread list and detail | none |
-| Read-only (binary) | reading binary files | none, audited |
-| Session | create thread, send message, cancel, answer | no per-operation approval; remote thread turns temporarily use full-auto approval mode |
-| Workspace write | write, mkdir, move, copy, delete | no per-operation approval; the matching Admin capability grant is still required |
-| Execution | allow-listed command exec, spawning subagents | no per-operation approval; the matching Admin capability grant is still required |
+| Read-only | Device summary, shadow refresh, workspace list/search/read, thread list and details | No approval |
+| Read-only binary | Read binary files | No approval; audited |
+| Session | Create thread, send message, cancel, answer | No per-item approval; remote thread turns temporarily use full-auto approval |
+| Workspace write | Write, create directory, move, copy, delete | No per-item approval; administrator must still grant the capability |
+| Execute | Allowlisted command execution, spawning subagents | No per-item approval; administrator must still grant the capability |
 
-Full-auto approval and execution policy apply only to each remote thread turn and do not change local agent settings. A thread can use only tools and capabilities already granted by the device and Admin; command allow-lists, path checks and workspace-write backups remain in force. Workspace writes back up first to `workspace/.interlink_backup/<command id>/` (last 50 generations) and report checksums before and after. Execution capabilities remain disabled by default and must be explicitly granted by Admin.
+Full-auto approval and execution policy for a remote thread turn apply only to that turn and do not change local agent settings. The thread can still use only tools and capabilities granted locally and by the administrator; command allowlists, path checks, and workspace write backups remain in effect. Workspace writes are backed up under `workspace/.interlink_backup/<command id>/` (last 50 generations), and results include before-and-after checksums. Execution is off by default in the device capability set and requires explicit administrator authorization.
+
+## Security boundaries
+
+- **No public entry point**: Reverse tunnel. The local device only opens an outbound long connection and listens on no port.
+- **Least capability**: Local sharing is off by default. Sharing only the summary prevents remote reads of file and thread contents.
+- **Stop sharing**: Disabling interlink does not sign out or delete uploaded directory summaries. To delete them, stop sharing first, then choose "Clear Cloud shadow" under My devices.
+
+## Disconnects and recovery
+
+Desktop reconnects with backoff. While the Server process keeps running, queued commands that have not been sent are delivered after reconnect; commands already sent or running fail explicitly when the old connection ended, avoiding duplicate operations.
+
+After a Server restart, leftover commands are settled in batches as "server restarted" instead of staying pending indefinitely. Command bodies are not persisted, so parameters are not rebuilt from summaries and writes are not retried automatically. Queries can be restarted; for writes, verify the actual result before retrying.
 
 ## Boundaries
 
-- **No public entry**: a reverse tunnel; the local side only makes an outbound connection and never listens.
-- **Least capability**: local sharing is off by default. Summary-only access does not allow file or thread reads.
-- **Stop sharing**: disabling interlink does not sign you out or delete earlier directory snapshots. To remove them, stop sharing first, then clear the shadow in My devices.
+- Local and Cloud threads are not merged: interlink is remote operation, not data synchronization.
+- Workspaces are not fully mirrored or bidirectionally synced; there is a metadata projection plus on-demand fetch.
+- No graphical remote desktop; control stops at the engine and file interfaces.
+- No NAT hole punching; all traffic goes through the Server relay, and Desktop and CLI do not connect directly to each other.
 
-## Drops and recovery
-
-Desktop reconnects with backoff. While the Server stays up, an unsent bounded queue is delivered after reconnect; commands already sent or running fail explicitly when the old connection ends, so nothing runs twice.
-
-After a Server restart, leftover commands settle as "server restarted" instead of waiting forever; command bodies are not persisted, so parameters are never rebuilt from a summary and writes are never redone automatically. Queries can be reissued; verify the actual result before reissuing a write.
-
-## What it deliberately does not do
-
-- Local and cloud threads are not merged: this is remote operation, not sync.
-- No full workspace mirroring or two-way sync, only metadata projection plus on-demand pulls.
-- No graphical remote control; the granularity stops at the engine and file APIs.
-- No NAT traversal; all traffic is relayed by the Server, and Desktop and the CLI never talk to each other directly.
-
-Remote reads return up to 256 KiB inline, with bounded chunking beyond that; direct Cloud execution has no device data channel, so larger reads and writes must be split. Cloud offers no binary upload, archive or batch file operations.
+Remote file reads return inline results up to 256 KiB; larger files use bounded chunks. Direct Cloud execution has no device data channel, so reads or writes beyond that size must be split. Cloud does not offer binary upload, archive, or batch file operations.

@@ -26,8 +26,8 @@ HELP_DIR = REPO_ROOT / "crates" / "shared" / "help"
 
 # 说明书页签 -> 帮助手册分区键。
 BLOCK_KEYS = {
-    "形态": "forms",
-    "Forms": "forms",
+    "使用入门": "forms",
+    "Get started": "forms",
     "工具": "tools",
     "Tools": "tools",
     "能力": "capabilities",
@@ -115,8 +115,7 @@ class Converter:
                 continue
             line = self.figure(line)
             line = self.links(line)
-            if "<" in line:
-                line = TAG.sub("", line).strip()
+            # 只清理图注中的 HTML。命令及路径里的 <目标>、<version> 是参数。
             lines.append(line)
         joined = BLANK_RUN.sub("\n\n", "\n".join(lines))
         return joined.strip()
@@ -128,11 +127,13 @@ class Converter:
             name = Path(src).name
             if not src.startswith("/docs/images/"):
                 continue
+            if not re.fullmatch(r"/docs/images/[a-z0-9_-]+\.png", src):
+                raise ValueError(f"不支持的手册配图路径: {src}")
             self.art.add(name)
-            alt = "截图"
             match = ALT_ATTR.search(line)
-            if match:
-                alt = match.group(1)
+            if not match or not match.group(1).strip():
+                raise ValueError(f"手册配图缺少说明: {src}")
+            alt = match.group(1)
             out.append("![" + alt + "](art/" + name + ")")
         caption = FIGCAPTION.search(line)
         if caption:
@@ -148,8 +149,7 @@ class Converter:
             ident = self.target(match.group(1))
             if ident:
                 return "](topic:" + ident + ")"
-            # 没有对应主题时只留链接文字。
-            return "]"
+            raise ValueError(f"{self.directory}: 找不到站内链接目标 {match.group(1)}")
 
         return LINK.sub(repl, line)
 
@@ -210,15 +210,38 @@ def collect_pages(config: dict[str, Any], language: str) -> list[dict[str, str]]
     return pages
 
 
+def image_registry(art: set[str]) -> str:
+    """两端 include! 这一份清单；include_bytes! 相对于清单自身解析。"""
+    lines = [
+        "// 由 scripts/build_help_manual.py 生成，请勿手工修改。",
+        "fn help_image(slug: &str) -> Option<&'static [u8]> {",
+        "    Some(match slug {",
+    ]
+    for name in sorted(art):
+        lines.append(f'        "{Path(name).stem}" => include_bytes!("../../../docs/images/{name}"),')
+    return "\n".join(lines + ["        _ => return None,", "    })", "}", ""])
+
+
 def main() -> int:
     check = "--check" in sys.argv
     config = read_json(SITE_CONFIG)
     art_needed: set[str] = set()
     outputs: dict[Path, str] = {}
+    topic_order = None
     for language, filename in LANGUAGES:
         pages = collect_pages(config, language)
+        order = [page["slug"].split("/", 1)[1] for page in pages]
+        if topic_order is not None and topic_order != order:
+            raise ValueError("中英文手册的主题和顺序应一致")
+        topic_order = order
+        sources = {p.relative_to(MANUAL_DIR).with_suffix("").as_posix()
+                   for p in (MANUAL_DIR / language).rglob("*.md")}
+        listed = {page["slug"] for page in pages}
+        if listed != sources or len(listed) != len(pages):
+            raise ValueError(f"{language} 导航重复或与文件不一致: {sorted(sources ^ listed)}")
         text = build_manual(language, pages, art_needed)
         outputs[HELP_DIR / filename] = text
+    outputs[HELP_DIR / "images.rs"] = image_registry(art_needed)
 
     stale = [
         str(path.relative_to(REPO_ROOT))
@@ -244,7 +267,7 @@ def main() -> int:
     print(
         "帮助手册已生成: "
         + str(len(outputs))
-        + " 个文件, "
+        + " 个文件（含图片清单）, "
         + str(total)
         + " 个主题, "
         + str(len(art_needed))

@@ -1,29 +1,30 @@
 ---
 title: Compatibility
-summary: Offline build chains, software rendering, and terminal adaptation for the Desktop and the CLI on Windows 7 32-bit, Windows 10/11 64-bit, and Ubuntu 18.04.
-updated_at: 2026-12-07
+summary: How Desktop and CLI support Windows 7 32-bit, Windows 10/11 64-bit, and Ubuntu 18.04, the offline runtime constraints, and capability boundaries on older devices.
+updated_at: 2026-12-15
 ---
 
 # Compatibility
 
 ## Supported systems
 
-| System | Approach |
+| System | Support |
 | --- | --- |
-| Windows 7, 32-bit | A dedicated `i686-win7-windows-gnu` Tier 3 target plus a build-std offline toolchain |
-| Windows 10/11, 64-bit | The standard `x86_64-pc-windows-msvc` target with a modern Rust toolchain (static CRT, PerMonitorV2 DPI, long-path and Segment Heap manifest) |
-| Ubuntu 18.04 x64 / arm64 | An offline build chain and sysroot |
+| Windows 7 32-bit | Dedicated offline build chain and runtime toolchain |
+| Windows 10 / 11 64-bit | Standard 64-bit build chain with static runtime libraries, high-DPI support, and long paths |
+| Ubuntu 18.04 x64 / arm64 | Offline build chain and matching system runtime libraries |
+
+Desktop and CLI both cover the systems above. Installation and upgrade steps are on [Desktop deployment](../forms/desktop-deploy.md) and [CLI deployment](../forms/cli-deploy.md).
 
 ## Runtime constraints
 
-- **The interface does not depend on a GPU**: Slint uses software rendering.
-- **Building does not depend on network access**: the Windows 7 32-bit, Windows 10/11 64-bit and Ubuntu 18.04 chains are all offline toolchains, and the Ubuntu side carries a sysroot as well.
-- **Command sessions adapt to old terminals**: command sessions are carried over winpty, and output is decoded as GBK.
-- **Startup checks**: a recovery scan and self-check run at startup.
+- **No GPU required**: Desktop uses software rendering and displays correctly on integrated graphics or remote desktop sessions.
+- **Offline build and installation**: All three build chains provide offline scripts and dependency packages, so target machines do not need network access for runtime libraries.
+- **Older terminal compatibility**: Command sessions run through a compatibility layer on older terminals and decode output as GBK.
+- **Startup checks**: On startup the program runs a recovery scan and self-check; work left behind by an abnormal exit is recovered or marked first.
 
-All build chains work offline, the interface needs no GPU, and command sessions adapt to legacy terminals — Windows 7 32-bit, Windows 10/11 64-bit and Ubuntu 18.04 (x64 / arm64) can run the Desktop and the CLI directly.
+## Boundaries
 
-## Limits
-
-- Build scripts still carry dead Tauri links, pointing at directories that no longer exist. That is an engineering gap, not a capability.
-- win7 interlink nodes do not declare `tool.exec`, so the capability surface on legacy devices is narrower.
+- Windows 7 interlink nodes do not advertise command execution. Remote control of such a device cannot execute commands, while other file and session operations remain available within the granted scope.
+- Under software rendering, emoji use monochrome glyphs. Body and UI fonts are bundled with the program and do not depend on system fonts.
+- When installation or startup fails on older devices, check the system components and runtime versions listed on the deployment page first.

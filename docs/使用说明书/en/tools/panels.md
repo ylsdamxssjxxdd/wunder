@@ -1,55 +1,32 @@
 ---
 title: Plan Panel / Question Panel
-summary: Aliases of the two interaction-control tools, their argument limits and normalized spellings, and the replacement and turn-ending semantics that apply at call time.
-updated_at: 2026-11-13
+summary: Use the plan panel to show progress on multi-step work and the question panel to settle required decisions in one turn, with their limits and confirmation behavior.
+updated_at: 2026-12-15
 ---
 
-The two tools belong to the same interaction-control family. Neither produces a business side effect; they only change what the frontend shows or how the current turn ends.
+# Plan Panel / Question Panel
 
-| Canonical name | Aliases |
-| --- | --- |
-| `计划面板` | `update_plan` |
-| `问询面板` | `question_panel`, `ask_panel` |
+These two tools only change how the interface presents information or how the current turn ends. They do not write files, run commands, or involve approval. One turns a multi-step task into a visible checklist; the other collects decisions that need the user's input.
 
-The standalone "sleep and wait" tool has also been deleted; use [Schedule Task](/docs/en/tools/schedule-task/) for delayed or periodic work.
+## Plan panel
 
-## Plan Panel
+When a task has many steps and progress matters, ask the agent to list the plan first, for example "don't start yet — list the steps and update the list after each one." A plan capsule appears above the input box: the step in progress is marked as active, and completed steps get a check mark.
 
-Use it to build and maintain an execution checklist when a task takes several steps and the user wants to follow progress. Work that finishes in one go does not need a plan.
+The plan is a full checklist and every update replaces the previous one. Only one step may be in progress at a time, and there can be at most 12 steps, each in pending, in progress, or completed state. When all work is done, the agent must send one final update marking every step completed; only then does the capsule tick and stop. If it stops at the second-to-last update, the interface keeps showing unfinished work.
 
-One canonical shape only: `{"plan":[{"step":"a","status":"in_progress"},{"step":"b","status":"pending"}]}` — every step is an object carrying `step` and `status`, plus an optional `explanation`. The string list with `current` that used to be advertised alongside it is gone from the schema and the tool description (it is still readable); when both `current` and `status` arrive, `status` wins and the call no longer fails — one shape fewer means one class of retries fewer.
+Do not use a plan for work that finishes in one step. Plan content does not enter later model context, so the progress you see depends on the agent updating it on time. If the checklist and real progress disagree, ask the agent to refresh the current plan.
 
-Call it at three fixed moments: when the work starts (one step `in_progress`), after every finished step with the same full list (mark the finished one `completed`, move `in_progress` to the next), and once more at the end so no half-finished progress is left on the panel. Updating only at the end means the panel lied to the user in between. The last call must mark **every** step `completed`: the plan capsule above the composer then checks off and stops moving, even when the user asks the next question.
+## Question panel
 
-A plan is a set of steps, 1 to 12 items, each a step plus a status; a step without text fails with its index instead of being dropped silently. Statuses are `pending` / `in_progress` / `completed`, and variants such as `in-progress`, `done`, `complete`, `进行中`, `已完成` are normalized. Step text can use `step`, or `title` / `content` / `text`; the list key can be `plan`, `steps`, `todos`, or `items`. You can attach one line describing the change to the plan.
+When several reasonable paths exist, ask the agent to check before choosing, for example "ask me before deciding anything uncertain; don't guess." The agent shows an options panel and ends the turn to wait for a choice. You can click an option, or skip the options and type a free-form answer.
 
-The call replaces the whole plan rather than patching it. Only one step may be in progress at a time; marking two fails and names both.
+One panel holds at most 4 questions, each with 1 to 4 options. A question may allow multiple selections, and one option can be marked recommended. Options have a short label plus an optional description; labels stay to a few words while rationale and impact go in the description. The agent should ask all needed questions in one panel rather than one per turn.
 
-An empty plan, or one whose steps are all dropped, reports an error. Shapes are tolerated, semantics are not. Shapes: a payload wrapped as one string (the `input` / `raw` wrappers common in text and XML protocols) or a `plan` list written as a string is unwrapped. When hand-written JSON inside that string drops a character — `[` followed by `step": …` instead of `{"step": …` — the repair pass restores it and the call succeeds, so it needs no resend. Semantics: unknown fields, unknown statuses, or two `in_progress` steps all fail immediately and name the location (for example `plan[1].status`) together with the allowed values. Silently ignoring an argument is worse than failing, because the caller believes it succeeded and carries the wrong state forward. A payload that still cannot be parsed reports the expected shape, an example, and the keys that arrived, so do not retry it verbatim.
+Opening the panel ends the current turn; follow-up work continues in the next turn after you answer. If the connection drops and the panel does not render, the turn has still ended — reconnect and send a message to continue. Questions beyond the limits are dropped, and a question with no options is not sent. If the panel looks incomplete, restate the missing point.
 
-Argument errors use the standard failure envelope: `ok:false`, a human-readable `error`, `data` carrying `field` / `received` / `allowed` / `example`, and `error_meta.code` set to `TOOL_PLAN_UNKNOWN_FIELD`, `TOOL_PLAN_UNKNOWN_STATUS`, `TOOL_PLAN_CONFLICT`, or `TOOL_PLAN_INVALID_JSON`. `TOOL_PLAN_INVALID_JSON` carries the parser's position (for example `expected `:` at line 1 column 15`) and the raw snippet that arrived: fix that bracket or quote, not the wrapper around it. `retryable` is true: fix the named field and retry, no need to guess a different shape.
+## Advanced parameters
 
-The result is a model-facing status card, not user copy: it carries `completed` / `total` / `current_step` / `next_step`, and while steps remain `data.hint` holds the reminder to keep the panel current (it says so explicitly when no step is in_progress). The generic model-side projection drops the outer `summary`, so the reminder lives in `data`. The plan itself reaches the user through a frontend event and never enters model context, so the model must not assume it will remember the checklist next turn; the receipt is the source of truth.
+- Plan panel: `plan` is the core field; each item has `step` and `status` (`pending`, `in_progress`, `completed`), with an optional `explanation`. Step text also accepts `title`, `content`, `text`, and the list key accepts `steps`, `todos`, `items`. Status accepts aliases such as `in-progress`, `done`, `complete` and normalizes them. Unknown fields, unknown statuses and two in-progress items fail immediately and name the offending position rather than being ignored.
+- Question panel: the only top-level field is `questions`; each item has `question` and `options`, with optional `multiple`. Options may be strings or objects with `label`, `description`, `recommended`; a single string separated by `|` or commas is also accepted. Both `recommended` and the word "recommended" in a label mark the recommended option.
 
-## Question Panel
-
-Use it when several reasonable routes exist and the user has to decide before work continues. Opening the panel hands the current turn to the user, so do not keep assuming an answer within the same turn.
-
-It can ask 1 to 4 questions, each with 1 to 4 options; an option can be a label plus description plus a recommended flag, or just a string. Each question can be set to multiple choice, single choice by default. The old flat single-question form (question, options, and a multiple-choice flag at the top level) is still accepted. An option whose label contains "recommended", or that carries the recommended flag, is recognized as the recommended choice.
-
-There is one canonical shape: `{"questions":[{"question":"What has to be decided?","options":["A","B"]}]}` — `questions` is the only top-level field, and a single question still uses a one-element array. Shape tolerance matches the plan panel: a whole payload written as a string (wrapped in `input` / `raw` / `arguments`), `questions` itself written as a JSON string, or a bare array are all unwrapped and the call succeeds; `questions` also accepts aliases such as `question` / `items`, and a single option (string or object) plus string booleans for `multiple` / `recommended` are read too. Only when it cannot be parsed does it fail, and the error names the field, the parser position, what was received, and the one canonical example. The tool description and argument docs carry the example, so the first call should normally go through.
-
-More than 4 questions keeps only the first 4; a question with no options is dropped entirely; if everything is dropped, it reports an error. Dropped questions never vanish silently: `dropped_questions` and the hint name the position, what is missing, and which fields were supplied. Options can also be one string separated by `|` or `，`.
-
-The panel is sent in a "stay open" form, and the turn ends there: the closing text tells the user to answer in the panel, and the stop reason is recorded as the question panel: opening the panel ends the turn and waits for the user's next message.
-
-## Errors
-
-Both use the shared failure shell. The most common failures are argument validation: an empty plan in the Plan Panel, no usable options in the Question Panel, and parse errors from a malformed argument structure.
-
-## Boundaries
-
-- Panels neither authenticate nor approve: they only handle presentation and turn control, and have nothing to do with the approval tier for writing files or running commands.
-- The results of the plan and the question are deliberately thin, to save context; do not stuff detailed content into the note for the model to read back.
-- When the frontend stream drops, panel events may not render, but the turn-ending semantics still take effect: after a question, do not expect the same turn to continue.
-- Limits: at most 12 plan items, at most 4 questions, and at most 4 options per question; anything beyond is rejected or trimmed.
+Invalid parameters return a readable field location and the allowed values. Fix that field and retry instead of trying a different shape. For the interface entry point on each surface, see the corresponding usage page.

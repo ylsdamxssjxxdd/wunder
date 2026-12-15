@@ -1,59 +1,34 @@
 ---
-title: wunder
-summary: A general-purpose AI operating system
-updated_at: 2026-11-14
+title: Get started with wunder
+nav_title: Start here
+summary: Pick your device, send a message, then try reading a file. Test the model connection and file access separately.
+updated_at: 2026-12-15
 ---
 
-# wunder
+# Get started with wunder
 
-wunder = harness + runtime
+For files on your own computer, choose **wunder Desktop**, the local AI workbench. You don't need to run a server. If your team gave you a web address and an account, open **wunder Cloud** in your browser.
 
-- **Harness**: the model's constraint layer — supplies tools and interfaces to the outside world, drives the model into action, and governs permissions and context.
-- **Runtime**: browser, shell, files, Python, documents — prebuilt and ready once installed.
+## Pick your starting point
 
-> **Read before use**
->
-> - **Broad permissions**: wunder holds file read/write, command execution and network access on this machine. A wrong step can delete files, damage system configuration or break the runtime. Back up important data first, and confirm before anything that deletes, overwrites or touches system-level settings.
-> - **Verify the output**: a model can produce wrong, outdated or harmful information. Check facts, figures, regulations and safety-related conclusions yourself before acting on them.
+- **Computer**: [Install Desktop](desktop-deploy.md) → [Find your way around](desktop-ui.md) → [Connect a model and chat](desktop-usage.md).
+- **Android phone**: [Install the APK](android-deploy.md) → [Find chat and settings](android-ui.md) → [Send a message and choose a file](android-usage.md).
+- **Browser**: [Explore Cloud](cloud-ui.md) → [Sign in and work with files](cloud-usage.md). Files on your computer aren't in your cloud workspace until you upload them.
+- **Terminal**: [Install the CLI](cli-deploy.md) → [Interactive and command examples](cli-usage.md).
+- **Administrator**: [Deploy the server](cloud-deploy.md) → [Find the admin console](admin-ui.md) → [Manage users and agents](admin-usage.md).
 
-Its core function: the user issues instructions, and the agent completes long-running, complex tasks. The UI is radically minimal: solve the problem fast instead of showing off complexity — only what the current task needs, with deeper abilities expanded on demand.
+## Try two messages
 
-## Where to start
+1. Choose an agent and send “Reply with just: Received”. A text reply confirms that the model can respond in this chat. If you get no reply, [check the connection and account](troubleshooting.md) before changing file permissions.
+2. Put two different lines of non-sensitive text in `sample.txt` in the current workspace. In Cloud, upload it and wait for it to appear in the file list. Send “Read sample.txt and quote the second line exactly. Do not change the file.”
+3. Compare the reply with your file. If you get instructions instead of a quote, or the line doesn't match, inspect the tool result and check the [workspace and directory](../concepts/workspaces.md).
 
-Individual users start with Desktop: install it and you have a local AI workbench.
+**Use a copy of your own material first.** Request changes in a new file, then open it to check the result. Review the destination and scope before deleting, overwriting or sending anything externally. A remote model may receive excerpts even if the file itself stays on your device.
 
-```text
-Download Desktop → configure a model → describe a goal → get results
-```
+## Next steps
 
-Teams use Cloud: deploy the Server once, then members open it in a browser. Use the CLI for hands-on and scripted work, Android on a phone, and the Admin for governance and debugging.
-
-## What it can do
-
-- **Files and code**: read, edit, run commands, refactor a project
-- **Office automation**: organize documents, generate reports, process spreadsheets, take meeting notes
-- **Long-running work**: attach a goal to a session so it keeps going when idle, see [Goal State System](/docs/en/concepts/goal-mode/)
-- **Parallel subtasks**: spin up subagents when several threads must advance at once, then merge their results
-- **Scheduled tasks**: periodic checks, recurring reminders, cross-channel messages
-- **External services**: turn repeated flows into skills, or connect MCP tools
-- **Device interlink**: once a local device joins Cloud, Cloud can send it commands with your approval
-
-## The five forms
-
-One engine (wunder-runtime) and one core (wunder-core) ship as five forms; the difference is only the access layer, since threads, tools, storage, realtime events and permission semantics are one body of code.
-
-| Form | Purpose | Who it's for | How to reach it |
-| --- | --- | --- | --- |
-| [Desktop](/docs/en/forms/desktop-ui/) | Local AI workbench, installed on your own computer | Individual users (the default entry point) | Installer |
-| [Cloud](/docs/en/forms/cloud-ui/) | Cloud AI workbench | Teams and multi-user setups | Browser |
-| [CLI](/docs/en/forms/cli-ui/) | Manual local entry point | Command-line users / automation scripts | Terminal |
-| [Android](/docs/en/forms/android-ui/) | The Desktop's phone form | Phone users | APK |
-| [Admin](/docs/en/forms/admin-ui/) | Governance and debugging backend | Administrators | Browser |
-
-Desktop, Android and the CLI are local forms that run on their own without the Server; Cloud ships with the Server; the Admin is the Server's own governance UI. Each form has four pages: **Interface**, **Deployment**, **Runtime** and **Usage**.
-
-## Keep reading
-
-- What the agent can call: [Tools](/docs/en/tools/)
-- How the system is assembled: [Architecture](/docs/en/concepts/architecture/)
-- Key mechanics: [Agent Loop](/docs/en/concepts/core-agent-loop/)
+- [Organize files, read a web page or work with images and audio](../tools/index.md)
+- [Continue a task or start a separate thread](../concepts/sessions-and-rounds.md)
+- [Save a preference for future chats](../concepts/memory.md)
+- [Schedule a reminder or recurring task](../concepts/core-scheduled-tasks.md)
+- [Find missing files, unavailable tools and stalled tasks](troubleshooting.md)

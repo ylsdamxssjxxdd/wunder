@@ -1,42 +1,45 @@
 ---
 title: Memory Manager
-summary: The seven actions of `memory_manager`, the short-index-injection plus fetch-on-demand usage pattern, a write example, and field constraints.
-updated_at: 2026-10-16
+summary: Have the agent remember long-term preferences and facts; search by title or id, read full entries, update, link, delete or clear memories, and know when a memory takes effect for new conversations.
+updated_at: 2026-12-15
 ---
 
-`memory_manager` manages the current agent's long-term memory within the current user scope, with seven supported actions: `list`, `search`, `get`, `add`, `update`, `remove`, `clear`. Each action has a closed field branch: list/search reject write fields, `get` is the only full-content read, and writes/deletes return only an id and status.
+# Memory Manager
 
-## Injection and retrieval
+Long-term memory stores stable information reused across conversations, such as reply language, formatting preferences, common constraints and to-dos. Memories belong to the current agent and current user; other agents cannot see them. They do not replace the current conversation and do not store one-off task details.
 
-- By default the system prompt receives only a short index (memory id plus title); the full content is **not** injected along with it.
-- When detail is needed, first use `list` / `search` to find the memory id, then use `get` to fetch the full text.
-- Keep memory ids within 8 characters when possible, so they are easy to search and locate.
-- `add` / `update` use only the current core fields: title, content, tag, related memory id, and memory time.
+## Typical requests
 
-## Actions
+- "Remember that I prefer Chinese replies with tables first, and do not give the conclusion before the explanation."
+- "Remember this project's folder convention: deliverables go in `deliverables/`, temporary files in `temp/`."
+- "I moved to a different department; update that memory."
+- "List the long-term preferences you remember about me."
+- "Delete the expired 'no meetings Friday afternoon' memory."
+- "Clear all long-term memory for this agent." (Broad scope; confirm before running.)
 
-- `list`: returns recent memory indexes, 30 by default. Each entry contains id, title, tag, and update time.
-- `search`: matches on title or content, 10 by default. A match includes a snippet and whether it matched in the title or the content.
-- `get`: reads the full content by id, and also returns the related memory id and memory time.
-- `add`: adds one entry, given title, content, tag, and memory time together.
-- `update`: updates by id.
-- `remove`: removes by id.
-- `clear`: clears everything.
+## When memories apply
 
-Write example:
+The system prompt receives only a short index of memory ids and titles by default, not every full body. When details are needed, the agent first lists or searches for an id, then reads the full entry. A newly written memory is injected when later threads initialize their prompt; a thread whose system prompt is already frozen does not change its existing rules because a memory was written. State the temporary requirement directly in the current thread when only this task needs it.
 
-```json
-{
-  "action": "add",
-  "title": "User name",
-  "content": "The user's name is Zhou Huajian. This came from the user's self-introduction at the start of the conversation.",
-  "tag": "profile",
-  "memory_time": "2026-04-12T08:37:00+08:00"
-}
-```
+Write a short topic title, the full details in the content, and a tag for classification. Common tags include `profile`, `preference`, `constraint` and `todo`. Add a related memory id when this entry links to or replaces another. Memory time accepts ISO time or local time text and records when the thing happened.
 
-## Boundaries
+## Actions and parameters
 
-- The old `summary`, `tags`, `entities`, and `category` are no longer recommended inputs.
-- `list` / `search` are the main retrieval actions, and `get` is the only action that reads full detail.
-- Writes only affect later new threads; they do not write back into the system prompt of a thread that is already frozen.
+- `list`: returns recent memory index entries, 30 by default and up to 200, newest or oldest first. Each has id, title, tag and update time.
+- `search`: matches title or content using `query`, 10 by default and up to 30. Hits include a snippet and say whether the title or content matched.
+- `get`: reads the full content by `memory_id`, along with related memory id and memory time.
+- `add`: adds an entry; title and content are required, with optional tag, related memory id and memory time.
+- `update`: changes title, content, tag, relation or time by `memory_id`.
+- `remove`: deletes one entry by `memory_id`.
+- `clear`: removes all memory fragments and records for the current agent within the current user scope. Confirm nothing needs keeping before asking for this.
+
+Example: add a "Reply language" entry with content "The user prefers Chinese replies by default, keeping technical terms in English" and tag `preference`. To update, first list or search for the id and edit that entry rather than adding a duplicate with the same title.
+
+## When something goes wrong
+
+- **Memory written but the current conversation is unchanged**: expected. Existing threads keep their frozen system prompts; start a new thread to verify, and put temporary rules for this task directly in the message.
+- **Memory to edit or delete not found**: list or search for the exact id before reading, updating or deleting. Do not guess an id from the title.
+- **Search returns nothing**: try shorter keywords or list recent entries first. Tags are not part of the searched content, so use content keywords.
+- **Related id invalid**: confirm the linked memory still exists in the current scope; either clear the relation or update the original entry.
+- **Clearing removes more than expected**: `clear` deletes every memory for this agent under the current user and cannot be undone by id. Export entries with list first when some must be kept; delete individually for a narrower cleanup.
+- **Another agent or account cannot see a memory**: memories are isolated by user and scope; check the active account and agent. Existing threads also do not refresh their memory index live.

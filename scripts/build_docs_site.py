@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import posixpath
 import re
 import shutil
 import hashlib
@@ -36,15 +37,8 @@ DOCS_ASSET_SOURCE_DIR = DOCS_SOURCE_DIR / "assets"
 DOCS_ASSET_TARGET_PATH = Path("assets") / "manual"
 PREVIEW_SOURCE_DIR = REPO_ROOT / "docs" / "images"
 PREVIEW_TARGET_PATH = Path("images")
-PREVIEW_FILES = (
-    "wunder-pupa.png",
-    "wunder-bridge.png",
-    "wunder-hive.png",
-    "wunder-servo.png",
-    "wunder-cocoon.png",
-    "wunder-cocoon-settings.png",
-    "wunder-architecture.png",
-)
+PREVIEW_IMAGE = re.compile(r'<img\s+[^>]*src="/docs/images/([a-z0-9_-]+\.png)"')
+RELATIVE_LINK = re.compile(r"\]\(([.\w/-]+)\.md(#[^)\s]+)?\)")
 FENCE_PATTERN = re.compile(r"^(```|~~~)")
 HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -288,6 +282,16 @@ def load_pages(site_config: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], 
         if not source_path.exists():
             raise FileNotFoundError(f"文档源文件不存在: {source_path}")
         metadata, markdown = parse_frontmatter(read_text(source_path))
+
+        # 源文件相对链接不能直接发到 /docs/ 下的目录页，尤其是首页与 index 页。
+        def page_link(match: re.Match[str]) -> str:
+            dest = posixpath.normpath(posixpath.join(posixpath.dirname(slug), match[1]))
+            if dest not in page_context:
+                raise ValueError(f"{slug}: 找不到站内链接目标 {dest}")
+            _, url = resolve_output(dest, home_slug)
+            return f"]({url}{match[2] or ''})"
+
+        markdown = RELATIVE_LINK.sub(page_link, markdown)
         headings = extract_headings(markdown)
         title = str(metadata.get("title") or extract_first_heading(markdown) or slug.split("/")[-1]).strip()
         nav_title = str(metadata.get("nav_title") or "").strip() or title
@@ -319,12 +323,12 @@ def load_pages(site_config: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], 
         tabs_payload: list[dict[str, Any]] = []
         for tab in language.get("tabs", []):
             groups_payload: list[dict[str, Any]] = []
-            first_url = "/docs/"
+            first_url = ""
             for group in tab.get("groups", []):
                 page_items: list[dict[str, Any]] = []
                 for slug in group.get("pages", []):
                     page = pages[str(slug)]
-                    if not page_items and first_url == "/docs/":
+                    if not first_url:
                         first_url = page["url"]
                     page_items.append(
                         {
@@ -507,14 +511,14 @@ def copy_docs_assets() -> None:
         shutil.copy2(source_path, target_path)
 
 
-def copy_preview_images() -> None:
-    """Publish the README interface previews for the manual's surface overview."""
+def copy_preview_images(pages: dict[str, dict[str, Any]]) -> None:
+    """Only publish PNGs referenced in the manual, never the entire image directory."""
     target = OUTPUT_DIR / PREVIEW_TARGET_PATH
     target.mkdir(parents=True, exist_ok=True)
-    for name in PREVIEW_FILES:
-        source_path = PREVIEW_SOURCE_DIR / name
-        if source_path.is_file():
-            shutil.copy2(source_path, target / name)
+    names = {name for page in pages.values() for name in PREVIEW_IMAGE.findall(page["markdown"])}
+    for name in sorted(names):
+        shutil.copy2(PREVIEW_SOURCE_DIR / name, target / name)
+
 
 def build() -> None:
     site_config = load_json(SITE_CONFIG_PATH)
@@ -535,7 +539,7 @@ def build() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     copy_site_assets()
     copy_docs_assets()
-    copy_preview_images()
+    copy_preview_images(pages)
     asset_version = compute_asset_version(
         OUTPUT_DIR / "site.js",
         OUTPUT_DIR / "site.css",

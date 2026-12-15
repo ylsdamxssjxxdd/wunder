@@ -604,6 +604,7 @@ pre {
   margin: 18px 0 26px;
 }
 
+.docs-preview-hero figcaption,
 .docs-preview-grid figcaption {
   margin-top: 8px;
   color: var(--docs-text-soft);
@@ -618,7 +619,14 @@ pre {
   gap: 8px;
 }
 
-.docs-preview-pair img {
+.docs-preview-link {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  cursor: zoom-in;
+}
+
+.docs-preview-pair .docs-preview-link {
   width: calc(50% - 4px);
   max-width: 220px;
 }

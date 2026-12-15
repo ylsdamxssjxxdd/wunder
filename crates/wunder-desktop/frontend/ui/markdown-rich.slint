@@ -333,9 +333,12 @@ component ImageBlock inherits Rectangle {
     // Fit-content sizing: tall images shrink by height first instead of
     // leaving a wide empty card around a narrow image.
     private property <float> ratio: block.image-width > 0 ? block.image-height / block.image-width : 0.5625;
-    private property <length> box-width: min(content-width, 560px);
+    // The two offline readers cannot open the original. Give their screenshots
+    // the article width, including portrait phone screens; keep chat compact.
+    private property <length> box-width: min(content-width, clickable ? 560px : 960px);
+    private property <length> height-limit: clickable ? 440px : 860px;
     private property <length> draw-width: block.image-width > 0
-        ? min(box-width, 440px / max(0.05, ratio))
+        ? min(box-width, height-limit / max(0.05, ratio))
         : box-width;
     private property <length> draw-height: block.image-width > 0 ? draw-width * ratio : 220px;
     // GIF playback: swap the frame on the delay the decoder measured. A new

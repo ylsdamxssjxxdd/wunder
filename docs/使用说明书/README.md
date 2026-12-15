@@ -1,6 +1,6 @@
 # 使用说明书维护指南
 
-本目录是 wunder 使用说明书站点的唯一正式源。
+本目录是 wunder 使用说明书的内容源。云端与管理端共用网页，桌面版和安卓版共用离线手册。更新时只改源文件，再生成两种产物。
 
 ## 目录边界
 
@@ -53,7 +53,7 @@
 ## Frontmatter 约定
 
 - 必填：`title`、`summary`
-- 可选：`updated_at: YYYY-MM-DD`
+- 可选：`nav_title`（短标题）、`updated_at: YYYY-MM-DD`
 - 其它字段一律不加。
 
 如果没填 `updated_at`，构建脚本会回退到文件修改时间。
@@ -83,16 +83,19 @@
 
 ## 导航
 
-站点为 4 个标签页：开始 / 工具 / 界面 / 能力（英文：Getting Started / Tools / Surfaces / Capabilities）。
+站点和内嵌手册都分为「使用入门」「工具」「能力」。安装、操作、运行环境和常见问题放在「使用入门」。工作区、线程与记忆等日常操作放在「能力」，配置接口与工作原理各有分组。中英文导航使用相同的页面顺序。
 
-- 「四个核心」总览页（`docs/总体设计.md` 定义的多 / 快 / 好 / 省）归在「开始 › 四个核心」，不增删。
-- 逐项核心能力详情页（目标、兼容性、上下文压缩、子智能体、定时任务、渠道通信、记忆、多线程、多租户）归在「能力 › 核心能力」。
-- 帮助类页面（帮助中心、故障排查、FAQ、术语表）归在「开始 › 帮助」。
-- 核心之外的概念页与配置、接口等参考页统一归在「能力 › 深入了解」；功能速查归在「能力 › 概览」。
+正文通过相对 `.md` 路径链接到源页面。生成网页时会换成站点地址，内嵌手册会换成主题链接。已有页面的文件名和 slug 用于站外链接，请保留。
+
+## 截图
+
+- 用当前界面和脱敏样本截图。裁到对应的菜单、按钮或结果，确认文字在手机宽度下也能辨认。具体操作同时写在正文里。
+- 文件放在 `docs/images/`，名称用英文小写、数字和连字符。两种语言共用同一 PNG，各写自己的替代文字和图注。
+- 把 `<img src="/docs/images/guide-example.png" alt="具体的界面和入口">` 放在独立一行。可用 `<figure class="docs-preview-hero">` 和 `<figcaption>` 配图注。生成器会复制网页用图并生成离线资源清单。
 
 ## 发布前检查
 
-1. 运行 `python scripts/build_docs_site.py`
-2. 运行 `python temp_dir/verify_nav.py`：校验导航页面存在性、孤儿页与内链死链，三项均须为零
-3. 抽查入口页、工具页、FAQ 是否好读；确认全文无 `read_when`、`source_docs` 与源码路径
-4. 通过 `python scripts/update_feature_log.py --type 文档 ...` 记录本次迭代
+1. 运行 `python scripts/build_docs_site.py` 生成 `web/docs/`。
+2. 运行 `python scripts/build_help_manual.py`，再运行 `python scripts/build_help_manual.py --check` 同步检查主题、链接和配图。桌面版、安卓版更新安装包后读取新手册。
+3. 在浏览器打开 `/docs/`，抽查中英文切换、搜索、站内跳转和截图放大。在桌面版和安卓版打开带图主题，确认离线显示。
+4. 运行 `python scripts/update_feature_log.py --type 文档 ...` 记录迭代。

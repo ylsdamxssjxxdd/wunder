@@ -1,102 +1,83 @@
 ---
 title: Tool System
-summary: The path a tool call takes from parsing, orchestration, and dispatch to persistence, reasons a tool is invisible, naming and registration, parallelism, timeouts, budgets, clipping, and MCP integration.
-updated_at: 2026-10-16
+summary: The path from a model tool call to persisted results, why a tool is invisible, naming and dynamic registration, parallelism, timeouts and budgets, result trimming, MCP access, and removed or merged tools.
+updated_at: 2026-12-15
 ---
 
-Layered concepts, the default set, and naming conventions live in [Tools (core concepts)](/docs/en/concepts/core-tools/), and per-tool usage is in the [Tools overview](/docs/en/tools/).
+# Tool System
 
-## Call Path
+Layering, default sets, and naming are covered in [Tools (core concepts)](core-tools.md); per-tool usage is in the [Tools overview](../tools/index.md). After the model emits a tool call, the system parses it, applies policy and approval, dispatches it, organizes the result, persists it, and pushes events.
 
-```
-Model output
-  → Parse and clean the tool call (repair parameters, restore values that were stringified)
-  → Orchestration: policy and approval, hooks, timeout, budget, whether it can run in parallel
-  → Dispatch: alias → skill → MCP → knowledge base → built-in
-  → A unified result structure
-  → Clipping before it reaches the model
-  → Session record persistence + event push (the display channel is separate)
-```
+## Call path
 
-Two points are easy to get wrong:
+The system parses and cleans tool arguments, repairing recoverable formatting. It then checks policy, approval, timeout, and parallelism conditions; routes the call to a skill, MCP server, knowledge base, or built-in tool; wraps the result in a unified shape; trims it for the model; and writes it to the session record and event stream.
 
-- The four stages "pre → execute → post → result" only describe the model; **hooks are off by default** and are not the main execution chain.
-- A business failure is not raised as an error in the dispatch layer but returned as a normal path. "The tool returned but the business did not succeed" is normal, and the model reads the reason for the failure.
+Execution hooks are off by default and are not part of the default main path. A tool's business failure usually returns as a normal result with a reason and next-step guidance, rather than aborting the whole turn.
 
-## Why a Tool Is Invisible
+## Why a tool is invisible
 
-| Where it is stuck | Criterion |
+| Reason | Symptom |
 | --- | --- |
-| Not registered | The name is not in the canonical-name / alias table, and no matching MCP, skill, or knowledge base exists |
-| Temporarily withdrawn | Web search: the code is still there but it is invisible in every case |
-| Not in the capability selection layer | The administrator has not selected that capability for this agent |
-| Filtered by form | Desktop mode hides target-management actions and session thread control |
-| Filtered by a capability threshold | Without vision, image reading and desktop tools are filtered out; the multimodal set needs a matching model; web fetching / browser need configuration enabled first |
-| Name short-circuited | When an alias and a skill share a name, the earlier route matches first |
+| Not registered | The name is not a canonical name or alias, and no MCP, skill, or knowledge base provides it |
+| Temporarily withdrawn | `网页搜索` keeps its implementation but is always unavailable and invisible |
+| Not granted to the agent | The admin or agent settings have not selected that capability |
+| Filtered by form | Desktop hides goal management and session-thread control |
+| Capability gate not met | Models without vision filter image reading and desktop tools; audio, image, and video tools need matching models or services; browser and web fetch need matching configuration |
+| Name taken by another source | When a user alias or skill name matches another tool, the earlier route wins |
 
-## Naming and Dynamic Registration
+## Naming and dynamic registration
 
-- MCP tools are named "server @ tool"; a package-enabled server folds into a single tool operated through three actions: list, get detail, and call.
-- When a tool name collides across servers, a server-name segment is appended; a collision within one server adds a runtime suffix.
-- A skill name can be called directly; a knowledge base is **registered library by library**, and there is no single "knowledge base" tool.
-- A user-defined tool alias enters the alias table and is **routed by alias first** during dispatch.
+- MCP tools register as `server@tool`. A server marked as packed folds into one tool with list, get, and call actions.
+- When names clash across servers, the server name is appended; clashes within one server get a runtime suffix.
+- A skill can be called by its name; knowledge bases register one by one under their own names, with no single "knowledge base" tool.
+- User-defined tool aliases take part in routing first; once matched, built-in tools are not searched further.
 
-## Parallelism, Timeouts, and Budgets
+## Parallelism, timeouts, and budgets
 
 | Item | Value |
 | --- | --- |
-| Parallelism ceiling | 4 |
-| Parallel decision | Whether a batch of tool calls can run in parallel is decided in the orchestration layer |
-| Lock semantics | A parallelizable tool takes a read lock; an exclusive tool takes a write lock |
-| Default tool timeout | 120 seconds (minimum 1 second) |
-| Tool-call budget | 10000 per round |
-| Memory-recall budget | 2000 per round |
+| Parallelism cap | 4 |
+| Parallel decision | The orchestration layer decides whether a batch of calls can run in parallel |
+| Lock semantics | Parallel tools take a read lock; exclusive tools take a write lock |
+| Default tool timeout | 120 seconds, minimum 1 second |
+| Tool-call budget per round | 10,000 calls |
+| Memory recall budget per round | 2,000 calls |
 
-Tools outside the parallelism allowlist run serially, deliberately: write and execution tools are exclusive.
+Tools outside the parallel allowlist run serially. File writes, command execution, and host control tools run exclusively.
 
-## Two Clipping Channels for Results
+## Result trimming
 
-| Channel | Behavior | Impact |
+Display and model input use two independent trimming rules.
+
+| Track | Behavior | Effect |
 | --- | --- | --- |
-| Display | Preview 2400 characters and 16 lines, with an ellipsis beyond that | Affects client rendering only; the original message and copied content stay complete |
-| Model input | Truncate head and tail by budget; older history is summarized by full compaction | Decides what the model sees next |
+| Display | Preview capped at 2,400 characters or 16 lines, with an ellipsis | Only affects the interface; the raw result and copied text remain complete |
+| Model input | Head and tail kept by budget, with a truncation marker | Determines what the model sees next |
 
-The budget into the model: 10000 characters at each of head and tail; arrays at most 128 items (48 head + 16 tail); paged results 500 items (180 head + 60 tail). Clipping adds a "truncated" marker, so the model can see that content was cut.
+The model-input budget keeps 10,000 characters at each end; arrays keep at most 128 items (48 at the head, 16 at the tail); paginated results keep at most 500 items (180 at the head, 60 at the tail). Older history and tool results are organized together by context compression, not by UI folding.
 
-Full-compaction conventions: the summary model produces the replacement history; standalone micro-compaction has been removed, so there is no more "most recent 5 groups / 768-byte preview" clipping.
+## MCP access
 
-## MCP Integration
+An external MCP service needs a name, endpoint, transport, headers, authentication, allowed tools, packing choice, and tool specification. Tools become available only after the service is enabled and the tool list is fetched; they can be called by the model only after being granted to the agent.
 
-- An external MCP client must be configured with a name, endpoint, transport, request headers, authentication, allowed tools, whether to package, and tool specs.
-- After the Admin enables System → Sync interface, the Server serves a system MCP at `/wunder/sync/mcp` (streamable-http) authenticated by a dedicated sync token; it returns 404 while disabled.
-- The standalone Python FastMCP service carries its own configuration and toolset and is not part of this engine.
+After the admin enables "Sync Interface" under System, the server exposes the system MCP at `/wunder/sync/mcp` over Streamable HTTP with a dedicated sync token; when disabled the endpoint returns 404. A standalone Python FastMCP service is not part of this engine and is connected as an external service. See [MCP entry](../capabilities/mcp-endpoint.md) and [MCP](../tools/mcp.md) for setup.
 
-## Protocol and Provider
+## Protocol and model provider
 
-The tool-call protocol is decided by the provider:
+A model can specify its tool-calling mode explicitly. Without one, the system uses native function calling or a text protocol according to the model provider, falling back to the text protocol for unrecognized values. The patch syntax in the text protocol is used by the text-edit tool; argument repair and nested-value restoration happen in the unified parsing layer. Older Windows versions have no separate tool-protocol branch.
 
-| Situation | Mode |
+## Removed and merged
+
+| State | Item |
 | --- | --- |
-| The model explicitly configures a tool-call mode | Follow the configuration |
-| The provider is openai | Text-protocol tool calls |
-| Any other provider | Native function calls |
-| An unrecognized value | Fall back to the tag / xml text protocol |
+| Removed | `ptc`, user-world tools, channel tools, `a2a_*` tools, `final_response`, `a2ui`, LSP query and node-call tools, the standalone sleep-wait tool, and session yield |
+| Merged | `apply_patch` is merged into `文本编辑`, which supports replace, patch, and subcommands |
+| Temporarily withdrawn | `网页搜索` keeps its implementation but is invisible |
 
-The text protocol's lark syntax is currently reserved for the patch form of text editing; parameter repair and nested restoration happen in the core library. There is no separate tool-protocol branch for Win7; the confirmed difference is only on the interop side — an older Win7 node does not declare the "execute command" capability.
+## Boundaries
 
-## Removed and Merged
-
-| Status | Item |
-| --- | --- |
-| Removed | `ptc`, user-world tools, channel tools, `a2a_*` tools, `final_response`, `a2ui` tools, LSP query / node-call tools, the standalone sleep-and-wait tool, and session yield |
-| Merged | `apply_patch` merged into **text editing** (one tool with three forms: replace / patch / subcommand) |
-| Temporarily withdrawn | Web search (code kept, invisible) |
-
-## Limits
-
-- The four-stage model is not the main execution chain, and hooks are off by default.
-- A clipped result does not mean the model cannot see it: the display channel and the model input channel are separate.
-- More tools do not mean better selection; many names and vague descriptions raise the error rate, so the default set is deliberately restrained.
-- A tool error is not a failed call: a business failure is returned to the model as a normal result with a reason and a next-step hint.
-- Only reads on the parallelism allowlist can run in parallel; writes and executions are exclusive.
-- Win7 has no tool-protocol fallback branch.
+- The default set stays small to avoid raising misselection with too many similar names.
+- A folded display does not mean the model cannot see the result; the model sees a separately budgeted version.
+- A tool returning an error is not the same as a broken execution path; business failures return to the model as results.
+- Only read-class tools on the parallel allowlist run in parallel; writes and execution stay exclusive.
+- Removed tools no longer have compatibility entries; use `文本编辑` for patch edits.

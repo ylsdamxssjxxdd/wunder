@@ -3,7 +3,7 @@
 //!
 //! 手册与桌面版帮助窗口共用同一份源文件（由 `scripts/build_help_manual.py`
 //! 从 `docs/使用说明书` 生成），每个主题由一行 `<!-- topic ... -->` 元数据分隔，
-//! 其余是标准 Markdown。手机上没有侧栏，目录由设置页按 形态 / 工具 / 能力
+//! 其余是标准 Markdown。手机上没有侧栏，目录由设置页按 使用入门 / 工具 / 能力
 //! 三个分区折叠成一列；正文复用 `BlockView`，宽表横向平移。
 //!
 //! 主题按需投影：打开一篇才解析一次。英文手册同样按需加载，切语言不重启。
@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 /// 目录的三个分区，与说明书、桌面版帮助窗口共用同一套分区键。
 const BLOCKS: [(&str, &str, &str); 3] = [
-    ("forms", "形态", "Forms"),
+    ("forms", "使用入门", "Get started"),
     ("tools", "工具", "Tools"),
     ("capabilities", "能力", "Capabilities"),
 ];
@@ -66,22 +66,8 @@ fn decode_entities(value: &str) -> String {
 // 手册配图：与桌面版内嵌同一套截图
 // ---------------------------------------------------------------------------
 
-/// 配图直接取自 `docs/images/`，正文里
-/// 写成 `![说明](art/<slug>.png)`。清单必须与桌面版帮助窗口一致。
-fn help_image(slug: &str) -> Option<&'static [u8]> {
-    Some(match slug {
-        "wunder-pupa" => include_bytes!("../../../docs/images/wunder-pupa.png"),
-        "wunder-hive" => include_bytes!("../../../docs/images/wunder-hive.png"),
-        "wunder-servo" => include_bytes!("../../../docs/images/wunder-servo.png"),
-        "wunder-bridge" => include_bytes!("../../../docs/images/wunder-bridge.png"),
-        "wunder-cocoon" => include_bytes!("../../../docs/images/wunder-cocoon.png"),
-        "wunder-cocoon-settings" => {
-            include_bytes!("../../../docs/images/wunder-cocoon-settings.png")
-        }
-        "wunder-architecture" => include_bytes!("../../../docs/images/wunder-architecture.png"),
-        _ => return None,
-    })
-}
+// 与手册正文同时生成，两端只嵌入文中实际引用的图片。
+include!("../../shared/help/images.rs");
 
 /// Decode one screenshot into display pixels. The help page is full-width on a
 /// phone, so the bitmap keeps 1024px of detail instead of the transcript
@@ -458,17 +444,19 @@ mod tests {
         let topic = manual
             .topics
             .iter()
-            .find(|topic| topic.body.contains("(art/wunder-pupa.png)"))
+            .find(|topic| topic.id == "forms-android-ui")
             .expect("手册里应有一篇带截图的主题");
         let mut blocks = help.renderer.render(&topic.body);
         hydrate_art(&mut blocks);
-        let image = blocks
-            .iter()
-            .find(|row| row.kind == crate::md::block::IMAGE)
-            .expect("截图应投影成图片块");
-        assert!(!image.image_error, "配图必须能解码");
-        assert!(image.image.size().width > 0);
-        assert!(image.image_width > 0.0 && image.image_height > 0.0);
+        let images = blocks.iter().filter(|row| row.kind == crate::md::block::IMAGE);
+        let mut drawer_shown = false;
+        for image in images {
+            assert!(!image.image_error, "配图必须能解码: {}", image.image_source);
+            assert!(image.image.size().width > 0);
+            assert!(image.image_width > 0.0 && image.image_height > 0.0);
+            drawer_shown |= image.image_source.as_str() == "art/guide-android-drawer.png";
+        }
+        assert!(drawer_shown, "应显示安卓版会话抽屉截图");
     }
 
     #[test]
@@ -488,7 +476,7 @@ mod tests {
         assert_eq!(rows.len(), BLOCKS.len());
         assert!(rows.iter().all(|row| row.kind == ROW_BLOCK && !row.expanded));
         assert_eq!(rows.iter().map(|row| row.count as usize).sum::<usize>(), total);
-        // 展开形态：分组行先于该组的主题行。
+        // 展开使用入门：分组行先于该组的主题行。
         help.expanded[0] = true;
         let rows = help.rows();
         let group = rows.iter().position(|row| row.kind == ROW_GROUP).unwrap();

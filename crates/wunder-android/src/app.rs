@@ -5599,7 +5599,7 @@ pub fn open_preview_page(ui: &MobileWindow, page: &str) {
         "help-art" => {
             ui.set_settings_page(16);
             ui.set_settings_open(true);
-            crate::help::open_topic_id(ui, "forms-desktop-ui");
+            crate::help::open_topic_id(ui, "forms-android-ui");
         }
         // `help-table` 翻开一篇以宽表开头的主题，用来核对触屏上的横向平移。
         "help-table" => {

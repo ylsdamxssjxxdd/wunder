@@ -1,42 +1,34 @@
 ---
-title: Skills
-summary: What a skill is (a directory, `SKILL.md`, an entry script), its two uses, skill names and the `owner@skill` form, mounting and ability selection, and the 60-second subprocess boundary.
-updated_at: 2026-11-14
+title: Import a skill and try it with an agent
+nav_title: Use a skill
+summary: Save instructions, examples and optional scripts for recurring jobs. Test a new skill on a copy before using it on your own files.
+updated_at: 2026-12-15
 ---
 
-# Skills
+# Import a skill and try it with an agent
 
-A skill packages knowledge and scripts: one directory, a `SKILL.md` with frontmatter (name, description), and an entry script looked up in a fixed order. It works both as a callable tool and as reference material you only read.
+A skill helps when you check every document against the same rules. For a one-off change in wording, put the instructions in your message instead.
 
-## Two uses
+## Import an archive
 
-| Use | Path | Good for |
-| --- | --- | --- |
-| Call it as a tool | The skill name is itself a callable tool name | You already know which skill to use |
-| Read its body | `技能调用` (alias `skill_call`) returns name, description, path, root, and body | You want the workflow or only its knowledge before deciding |
+1. On Desktop or Cloud, open Settings → Skills. Check whether a suitable skill already exists. Global read-only skills cannot be edited here.
+2. Obtain an archive from a trusted source. Inspect its `SKILL.md` first. Check the name, purpose and files it expects to work with. Skills can include executable scripts.
+3. Click the import icon and select the archive. Select the imported skill and check that its instructions are available. If a name conflicts, compare the versions before replacing your changes.
+4. Check that the skill is selected in the agent's tools or capabilities. Try a new thread so you aren't testing an earlier set of instructions.
 
-`技能调用` replaces skill-root placeholders in the body with real paths, so the model can read files and run scripts with what it gets back. It does not run the entry script — execution is a separate call.
+<figure class="docs-preview-hero">
+  <img src="/docs/images/guide-cloud-skill-settings.png" alt="Cloud skill settings with refresh, import and export at the upper right">
+  <figcaption>Cloud distinguishes custom and built-in skills in the list. Use the up arrow to import.</figcaption>
+</figure>
 
-## Names and ownership
+## Read the instructions, then try a sample
 
-- A bare name (`文稿校对`) is a skill you have.
-- A skill shared by someone else is written `owner@skill`.
-- On a name collision wunder does not guess: it reports the ambiguity and lists the candidates.
+- “Read the proofreading skill and list the checks and inputs. Don't run scripts.” Use the name shown in your list. If names overlap, select a match or qualify a shared skill with `owner@skill`.
+- “Use those checks on the sample copy. List suggestions without editing the original.” Check which skill the agent read and compare its output with the list of checks.
+- [Reading a skill](skill-call.md) doesn't run its scripts. A skill containing only instructions is valid. Confirm the input and output locations before running any scripts.
 
-## Entry script
+## Troubleshooting
 
-Looked up in order `run.py` → `skill.py` → `main.py`, first hit wins. Importing a skill package (archives and collisions included) is the platform's job, so a script never has to unpack itself.
-
-The global skill directory comes from configuration, and the script executor path can be overridden.
-
-## Mounting and selection
-
-- Built-in skills ship with the package and are marked apart from your own; user skills route by name like MCP servers and knowledge bases.
-- "Selecting an ability" only puts a tool or skill name into that agent's selection set; the skill layer still does the executing.
-- Model availability filters apply before anything reaches the context, and thresholds differ per capability.
-
-## Execution boundary
-
-A skill runs as a **subprocess executing a script**, with a 60-second timeout, inheriting the platform's path and permission boundary. Do not put privileged operations in a skill script. If it will not run, first check that the entry script exists, then whether `技能调用` can read the body at all — if it cannot, the directory or the frontmatter is usually the problem.
-
-For MCP see [MCP](/docs/en/tools/mcp/); the overall name-routing rules are on [Tools Overview](/docs/en/tools/).
+- **Import failed**: Check that the archive contains a skill directory with `SKILL.md` and a name and description in its header. If the current environment can't extract your format, repack as ZIP.
+- **Imported but not used**: Refresh, check the exact name, account and agent selection. After an edit, compare results in a new thread. See [Prompts and skills](../concepts/prompt-and-skills.md).
+- **Instructions load but the script doesn't run**: Check whether execution is part of the task. Automatic Python entry detection looks for `run.py`, `skill.py`, then `main.py`. Verify dependencies where the task actually runs, then try a smaller input to check timeouts and file permissions.

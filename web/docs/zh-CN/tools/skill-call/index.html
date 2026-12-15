@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>技能调用 | 使用说明书</title>
-  <meta name="description" content="`skill_call` 的入参、返回正文的组装方式与 `{{SKILL_ROOT}}` 解析，以及四类即时失败。">
-  <link rel="stylesheet" href="/docs/site.css?v=e1a09d3046f7">
+  <meta name="description" content="让智能体加载已安装技能并按技能流程执行，按需读取技能内资源页，以及技能名匹配失败或内容被截断时的处理方式。">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
 
-  <script type="module" src="/docs/site.js?v=e1a09d3046f7"></script>
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
 </head>
 <body>
   <div class="docs-app">
@@ -52,6 +52,6 @@
       </aside>
     </div>
   </div>
-  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/tools/skill-call","language":"zh-CN","title":"技能调用","summary":"`skill_call` 的入参、返回正文的组装方式与 `{{SKILL_ROOT}}` 解析，以及四类即时失败。","updated_at":"2026-10-16","read_when":[],"source_docs":[],"tab":"工具","group":"工作区与代码","group_path":["工作区与代码"],"url":"/docs/zh-CN/tools/skill-call/","headings":[{"id":"section-1","level":1,"text":"技能调用"},{"id":"section-2","level":2,"text":"返回结构"},{"id":"section-3","level":2,"text":"错误与处理"}],"prev_slug":"zh-CN/tools/exec","next_slug":"zh-CN/tools/web-fetch","markdown":"# 技能调用\n\n参数是技能名，`skill_call` 把该技能的正文加载进当前对话，让智能体按这套流程继续做事。\n\n```json\n{\n  \"name\": \"openai-docs\"\n}\n```\n\n## 返回结构\n\n- 把技能说明整理成适合模型阅读的样子，再放进上下文。\n- 明确给出技能的根目录；说明里用 `{{SKILL_ROOT}}` 占位的地方会被解析到这个根目录。\n- 顺带列出技能根目录下的第一层文件和文件夹，让智能体知道还有哪些附加资料可以按需再读。\n\n## 错误与处理\n\n技能名为空、技能不存在、技能名有歧义、技能文件读不出来，都会直接报错。这类错误是普通错误，不是需要等待的异步任务。\n","source_path":"使用说明书/zh-CN/tools/skill-call.md"}</script>
+  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/tools/skill-call","language":"zh-CN","title":"技能调用","summary":"让智能体加载已安装技能并按技能流程执行，按需读取技能内资源页，以及技能名匹配失败或内容被截断时的处理方式。","updated_at":"2026-12-15","read_when":[],"source_docs":[],"tab":"工具","group":"工作区与代码","group_path":["工作区与代码"],"url":"/docs/zh-CN/tools/skill-call/","headings":[{"id":"section-1","level":1,"text":"技能调用"},{"id":"section-2","level":2,"text":"典型请求"},{"id":"section-3","level":2,"text":"加载后的变化"},{"id":"section-4","level":2,"text":"进阶参数"},{"id":"section-5","level":2,"text":"出错时"}],"prev_slug":"zh-CN/tools/exec","next_slug":"zh-CN/tools/web-fetch","markdown":"# 技能调用\n\n技能是一套打包好的做事方法：一份说明正文加上按需查阅的脚本和资料。用户点名某个技能，或者请求内容正好符合某个技能的描述时，智能体会先调用技能，再按里面的流程做事，而不是自己临场发挥。\n\n## 典型请求\n\n- 「用 公文写作 技能把这份通知改成正式发文格式，输出 Word 文档。」\n- 「按 图纸设计 技能的流程，把这段系统结构画成架构图。」\n- 「用 文稿校对 技能检查 `报告.docx`，保留原格式并标出改动。」\n- 「只读一下 知识短片 技能里关于分镜表的写法，先不要开始制作。」\n\n## 加载后的变化\n\n一次调用会返回技能的说明正文和技能目录下的资源清单，智能体据此知道有哪些附加文件可以按需再读。技能说明里用根目录占位符表示路径的地方会被替换成实际目录；需要执行脚本时，智能体按技能说明里的入口顺序调用。技能正文太长时会分页返回，智能体用返回的续页游标继续读，不需要重新加载整份技能。\n\n用户不需要自己拼参数。想确认是否真的加载了这个技能，看「工作过程」里第一个工具调用是不是技能调用，以及返回摘要里是否带了技能名和资源列表。\n\n## 进阶参数\n\n- `name`：已安装技能的准确名称，必填。用户点名技能或请求命中技能描述时，它必须是第一条工具调用，不能先列目录、搜文件或执行命令。\n- `action`：默认 `load`，一次返回技能正文和资源索引；`read` 读取技能内某个资源的一页有界内容；`manifest` 只返回元数据和一页资源索引，用于资源很多时单独翻页。\n- `path`：技能内资源路径，默认是技能说明正文 `SKILL.md`。\n- `section`：Markdown 标题，读取该标题下的章节。\n- `start_line`、`line_limit`：按行读取；加载整份时默认最多 800 行，读取单个资源时默认最多 160 行，行数上限 800。\n- `cursor`：上一页返回的正文续页游标；不能与章节、起始行或整篇读取同时使用。\n- `bytes_limit`：单页 UTF-8 字节上限；加载整份默认 49152，读取资源默认 16384，最大 65536。\n- `manifest_cursor`：资源索引翻页游标，只在 `action=manifest` 时使用。\n\n## 出错时\n\n- **技能不存在或名字有歧义**：核对技能的准确名称，或在智能体设置里确认技能已安装、已启用。有很多名字相近的技能时，直接写完整名称。\n- **正文或资源读不到**：先检查技能目录是否完整、说明文件是否可读；技能目录被移动或损坏时重新安装。读取失败属于即时错误，不会变成后台任务。\n- **返回被截断**：结果里会给出截断标记和续页游标，用同一个资源路径配合游标继续读；资源在两次读取之间被修改时，旧游标会失效，需要重新从头读。\n- **指定章节找不到**：章节名必须与标题文字匹配，去掉多余符号后重试，或改为按起始行读取。\n- **技能脚本执行失败**：加载正文成功不代表脚本一定能跑；脚本以子进程方式运行，有超时和权限边界。查看脚本输出和报错，先确认入口脚本存在、参数和依赖齐全。技能的安装、命名与归属规则见[技能](/docs/zh-CN/tools/skills/)。\n","source_path":"使用说明书/zh-CN/tools/skill-call.md"}</script>
 </body>
 </html>

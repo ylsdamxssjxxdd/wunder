@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>多线程 | 使用说明书</title>
-  <meta name="description" content="单进程内按线程隔离的调度、锁与实时状态：桌面版前端本地等待队列与云端版引擎会话队列、会话锁 TTL 120 秒、工具并行度 ≤ 4 与轮次上限 1000。">
-  <link rel="stylesheet" href="/docs/site.css?v=e1a09d3046f7">
+  <meta name="description" content="单个用户同时持有多个任务线程时的排队、会话锁、工具并行度与并发上限，以及桌面版和云端版的排队差异。">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
 
-  <script type="module" src="/docs/site.js?v=e1a09d3046f7"></script>
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
 </head>
 <body>
   <div class="docs-app">
@@ -52,6 +52,6 @@
       </aside>
     </div>
   </div>
-  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/concepts/core-multithreading","language":"zh-CN","title":"多线程","summary":"单进程内按线程隔离的调度、锁与实时状态：桌面版前端本地等待队列与云端版引擎会话队列、会话锁 TTL 120 秒、工具并行度 ≤ 4 与轮次上限 1000。","updated_at":"2026-10-16","read_when":[],"source_docs":[],"tab":"能力","group":"功能","group_path":["功能"],"url":"/docs/zh-CN/concepts/core-multithreading/","headings":[{"id":"section-1","level":1,"text":"多线程"},{"id":"section-2","level":2,"text":"并发控制"},{"id":"section-3","level":2,"text":"默认值"},{"id":"section-4","level":2,"text":"限制"}],"prev_slug":"zh-CN/concepts/core-memory","next_slug":"zh-CN/concepts/core-multi-user-management","markdown":"# 多线程\n\n单个用户可以同时持有多个任务线程，调度、锁与实时状态都按线程隔离，互不阻塞。\n\n## 并发控制\n\n- **排队分两层**：桌面版 v1.0.0 起由前端本地等待队列（`waiting_turns`）承接，运行中再发的消息在输入框上方等待，轮次结束自动发出；云端版走引擎级会话队列（默认开启，按序执行）。\n- **会话锁** TTL 120 秒并带心跳续约，持有方异常退出后由 TTL 释放。\n- **工具并行度 ≤ 4**：并行执行的工具取读锁，独占执行的工具取写锁。\n- **轮次上限、活跃会话上限、日配额、重试熔断**构成四条硬约束。\n\n## 默认值\n\n| 项 | 值 |\n| --- | --- |\n| 会话锁 TTL | 120 秒（带心跳） |\n| 工具并行度 | ≤ 4 |\n| 轮次上限 | 默认 1000 |\n\n## 限制\n\n- 云端版关闭 `agent_queue.enabled` 后，运行中再发消息会被判「用户忙」，也不再进排队条（服务端启动时会告警）。这是配置取舍，不是故障；桌面版不受该开关影响。\n- blocking 分类配额与有界队列是硬上限，满了即报 busy，不会排队等待。\n","source_path":"使用说明书/zh-CN/concepts/core-multithreading.md"}</script>
+  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/concepts/core-multithreading","language":"zh-CN","title":"多线程","summary":"单个用户同时持有多个任务线程时的排队、会话锁、工具并行度与并发上限，以及桌面版和云端版的排队差异。","updated_at":"2026-12-15","read_when":[],"source_docs":[],"tab":"能力","group":"自动执行与协作","group_path":["自动执行与协作"],"url":"/docs/zh-CN/concepts/core-multithreading/","headings":[{"id":"section-1","level":1,"text":"多线程"},{"id":"section-2","level":2,"text":"并发控制"},{"id":"section-3","level":2,"text":"默认值"},{"id":"section-4","level":2,"text":"边界"}],"prev_slug":"zh-CN/concepts/core-subagent","next_slug":"zh-CN/concepts/core-channels","markdown":"# 多线程\n\n单个用户可以同时持有多个任务线程，调度、锁与实时状态都按线程隔离，不同线程互不阻塞。\n\n## 并发控制\n\n- **排队**：桌面版运行中再发的消息先进入输入框上方的等待队列，当前轮次结束后自动发出；云端版默认由引擎按会话顺序排队执行。\n- **会话锁**：同一线程串行执行，锁超时 120 秒并带心跳续约；持有方异常退出后由超时释放。\n- **工具并行**：只读工具可以并行执行，最多 4 个；写与执行类工具取独占锁，串行执行。\n- **硬约束**：轮次上限、活跃会话上限、每日配额和重复失败熔断共同限制并发与资源占用。\n\n## 默认值\n\n| 项 | 值 |\n| --- | --- |\n| 会话锁超时 | 120 秒（每 5 秒心跳续约） |\n| 工具并行度 | 最多 4 个 |\n| 模型轮次上限 | 非管理员默认 1000 轮 |\n| 活跃会话上限 | 非管理员 300 条 |\n\n排队、幂等与轮次计数口径见[会话与轮次](/docs/zh-CN/concepts/sessions-and-rounds/)，循环护栏见[智能体循环](/docs/zh-CN/concepts/core-agent-loop/)。\n\n## 边界\n\n- 云端版关闭会话队列后，运行中再发消息会直接返回「用户忙」，也不再进入排队条；服务端启动时会给出告警。这是配置取舍，不是故障。桌面版不受该开关影响。\n- 阻塞类配额和有界队列属于硬上限，满了立即返回忙碌，不会继续排队等待。\n- 会话锁按线程隔离，不同线程之间不会互相抢锁；同一线程内的工具执行仍可能因独占锁而串行。\n","source_path":"使用说明书/zh-CN/concepts/core-multithreading.md"}</script>
 </body>
 </html>

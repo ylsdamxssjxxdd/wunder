@@ -1,49 +1,48 @@
 ---
 title: Memory
-summary: Long-term material injected once as an index at thread creation and then frozen, the three fragment layers (L0/L1/L2) with core/working/peripheral tiers, and how memory divides the work with the workspace and the knowledge base.
-updated_at: 2026-10-16
+summary: Long-term material is injected once at thread creation as a title index and then frozen. Memory fragments have title, summary, and body layers plus three retention tiers, with clear roles for workspaces and knowledge bases.
+updated_at: 2026-12-15
 ---
 
-An agent needs long-term information — who the user is, what they prefer, what policies an organization has, what background a project has. Such material is injected once when the thread is created and stays frozen afterwards, never rewritten dynamically on every round.
+# Memory
 
-Three things follow: cognitive boundaries stay stable while the thread runs, so it does not drift as the conversation goes on; the system prompt stays stable, which helps cache acceleration; and it can clearly answer what background this thread started from. On the user side this shows up as personal preferences taking effect automatically in new conversations and the agent being able to use long-term material in the workspace and knowledge base. On the administrator side it shows up as controllable injection rules, sensitive information not leaking, conversations of the same kind starting from the same background, and a thread's initialization background being traceable.
+An agent needs long-term material: who the user is, what they prefer, what policies the organization has, and what background a project carries. This material is injected once when a thread is created and remains frozen; it is not rewritten dynamically on every turn.
 
-## Layered structure
+That keeps a thread's knowledge boundary stable while it runs and keeps the system prompt stable, which allows model-side cache reuse. It also makes the background a thread started with traceable. Users see personal preferences apply automatically in new conversations and long-term material from workspaces and knowledge bases available to the agent; administrators see controllable injection rules and no exposure of sensitive information.
 
-Fragments are split into three layers by injection cost: **L0 title** (`title_l0`, the only body text injected into the system prompt), **L1 summary** (`summary_l1`, shown in lists and search hits), and **L2 content** (`content_l2`, returned only by `get`).
+## Layers and index
 
-Fragments also carry a `tier`: `core` / `working` / `peripheral` (new fragments default to `working`). The tier affects ranking and retention weight, but never changes the "L0 index only" injection shape.
+Each memory fragment has three layers:
 
-When a thread is created, the system writes the L0 index into the system prompt as the thread's cognitive base; the body text is pulled on demand through the memory-management tool (`list` / `search` / `get` / `add` / `update` / `remove` / `clear`). Semantic recall is currently disabled (inventory mode); `recall` is only an alias of `search`, not a separate channel.
+- **Title index**: the only body injected into the system prompt at thread creation;
+- **Summary**: shown in lists and search results so a fragment can be judged quickly;
+- **Body**: returned when a specific fragment is read.
 
-## Structure
+A fragment also has a retention tier: core, working, or peripheral. New fragments default to working. The tier affects ordering and retention priority, but not the rule that only the title index is injected.
 
-Memory uses structured fragments rather than one long free-text block. Fragments are found by lookup, replaced individually without affecting the rest, marked invalid when outdated (`superseded` / `invalidated`), and carry traceable version relationships (`supersedes_memory_id` / `superseded_by_memory_id`).
+At thread creation the system writes the title index into the system prompt as the thread's cognitive base; bodies are read on demand through the memory manager tool. The memory manager supports listing, searching, reading, adding, updating, removing, and clearing. Retrieval is centered on lists and keyword search, with no separate semantic-vector recall channel; `recall` is equivalent to `search`.
 
-## Freezing rules
+## Structured fragments
 
-Once the system prompt is set it stays frozen, and later conversation never modifies it dynamically, which keeps thread behavior stable. Long-term memory is injected only once at thread creation; even if `search` (or the `recall` alias) fires during a run, its result is only supplementary reference and never rewrites the system prompt.
+Memory is stored as structured fragments rather than one large free-text blob. Lookups are faster, replacement touches only one fragment, stale information can be invalidated or replaced by newer fragments, and replacement relationships remain traceable.
 
-## Division of sources
+## Freezing rule
 
-Workspaces, knowledge bases, and memory can all supply material, but their responsibilities differ:
+Once determined, the system prompt stays frozen and is not modified by later dialogue. Long-term memory is injected once at thread creation; a retrieval during a run only adds reference material to the current context and does not rewrite the system prompt.
 
-| Source | Character | Use |
+To use updated memory, start a new thread; existing threads keep the copy they started with.
+
+## Source roles
+
+| Source | Nature | Use |
 | --- | --- | --- |
-| Workspace | The scene of the current task | Holds the files being worked on |
-| Knowledge base | A long-term document source | Retrieves policies, material, and reference documents |
-| Memory | Structured accumulation | Remembers who the user is, their preferences, and past decisions |
+| Workspace | The current task site | Files being worked on |
+| Knowledge base | Long-term documents | Policies, references, and documentation |
+| Memory | Structured retention | User identity, preferences, and past decisions |
 
-## When updates take effect
+## Boundaries
 
-When a memory update takes effect depends on the thread: a newly created thread applies the latest memory automatically, while an existing thread is unaffected and keeps the copy from when it was created. After a personal preference is updated, a new conversation is needed for it to take effect.
-
-## Limits
-
-Memory and context compression have different jobs: compression governs near-field information such as conversation history, while memory supplies far-field information such as long-term background. Compression does not touch the memory inside the system prompt.
-
-More memory is not better. Injecting too much crowds the conversation's context space, introduces irrelevant information that disturbs judgment, and raises token consumption. The system therefore has selection and limiting mechanisms and does not inject without bound.
-
-## Points not to mix up
-
-Memory does not update automatically every round; it is injected only at initialization and does not change during a run. Retrieval through the memory-management tool is a dynamic supplement and does not rewrite the base. Workspace files are not the same as memory either — a workspace is the scene of the current task, while memory is long-term accumulation.
+- Memory and context compression have different jobs: compression handles recent information such as dialogue history and tool results, while memory supplies long-term background. Compression does not rewrite memory in the system prompt.
+- More memory is not always better. Excess injection crowds the context, adds irrelevant information, and increases token use; the system selects and limits what is injected.
+- Workspace files are not memory: a workspace is the current task site, while memory is background retained across tasks.
+- Retrieval during a run does not rewrite the frozen memory base; write updated background into memory and use it in a new thread.

@@ -507,6 +507,19 @@ const postProcessContent = () => {
       anchor.setAttribute("href", decorateDocsHref(href));
     }
   });
+  // Full resolution without a second copy of the screenshot or a gallery dependency.
+  elements.content.querySelectorAll('img[src^="/docs/images/"]').forEach((image) => {
+    if (image.closest("a")) return;
+    const link = document.createElement("a");
+    link.href = image.src;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.className = "docs-preview-link";
+    link.title = state.pageData.language === "en" ? "Open full size in a new tab" : "在新标签页查看原图";
+    link.setAttribute("aria-label", `${image.alt} · ${link.title}`);
+    image.replaceWith(link);
+    link.append(image);
+  });
   if (state.pageData.slug.endsWith("/art/index") && window.WunderArtViewer) {
     const images = Array.from(elements.content.querySelectorAll('img[src$=".svg"]'));
     const items = images.map((image, index) => ({

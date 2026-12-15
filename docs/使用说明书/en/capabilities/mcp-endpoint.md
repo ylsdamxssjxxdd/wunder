@@ -1,35 +1,37 @@
 ---
-title: MCP Endpoint
-summary: The two directions — the system MCP behind the Admin's Sync interface with its dedicated token and client config, plus the configuration order for external MCP services.
-updated_at: 2026-12-04
+title: MCP Entry Points
+summary: The two directions — the system MCP exposed after enabling Sync Interface in Admin, its dedicated token and client configuration, and the setup order for connecting external MCP services, plus troubleshooting.
+updated_at: 2026-12-15
 ---
 
-# MCP Endpoint
+# MCP Entry Points
 
-wunder can expose a system MCP on demand and act as an MCP client for external services. The two directions have different entry points and settings; tool-level registration, packing and routing are on [MCP](/docs/en/tools/mcp/).
+wunder can expose a system MCP on demand and also act as an MCP client for external services. The two directions use different entry points and settings. Tool-level registration, packing, and routing rules are on [MCP](../tools/mcp.md).
 
-## Exposing wunder (sync interface)
+Use the exposed system MCP when an external agent needs to maintain this system; connect an external MCP service when this system needs to call external database, export, or knowledge-retrieval services.
 
-wunder no longer exposes MCP by default. After an administrator enables it under System → Sync interface in the Admin, the Server serves a Streamable HTTP system MCP at `/wunder/sync/mcp`:
+## Exposing the system (Sync Interface)
 
-1. Enable the sync interface from the top-right of the page; wunder generates a dedicated sync token.
-2. Copy the connection config shown on the page — endpoint plus `Authorization: Bearer <token>`.
-3. External agents maintain the whole system through this MCP: organizations, people, preset agents, tools, models, skills, knowledge bases, threads and system settings.
+The system does not expose MCP by default. After an administrator enables Sync Interface under System → Sync Interface in Admin, the Server provides a Streamable HTTP system MCP at `/wunder/sync/mcp`:
 
-While disabled the endpoint returns 404. The token is independent of the system API key; rotate it with `rotate_token` on `POST /wunder/admin/sync` if it leaks. The endpoint derives from the address you are using; for reverse-proxy setups set `public_base_url` through the same API.
+1. Turn on Sync Interface in the upper-right corner of the page; the system generates a dedicated sync token.
+2. Copy the connection configuration from the page, including the endpoint address and `Authorization: Bearer <token>`.
+3. External agents maintain the whole system through this MCP: organizational structure, people, preset agents, tools, models, skills, knowledge bases, threads, and system settings.
 
-The tool surface has three layers: `system_overview` for the current state, `admin_api_list` to search management endpoints, and `admin_api_call` to call any `/wunder/admin/**` endpoint. Higher-level tools cover organizations, people, preset agents, built-in tools, external MCP servers, system settings, skills and knowledge.
+After it is turned off, the endpoint returns 404. The sync token is independent of the system API key; if the token leaks, rotate it through `rotate_token` on `POST /wunder/admin/sync`. The connection address is derived from the current access address by default; behind a reverse proxy, set `public_base_url` on that API to specify the public address explicitly.
 
-To keep agent context small, list tools return slim fields by default; ask for the tree, full fields or tool schemas explicitly. `preset_agents_update` and `mcp_servers_update` merge by name by default, leaving omitted fields untouched, and only overwrite everything with an explicit `mode=replace`; `builtin_tools_update` accepts `enable` / `disable` for incremental changes.
+The tool surface has three parts: `system_overview` reads the current system state; `admin_api_list` searches admin endpoints; `admin_api_call` directly calls any `/wunder/admin/**` endpoint. There are also high-frequency specialized tools for organizations, people, preset agents, built-in tools, external MCP servers, system settings, skills, and knowledge bases.
 
-## Connecting an external service
+To save agent context, lists return a compact set of fields by default; request tree structure, full fields, or tool parameter schemas explicitly when needed. `preset_agents_update` and `mcp_servers_update` merge by name by default, leaving omitted fields unchanged; only an explicit `mode=replace` overwrites everything. `builtin_tools_update` accepts only `enable` or `disable` for incremental changes.
 
-1. Declare the service name, address and transport (Streamable HTTP only).
-2. Switch it on and confirm in the Admin that the tool list can be fetched.
+## Connecting external services
+
+1. Declare the service name, address, and transport (Streamable HTTP only) in the configuration.
+2. Turn on the switch and confirm in Admin that the tool list can be fetched.
 3. Grant the tools to the agents that need them.
 
-External services usually carry database queries, exports, or knowledge retrieval. Tools register as `server@tool`, or collapse into one tool when the server is marked as packed — see [MCP](/docs/en/tools/mcp/).
+External services usually provide database queries, exports, or knowledge retrieval. Tools register as `server@tool`, or collapse into one tool when the server is marked as packed; see [MCP](../tools/mcp.md) for details.
 
-## Debug order
+## Troubleshooting order
 
-If the tool list will not load, check the address and transport first, then whether the service is enabled and whether an allow-list blocks it. If the list loads but the model cannot call the tools, check ability selection and model capability filtering. For the sync interface, first confirm it is enabled and the token in the client config is current, then check that the reverse-proxy address is reachable.
+If the tool list cannot be fetched, check the address and transport first, then whether the service is enabled and whether the allow list blocks it. If the list arrives but the model cannot call a tool, check whether capability selection and model availability filters exclude that group. If the sync interface cannot connect, confirm that the page switch is on, that the client configuration carries the latest token, and that the reverse-proxy address is reachable.

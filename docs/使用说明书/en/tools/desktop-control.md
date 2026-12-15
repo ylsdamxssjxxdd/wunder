@@ -1,57 +1,53 @@
 ---
 title: Desktop Control
-summary: Enablement conditions for Desktop Control, coordinates and the 17 actions (including the wait observation), type_text focus/newline semantics, how screenshots are appended to the model, failure diagnosis, and rollback boundaries.
-updated_at: 2026-12-03
+summary: Operate the real screen on local wunder Desktop and wunder CLI: mouse, keyboard, scrolling, dragging and screenshot observation, normalized coordinates, settling, result checks and common failures.
+updated_at: 2026-12-15
 ---
 
-`桌面控制` exists for targets whose only entry point is a graphical interface: if commands, files, or browser tools can solve it, do not go through desktop control, because it is slower, more error-prone, and it directly drives the user's real screen. It both **drives** and **observes**: it injects mouse/keyboard actions and then screenshots; to just see the desktop's current state, or to confirm whether the previous action took effect, use the `wait` action — it waits and then screenshots without injecting any input.
+# Desktop Control
 
-| Canonical name | Aliases |
-| --- | --- |
-| `桌面控制` | `desktop_control`, `desktop` |
+Use Desktop Control for graphical programs that have no command-line, file or web interface. When [Workspace Files](workspace-files.md), [Run Commands](exec.md) or [Browser](browser.md) can do the job, prefer them: Desktop Control is slower, more sensitive to windows and resolution, and acts on the user's real screen. It both acts and observes: it injects mouse and keyboard actions and then captures a screenshot, or just waits and captures to confirm the current desktop state.
 
-## Prerequisites
+## When it is available
 
-All three must hold:
+- Only on local surfaces, wunder Desktop and wunder CLI. wunder Server and wunder Cloud run on other machines with no access to this screen. wunder Android uses phone control instead.
+- Windows and Linux/X11 only; a pure Wayland session cannot capture frames.
+- The active model must support vision. When the model explicitly declares no image support, Desktop Control is filtered out.
+- Select Desktop Control in agent settings. wunder Desktop and wunder CLI turn on the local default switch at startup.
 
-1. The installed build was compiled with desktop control (the Desktop and CLI distributions both are; a Server-only or Cloud build is not).
-2. You are in a local form: Desktop and CLI both count, and the engine turns the switch on at startup for either.
-3. The current model supports vision; otherwise desktop control and the image-reading tool are both filtered out.
+## Typical requests
 
-Across the forms: Desktop and CLI are both local forms, so they expose the same tools with the same defaults; the Server and Cloud forms run on someone else's machine and have no screen here, so desktop control is never available. Backends exist only for Windows and Linux/X11 — a pure Wayland session cannot be captured.
+- "Open Notepad, type in the text below and save it as `notes.txt` on the desktop." (with actual desktop access)
+- "Look at the current screen and tell me which window is in front."
+- "Open the top-right menu, choose Settings, then take a screenshot for confirmation."
+- "Wait two seconds and capture the screen again to see whether the last action took effect."
+- "Drag across the canvas to rotate the view, then show me the result."
 
-## Arguments
+## Actions and coordinates
 
-One call needs an **action**; pointer actions also need a **position**:
+One call performs one action. Pointer actions need a position in the normalized coordinate space of the most recent screenshot. That space preserves the screen aspect ratio: read `normalized_width` and `normalized_height` from the previous result, for example a 1920x1080 screen maps to 1280x720; do not assume a fixed 1000x1000 grid. A position may be a box `[x1,y1,x2,y2]` or a center point `[cx,cy]`. Out-of-range coordinates are rejected rather than clamped.
 
-- Position uses normalized coordinates: either an `[x1,y1,x2,y2]` tuple or a two-value center point. Coordinates are based on a default `1000×1000` normalized grid; at run time the center is taken and mapped linearly onto real screen pixels.
-- There are 17 actions: `left_click`, `left_double_click`, `right_click`, `middle_click`; `left_hold` / `right_hold` / `middle_hold` and their matching `left_release` / `right_release` / `middle_release`; `scroll_down` / `scroll_up`; `press_key`, `type_text`, `wait`, `move_mouse`, `drag_drop`.
-- Related arguments: a key uses `key`, typed text uses `text`, a wait uses `delay_ms`, drag duration uses `duration_ms` (about 400 ms when omitted), scroll steps use `scroll_steps`, and a drag destination uses `to_bbox`.
-- `type_text` may omit `bbox`: it then types into the control that already has focus and does not click again, which fits the usual "click the field, then type" flow. With `bbox`, the pointer is placed there first. Newlines become Enter and tabs become Tab; CRLF counts as one Enter. Chinese, emoji and other non-ASCII characters do not depend on an input method: on X11 an idle keycode is borrowed and mapped to the character, then restored afterwards, with about 12 ms between keystrokes so clients do not reorder or drop them. If the target app has a CJK input method active, keystrokes enter its pre-edit first, so switch it to English.
-- Every action accepts only its own fields; extra or cross-action fields are rejected. Coordinates are bounded to `0..10000`, and text and key lengths are bounded too.
+The 17 actions are left click, left double click, right click, middle click, left/right/middle hold, left/right/middle release, scroll up, scroll down, key press, type text, wait, move mouse and drag.
 
-## Waiting and observing
+- `wait` and `press_key` need no coordinates. `wait` takes `delay_ms` from 0 to 30000 (larger values are clamped to 30000) and captures after waiting.
+- `type_text` may omit coordinates: without them it types into the currently focused control without clicking again; with coordinates it first moves the pointer there and clicks. Newlines in `text` are sent as Enter, tabs as Tab, and CRLF counts as one Enter. Non-ASCII text such as Chinese and emoji does not depend on an input method, but if the target app is in a Chinese IME composition state, keystrokes enter pre-edit first and you must switch it to English first.
+- `press_key` takes `key`, such as `ctrl+c`, `enter` or `f5`.
+- Scrolling uses `scroll_steps` (at least 1); dragging uses a target box `to_bbox` and optional movement duration `duration_ms`.
+- Each action accepts only its own fields; extra or cross-action fields are rejected.
 
-The `wait` action reads desktop windows and screen state. Give a wait duration (`delay_ms`, 0–30000 ms; anything larger is clamped to 30000); a screenshot follows when the wait completes. This wait is the observation semantics, not a UI animation.
+## After-action confirmation
 
-## Automatic behavior
+Except for `wait`, an action first waits about 320 ms, then compares frames until the picture settles (up to about 2 seconds), and returns the post-action screenshot. A copy is kept in a temporary directory under the user's container, retaining only the most recent frames (3 by default) so files do not accumulate. The model sees the latest frame through an appended image message; the tool result itself carries text and status. Each action adds one image-viewing cost, so plan tasks at one call plus one image per action.
 
-- **It takes a screenshot after every action.** A non-`wait` action first gets at least 240 ms to settle, then frames are compared every 80 ms and capture stops as soon as the screen is stable, after at most three probes. This lets window changes, menus, and input echoes appear without blocking indefinitely. `wait` uses only its explicit `delay_ms`.
-- After a successful return, the orchestrator assembles the screenshots into a **user-role multimodal message** appended to the model: a text hint plus the screenshot from before the action (if any) and the current screenshot, so the tool result the model sees contains no image itself and the picture arrives through that appended message. Budget a task as "one action = one call + one look". A single screenshot entering context is capped at 8 MiB, and exceeding that fails.
-- No action hint animation is shown. A screenshot is captured with the bounded stabilization policy above and returned as the observation receipt.
-- The result fields `action_applied`, `screenshot_after_action`, and `observation_ready` indicate that the action was issued and the current screenshot is ready for verification. Check the screenshot first and retry the same action only when the state is confirmed unchanged.
+`action_applied` means the action was sent; `observation_stable` says whether the frame had settled; `observation_settled_ms` is the settling time; `normalized_width` and `normalized_height` define this round's coordinate space. Unstable frames also report a change ratio. A capture failure does not turn an applied action into a failure: the result says it was applied but has no screenshot. Do not blindly repeat the click; use `wait` and look at the screen first.
 
-## Errors
+Actions are real input injection with no rollback. Hold and release must be used in pairs or pointer state may remain stuck; drag is press, smooth move, release. After changing monitors, resolution or display scaling, observe again and read the new normalized dimensions.
 
-- Desktop control not compiled in: the call fails outright and says the capability is not enabled.
-- Not a local form (Server, Cloud), or the switch was turned off: it returns "desktop control is disabled".
-- Missing arguments: action is required; pointer actions must include a position, while `type_text` may omit it. A malformed position reports an illegal coordinate.
-- Screenshot failure: capture times out after 5000 ms by default (100 ms minimum), and failure reports an error upward.
+## When something goes wrong
 
-## Boundaries
-
-- **Actions are real input injection with no rollback.** `left_hold` and `left_release` must be used in pairs, or the mouse state may be left dangling; `drag_drop` is press, smooth move, release.
-- Coordinates change with resolution; normalized coordinates only guarantee consistency between one observation and the action that follows it, so observe again after switching screens or changing resolution.
-- A screenshot is also copied into the user container at `temp/desktop_control/<session>/`; a persistence failure only logs a warning and does not affect the result.
-- The screenshot directory keeps frames by count, holding only the most recent few (3 by default), so temporary files do not pile up without bound.
-- Authorization follows least privilege: it needs an explicit user switch, it does not silently capture the screen in the background, and it does not expose system capabilities to a remote party.
+- **Capability not enabled or unsupported**: confirm wunder Desktop or wunder CLI on Windows or Linux/X11, a vision-capable model, and Desktop Control selected for the agent. wunder Server, wunder Cloud and wunder Android do not provide it.
+- **Reports disabled**: select Desktop Control in agent tool settings; changes apply to new threads.
+- **Coordinates rejected or malformed**: read the normalized dimensions from the latest result and express the center or box in that space; do not reuse coordinates from an earlier screen.
+- **Click or typing has no effect**: inspect the post-action screenshot for focus, overlapping dialogs and target position; click an input first and then type, or give `type_text` coordinates. Switch the target app out of Chinese IME pre-edit first.
+- **Capture fails or waits too long**: check for a locked screen, a different user session, or X11 access under Wayland. Capture timeout defaults to 5 seconds; retry later or reduce consecutive actions.
+- **Picture never settles**: animations, video, progress bars or blinking cursors keep changing. After bounded probes the tool returns the newest frame marked unstable; judge from the screenshot and avoid repeating the same action.

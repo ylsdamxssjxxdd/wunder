@@ -1,65 +1,20 @@
 ---
-title: Prompts and Skills
-summary: Composition and freezing of the system prompt, the three layers of skills, switching template packs and where changes apply, and the division of responsibility.
-updated_at: 2026-10-16
+title: Adjust how an agent responds and works
+nav_title: Prompts and skills
+summary: Put one-off instructions in the conversation, recurring rules in agent settings, and reusable procedures and scripts in a skill.
+updated_at: 2026-12-15
 ---
 
-An agent's behavior is decided by two things: its **system prompt** (who it is, how it thinks, what principles it holds) and its **skills** (the concrete method it follows for a class of task).
+# Adjust how an agent responds and works
 
-## System Prompt
+## Add standing instructions
 
-The system prompt is the agent's working manual. It sets out the role it plays, the engineering principles it follows, how it uses tools, how it calls on skills, and what memory context it remembers.
+1. Open the agent settings and find its additional prompt or system prompt. If the field is locked, ask the administrator responsible for that preset to check it.
+2. Write rules you can verify. For example, “Report each finding with a file name and line number. If a source is missing, name it.” Save, then try the same sample in a new thread.
+3. To continue in the original thread, send the new instruction there. Its initial prompt stays as it was when the thread began.
 
-**The system prompt is fixed when the session is created and stays frozen afterward.** This keeps the agent's behavior consistent within the same session.
+## Set up a procedure you use often
 
-## Skills
+Open **Settings → Skills** to check what's available. [Import a skill](../tools/skills.md) if needed and check that the agent can use it. For a first run, ask the agent to read the instructions and list the steps and required files before you decide whether to run any scripts.
 
-A skill is an operating manual for the agent. It bundles a full method, execution scripts, examples and resources, and the constraints and boundaries that apply. When it needs to, the agent reads the complete skill document.
-
-A skill packages a method for a class of task, so similar tasks follow the same method.
-
-Skills come in three layers.
-
-| Layer | Description | Editable |
-| --- | --- | --- |
-| Built-in | Shipped with the system | Read-only |
-| Custom | Created by a user or administrator | Editable |
-| External | Imported from outside | Depends on the source |
-
-## Prompt Template Packs
-
-wunder supports several prompt template packs: a Chinese pack (Chinese style by default), an English pack (English style by default), and custom packs tailored as needed.
-
-To switch, open the agent settings, find "Prompt template", pick one, and save.
-
-**When it takes effect**: a new conversation uses the new template while existing conversations are unchanged. Changing a template and seeing no change in the current conversation is expected; starting a new conversation picks it up.
-
-To build a custom template, copy a built-in one, edit the sections (role, principles, additional notes, and so on), and save it to use.
-
-## Placeholder Resource Paths
-
-Resource paths inside a skill document are written as **placeholders** rather than hard-coded paths. A skill lives in a different actual location in each runtime form, so the system substitutes the correct path when the skill is used.
-
-## Division of Responsibility
-
-| | Responsibility |
-| --- | --- |
-| Prompt | Defines the long-lived, stable boundary of behavior |
-| Skill | Defines the additional execution protocol for a class of task |
-| Memory | Defines the long-term facts injected when a session initializes |
-
-The three work together, and their responsibilities are not mixed.
-
-## Template and Skill Management
-
-A template has a clear role, concise principles (keep the important constraints rather than piling them on), no internal contradictions, and is tuned against real results.
-
-Skills are managed on the "Tools" page: see installed skills, enable or disable them, create a skill for a particular working scenario, and share one with the team.
-
-Combining prompt templates, skills, and models produces agents of different styles: a coding assistant, a copywriter, a data analyst, a translation expert.
-
-## Limits
-
-- Changing a template does not affect the current conversation right away; it only affects new conversations.
-- A skill is not just a documentation file; it is a runtime resource the agent can actively read.
-- Memory does not rewrite the prompt every round; it is injected once at initialization.
+A template pack changes general working rules for new threads. To adjust one agent's writing habits, edit its additional prompt. You can view and edit user preferences under [Memory Fragments](memory.md).
