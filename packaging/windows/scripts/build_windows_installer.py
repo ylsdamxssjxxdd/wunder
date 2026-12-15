@@ -184,6 +184,49 @@ def format_label(labels, name, version, size):
     return label + labels.get("approxSize", "").replace("{size}", str(int(math.ceil(size / 1048576.0))))
 
 
+def windows_switch_cleanup():
+    # Older installers have no architecture marker. GetBinaryTypeW inspects
+    # the installed executable without running it (0 = x86, 6 = x64).
+    lines = [
+        '!if "${ModernWindows}" == "1"',
+        '  StrCpy $2 0',
+        '!else',
+        '  StrCpy $2 6',
+        '!endif',
+    ]
+    for relative in (
+        r"bin\wunder-desktop.exe",
+        r"bin\wunder-cli.exe",
+        r"opt\python\python.exe",
+        r"opt\node\node.exe",
+    ):
+        lines.extend([
+            r"""  System::Call 'kernel32::GetBinaryTypeW(w "$INSTDIR\%s", *i .r1) i .r0'""" % relative,
+            '  ${If} $0 != 0',
+            '  ${AndIf} $1 == $2',
+            '    Goto switch_windows_runtime',
+            '  ${EndIf}',
+        ])
+    lines.extend(['  Goto keep_windows_runtime', 'switch_windows_runtime:'])
+    binaries = (r"bin\wunder-desktop.exe", r"bin\wunder-cli.exe")
+    for relative in (*binaries, r"opt\supplement.json"):
+        lines.append(r'  Delete "$INSTDIR\%s"' % relative)
+    for component in COMPONENT_ORDER:
+        lines.append(r'  RMDir /r "$INSTDIR\opt\%s"' % component)
+    # Ignore absent components, but stop if a locked file survived cleanup.
+    for relative in (*binaries, *(r"opt\%s\*.*" % name for name in COMPONENT_ORDER)):
+        lines.append(r'  IfFileExists "$INSTDIR\%s" switch_windows_busy 0' % relative)
+    lines.extend([
+        '  Goto keep_windows_runtime',
+        'switch_windows_busy:',
+        '  MessageBox MB_ICONSTOP|MB_OK "无法替换旧版运行环境。请关闭 wunder 及其工具进程后重试。" /SD IDOK',
+        '  Abort',
+        'keep_windows_runtime:',
+        '  ClearErrors',
+    ])
+    return lines
+
+
 def write_generated_files(stage_root, labels, core, supplement_root, version, available, sizes, metadata):
     names = ("desktop", "cli") + tuple(available)
     task_lines = []
@@ -228,15 +271,13 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
 
     lines = [
         'Section "-Prepare"',
+        '  SetOutPath "$INSTDIR"',
+        *windows_switch_cleanup(),
         '  Delete "$INSTDIR\\bin\\wunder.exe"',
         '  RMDir /r "$INSTDIR\\bin\\resources"',
         '  RMDir "$INSTDIR\\sessions"',
         '  RMDir /r "$INSTDIR\\opt\\node"',
         '  RMDir /r "$INSTDIR\\opt\\remotion"',
-        '!if "${ModernWindows}" == "1"',
-        '  IfFileExists "$INSTDIR\\opt\\browser\\chromium-1091\\chrome-win\\chrome.exe" 0 +2',
-        '    RMDir /r "$INSTDIR\\opt\\browser"',
-        '!endif',
         '  Delete "$INSTDIR\\bin\\desktop.cmd"',
         '  Delete "$DESKTOP\\wunder 桌面版.lnk"',
         '  Delete "$SMPROGRAMS\\心舰\\wunder 桌面版.lnk"',

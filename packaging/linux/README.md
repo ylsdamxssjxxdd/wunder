@@ -51,10 +51,7 @@ Windows 上也可以执行 `build.bat pack -a linux-x64`；组包器是 Python 3
 
 ## 版本选择
 
-- Python：`3.8.18`（python-build-standalone `20240107` install_only）
-  - 与 Win7 补充包同为 Python 3.8，保证智能体生成的 Python 代码在三个平台行为一致。
-  - gnu 构建基线为 glibc 2.17，低于 Ubuntu 18.04（glibc 2.27）的发布基线。
-  - `20240107` 是 python-build-standalone 最后一个带 CPython 3.8 的版本。
+- Python：`3.13.18`，使用 python-build-standalone `20261211` 的 `install_only_stripped` GNU 构建。amd64 与 arm64 均在 Ubuntu 18.04 构建环境中验证。
 - Git：`2.46.2` 源码编译
   - 与 Win7 版 MinGit 同版本。在 Ubuntu 18.04 容器内编译，
     `NO_GETTEXT/NO_TCLTK/NO_PERL/NO_PYTHON` 精简内嵌树，保留 https clone 能力。
@@ -77,21 +74,16 @@ Windows 上也可以执行 `build.bat pack -a linux-x64`；组包器是 Python 3
   - Chromium 128 是上游第一个支持 Linux AArch64 64 KiB 页的版本。部分 arm64
     机器的内核页大小为 64 KiB，旧版 Chromium 120 会在 PartitionAlloc 断言失败后
     空转不退出，所以 arm64 至少要用 128，当前取 130。
-  - 与 Playwright `1.48.0`（requirements 中的 pin）配对；1.48 是最后一个支持
-    Python 3.8 的驱动版本，其 `browsers.json` 指向 revision 1140。
+  - Playwright `1.48.0` 指向 revision 1140。其 Node 驱动在 Ubuntu 18.04 上从固定源码构建，并在组包前启动验证。浏览器只在 `opt/browser` 中保存一份。
   - amd64 使用 Chrome for Testing 以保留官方编解码能力；Chrome for Testing 没有
     linux-arm64 发布，arm64 使用 Playwright 官方 Chromium 归档。两者 glibc 符号
     上限均为 2.25，兼容 Ubuntu 18.04（glibc 2.27）基线。
 
 ## Python 依赖
 
-默认安装 `packaging/python/requirements-linux-common.txt`，与
-`requirements-win7-common.txt` 保持同一套版本锁定，例外是 `h5py`
-（`2.10.0` 没有 aarch64 wheel，Linux 侧使用 `3.10.0`）、`capstone`
-（`5.0.1` 没有 aarch64 wheel，Linux 侧使用 `5.0.2`）和 `playwright`
-（Linux 使用 `1.48.0` / Chromium 130；Win7 保持 `1.40.0` / Chrome 109）。
-全部走二进制 wheel（`--only-binary=:all:`），已逐一核对 cp38 + amd64/aarch64 +
-glibc 2.17 兼容。
+`packaging/python/requirements-linux-common.txt` 锁定两种架构的二进制 wheel，并补充 `aiohttp`、`psutil`、`websocket-client` 等小型依赖。构建检查实际安装版本、导入、OpenCV 与 NumPy ABI 和 Playwright 驱动。
+
+桌面版和命令行默认使用补充包。遇到版本或依赖问题，可在设置中选择系统 Python 或自定义路径。需要安装额外依赖时可在授权范围内使用独立虚拟环境和 `python -m pip`。
 
 ## 入口命令
 
@@ -119,10 +111,7 @@ docker run --rm --platform linux/amd64 \
 - `WUNDER_SUPPLEMENT_PYPI_INDEX`：pip 索引（默认清华 Tuna；CI 传官方源）
 - `WUNDER_SUPPLEMENT_REQUIREMENTS`：requirements 覆盖
 
-脚本自带 sha256 校验（python-build-standalone 与 ripgrep 取官方 `.sha256`
-sidecar，Git 源码包、ffmpeg 单文件构建与 7-Zip 压缩包的哈希固定在 manifest
-中；ffmpeg 与 7-Zip 上游未发布 `.sha256` sidecar），下载缓存在构建根目录的
-`downloads/` 下，重复执行直接复用。
+CPython、Node 源码和各原生组件均校验 SHA256。下载缓存位于构建根目录的 `downloads/`，验证通过后的归档带同名 `.sha256` 文件。
 
 ## 默认输出
 

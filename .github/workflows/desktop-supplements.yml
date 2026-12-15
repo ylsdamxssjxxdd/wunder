@@ -41,7 +41,7 @@ jobs:
           # prune-supplement-stage.py 决定包内保留哪些文件（wheel 测试目录、异架构 PE、
           # MinGit 多余组件），它的内容变化同样必须触发重建。
           win7_hash="${{ hashFiles('packaging/windows/scripts/build_windows_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win7-supplement-manifest.json', 'packaging/python/requirements-win7-common.txt', 'config/matplotlibrc') }}"
-          linux_hash="${{ hashFiles('packaging/linux/scripts/build_linux_supplement.sh', 'packaging/linux/scripts/linux-supplement-manifest.json', 'packaging/python/requirements-linux-common.txt', 'packaging/docker/Dockerfile.ubuntu18-supplement', 'packaging/docker/Dockerfile.rust-builder-kylin-x86', 'config/matplotlibrc') }}"
+          linux_hash="${{ hashFiles('packaging/linux/scripts/build_linux_supplement.sh', 'packaging/linux/scripts/linux-supplement-manifest.json', 'packaging/gitea/sync-linux-supplements.py', 'packaging/linux/scripts/verify_linux_python.py', 'packaging/python/requirements-linux-common.txt', 'packaging/docker/Dockerfile.ubuntu18-supplement', 'packaging/docker/Dockerfile.rust-builder-kylin-x86', 'config/matplotlibrc') }}"
           # 浏览器 pin（版本+SHA256 字面量）参与 win7 缓存键：来源变更即触发重建
           browser_pin='chromium-109.0.5414.120-r1070088-hibbiki-mini_installer.sync.exe-sha256-C1AABD6EEF38D759BBD92CA9516353D88C463A1E8389A875B4D12D53DB467F98'
           # 便携 PowerShell 7 pin：7.1.7 是最后一个能在 Win7 上启动的 pwsh（7.2 起需要 .NET 6 / Win8.1+），
@@ -52,8 +52,8 @@ jobs:
           # 不再下载浏览器，清单一变更即触发重建。
           win10_hash="${{ hashFiles('packaging/windows/scripts/build_windows_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win10-supplement-manifest.json', 'packaging/python/requirements-win10-common.txt', 'config/matplotlibrc') }}"
           echo "win10_key=wunder-supplement-win10-x64-v2-${win10_hash}" >> "$GITHUB_OUTPUT"
-          echo "linux_amd64_key=wunder-supplement-linux-amd64-v3-${linux_hash}" >> "$GITHUB_OUTPUT"
-          echo "linux_arm64_key=wunder-supplement-linux-arm64-v3-${linux_hash}" >> "$GITHUB_OUTPUT"
+          echo "linux_amd64_key=wunder-supplement-linux-amd64-v4-${linux_hash}" >> "$GITHUB_OUTPUT"
+          echo "linux_arm64_key=wunder-supplement-linux-arm64-v4-${linux_hash}" >> "$GITHUB_OUTPUT"
           # macOS 补充包只有 arm64：清单里的 Chromium/ripgrep pin 与构建脚本共同决定缓存。
           macos_hash="${{ hashFiles('packaging/macos/scripts/build_macos_supplement.py', 'packaging/macos/scripts/macos-supplement-manifest.json') }}"
           echo "macos_arm64_key=wunder-supplement-macos-arm64-v1-${macos_hash}" >> "$GITHUB_OUTPUT"
@@ -344,18 +344,15 @@ jobs:
           - arch: amd64
             platform: linux/amd64
             key_field: linux_amd64_key
+            runner: ubuntu-24.04
           - arch: arm64
             platform: linux/arm64
             key_field: linux_arm64_key
-    runs-on: ubuntu-latest
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - name: Set up QEMU (arm64 builds run emulated inside the arm64 image)
-        if: matrix.arch == 'arm64'
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
       - name: Restore cached supplement
         id: cache
         uses: actions/cache@v4
@@ -371,7 +368,8 @@ jobs:
             ls -la supplement-dist
           fi
           cached=false
-          if [ '${{ steps.cache.outputs.cache-hit }}' = 'true' ] && compgen -G 'supplement-dist/wunder-supplement-linux-*.tar.gz' >/dev/null; then
+          pack="supplement-dist/wunder-supplement-linux-${{ matrix.arch }}.tar.gz"
+          if [ '${{ steps.cache.outputs.cache-hit }}' = 'true' ] && [ -f "$pack" ] && [ -f "$pack.sha256" ]; then
             cached=true
           fi
           echo "cached=$cached" >> "$GITHUB_OUTPUT"
@@ -415,6 +413,7 @@ jobs:
           }
           pack="$(find supplement-dist -maxdepth 1 -name "wunder-supplement-linux-$arch.tar.gz" -print -quit)"
           test -n "$pack" || { echo "expected wunder-supplement-linux-$arch.tar.gz" >&2; exit 1; }
+          python3 packaging/gitea/sync-linux-supplements.py --verify-pack "$pack" --arch "$arch"
           work="verify-$arch"
           rm -rf "$work"
           mkdir -p "$work"
@@ -459,9 +458,10 @@ jobs:
           PY
           # 只有宿主架构与补充包一致时才做真实执行冒烟；x64 打包机只跑 amd64 包。
           if [ "$(uname -m)" = "$host_expect" ]; then
-            "$work/opt/rg/bin/rg" --version | head -n 1
-            "$work/opt/ffmpeg/bin/ffmpeg" -version | head -n 1
-            "$work/opt/7zip/bin/7zz" i | head -n 1
+            "$work/opt/python/bin/python3" -I -B packaging/linux/scripts/verify_linux_python.py "$work"
+            "$work/opt/rg/bin/rg" --version | sed -n '1p'
+            "$work/opt/ffmpeg/bin/ffmpeg" -version | sed -n '1p'
+            "$work/opt/7zip/bin/7zz" i | sed -n '1p'
             # Chrome 的 libc 依赖面来自目标机（Ubuntu 18.04），在打包机上跑通与否
             # 不能代表目标机，因此版本只做比对、不作为失败条件。
             browser_pin="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["browser"]["version"])' "$work/wunder-linux-supplement.json")"

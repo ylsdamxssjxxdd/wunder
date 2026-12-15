@@ -117,7 +117,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 
 | Component | Version | Used for |
 | --- | --- | --- |
-| `opt/python` | 3.8.10 (Windows 7); 3.13.7 (Windows 10+); 3.8.18 (Linux) | Agent-written scripts and Python tools |
+| `opt/python` | 3.8.10 (Windows 7); 3.13.7 (Windows 10+); 3.13.18 (Linux) | Agent-written scripts and Python tools |
 | `opt/node` | Node.js 26 LTS on Windows 10+ (the Win7 pack has no standalone Node) | `.js`/`.ts` scripts and npm tools |
 | `opt/git` | MinGit 2.46.2 (Windows 7); MinGit 2.56.1 (Windows 10+); 2.46.2 built from source (Linux) | Clone, patches, repository work |
 | `opt/bash` | 2.46.2 (Windows 7) / 2.56.1 (Windows 10+) bash closure from the same PortableGit release | `.sh` syntax checks when writing files |
@@ -1265,6 +1265,8 @@ When a child thread is running its current turn and its mailbox is open, a messa
 
 An interrupt only requests cancellation of the run and does not change session state; a close sets the session state to closed and cancels the run along with it, and can also cascade to its descendants; a resume sets the state back to active.
 
+Independent runs dispatched in the same round each report their result. Batch dispatch reports once its completion condition is met. Runs stopped by tool failure, lack of progress, or the round limit report a failure with its cause. Under first-success dispatch, other branches can still succeed.
+
 ## Subagent models and concurrency caps
 
 Desktop puts it under Settings → Models → Advanced → Subagents, Admin in the LLM section of the model form, and Android in the model editor; every conversational model exposes two capabilities:
@@ -1281,7 +1283,7 @@ Passing `model` explicitly at dispatch time overrides the default subagent, and 
 - A target must share the same root as the caller, and the root thread cannot be a dispatch target; nesting depth is capped at 32 levels.
 - A batch holds at most 64 tasks; beyond that the whole batch is rejected rather than truncated.
 - Each child thread's outbound messages and receipt cache are bounded, and a full one is treated as a rejection; a list holds at most 200 entries, 50 by default.
-- Model-facing result previews and status messages in an entry are truncated to 4000 characters; the full content is available from the history or that child thread's trail.
+- History results that exceed the observation budget return a `result_handle` that `read_file` can read in pages. If a completion notice or a status result shows a preview, use `history` with the returned `session_id` to read the original text.
 - In Desktop this tool is on by default as an extra; the other forms require an administrator to select it.
 
 <!-- topic id="tools-thread-control" block="tools" title="Thread Control" group="Threads and Subagents" keywords="Thread Control,Actions,Listing scopes" -->

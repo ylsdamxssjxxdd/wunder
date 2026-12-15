@@ -128,7 +128,10 @@ impl CliRuntime {
         set_env_path_if_exists("WUNDER_SKILL_RUNNER_PATH", &skill_runner);
         set_env_path("WUNDER_HOME", &wunder_home);
         // Supplements imported by 桌面版 are shared with this manual local entry.
-        wunder_server::local_bootstrap::supplement::configure_runtime_env(&[wunder_home.clone()]);
+        wunder_server::local_bootstrap::supplement::configure_runtime_env(
+            &[wunder_home.clone()],
+            None,
+        );
         // The shell host is probed lazily and cached; drop the cache so a
         // supplement unpacked since this process started is picked up.
         wunder_server::command_utils::reset_powershell_host();

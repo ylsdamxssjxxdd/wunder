@@ -50,22 +50,18 @@
     "baseBuilder": "ubuntu:18.04"
   },
   "python": {
-    "version": "3.8.18",
-    "flavor": "python-build-standalone install_only",
+    "version": "3.13.18",
+    "flavor": "python-build-standalone install_only_stripped",
     "source": "astral-sh/python-build-standalone",
-    "releaseTag": "20240107",
+    "releaseTag": "20261211",
     "defaultPackageIndexUrl": "https://pypi.tuna.tsinghua.edu.cn/simple",
-    "getPipUrl": "https://bootstrap.pypa.io/pip/3.8/get-pip.py",
     "requirementsPath": "packaging/python/requirements-linux-common.txt",
-    "installBrowser": true,
-    "browsersPath": "opt/python/ms-playwright",
+    "installBrowser": false,
+    "browsersPath": "opt/browser",
     "notes": [
-      "Python 3.8 matches the Win7 supplement so agent code behaves identically on every desktop platform.",
-      "python-build-standalone gnu builds target glibc 2.17, well below the Ubuntu 18.04 (glibc 2.27) release baseline.",
-      "Binary wheels only (--only-binary=:all:) so no compiler toolchain is needed on user machines.",
-      "The 20240107 release is the last python-build-standalone tag that ships CPython 3.8.",
-      "Playwright powers the browser_* tools; the pinned pip driver lives in requirements-linux-common.txt and installBrowser downloads Chromium into opt/python/ms-playwright so browser tasks run offline.",
-      "browser_bridge.py auto-detects opt/python/ms-playwright next to the interpreter, so no extra runtime configuration is required; override with browser.playwright.browsers_path only if the browsers are relocated."
+      "CPython 3.13, standard GIL, baseline GNU builds for Ubuntu 18.04 (glibc 2.27).",
+      "Use binary wheels only. Validate imports and pip metadata on each native target.",
+      "The pinned Playwright driver uses the single Chromium registry under opt/browser."
     ],
     "validateImports": [
       "requests",
@@ -92,21 +88,37 @@
       "seaborn",
       "pyecharts",
       "playwright",
-      "pefile"
+      "pefile",
+      "aiohttp",
+      "psutil",
+      "websocket",
+      "yaml",
+      "pydantic",
+      "playwright.sync_api",
+      "ssl",
+      "sqlite3",
+      "venv"
     ],
     "archives": {
       "amd64": {
-        "fileName": "cpython-3.8.18+20240107-x86_64-unknown-linux-gnu-install_only.tar.gz",
-        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20240107/cpython-3.8.18+20240107-x86_64-unknown-linux-gnu-install_only.tar.gz",
-        "elfMachine": "x86-64"
+        "fileName": "cpython-3.13.18+20261211-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.13.18%2B20261211-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "elfMachine": "x86-64",
+        "sha256": "611aa9224aa2888f72cb561e68938a16fd6fdfef92a2bbdaee439adf54b61dca"
       },
       "arm64": {
-        "fileName": "cpython-3.8.18+20240107-aarch64-unknown-linux-gnu-install_only.tar.gz",
-        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20240107/cpython-3.8.18+20240107-aarch64-unknown-linux-gnu-install_only.tar.gz",
-        "elfMachine": "AArch64"
+        "fileName": "cpython-3.13.18+20261211-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.13.18%2B20261211-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "elfMachine": "AArch64",
+        "sha256": "6e0b9d535850b27141d953ebeec44a92e6bef5fe4e72987b14527e4942b1e6f9"
       }
     },
-    "plotProbe": true
+    "plotProbe": true,
+    "playwrightNode": {
+      "version": "18.20.8",
+      "source": "https://nodejs.org/dist/v18.20.8/node-v18.20.8.tar.xz",
+      "sha256": "36a7bf1a76d62ce4badd881ee5974a323c70e1d8d19165732684e145632460d9"
+    }
   },
   "git": {
     "version": "2.46.2",

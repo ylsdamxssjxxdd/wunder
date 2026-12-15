@@ -594,13 +594,14 @@ jobs:
             --pattern "wunder-supplement-linux-${{ matrix.supplement_arch }}.tar.gz" \
             --dir supplement --clobber
           ls -la supplement
-          # 安装包嵌入的补充包必须带 opt/7zip，旧缓存包直接拒绝。awk 消费完整
-          # 列表再判定：grep -q 提前退出会让 tar 在 pipefail 下吃 SIGPIPE 误报。
-          tar -tzf "supplement/wunder-supplement-linux-${{ matrix.supplement_arch }}.tar.gz" |
-            awk '$0 == "opt/7zip/bin/7zz" { found = 1 } END { exit found ? 0 : 1 }' || {
-            echo 'supplement is missing opt/7zip/bin/7zz; rebuild the Desktop Supplements release' >&2
-            exit 1
-          }
+          # Check the Release digest before trusting the archive or its manifest.
+          arch='${{ matrix.supplement_arch }}'
+          file="wunder-supplement-linux-$arch.tar.gz"
+          digest="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"supplement\") | .assets[] | select(.name == \"$file\") | .digest")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'missing GitHub asset digest' >&2; exit 1; }
+          printf '%s  %s\n' "${digest#sha256:}" "$file" > "supplement/$file.sha256"
+          python3 packaging/gitea/sync-linux-supplements.py --verify-pack "supplement/$file" --arch "$arch"
       - name: Assemble Linux installer
         shell: bash
         run: |

@@ -283,3 +283,22 @@ arm64 用 `gitea/act_runner:0.2.11`（老 daemon 兼容），都不用漂移的 
 改 Runner 版本要同步 `.env` 的 `RUNNER_IMAGE`/`RUNNER_MIN_DOCKER_API` 与 `images/` 里的归档。
 `examples/` 是工作流与 CI 脚本副本；其他项目应按自身依赖制作专用任务镜像。
 已验证范围与未验证边界见同目录 `VALIDATION.md`。
+
+## 更新正在使用的离线 Linux 补充包
+
+GitHub 的 **Desktop Supplements** 构建成功后，在联网准备机上从 `supplement` 草稿 Release 取两个 Linux tar.gz，并核对 Release SHA256。将归档放入同一目录。正在运行的离线套件使用 SDK bind mount，可用以下命令确认宿主路径：
+
+```bash
+docker volume inspect <sdk-volume> --format '{{.Options.device}}'
+```
+
+先检查归档与目标路径：
+
+```bash
+python packaging/gitea/sync-linux-supplements.py \
+  --source-dir ./supplement-dist \
+  --sdk-root "$RUST_BUILDER_ROOT" \
+  --gitea-offline "$WUNDER_SDK_PATH"
+```
+
+在当前离线构建任务结束后，用相同命令加 `--apply` 同步两个 SDK 与 Gitea 挂载。脚本先校验版本、依赖、架构和 SHA256，再写入归档和校验文件。制作新的离线套件时，仍通过 `prepare-bundle.py --supplement-prebuilt` 导出。随后再推送 Gitea 构建改动，使新版归档和仓库清单一起生效。

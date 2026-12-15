@@ -105,6 +105,18 @@ fn import_supplement_archive(
         .open(home.join("config/supplement.lock"))?;
     lock.try_lock()
         .map_err(|error| anyhow!("补充包导入目录正忙或无法锁定，请稍后重试：{error}"))?;
+    if cfg!(windows) {
+        return import_windows_supplement(archive, kind, home, &strip);
+    }
+    extract_supplement(archive, kind, home, &strip)
+}
+
+fn extract_supplement(
+    archive: &Path,
+    kind: archive_extract::ArchiveKind,
+    home: &Path,
+    strip: &str,
+) -> Result<(u64, u64)> {
     match kind {
         archive_extract::ArchiveKind::Zip => {
             let prefix = (!strip.is_empty()).then(|| format!("{strip}/"));
@@ -112,8 +124,87 @@ fn import_supplement_archive(
                 entry.starts_with(SUPPLEMENT_ROOT)
             })
         }
-        _ => extract_tar_supplement(archive, home, &strip),
+        _ => extract_tar_supplement(archive, home, strip),
     }
+}
+
+fn import_windows_supplement(
+    archive: &Path,
+    kind: archive_extract::ArchiveKind,
+    home: &Path,
+    strip: &str,
+) -> Result<(u64, u64)> {
+    use std::fs;
+    let staging = home.join(format!(".wunder-supplement-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&staging)?;
+    let incoming = staging.join("incoming");
+    let backup = staging.join("backup");
+    let mut changes = Vec::new();
+    let result = (|| -> Result<_> {
+        let counts = extract_supplement(archive, kind, &incoming, strip)?;
+        if counts.0 == 0 {
+            bail!("补充包中没有运行时文件");
+        }
+        let source = incoming.join("opt");
+        let target = home.join("opt");
+        let entries = fs::read_dir(&source)?.collect::<std::io::Result<Vec<_>>>()?;
+        for leaf in ["python/python.exe", "node/node.exe"] {
+            let bin = source.join(leaf);
+            if bin.is_file()
+                && !wunder_server::local_bootstrap::supplement::compatible_executable(&bin)
+            {
+                bail!("补充包与当前 wunder 的 Windows 版本不匹配，请选择对应的补充包");
+            }
+        }
+        fs::create_dir(&backup)?;
+        fs::create_dir_all(&target)?;
+        for entry in entries {
+            let destination = target.join(entry.file_name());
+            let previous = backup.join(entry.file_name());
+            let backed_up = match destination.symlink_metadata() {
+                Ok(_) => {
+                    fs::rename(&destination, &previous)?;
+                    true
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            let incoming_path = entry.path();
+            let installed = fs::rename(&incoming_path, &destination);
+            changes.push((
+                incoming_path,
+                destination,
+                previous,
+                backed_up,
+                installed.is_ok(),
+            ));
+            installed?;
+        }
+        Ok(counts)
+    })();
+    if let Err(error) = &result {
+        for (incoming_path, destination, previous, backed_up, installed) in
+            changes.into_iter().rev()
+        {
+            let restore = (|| -> std::io::Result<()> {
+                if installed {
+                    fs::rename(&destination, incoming_path)?;
+                }
+                if backed_up {
+                    fs::rename(previous, &destination)?;
+                }
+                Ok(())
+            })();
+            if let Err(restore) = restore {
+                bail!(
+                    "补充包导入失败：{error}。恢复旧组件失败：{restore}。备份保留在 {}",
+                    backup.display()
+                );
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(staging);
+    result.context("无法替换补充包组件，请关闭正在使用它们的程序后重试")
 }
 
 /// Inspect the archive entry list and decide which top-level prefix to strip:
@@ -277,6 +368,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[test]
+    fn windows_import_replaces_runtime_directories_in_both_orders() {
+        for (first, second) in [("38", "313"), ("313", "38")] {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("profile");
+            let archive = root.path().join("supplement.zip");
+            std::fs::create_dir_all(home.join("config")).unwrap();
+            std::fs::write(home.join("config/wunder.yaml"), "settings").unwrap();
+            let kind = archive_extract::ArchiveKind::Zip;
+            write_test_zip(
+                &archive,
+                &[
+                    ("opt/python/python.exe", first),
+                    (&format!("opt/python/python{first}.dll"), first),
+                    ("opt/git/cmd/git.exe", "keep"),
+                ],
+            );
+            import_windows_supplement(&archive, kind, &home, "").unwrap();
+            write_test_zip(
+                &archive,
+                &[
+                    ("opt/python/python.exe", second),
+                    (&format!("opt/python/python{second}.dll"), second),
+                ],
+            );
+            import_windows_supplement(&archive, kind, &home, "").unwrap();
+            assert!(!home.join(format!("opt/python/python{first}.dll")).exists());
+            assert!(home
+                .join(format!("opt/python/python{second}.dll"))
+                .is_file());
+            assert!(home.join("opt/git/cmd/git.exe").is_file());
+            assert_eq!(
+                std::fs::read_to_string(home.join("config/wunder.yaml")).unwrap(),
+                "settings"
+            );
+        }
     }
 
     #[test]

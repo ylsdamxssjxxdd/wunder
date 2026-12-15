@@ -41,15 +41,13 @@ Workspace tree (2 levels shown):
 {WORKSPACE_TREE}
 Run commands only inside the working directory or other allowed paths.
 
-[[RUNTIME_LOCAL]]
-- Local runtime (desktop or Android): common runtimes are preinstalled; probe before relying on optional tools, and keep operations small and reversible.
-[[/RUNTIME_LOCAL]]
+[Dependency fallback]
+Use prepared tools first. On version, import or execution failure, check a system interpreter or existing venv. With user authorization and network/execution permission, install light dependencies in an isolated venv. Never modify system/bundled packages, bypass policy or install browsers. Report unresolved errors and interpreter version.
 
 [[RUNTIME_SERVER]]
-- Server-side Docker runtime: use `python3` with `matplotlib` for charts.
+- Docker: prefer `python3` and `matplotlib` for charts.
 - `MATPLOTLIBRC` points to a matplotlibrc that configures CJK fonts. Use those defaults rather than hardcoding family names. If you must specify a font, verify it with `matplotlib.font_manager.findfont(..., fallback_to_default=False)` in the same interpreter; a TTC collection may expose only its first family.
 - A findfont warning alone does not prove missing glyphs: check the fallback font, glyph warnings, and the rendered image before repairing or redrawing.
-- Use only preinstalled dependencies; do not install packages with `pip` or `apt`.
 [[/RUNTIME_SERVER]]
 
 [[RUNTIME_ANDROID]]
@@ -72,11 +70,8 @@ Run commands only inside the working directory or other allowed paths.
 
 [[HAS_SUPPLEMENT]]
 [Supplement runtimes]
-The supplement is unpacked into this installation and already on PATH. These exist — call the bare command, do not go looking elsewhere, download, or install:
+Prefer these commands on PATH. For `browser` use `chromium.launch()`; use absolute paths only if necessary.
 {SUPPLEMENT_TOOLS}
-- `browser` is the Chromium Playwright drives: call `chromium.launch()` directly, and name that path only when an executable must be explicit.
-- Use the listed absolute paths (forward slashes) only when one is really needed; bare command names avoid escaping trouble.
-- Nothing else is bundled: probe PATH once, and if a tool is absent say so plainly instead of installing it.
 [[/HAS_SUPPLEMENT]]
 
 [[HAS_BROWSER_TOOL]]

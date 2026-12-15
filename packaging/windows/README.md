@@ -19,11 +19,11 @@
 - `build.bat pack -a win7-x86` / `-a win10-x64` 分别生成单文件 `wunder-desktop-<版本>-win7-x86-setup.exe` 与 `wunder-desktop-<版本>-win10-x64-setup.exe`；安装向导把程序本体也作为可勾选项：wunder 桌面版与 wunder 命令行默认勾选，不勾则不安装对应的 `wunder-desktop.exe`/`wunder-cli.exe`，因此可以只装补充组件。补充组件（Python/Node/Git/Bash/ripgrep/FFmpeg/7-Zip/PowerShell，Win7 另含内置浏览器）默认勾选，一次安装即得完整运行环境；不需要的项可逐条取消。勾选桌面版即自动创建开始菜单与桌面快捷方式（不再单列“桌面快捷方式”任务）。组件页只显示勾选项，不显示安装类型或右侧描述；默认全部勾选，可按需逐项取消。
 - 安装向导允许改安装目录，默认 `%USERPROFILE%\.wunder`。安装根会写入 `.wunder-home`，桌面版和命令行启动时以该根作为 `WUNDER_HOME`；显式设置的非空 `WUNDER_HOME` 优先。
 - 安装目录同时保存配置、会话、工作区、日志和 `opt/` 补充组件；迁移时复制整个安装根。
-- 选中已存在的组件时，安装器先清空对应 `opt/<component>`，再写入新版本；`config`、`data`、`workspace`、`logs` 等用户数据不会删除。
+- 选中已存在的组件时，安装器先清空对应 `opt/<component>`，再写入新版本。Win7 x86 和 Win10 x64 在同一目录互相覆盖时，切换架构会清理旧版程序和托管组件，保留 `config`、`data`、`workspace`、`logs` 等用户数据。
 - 勾选命令行时，安装完成后 `{安装根}\bin` 会加入当前用户 `PATH`（重复安装不重复追加，卸载时只移除这一项）。新开终端可直接运行 `wunder-cli`；`desktop` 启动桌面版，`wunder-desktop` 也可直接运行。
 - 开始菜单使用统一名称：wunder 桌面版与 wunder 命令行；桌面快捷方式随勾选“桌面版”自动创建；卸载入口仍为“卸载心舰”。
 - 卸载器移除 `bin`、`.wunder-home`、安装时选择的组件目录和安装器写入的用户 `PATH` 项，保留用户数据。
-- 补充包仍可单独导入：在桌面版设置中选择“导入补充包”，或手动解压到 `WUNDER_HOME`。两端自动识别共享 home 中的 `opt/python`、`opt/node`、`opt/git`、`opt/bash`、`opt/rg`、`opt/ffmpeg`、`opt/7zip`、`opt/powershell` 与 `opt/browser`。
+- 补充包仍可单独导入：在桌面版设置中选择“导入补充包”。导入会整目录替换包内组件，避免遗留旧版 DLL、Python 包和 Playwright 驱动。两端自动识别共享 home 中的 `opt/python`、`opt/node`、`opt/git`、`opt/bash`、`opt/rg`、`opt/ffmpeg`、`opt/7zip`、`opt/powershell` 与 `opt/browser`。
 
 ## 安装后的终端命令
 
@@ -207,7 +207,7 @@ wunder-<target>-supplement.json
 
 ## 内置浏览器
 
-**Win10/11 x64**：清单把 `python.installBrowser` 设为 `false`，补充包不再下载或携带 Chromium。运行时在 launch 模式下探测系统 Edge、系统 Chrome，并把命中的可执行文件写入 `executable_path`；因此 Win10/11 自带的 Edge 即可开箱使用，安装后的磁盘占用不再包含约 740 MB 的浏览器，安装包约缩小 250 MB。若目标机器精简掉了 Edge/Chrome，可后续单独提供浏览器包，或由用户自行安装 Chrome。从 Win7 版升级到现代线时，同一 `WUNDER_HOME` 可能残留 Win7 补充包的 32 位 Chrome 109：运行时按 PE 机器字拒绝这个浏览器（改用系统 Edge/Chrome），Win10/11 安装器也会在升级时清掉 `opt/browser/chromium-1091` 旧树；用户自行放入的 64 位浏览器包不受影响。
+**Win10/11 x64**：清单把 `python.installBrowser` 设为 `false`，补充包不再下载或携带 Chromium。运行时在 launch 模式下探测系统 Edge、系统 Chrome，并把命中的可执行文件写入 `executable_path`；因此 Win10/11 自带的 Edge 即可开箱使用，安装后的磁盘占用不再包含约 740 MB 的浏览器，安装包约缩小 250 MB。若目标机器精简掉了 Edge/Chrome，可后续单独提供浏览器包，或由用户自行安装 Chrome。如果共享目录里仍留有 Win7 的 32 位 Chrome 109，现代版会跳过它并探测系统 Edge/Chrome。
 
 **Win7 x86**：Win7 最高只支持到 Chrome 109（`109.0.5414.x`，最后一个支持 Windows 7 的 Chrome 版本）。补充包默认自动准备 Chrome 109 win32 浏览器，导入后桌面版的 `browser_*` 工具和普通 `playwright.chromium.launch()` 脚本都开箱可用。
 
@@ -226,7 +226,7 @@ wunder-<target>-supplement.json
   - `-BrowserArchivePath` 既接受 `.zip` 压缩包，也接受已解开的浏览器目录；`-SkipBrowser` 可跳过内置浏览器。
 - 获取途径：Chrome 官方旧版离线安装包（win32 的 109.0.5414.x）或可信镜像；解出安装包内的 `chrome.7z`/`chrome-win` 目录即可投喂。浏览器二进制是否允许再分发由投喂者自行确认，本仓库不替使用者做合规结论。
 - CI 构建：`.github/workflows/desktop-supplements.yml` 的 build-win7-ia32 已默认投喂 Chromium 109.0.5414.120 win32（Hibbiki/chromium-win32 发布页 `v109.0.5414.120-r1070088` 的 `mini_installer.sync.exe`，pin 死 URL 并强制 SHA256 校验，浏览器 pin 以字面量并入 win7 缓存键，变更即触发重建）；本地默认构建也使用同一份清单 URL/SHA-256 自动准备浏览器。
-- 运行时如何被发现：Win7 导入补充包后，运行时会自动把 `PLAYWRIGHT_BROWSERS_PATH` 指向 `WUNDER_HOME/opt/browser`，按 `chrome-win64`/`chrome-win`（Windows）或 `chrome-linux64`/`chrome-linux-arm64`/`chrome-linux` 探测可执行文件，并把浏览器路径发布为 `WUNDER_BROWSER_BIN`；Win10/11 没有内置浏览器时，启动探测会优先发布系统 Edge，其次系统 Chrome，`browser_*` 工具与技能脚本直接使用，普通 Playwright 脚本把该变量传给 `executable_path`，无需手工修改 `wunder.yaml`。
+- wunder 启动的补充包 Python 会用 `WUNDER_BROWSER_BIN` 补齐 Playwright 的默认 Chromium 路径。Win7 优先使用补充包里的 Chrome 109，Win10/11 没有适配的内置浏览器时依次探测系统 Edge、Chrome。旧版平铺目录同样可用。脚本显式传入的 `executable_path`、`channel` 以及非空 `PLAYWRIGHT_BROWSERS_PATH` 保留原行为。
 
 ## 使用方式
 
@@ -252,7 +252,7 @@ wunder-<target>-supplement.json
 - 将共享 home 下的 `opt/python`、`opt/python/Scripts`、`opt/node`、`opt/node/bin`、`opt/git/cmd`、`opt/git/bin`、`opt/bash/bin`、`opt/rg`、`opt/rg/bin`、`opt/ffmpeg/bin`、`opt/7zip`、`opt/powershell` 接入 `PATH`，重复导入不会重复累加
 - 把 `opt/python/Lib/site-packages/playwright/driver`（Playwright 自带的 `node.exe`）接入 `PATH`；Win10+ 包另有 `opt/node` 排在它前面，裸 `node` 直接命中现代 Node，`.js`/`.ts` 校验与技能脚本不依赖驱动内部目录
 - 把 `opt/powershell/pwsh.exe` 的绝对路径发布为 `WUNDER_POWERSHELL_EXE`，执行命令工具探测成功后即以它为默认 shell
-- 把补充包浏览器路径发布为 `WUNDER_BROWSER_BIN`，并在未显式配置时把 `PLAYWRIGHT_BROWSERS_PATH` 指向补充包浏览器注册表根（Windows 7 同时跳过 Playwright 的 x64 宿主依赖检查）；Win10/11 补充包没有 `opt/browser` 时，启动探测会回退到系统 Edge/Chrome 并写入 `executable_path`，避免脚本再去查找或安装浏览器
+- 发布 `WUNDER_BROWSER_BIN`，供 `browser_*` 和补充包 Python 使用。Windows 7 同时跳过 Playwright 的宿主依赖检查。
 
 这样桥接层与智能体工具调用就能优先命中内置 Python / Git / rg / PowerShell。
 

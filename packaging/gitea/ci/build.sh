@@ -125,6 +125,9 @@ if [[ "$ARCH" != win7-x86 && "$ARCH" != win10-x64 ]]; then
         exit 2
     }
     ( cd "$(dirname "$pack")" && sha256sum --check --strict "$(basename "$pack").sha256" )
+    # 离线端不复建补充包；真正消费前按项目清单复核平台、Python 版本与依赖，
+    # 防止套件里旧 Python 的预置包被打进 .run。
+    python3 "$ci_dir/../sync-linux-supplements.py" --verify-pack "$pack" --arch "$supplement_arch"
     desktop="$(find release-assets -maxdepth 1 -name "wunder-desktop-*-linux-$ARCH.tar.gz" -print -quit)"
     cli="$(find release-assets -maxdepth 1 -name "wunder-cli-*-linux-$ARCH" -print -quit)"
     [[ -n "$desktop" && -n "$cli" ]] || { echo "桌面归档或 CLI 缺失: desktop=$desktop cli=$cli" >&2; exit 2; }

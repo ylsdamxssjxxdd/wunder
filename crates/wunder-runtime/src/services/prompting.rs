@@ -1289,6 +1289,45 @@ mod tests {
     }
 
     #[test]
+    fn shipped_engineering_prompts_allow_guarded_fallback() {
+        let prompt_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/prompts");
+        for (locale, heading, system, isolation, obsolete) in [
+            (
+                "en",
+                "[Dependency fallback]",
+                "system interpreter",
+                "isolated venv",
+                "do not go looking elsewhere",
+            ),
+            (
+                "zh",
+                "[依赖回退]",
+                "系统解释器",
+                "独立 venv",
+                "不要再去别的目录找",
+            ),
+        ] {
+            let template =
+                std::fs::read_to_string(prompt_root.join(locale).join("system/engineering.txt"))
+                    .expect("engineering template");
+            for bundled in [true, false] {
+                let rendered = apply_prompt_flags(
+                    &template,
+                    &HashMap::from([
+                        ("HAS_SUPPLEMENT".to_string(), bundled),
+                        ("HAS_BROWSER_TOOL".to_string(), false),
+                    ]),
+                );
+                for required in [heading, system, isolation] {
+                    assert!(rendered.contains(required), "{locale}: missing {required}");
+                }
+                assert!(!rendered.contains(obsolete));
+            }
+        }
+    }
+
+    #[test]
     fn build_prompt_template_cache_key_includes_locale_override() {
         let scope = PromptTemplateScope {
             system_pack_id: "pack-a".to_string(),
@@ -1337,7 +1376,20 @@ mod tests {
     fn browser_guidance_follows_tool_availability() {
         let prompt_root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/prompts");
-        for (locale, marker) in [("en", "[Built-in browser]")] {
+        for (locale, marker, launch, install_guard) in [
+            (
+                "en",
+                "[Built-in browser]",
+                "chromium.launch()",
+                "never search for, download, or install a browser",
+            ),
+            (
+                "zh",
+                "[内置浏览器]",
+                "chromium.launch()",
+                "不要查找、下载或安装浏览器",
+            ),
+        ] {
             let template =
                 std::fs::read_to_string(prompt_root.join(locale).join("system/engineering.txt"))
                     .expect("engineering template");
@@ -1346,6 +1398,14 @@ mod tests {
                 &HashMap::from([("HAS_BROWSER_TOOL".to_string(), true)]),
             );
             assert!(enabled.contains(marker), "{locale} browser guidance");
+            assert!(
+                enabled.contains(launch),
+                "{locale} must keep using the bundled browser"
+            );
+            assert!(
+                enabled.contains(install_guard),
+                "{locale} must not bypass the browser install guard"
+            );
             let disabled = apply_prompt_flags(
                 &template,
                 &HashMap::from([("HAS_BROWSER_TOOL".to_string(), false)]),

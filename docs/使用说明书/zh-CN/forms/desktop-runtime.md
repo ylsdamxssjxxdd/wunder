@@ -24,7 +24,7 @@ updated_at: 2026-12-10
 
 | 组件 | 版本 | 给谁用 |
 | --- | --- | --- |
-| `opt/python` | Windows 7 为 3.8.10；Windows 10+ 为 3.13.7；Linux 3.8.18 | 智能体写脚本、跑 Python 工具 |
+| `opt/python` | Windows 7 为 3.8.10；Windows 10+ 为 3.13.7；Linux 3.13.18 | 智能体写脚本、跑 Python 工具 |
 | `opt/node` | Windows 10+ 为 Node.js 26 LTS（Windows 7 无独立 Node） | `.js`/`.ts` 脚本与 npm 工具 |
 | `opt/git` | Windows 7 为 MinGit 2.46.2；Windows 10+ 为 MinGit 2.56.1；Linux 为 2.46.2 源码编译 | clone、补丁、仓库操作 |
 | `opt/bash` | Windows 7 为 2.46.2、Windows 10+ 为 2.56.1 的 bash 闭包（取自同版本 PortableGit） | 写文件的 `.sh` 语法校验 |

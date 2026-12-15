@@ -1,7 +1,11 @@
 //! Shared discovery for optional native runtimes installed under WUNDER_HOME/opt.
 
 mod browser;
+mod windows;
 
+pub use windows::compatible_executable;
+
+#[cfg(test)]
 use browser::bundled_playwright_browsers_path;
 pub use browser::{
     bundled_browser_bin, bundled_browser_compatible, playwright_browsers_root, system_browser_bin,
@@ -99,7 +103,7 @@ pub fn find_tool(roots: &[PathBuf], tool: Tool) -> Option<PathBuf> {
         candidates
             .iter()
             .map(|name| root.join(name))
-            .find(|path| path.is_file())
+            .find(|path| path.is_file() && compatible_executable(path))
     })
 }
 
@@ -134,6 +138,7 @@ pub fn path_entries(roots: &[PathBuf]) -> Vec<PathBuf> {
         .flat_map(|root| {
             BASE_DIRS
                 .iter()
+                .filter(|name| windows::compatible_dir(root, name))
                 .map(|name| root.join(name))
                 .collect::<Vec<_>>()
         })
@@ -175,7 +180,7 @@ pub fn node_bin(root: &Path) -> Option<PathBuf> {
     if let Some(found) = FIXED
         .iter()
         .map(|name| root.join(name))
-        .find(|path| path.is_file())
+        .find(|path| path.is_file() && compatible_executable(path))
     {
         return Some(found);
     }
@@ -196,7 +201,7 @@ pub fn node_bin(root: &Path) -> Option<PathBuf> {
         }
         for leaf in packages {
             let candidate = entry.path().join(leaf);
-            if candidate.is_file() {
+            if candidate.is_file() && compatible_executable(&candidate) {
                 return Some(candidate);
             }
         }
@@ -226,7 +231,7 @@ fn first_file(roots: &[PathBuf], candidates: &[&str]) -> Option<PathBuf> {
         candidates
             .iter()
             .map(|name| root.join(name))
-            .find(|path| path.is_file())
+            .find(|path| path.is_file() && compatible_executable(path))
     })
 }
 
@@ -316,7 +321,7 @@ pub fn inventory(roots: &[PathBuf]) -> Vec<BundledRuntime> {
 /// PATH is kept as the primary command interface, while explicit variables
 /// make media runtime discovery deterministic for services that intentionally
 /// launch with a reduced environment.
-pub fn configure_runtime_env(roots: &[PathBuf]) {
+pub fn configure_runtime_env(roots: &[PathBuf], browser_override: Option<&Path>) {
     prepend_tool_paths(roots);
     // Playwright launches its bundled driver through Node. The Win7 supplement
     // replaces the x64 driver runtime with a 32-bit Node 16 that is outside
@@ -327,42 +332,12 @@ pub fn configure_runtime_env(roots: &[PathBuf]) {
     if cfg!(target_vendor = "win7") {
         std::env::set_var("NODE_SKIP_PLATFORM_CHECK", "1");
     }
-    // Skills and ad-hoc Python scripts launch Playwright directly, and without
-    // this the driver only looks in its per-user cache, never at the browser
-    // shipped with the supplement.
-    if let Some(browsers_root) =
-        bundled_playwright_browsers_path(std::env::var_os("PLAYWRIGHT_BROWSERS_PATH"), roots)
-    {
-        std::env::set_var("PLAYWRIGHT_BROWSERS_PATH", &browsers_root);
-    }
-    if let Some(browser) = bundled_browser_bin(roots) {
-        if cfg!(target_vendor = "win7")
-            && std::env::var_os("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS").is_none()
-        {
-            // The Win7 pack registers Chrome 109 under a Playwright revision
-            // directory. That build predates the host-dependency gate run on
-            // x64 Windows, so skip it; a missing DLL still fails at launch.
-            // Modern Windows packs ship the driver's own Chromium build and
-            // keep Playwright's validation.
-            std::env::set_var("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS", "1");
-        }
-        if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
-            std::env::set_var("WUNDER_BROWSER_BIN", &browser);
-        }
-    } else {
-        // The Win7 pack's 32-bit Chrome 109 stays in `opt/browser` when a
-        // modern Windows install reuses the same WUNDER_HOME. The bridge and
-        // skill scripts scan that directory themselves, so tell them this form
-        // has no usable bundled browser before falling back to the system one.
-        if cfg!(all(windows, not(target_vendor = "win7"))) {
-            std::env::set_var("WUNDER_BUNDLED_BROWSER", "0");
-        }
-        if let Some(browser) = system_browser_bin() {
-            // Modern Windows packs ship no browser; publish the system Edge/Chrome
-            // so skill scripts and the browser bridge do not fall back to a
-            // Playwright download that is not present offline.
-            if std::env::var_os("WUNDER_BROWSER_BIN").is_none() {
-                std::env::set_var("WUNDER_BROWSER_BIN", &browser);
+    browser::configure_browser_env(roots, browser_override);
+    #[cfg(windows)]
+    if let Some(bin) = find_tool(roots, Tool::Python) {
+        if let Some(python) = bin.parent() {
+            if let Err(error) = windows::prepare_playwright(python) {
+                eprintln!("无法准备补充包 Playwright 浏览器配置：{error}");
             }
         }
     }
@@ -427,6 +402,7 @@ fn first_dir(roots: &[PathBuf], candidates: &[&str]) -> Option<PathBuf> {
     roots.iter().find_map(|root| {
         candidates
             .iter()
+            .filter(|name| windows::compatible_dir(root, name))
             .map(|name| root.join(name))
             .find(|path| path.is_dir())
     })
@@ -435,18 +411,21 @@ fn first_dir(roots: &[PathBuf], candidates: &[&str]) -> Option<PathBuf> {
 /// One bounded discovery pass; repeated imports never grow PATH with duplicates.
 pub fn prepend_tool_paths(roots: &[PathBuf]) {
     let mut entries = path_entries(roots);
-    if entries.is_empty() {
-        return;
-    }
+    static LAST_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut last = LAST_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    let published = entries.clone();
     if let Some(existing) = std::env::var_os("PATH") {
         for path in std::env::split_paths(&existing) {
-            if !entries.contains(&path) {
+            if !entries.contains(&path) && !last.contains(&path) {
                 entries.push(path);
             }
         }
     }
-    if let Ok(joined) = std::env::join_paths(entries) {
-        std::env::set_var("PATH", joined);
+    if !published.is_empty() || !last.is_empty() {
+        if let Ok(joined) = std::env::join_paths(entries) {
+            std::env::set_var("PATH", joined);
+            *last = published;
+        }
     }
 }
 

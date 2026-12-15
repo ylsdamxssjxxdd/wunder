@@ -1314,7 +1314,11 @@ fn resolve_desktop_tool_bin(raw: &str, app_dir: &Path) -> Option<PathBuf> {
 /// processes pick up the unpacked runtimes without an app restart.
 pub(crate) fn refresh_runtime_tool_env(settings: &DesktopSettings, app_dir: &Path) {
     let supplement_roots = embedded_supplement_roots_for_env(app_dir);
-    wunder_server::local_bootstrap::supplement::configure_runtime_env(&supplement_roots);
+    let browser_override = resolve_desktop_tool_bin(&settings.browser_path, app_dir);
+    wunder_server::local_bootstrap::supplement::configure_runtime_env(
+        &supplement_roots,
+        browser_override.as_deref(),
+    );
     // The supplement may just have published a portable `pwsh.exe`; the shell
     // host is probed lazily and cached, so the cache has to be dropped or the
     // command tool keeps using the system's PowerShell until the next restart.
@@ -1333,10 +1337,7 @@ pub(crate) fn refresh_runtime_tool_env(settings: &DesktopSettings, app_dir: &Pat
     {
         set_env_path_if_exists("WUNDER_RG_BIN", &rg_bin);
     }
-    // ffmpeg, browser and shell have no `configure_runtime_env` equivalent for
-    // a user pick: the supplement bootstrap publishes ffmpeg only, and the
-    // browser bridge reads `WUNDER_BROWSER_BIN` straight from the environment.
-    // An empty setting leaves the supplement values untouched on purpose.
+    // Settings can override the bundled media binaries.
     if let Some(ffmpeg_bin) = resolve_desktop_tool_bin(&settings.ffmpeg_path, app_dir) {
         set_env_path_if_exists("WUNDER_FFMPEG_BIN", &ffmpeg_bin);
         let probe_name = if cfg!(windows) {
@@ -1348,15 +1349,6 @@ pub(crate) fn refresh_runtime_tool_env(settings: &DesktopSettings, app_dir: &Pat
         if probe.is_file() {
             set_env_path_if_exists("WUNDER_FFPROBE_BIN", &probe);
         }
-    }
-    // Publish the same browser the settings tab reports: custom pick, then the
-    // supplement copy, then the system Chrome/Chromium. Otherwise the UI could
-    // say "system" while the bridge silently launched Playwright's copy.
-    let browser_override = resolve_desktop_tool_bin(&settings.browser_path, app_dir)
-        .or_else(|| resolve_embedded_browser_bin(app_dir))
-        .or_else(system_browser_bin);
-    if let Some(browser_bin) = browser_override {
-        set_env_path_if_exists("WUNDER_BROWSER_BIN", &browser_bin);
     }
     // 写后语法校验的宿主：node（`.js`/`.ts`）与 bash（`.sh`）。只有用户显式选了
     // 路径才发布；留空时清掉变量，让引擎按自己的顺序探测（PATH → 补充包里的
@@ -1571,23 +1563,10 @@ fn resolve_embedded_rg_bin(app_dir: &Path) -> Option<PathBuf> {
     )
 }
 
-/// ffmpeg lives at `opt/ffmpeg/bin/ffmpeg.exe` in the supplement matrix. The
-/// supplement tool enum has no FFmpeg arm because nothing else probes it, so the
-/// same roots are searched directly.
 fn resolve_embedded_ffmpeg_bin(app_dir: &Path) -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["opt/ffmpeg/bin/ffmpeg.exe", "opt/ffmpeg/ffmpeg.exe"]
-    } else {
-        &["opt/ffmpeg/bin/ffmpeg", "opt/ffmpeg/ffmpeg"]
-    };
-    embedded_supplement_roots_for_env(app_dir)
-        .iter()
-        .find_map(|root| {
-            names
-                .iter()
-                .map(|name| root.join(name))
-                .find(|path| path.is_file())
-        })
+    wunder_server::local_bootstrap::supplement::find_ffmpeg(&embedded_supplement_roots_for_env(
+        app_dir,
+    ))
 }
 
 /// Chromium may ship in the supplement under `opt/browser`, either in the bare

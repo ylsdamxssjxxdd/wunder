@@ -95,7 +95,7 @@ pub fn resolve_python_runtime() -> Option<PythonRuntime> {
     let runtime_root = resolve_runtime_root().unwrap_or_else(|| app_dir.clone());
     let python_root = runtime_root.join("opt/python");
     for python_bin in embedded_python_candidates(&python_root) {
-        if python_bin.is_file() {
+        if python_bin.is_file() && super::local_bootstrap::supplement::compatible_executable(&python_bin) {
             return Some(python_runtime_from_home(python_root, python_bin));
         }
     }
@@ -199,9 +199,7 @@ pub fn apply_python_env(cmd: &mut TokioCommand, runtime: &PythonRuntime) {
         }
     }
     cmd.env("PYTHONNOUSERSITE", "1");
-    // 补充包自带的 Python 是通用运行时，不是离线封闭环境：允许 pip 联网装包，
-    // 未显式配置镜像时回落到国内索引，避免默认 pypi.org 在本地网络里超时。
-    cmd.env_remove("PIP_NO_INDEX");
+    // Respect an explicit offline policy, including for isolated dependency installs.
     if std::env::var_os("PIP_INDEX_URL").is_none() {
         cmd.env("PIP_INDEX_URL", DEFAULT_PYTHON_INDEX_URL);
     }
@@ -224,14 +222,20 @@ pub fn apply_system_python_env_if_configured(cmd: &mut TokioCommand) {
     cmd.env_remove("PYTHONHOME");
     cmd.env_remove("PYTHONPATH");
     cmd.env_remove("PYTHONNOUSERSITE");
-    cmd.env_remove("PIP_NO_INDEX");
-    cmd.env_remove("PIP_INDEX_URL");
     remove_path_env_entries(cmd, "PATH", &bundled_python_path_entries());
 }
 
 pub fn apply_desktop_command_env(cmd: &mut TokioCommand, env: &DesktopCommandEnv) {
     if let Some(runtime) = env.python_runtime.as_ref() {
         apply_python_env(cmd, runtime);
+        // The Linux standalone distribution discovers its stdlib relative to the
+        // executable. Forcing its home into the shell breaks both system Python
+        // and any venv the caller explicitly chooses, including other ABIs.
+        #[cfg(target_os = "linux")]
+        if runtime.embedded {
+            cmd.env_remove("PYTHONHOME");
+            cmd.env_remove("PYTHONPATH");
+        }
     } else {
         apply_system_python_env_if_configured(cmd);
     }
@@ -639,6 +643,34 @@ mod tests {
         let site_packages = temp.path().join("Lib/site-packages");
         std::fs::create_dir_all(&site_packages).expect("create site-packages");
         assert_eq!(find_site_packages(temp.path()), Some(site_packages));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_shell_prefers_bundle_without_forcing_system_or_venv_python_home() {
+        let root = tempdir().unwrap();
+        let runtime = super::PythonRuntime {
+            bin: root.path().join("bin/python3"),
+            embedded: true,
+            home: Some(root.path().to_owned()),
+            lib_dir: None,
+            site_packages: Some(root.path().join("lib/python3.13/site-packages")),
+            ssl_cert: None,
+        };
+        let env = super::DesktopCommandEnv {
+            python_runtime: Some(runtime),
+            ..Default::default()
+        };
+        let mut cmd = super::TokioCommand::new("sample");
+        cmd.env("PIP_NO_INDEX", "1");
+        super::apply_desktop_command_env(&mut cmd, &env);
+        let vars: std::collections::HashMap<_, _> = cmd.as_std().get_envs().collect();
+        let key = std::ffi::OsStr::new;
+        assert_eq!(vars[key("PYTHONHOME")], None);
+        assert_eq!(vars[key("PYTHONPATH")], None);
+        assert_eq!(vars[key("PIP_NO_INDEX")], Some(key("1")));
+        let first = std::env::split_paths(vars[key("PATH")].unwrap()).next();
+        assert_eq!(first, Some(root.path().join("bin")));
     }
 
     fn with_env_lock<T>(body: impl FnOnce() -> T) -> T {

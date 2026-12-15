@@ -38,15 +38,13 @@
 {WORKSPACE_TREE}
 命令优先在当前工作目录及允许路径内执行。
 
-[[RUNTIME_LOCAL]]
-- 当前为本地运行时（桌面或手机）：不要假设语言运行时或库已预装，先探测再使用；保持操作小步、可回滚。
-[[/RUNTIME_LOCAL]]
+[依赖回退]
+优先用已备工具。遇到版本、导入或执行障碍，可用系统解释器或已有虚拟环境。经用户授权且网络和执行策略允许时，可在独立 venv 中补装轻量依赖。不得覆盖系统或随包环境、绕过权限或安装浏览器。仍受阻时报告解释器版本与错误。
 
 [[RUNTIME_SERVER]]
-- 当前运行在 server 侧 Docker 容器：优先 python3，绘图优先 matplotlib。
+- 当前运行在 server 侧 Docker 容器：优先 python3，绘图优先 matplotlib；若不可用，按上面的依赖回退规则处理。
 - 容器已通过 MATPLOTLIBRC 配置中文绘图默认字体，优先沿用默认字体，不硬编码字体名；必须指定时先用同一解释器的 matplotlib.font_manager.findfont(..., fallback_to_default=False) 验证，TTC 集合可能只登记首个字族。
 - findfont 候选字体警告不等于中文缺字：结合回退字体、Glyph missing 警告和产物判断，不要仅因警告重绘或反复清缓存。
-- 只使用环境中已有的依赖，不要用 pip/apt 安装新包。
 [[/RUNTIME_SERVER]]
 
 [[RUNTIME_ANDROID]]
@@ -69,11 +67,8 @@
 
 [[HAS_SUPPLEMENT]]
 [补充包运行时]
-补充包已随程序解压到本机，并写入了 PATH 与相关环境变量；下面这些运行时确实存在，直接写裸命令（`python`、`ffmpeg`、`pwsh`…）就能用，不要再去别的目录找，也不要下载安装：
+优先按裸命令使用，确有需要时再指定绝对路径。浏览器用 `chromium.launch()`。
 {SUPPLEMENT_TOOLS}
-- `browser` 是 Playwright 用的 Chromium。Python 里直接 `chromium.launch()` 即可，只有必须显式指定可执行文件时才用这个路径；不要搜索、下载或安装浏览器。
-- 只有在确实需要绝对路径时才照抄上面的写法（正斜杠）；日常命令写裸命令即可，省去路径里空格和中文的转义麻烦。
-- 列表之外的工具先按裸命令探测一次（PATH 里可能还有系统自带或 `opt/venv` 提供的副本）；两者都没有就如实说明限制，不要联网安装。
 [[/HAS_SUPPLEMENT]]
 
 [[HAS_BROWSER_TOOL]]

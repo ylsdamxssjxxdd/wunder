@@ -24,7 +24,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 
 | Component | Version | Used for |
 | --- | --- | --- |
-| `opt/python` | 3.8.10 (Windows 7); 3.13.7 (Windows 10+); 3.8.18 (Linux) | Agent-written scripts and Python tools |
+| `opt/python` | 3.8.10 (Windows 7); 3.13.7 (Windows 10+); 3.13.18 (Linux) | Agent-written scripts and Python tools |
 | `opt/node` | Node.js 26 LTS on Windows 10+ (the Win7 pack has no standalone Node) | `.js`/`.ts` scripts and npm tools |
 | `opt/git` | MinGit 2.46.2 (Windows 7); MinGit 2.56.1 (Windows 10+); 2.46.2 built from source (Linux) | Clone, patches, repository work |
 | `opt/bash` | 2.46.2 (Windows 7) / 2.56.1 (Windows 10+) bash closure from the same PortableGit release | `.sh` syntax checks when writing files |

@@ -1,4 +1,3 @@
-# AI生成
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -99,7 +98,7 @@ package_name="$(json_field package_name)"
 python_version="$(json_field python.version)"
 python_flavor="$(json_field python.flavor)"
 python_release_tag="$(json_field python.releaseTag)"
-python_get_pip_url="$(json_field python.getPipUrl)"
+python_sha256="$(json_field "python.archives.$arch.sha256")"
 python_requirements="$(json_field python.requirementsPath)"
 python_index_default="$(json_field python.defaultPackageIndexUrl)"
 git_version="$(json_field git.version)"
@@ -197,7 +196,7 @@ sidecar_sha256() {
 }
 
 log "downloading CPython $python_version ($python_flavor)"
-python_sha256="$(sidecar_sha256 "$python_archive_url" "$downloads_dir/$python_archive_file")"
+[[ "$python_sha256" =~ ^[0-9a-f]{64}$ ]] || fail "missing CPython archive digest for $arch"
 obtain_file "$python_archive_url" "$downloads_dir/$python_archive_file" "$python_sha256"
 
 log "extracting Python runtime"
@@ -217,18 +216,17 @@ python_bin="$python_root/bin/python3"
 # 技能文档统一用 python；Ubuntu 24.04 默认没有该命令，补一个包内别名。
 ln -sfn python3 "$python_root/bin/python"
 
-if ! "$python_bin" -m pip --version >/dev/null 2>&1; then
-  log "bootstrapping pip into embedded Python"
-  get_pip="$downloads_dir/get-pip.py"
-  if [[ ! -f "$get_pip" ]]; then
-    curl -fL --retry 5 --retry-delay 3 --connect-timeout 30 -o "$get_pip" "$python_get_pip_url"
-  fi
-  "$python_bin" "$get_pip"
+# Never let the builder's Python paths satisfy imports for the packaged interpreter.
+unset PYTHONHOME PYTHONPATH
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+[[ "$("$python_bin" -I -c 'import platform; print(platform.python_version())')" = "$python_version" ]] || fail "CPython version mismatch"
+if ! "$python_bin" -I -m pip --version >/dev/null 2>&1; then
+  "$python_bin" -I -m ensurepip --default-pip
 fi
-log "embedded pip: $("$python_bin" -m pip --version)"
+log "embedded pip: $("$python_bin" -I -m pip --version)"
 
 log "installing Python packages from $(basename "$requirements_path")"
-"$python_bin" -m pip install \
+"$python_bin" -I -m pip install \
   --disable-pip-version-check \
   --no-warn-script-location \
   --only-binary=:all: \
@@ -236,6 +234,7 @@ log "installing Python packages from $(basename "$requirements_path")"
   --no-compile \
   --index-url "$index_url" \
   -r "$requirements_path"
+"$python_bin" -I -m pip check
 
 # Ship the mirror as the pack's own pip default so `pip install` works on a
 # machine without a pip.conf: sys.prefix/pip.conf is pip's site-level config,
@@ -246,23 +245,7 @@ index-url = $index_url
 timeout = 60
 EOF
 
-# Playwright's pip package ships only the browser driver; the browser binaries
-# live outside Python. Pre-download Chromium into the supplement so the
-# browser_* tools work offline. browser_bridge.py auto-detects
-# <python_root>/ms-playwright next to the interpreter, so no runtime wiring is
-# needed. The download is best-effort: an offline builder still ships the
-# driver and can fall back to a locally installed browser.
-install_browser="$(json_field python.installBrowser)"
-if [[ "$install_browser" = "True" || "$install_browser" = "true" ]]; then
-  browsers_path="$python_root/ms-playwright"
-  log "installing Playwright Chromium into $browsers_path"
-  if PLAYWRIGHT_BROWSERS_PATH="$browsers_path" "$python_bin" -m playwright install chromium; then
-    log "Playwright Chromium installed"
-  else
-    log "WARNING: Playwright Chromium download failed; the pip driver is still bundled"
-  fi
-fi
-
+# opt/browser below is the only registry. Do not stage a second browser in Python.
 site_packages="$("$python_bin" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 log "site-packages: $site_packages"
 
@@ -370,6 +353,28 @@ if [[ "$browser_enabled" = "True" || "$browser_enabled" = "true" ]] && [[ -n "$b
     fi
   done
   [[ -n "$playwright_browsers_json" ]] || fail "Playwright browsers.json missing under $python_root; cannot name the browser registry entry"
+  # The upstream Node binary may require glibc >= 2.28 even when the wheel tag
+  # advertises manylinux2014. Build a single driver binary on the Bionic baseline.
+  require_command g++-8
+  node_version="$(json_field python.playwrightNode.version)"
+  node_archive="$downloads_dir/node-v$node_version.tar.xz"
+  obtain_file "$(json_field python.playwrightNode.source)" "$node_archive" \
+    "$(json_field python.playwrightNode.sha256)"
+  tar -xJf "$node_archive" -C "$stage_dir"
+  node_src="$stage_dir/node-v$node_version"
+  (
+    cd "$node_src"
+    export CC=gcc-8 CXX=g++-8
+    python3 configure.py --partly-static --without-npm --without-corepack --without-inspector
+    make -j"$(nproc)"
+  )
+  driver_dir="$(dirname "$(dirname "$playwright_browsers_json")")"
+  install -m 0755 "$node_src/out/Release/node" "$driver_dir/node"
+  mkdir -p "$driver_dir/licenses"
+  cp "$node_src/LICENSE" "$driver_dir/licenses/node-LICENSE"
+  strip "$driver_dir/node"
+  [[ "$("$driver_dir/node" --version)" = "v$node_version" ]] || fail "Playwright Node driver version mismatch"
+  rm -rf "$node_src"
   playwright_chromium_revision="$("$python_bin" - "$playwright_browsers_json" <<'PYEOF'
 import json
 import sys
@@ -433,7 +438,6 @@ Ripgrep: $rg_flavor $rg_version
 FFmpeg: $ffmpeg_flavor $ffmpeg_version (opt/ffmpeg/bin/ffmpeg)
 7-Zip: $sevenzip_flavor $sevenzip_version (opt/7zip/bin/7zz, 7z symlink)
 Browser: $browser_version at opt/browser/${browser_staged_rel:-<none>} (when bundled)
-Browsers: Playwright Chromium in opt/python/ms-playwright (when bundled)
 Launch: the runtime exports PLAYWRIGHT_BROWSERS_PATH, so a plain
   playwright.chromium.launch() resolves the bundled browser instead of the
   per-user cache. Nothing is downloaded and ~/.cache/ms-playwright stays
@@ -481,10 +485,12 @@ output = {
         "releaseTag": manifest["python"]["releaseTag"],
         "url": python_url,
         "indexUrl": manifest["python"]["defaultPackageIndexUrl"],
-        "requirementsPath": requirements_path,
+        "requirementsPath": manifest["python"]["requirementsPath"],
+        "archiveSha256": manifest["python"]["archives"][arch]["sha256"],
+        "playwrightNodeVersion": manifest["python"]["playwrightNode"]["version"] if browser_staged_rel else None,
         "packages": requirements,
         "installBrowser": manifest["python"].get("installBrowser", False),
-        "browsersPath": "opt/python/ms-playwright" if manifest["python"].get("installBrowser") else None,
+        "browsersPath": manifest["python"]["browsersPath"] if browser_staged_rel else None,
     },
     "git": {
         "version": manifest["git"]["version"],
@@ -531,52 +537,22 @@ with open(destination, "w", encoding="utf-8") as handle:
 PYEOF
 
 log "validating staged runtime"
-plot_probe="$(json_field python.plotProbe)"
-[[ "$plot_probe" = "True" || "$plot_probe" = "true" ]] && plot_probe="true" || plot_probe="false"
-
-probe_script="$stage_dir/validate-python-profile.py"
-python3 - "$manifest_json" "$plot_probe" "$probe_script" <<'PYEOF'
-import json, sys
-
-payload, plot_probe, destination = sys.argv[1], sys.argv[2], sys.argv[3]
-modules = json.loads(payload)["python"]["validateImports"]
-lines = [
-    "import importlib",
-    "import json",
-    "from pathlib import Path",
-    "",
-    "modules = json.loads(r'''%s''')" % json.dumps(modules, ensure_ascii=False),
-    "for module_name in modules:",
-    "    importlib.import_module(module_name)",
-    "",
-]
-if plot_probe == "true":
-    lines += [
-        "import matplotlib",
-        "matplotlib.use('Agg')",
-        "import matplotlib.pyplot as plt",
-        "",
-        "plt.plot([1, 2, 3], [1, 4, 9])",
-        "plt.title('wunder-linux-python-profile')",
-        "plt.savefig(Path('matplotlib-probe.png'))",
-    ]
-with open(destination, "w", encoding="utf-8") as handle:
-    handle.write("\n".join(lines) + "\n")
-PYEOF
-
-probe_plot_png="$stage_dir/matplotlib-probe.png"
-rm -f "$probe_plot_png"
 (
   cd "$stage_dir"
-  # Exercise the same rc the desktop runtime will activate via MATPLOTLIBRC.
   export MATPLOTLIBRC="$python_root/etc/matplotlibrc"
-  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 \
-    "$python_bin" "$probe_script"
+  export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+  "$python_bin" -I -B "$repo_root/packaging/linux/scripts/verify_linux_python.py" "$package_root"
+  if [[ "$(json_field python.plotProbe)" = True ]]; then
+    "$python_bin" -I -B - <<'PYEOF'
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+plt.plot([1, 2, 3], [1, 4, 9])
+plt.savefig('matplotlib-probe.png')
+PYEOF
+    [[ -s matplotlib-probe.png ]] || fail "matplotlib plot probe did not produce output"
+  fi
 )
-if [[ "$plot_probe" = "true" && ! -f "$probe_plot_png" ]]; then
-  fail "matplotlib plot probe did not produce output"
-fi
-log "validated Python profile imports"
 
 "$python_bin" --version
 "$git_bin" --version
@@ -588,7 +564,7 @@ log "validated Python profile imports"
 "$sevenzip_bin" i | sed -n '/7-Zip/p'
 
 for staged_binary in "$python_bin" "$git_bin" "$rg_root/bin/rg" "$ffmpeg_bin" "$sevenzip_bin"; do
-  # -L resolves aliases (opt/python/bin/python3 is a symlink to python3.8);
+  # -L resolves aliases (opt/python/bin/python3 is a symlink to python3.13);
   # without it file reports "symbolic link to …" and no ELF at all.
   staged_machine="$(file -bL "$staged_binary")"
   case "$staged_machine" in
@@ -601,16 +577,19 @@ log "validated ELF architectures ($elf_machine)"
 
 output_name="${package_name}-linux-${arch}.tar.gz"
 output_path="$dist_dir/$output_name"
-rm -f "$output_path"
+temporary_pack="$output_path.partial"
+trap 'rm -f -- "$temporary_pack"' EXIT
 log "packing supplement tar.gz: $output_path"
 tar -C "$package_root" \
   --sort=name \
   --owner=0 --group=0 --numeric-owner \
   --format=gnu \
-  -cf - opt README-linux-supplement.txt wunder-linux-supplement.json | gzip -n > "$output_path"
+  -cf - opt README-linux-supplement.txt wunder-linux-supplement.json | gzip -n > "$temporary_pack"
 
-[[ -s "$output_path" ]] || fail "produced supplement archive is empty"
+[[ -s "$temporary_pack" ]] || fail "produced supplement archive is empty"
+mv -f "$temporary_pack" "$output_path"
 output_sha256="$(sha256sum "$output_path" | awk '{print $1}')"
+printf '%s  %s\n' "$output_sha256" "$output_name" > "$output_path.sha256"
 log "output: $output_path"
 log "sha256: $output_sha256"
 log "size:   $(du -h "$output_path" | awk '{print $1}')"

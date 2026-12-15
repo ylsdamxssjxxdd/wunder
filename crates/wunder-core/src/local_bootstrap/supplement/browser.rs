@@ -1,6 +1,6 @@
 //! Bundled browser discovery and offline Playwright registry compatibility.
 
-use std::io::{Read, Seek, SeekFrom};
+use super::windows;
 use std::path::{Path, PathBuf};
 
 /// Whether the running form may drive this bundled browser executable.
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 pub fn bundled_browser_compatible(path: &Path) -> bool {
     accepts_bundled_browser(
         path,
-        cfg!(all(windows, not(target_vendor = "win7"))),
+        cfg!(windows).then_some(cfg!(target_vendor = "win7")),
         large_page_aarch64_host(),
     )
 }
@@ -28,8 +28,8 @@ pub fn bundled_browser_compatible(path: &Path) -> bool {
 /// Chromium 128 changed PartitionAlloc's page constants to accept `1 << 16`.
 const LARGE_PAGE_MIN_CHROMIUM_REVISION: u32 = 1129;
 
-fn accepts_bundled_browser(path: &Path, modern_windows: bool, large_pages: bool) -> bool {
-    if modern_windows && matches!(pe_machine(path), Some(PE_MACHINE_I386)) {
+fn accepts_bundled_browser(path: &Path, legacy: Option<bool>, large_pages: bool) -> bool {
+    if legacy.is_some_and(|win7| !windows::accepts_machine(path, win7)) {
         return false;
     }
     !(large_pages
@@ -112,32 +112,6 @@ fn bundled_browser_bin_with(roots: &[PathBuf], accepts: &dyn Fn(&Path) -> bool) 
     })
 }
 
-const PE_MACHINE_I386: u16 = 0x014c;
-
-/// COFF machine word of a PE image, or `None` when the file is not one.
-fn pe_machine(path: &Path) -> Option<u16> {
-    // e_lfanew is attacker-controlled in a corrupt file; anything past a
-    // plausible header offset is not worth seeking to.
-    const MAX_HEADER_OFFSET: u64 = 1 << 20;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut dos = [0u8; 0x40];
-    file.read_exact(&mut dos).ok()?;
-    if &dos[..2] != b"MZ" {
-        return None;
-    }
-    let offset = u32::from_le_bytes([dos[0x3c], dos[0x3d], dos[0x3e], dos[0x3f]]);
-    if u64::from(offset) >= MAX_HEADER_OFFSET {
-        return None;
-    }
-    file.seek(SeekFrom::Start(u64::from(offset))).ok()?;
-    let mut coff = [0u8; 6];
-    file.read_exact(&mut coff).ok()?;
-    if &coff[..4] != b"PE\0\0" {
-        return None;
-    }
-    Some(u16::from_le_bytes([coff[4], coff[5]]))
-}
-
 /// First installed system browser, used when the supplement ships none.
 ///
 /// Windows 10/11 always has Edge and may have Chrome; macOS has no system
@@ -153,7 +127,10 @@ pub fn system_browser_bin() -> Option<PathBuf> {
         let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
         let local_appdata = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         let mut candidates = Vec::new();
-        for base in [&program_files_x86, &program_files].into_iter().flatten() {
+        for base in [&program_files_x86, &program_files, &local_appdata]
+            .into_iter()
+            .flatten()
+        {
             candidates.push(base.join("Microsoft/Edge/Application/msedge.exe"));
         }
         for base in [&program_files, &program_files_x86, &local_appdata]
@@ -162,7 +139,18 @@ pub fn system_browser_bin() -> Option<PathBuf> {
         {
             candidates.push(base.join("Google/Chrome/Application/chrome.exe"));
         }
-        candidates.into_iter().find(|path| path.is_file())
+        candidates
+            .into_iter()
+            .find(|path| path.is_file())
+            .or_else(|| {
+                let path = std::env::var_os("PATH")?;
+                ["msedge.exe", "chrome.exe"].iter().find_map(|name| {
+                    std::env::split_paths(&path)
+                        .filter(|dir| dir.is_absolute())
+                        .map(|dir| dir.join(name))
+                        .find(|exe| exe.is_file())
+                })
+            })
     }
     #[cfg(target_os = "macos")]
     {
@@ -263,6 +251,9 @@ pub fn playwright_browsers_root(roots: &[PathBuf]) -> Option<PathBuf> {
                 return Some(candidate);
             }
         }
+        // An arbitrary old registry entry is not a new driver build. Windows
+        // uses the embedded Python adapter for flat packs and Edge instead
+        // of requiring the developer-mode privilege to create symlinks.
         linked_browser_registry(root, revision.as_deref())
     })
 }
@@ -308,6 +299,9 @@ fn registry_resolves_browser_with(
 /// that is where every existing supplement probe already looks; a read-only
 /// install falls back to the runtime temp root.
 fn linked_browser_registry(root: &Path, revision: Option<&str>) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
     let revision = revision?;
     let bundled = bundled_browser_dir(root)?;
     let entry = format!("chromium-{revision}");
@@ -437,10 +431,6 @@ fn symlink_directory(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-/// Windows pack builders stage the registry layout themselves; the link path
-/// only covers a legacy flat pack and needs the same privilege a symbolic link
-/// always does, so a failure simply leaves the bridge's explicit executable
-/// path in charge.
 #[cfg(windows)]
 fn symlink_directory(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_dir(target, link)
@@ -474,15 +464,61 @@ pub(super) fn bundled_playwright_browsers_path(
     playwright_browsers_root(roots)
 }
 
+pub(super) fn configure_browser_env(roots: &[PathBuf], browser_override: Option<&Path>) {
+    // On Windows the embedded Python adapter passes an executable directly.
+    // A revision directory alone cannot represent Edge or recent Playwright's
+    // separate headless shell, and a flat Chrome pack requires no junction.
+    if !cfg!(windows) {
+        if let Some(path) =
+            bundled_playwright_browsers_path(std::env::var_os("PLAYWRIGHT_BROWSERS_PATH"), roots)
+        {
+            std::env::set_var("PLAYWRIGHT_BROWSERS_PATH", path);
+        }
+    }
+    let bundled = bundled_browser_bin(roots);
+    if cfg!(target_vendor = "win7")
+        && bundled.is_some()
+        && std::env::var_os("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS").is_none()
+    {
+        std::env::set_var("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS", "1");
+    }
+    if cfg!(windows) {
+        std::env::set_var(
+            "WUNDER_BUNDLED_BROWSER",
+            if bundled.is_some() { "1" } else { "0" },
+        );
+    }
+
+    // Desktop refreshes this after imports and settings changes. Distinguish
+    // our previous value from a caller's environment and clear it when stale.
+    static LAST_BROWSER: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let mut last = LAST_BROWSER.lock().unwrap_or_else(|e| e.into_inner());
+    let current = std::env::var_os("WUNDER_BROWSER_BIN");
+    if browser_override.is_none()
+        && current.as_ref().is_some_and(|s| !s.is_empty())
+        && current.as_deref() != last.as_deref().map(Path::as_os_str)
+    {
+        return;
+    }
+    let selected = browser_override
+        .map(Path::to_path_buf)
+        .or(bundled)
+        .or_else(system_browser_bin);
+    if let Some(path) = &selected {
+        std::env::set_var("WUNDER_BROWSER_BIN", path);
+    } else if last.is_some() {
+        std::env::remove_var("WUNDER_BROWSER_BIN");
+    }
+    *last = selected;
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::windows::{pe_machine, PE_MACHINE_AMD64, PE_MACHINE_I386};
     use super::{
-        accepts_bundled_browser, bundled_browser_bin_with, pe_machine,
-        registry_resolves_browser_with, PE_MACHINE_I386,
+        accepts_bundled_browser, bundled_browser_bin_with, registry_resolves_browser_with,
     };
     use std::path::Path;
-
-    const PE_MACHINE_AMD64: u16 = 0x8664;
 
     /// Minimal PE header: DOS stub with `e_lfanew`, COFF signature and machine.
     fn write_pe(path: &Path, machine: u16) {
@@ -521,10 +557,11 @@ mod tests {
         let modern = root.path().join("opt/browser/chrome-win64/chrome.exe");
         write_pe(&legacy, PE_MACHINE_I386);
         write_pe(&modern, PE_MACHINE_AMD64);
-        assert!(!accepts_bundled_browser(&legacy, true, false));
-        assert!(accepts_bundled_browser(&modern, true, false));
+        assert!(!accepts_bundled_browser(&legacy, Some(false), false));
+        assert!(accepts_bundled_browser(&modern, Some(false), false));
         // The Win7 line still ships and launches that same browser.
-        assert!(accepts_bundled_browser(&legacy, false, false));
+        assert!(accepts_bundled_browser(&legacy, Some(true), false));
+        assert!(!accepts_bundled_browser(&modern, Some(true), false));
     }
 
     #[test]
@@ -540,12 +577,12 @@ mod tests {
         for path in [&old, &new, &flat] {
             touch(path);
         }
-        assert!(!accepts_bundled_browser(&old, false, true));
-        assert!(accepts_bundled_browser(&new, false, true));
+        assert!(!accepts_bundled_browser(&old, None, true));
+        assert!(accepts_bundled_browser(&new, None, true));
         // A flat legacy layout carries no revision; it keeps the old verdict.
-        assert!(accepts_bundled_browser(&flat, false, true));
+        assert!(accepts_bundled_browser(&flat, None, true));
         // 4 KiB/16 KiB arm64 hosts and x86 keep the previous behaviour.
-        assert!(accepts_bundled_browser(&old, false, false));
+        assert!(accepts_bundled_browser(&old, None, false));
     }
 
     #[test]

@@ -1,63 +1,68 @@
-# AI生成
-# Slim Linux-friendly Python package set for Wunder Desktop supplement.
-# Mirrors requirements-win7-common.txt so agent-generated Python behaves the
-# same on Win7 and Linux. Three intentional divergences: h5py (2.10.0 has no
-# aarch64 wheel, 3.10.0 is the newest release still shipping cp38 + aarch64
-# wheels), capstone (5.0.1 is the only version with a usable 32-bit Windows DLL,
-# but it has no aarch64 Linux wheel) and playwright (Linux needs Chromium 128+
-# for 64 KiB-page AArch64 kernels; Win7 stays on 1.40/Chrome 109).
-# Focus: networking, tables/dataframes, office document IO, lightweight image IO,
-# database access, and static/HTML plotting (matplotlib, seaborn, pyecharts).
-
+# CPython 3.13 / Linux x86_64 and aarch64 / Ubuntu 18.04 (glibc <= 2.27).
+# Shared binary-only lock, including the transitive closure for both targets.
+# Playwright 1.48 uses Chromium registry revision 1140 in opt/browser.
+# Keep the Win7, Win10 and Android locks independent.
+aiohappyeyeballs==2.6.1
+aiohttp==3.12.15
+aiosignal==1.4.0
 aiosqlite==0.20.0
-# capstone: stays on 5.0.2 here. The 5.0.2 problem is Windows-only (its
-# py3-none-win32 wheel ships an x86-64 capstone.dll, see
-# requirements-win7-common.txt); the Linux wheels are fine. 5.0.1 cannot be used
-# on this side either: it publishes no manylinux aarch64 wheel, so the arm64
-# supplement would fall back to building the sdist. 5.0.1 vs 5.0.2 is a patch
-# level difference with the same 5.0 API.
+annotated-types==0.7.0
+attrs==25.3.0
 capstone==5.0.2
 certifi==2024.8.30
 charset-normalizer==3.4.1
-contourpy==1.1.1
+contourpy==1.3.2
 cycler==0.12.1
 et-xmlfile==2.0.0
 ffmpeg-python==0.2.0
 fonttools==4.57.0
-h5py==3.10.0
+frozenlist==1.7.0
+future==1.0.0
+greenlet==3.1.1
+h5py==3.12.1
 idna==3.10
 imageio==2.35.1
-importlib-resources==6.4.5
-kiwisolver==1.4.7
+jinja2==3.1.6
+kiwisolver==1.4.8
 lxml==5.3.0
-matplotlib==3.7.5
-numpy==1.23.5
-opencv-python-headless==4.5.5.64
+markupsafe==3.0.2
+matplotlib==3.10.3
+multidict==6.6.4
+numpy==2.2.6
+opencv-python-headless==4.11.0.86
 openpyxl==3.1.5
 packaging==26.0
-pandas==2.0.3
+pandas==2.2.3
 pefile==2024.8.26
-pillow==10.4.0
-# Playwright 1.48 is the last release that supports Python 3.8 and ships
-# Chromium 130 (revision 1140). Chromium 128 is the first upstream build that
-# runs on 64 KiB-page Linux AArch64 kernels; older revisions abort PartitionAlloc
-# there. Keep this pin aligned with packaging/linux/scripts/linux-supplement-manifest.json.
+pillow==11.2.1
 playwright==1.48.0
+prettytable==3.16.0
+propcache==0.3.2
+psutil==7.0.0
+pydantic==2.11.7
+pydantic-core==2.33.2
+pyecharts==2.0.8
+pyee==12.0.0
 pymysql==1.1.1
 pyparsing==3.1.4
 pypdf2==3.0.1
-pyecharts==2.0.8
 python-dateutil==2.9.0.post0
 python-docx==1.1.2
 python-pptx==1.0.2
 pytz==2026.1.post1
+pyyaml==6.0.2
 requests==2.32.3
 seaborn==0.13.2
-sqlalchemy==2.0.36
+simplejson==3.20.1
 six==1.17.0
+sqlalchemy==2.0.36
 tabulate==0.9.0
+typing-extensions==4.14.1
+typing-inspection==0.4.1
 tzdata==2025.3
 urllib3==1.26.20
+wcwidth==0.2.13
+websocket-client==1.8.0
 xlrd==2.0.1
 xlsxwriter==3.2.0
-zipp==3.20.2
+yarl==1.20.1

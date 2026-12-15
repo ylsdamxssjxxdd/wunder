@@ -1,9 +1,6 @@
 # Android (Ubuntu 24.04 / Python 3.12 / aarch64) mirror of the 桌面版 supplement set.
 #
-# Derived from packaging/python/requirements-linux-common.txt. The desktop set
-# targets Python 3.8; the Android runtime ships Ubuntu 24.04's Python 3.12, so
-# the packages without cp312 wheels are bumped to the first 3.12-compatible
-# release (numpy 1.26, pandas 2.2, matplotlib 3.9, opencv 4.10, h5py 3.12).
+# Android keeps its own Python 3.12 lock for aarch64.
 # Transitive dependencies are pinned so the offline pack is reproducible.
 #
 # Playwright is intentionally omitted: its driver is large and useless without
