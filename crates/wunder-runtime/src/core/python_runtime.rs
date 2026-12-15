@@ -38,6 +38,7 @@ struct DesktopPythonSettings {
     python_runtime_mode: String,
     /// Shell preference: "auto" (default), "cmd" or "powershell". The legacy
     /// "bash" value now resolves to the platform default shell.
+    #[cfg(windows)]
     #[serde(default)]
     shell_mode: String,
 }
@@ -95,7 +96,9 @@ pub fn resolve_python_runtime() -> Option<PythonRuntime> {
     let runtime_root = resolve_runtime_root().unwrap_or_else(|| app_dir.clone());
     let python_root = runtime_root.join("opt/python");
     for python_bin in embedded_python_candidates(&python_root) {
-        if python_bin.is_file() && super::local_bootstrap::supplement::compatible_executable(&python_bin) {
+        if python_bin.is_file()
+            && super::local_bootstrap::supplement::compatible_executable(&python_bin)
+        {
             return Some(python_runtime_from_home(python_root, python_bin));
         }
     }
@@ -125,14 +128,13 @@ pub fn resolve_desktop_command_env() -> DesktopCommandEnv {
 /// "auto" and the legacy "bash"/"gitbash", which is no longer bundled) falls
 /// back to the platform default shell. Non-Windows always uses the platform
 /// default.
-fn resolve_desktop_shell() -> command_utils::ShellLaunch {
-    let mode = read_desktop_python_settings()
-        .map(|settings| settings.shell_mode.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-
+pub(crate) fn resolve_desktop_shell() -> command_utils::ShellLaunch {
     #[cfg(windows)]
     {
         use command_utils::{ShellKind, ShellLaunch};
+        let mode = read_desktop_python_settings()
+            .map(|settings| settings.shell_mode.trim().to_ascii_lowercase())
+            .unwrap_or_default();
         let explicit = match mode.as_str() {
             "cmd" | "cmd.exe" => Some(ShellKind::Cmd),
             "powershell" | "pwsh" | "powershell.exe" => Some(ShellKind::PowerShell),
@@ -151,7 +153,6 @@ fn resolve_desktop_shell() -> command_utils::ShellLaunch {
 
     #[cfg(not(windows))]
     {
-        let _ = mode;
         command_utils::platform_default_shell()
     }
 }

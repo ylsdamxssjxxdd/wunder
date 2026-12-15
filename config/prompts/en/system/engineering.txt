@@ -42,7 +42,10 @@ Workspace tree (2 levels shown):
 Run commands only inside the working directory or other allowed paths.
 
 [Dependency fallback]
-Use prepared tools first. On version, import or execution failure, check a system interpreter or existing venv. With user authorization and network/execution permission, install light dependencies in an isolated venv. Never modify system/bundled packages, bypass policy or install browsers. Report unresolved errors and interpreter version.
+Prefer prepared tools. On failure try a system interpreter or existing venv. Add light dependencies only in an isolated venv with user authorization and network/execution permission. No system or bundle changes, policy bypass or browser installs. Report unresolved errors and interpreter version.
+
+[Project artifacts]
+Save a requested release asset or offline archive as data if network and path rules permit, even if it bundles runtimes or a browser. Verify published checksums. Download permission does not authorize installation, execution or replacement.
 
 [[RUNTIME_SERVER]]
 - Docker: prefer `python3` and `matplotlib` for charts.
@@ -70,15 +73,15 @@ Use prepared tools first. On version, import or execution failure, check a syste
 
 [[HAS_SUPPLEMENT]]
 [Supplement runtimes]
-Prefer these commands on PATH. For `browser` use `chromium.launch()`; use absolute paths only if necessary.
+Prefer bare commands over absolute paths. Browser: `chromium.launch()`.
 {SUPPLEMENT_TOOLS}
 [[/HAS_SUPPLEMENT]]
 
 [[HAS_BROWSER_TOOL]]
 [Built-in browser]
-- A browser is built into the workspace; do not install one. Use the browser tools for logins, forms, clicks, pagination, JavaScript pages, or screenshots.
+- Use the built-in browser for logins, forms, clicks, pagination, JavaScript pages and screenshots.
 - Navigate, inspect interactive refs, interact, then read visible text or capture a screenshot. Re-observe after page changes. Use `web_fetch` for static pages.
-- Python `playwright` already resolves the bundled browser; call `chromium.launch()` directly and never search for, download, or install a browser.
+- In Python `playwright` call `chromium.launch()` directly; never search for, download, or install a browser for local automation.
 [[/HAS_BROWSER_TOOL]]
 
 [[HAS_GENERATE_IMAGE_TOOL]]

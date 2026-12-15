@@ -299,7 +299,7 @@ async fn deepseek_live_budget_retry_replays_signed_thinking() {
         )
         .await
         .expect("DeepSeek tool call");
-    assert!(first.transport_recovery_used);
+    assert!(first.recovery.is_some());
     assert_eq!(first.finish_reason.as_deref(), Some("tool_use"));
     assert!(first
         .anthropic_thinking_blocks

@@ -230,56 +230,44 @@ pub fn build_mcp_tool_alias_entries(config: &Config) -> Vec<McpToolAliasEntry> {
     build_mcp_tool_alias_entries_from_raw(raw_entries)
 }
 
-/// Localized note describing the shell `执行命令` will actually run in, so the
-/// model emits the correct syntax on the first try. The note also states the
-/// PowerShell generation: a Windows 7 host only has 2.0, and telling the model
-/// up front costs one line instead of a round of red parse errors.
-fn exec_shell_note(language: &str) -> Option<String> {
-    use crate::core::command_utils::{self, ShellKind};
-    let env = crate::core::python_runtime::resolve_desktop_command_env();
-    let key = match env.shell.kind {
-        ShellKind::Bash => "tool.spec.exec.shell_bash",
-        ShellKind::Sh => "tool.spec.exec.shell_sh",
-        // Windows 7 ships PowerShell 2.0; without saying so the model keeps
-        // reaching for `::new()`, `Get-FileHash` and `-Raw` and blames itself
-        // for the red errors that follow. The bundled portable PowerShell 7 is
-        // the opposite case: modern syntax is fine, but the Windows-only
-        // modules and `Get-WmiObject` the model may remember are gone.
-        ShellKind::PowerShell => match command_utils::powershell_major_version() {
-            Some(version) if version < 5 => "tool.spec.exec.shell_powershell_legacy",
-            Some(version) if version >= 7 => "tool.spec.exec.shell_pwsh",
-            _ => "tool.spec.exec.shell_powershell",
-        },
-        // cmd is either an explicit setting or the only shell this host has
-        // (no PowerShell installed / blocked by policy). When a `pwsh.exe` is
-        // present but not in use, saying "no PowerShell here" is simply wrong:
-        // the model can still call `pwsh -Command ...` directly.
-        ShellKind::Cmd => {
-            if command_utils::unused_pwsh().is_some() {
-                "tool.spec.exec.shell_cmd_with_pwsh"
-            } else {
-                "tool.spec.exec.shell_cmd"
-            }
-        }
-    };
-    let note = i18n::t_in_language(key, language);
-    let note = note.trim().to_string();
-    if note.is_empty() || note == key {
-        None
-    } else {
-        Some(note)
-    }
-}
+const EXEC_COMMAND_BRIEF: &str = "Put the command in content. Optional workdir and yield_time_ms (default 10000). If still running, continue with command_session using the returned command_session_id and seq.";
 
-/// Build the execute_command tool description, appending a note describing the
-/// active shell so the model emits the correct command syntax.
-fn exec_tool_description(language: &str) -> String {
-    let mut desc = i18n::t_in_language("tool.spec.exec.description", language);
-    if let Some(note) = exec_shell_note(language) {
-        desc.push('\n');
-        desc.push_str(note.as_str());
+/// Describe the same shell selected by local execution. The PowerShell host
+/// and its major version use the launcher's existing probe cache.
+fn exec_shell_description() -> (&'static str, &'static str) {
+    use crate::core::command_utils::{self, ShellKind};
+    let shell = crate::core::python_runtime::resolve_desktop_shell();
+    match shell.kind {
+        ShellKind::Bash | ShellKind::Sh
+            if shell.kind == ShellKind::Bash
+                || std::env::var_os(command_utils::SHELL_SCRIPT_ENV).is_some() =>
+        {
+            ("tool.spec.exec.shell_bash", "Use Bash syntax.")
+        }
+        ShellKind::Bash => ("tool.spec.exec.shell_bash", "Use Bash syntax."),
+        ShellKind::Sh => (
+            "tool.spec.exec.shell_sh",
+            "Use Android POSIX sh syntax. Invoke scripts with sh script.sh.",
+        ),
+        ShellKind::PowerShell => match command_utils::powershell_major_version() {
+            Some(version) if version < 5 => (
+                "tool.spec.exec.shell_powershell_legacy",
+                "Use legacy Windows PowerShell syntax (2–4). Avoid &&, ||, Get-Content -Raw and ::new().",
+            ),
+            Some(version) if version >= 7 => (
+                "tool.spec.exec.shell_pwsh",
+                "Use PowerShell 7 (pwsh) syntax directly, e.g. foreach and Select-Object -First 1. Run Bash scripts explicitly with bash script.sh if available.",
+            ),
+            _ => (
+                "tool.spec.exec.shell_powershell",
+                "Use Windows PowerShell syntax. Avoid && and ||. Run Bash scripts explicitly with bash script.sh if available.",
+            ),
+        },
+        ShellKind::Cmd => (
+            "tool.spec.exec.shell_cmd",
+            "Use cmd.exe syntax. Invoke other interpreters explicitly if available.",
+        ),
     }
-    desc
 }
 
 fn localized_tool_title(name: &str, language: &str) -> Option<String> {
@@ -454,7 +442,7 @@ pub(crate) fn builtin_tool_specs_with_language(language: &str) -> Vec<ToolSpec> 
         ToolSpec {
             name: "执行命令".to_string(),
             title: None,
-            description: exec_tool_description(language),
+            description: t("tool.spec.exec.description"),
             input_schema: super::schema::object(vec![
                 super::schema::string("description").desc(t("tool.spec.exec.args.description")),
                 super::schema::string("content").desc(t("tool.spec.exec.args.content")),
@@ -2440,11 +2428,37 @@ fn collect_tool_specs(
                     .unwrap_or_else(|| spec.name.clone()),
             )
         };
+        let description = if spec.name == "执行命令" {
+            if model_facing {
+                let shell = if crate::sandbox::sandbox_enabled(config) {
+                    "Commands run in the sandbox shell."
+                } else {
+                    exec_shell_description().0
+                };
+                format!("{shell} {EXEC_COMMAND_BRIEF}")
+            } else if !crate::sandbox::sandbox_enabled(config) {
+                let (_, mut key) = exec_shell_description();
+                if key == "tool.spec.exec.shell_cmd"
+                    && crate::core::command_utils::unused_pwsh().is_some()
+                {
+                    key = "tool.spec.exec.shell_cmd_with_pwsh";
+                }
+                format!(
+                    "{}\n{}",
+                    spec.description,
+                    i18n::t_in_language(key, language)
+                )
+            } else {
+                spec.description
+            }
+        } else {
+            spec.description
+        };
         output.push(ToolSpec {
             name,
             title,
-            description: spec.description.clone(),
-            input_schema: spec.input_schema.clone(),
+            description,
+            input_schema: spec.input_schema,
         });
     }
     let mcp_alias_entries = build_mcp_tool_alias_entries(config);
@@ -4186,5 +4200,27 @@ mod tests {
             spec.input_schema["additionalProperties"].as_bool(),
             Some(false)
         );
+    }
+}
+#[test]
+fn command_prompt_keeps_the_shell_after_compaction() {
+    let mut config = Config::default();
+    let skills = crate::skills::SkillRegistry::default();
+    let allowed = ["执行命令".to_string()].into_iter().collect();
+    for (mode, shell_note) in [
+        ("desktop", exec_shell_description().0),
+        ("server", "Commands run in the sandbox shell."),
+    ] {
+        config.server.mode = mode.to_string();
+        for locale in ["en-US", "zh-CN"] {
+            let specs =
+                collect_prompt_tool_specs_with_language(&config, &skills, &allowed, None, locale);
+            let spec = crate::tools::prompt_tool_spec(&specs[0]);
+            assert!(spec.description.starts_with(shell_note), "{spec:?}");
+            assert!(spec.description.contains("command_session_id"));
+            assert!(spec.description.chars().count() <= 420);
+            assert!(spec.input_schema["properties"]["content"].is_object());
+            assert!(spec.input_schema["properties"]["dry_run"].is_null());
+        }
     }
 }

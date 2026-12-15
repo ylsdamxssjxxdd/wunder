@@ -199,3 +199,61 @@ test('subagent dock renders every child inside a scrollable list', async ({ page
     expect(await quota.getAttribute('title')).toContain('真实扣费 0');
   } finally { await service.dispose(); }
 });
+
+test('subagent dock shows only the running count while work is active', async ({ page }) => {
+  const service = new ChatMockService();
+  const turn_id = 'fixture-parent';
+  service.turns.push({ turn_id, user_round: 1, status: 'completed', content: 'Fixture task' });
+  service.items.set(`${turn_id}:user`, { item_id: `${turn_id}:user`, turn_id, kind: 'user_message',
+    role: 'user', content: 'Fixture task', status: 'completed', revision: 1, visibility: 'user' });
+  const first = { item_id: `${turn_id}:subagent-run-a`, turn_id, kind: 'subagent_run',
+    status: 'completed', visibility: 'user', revision: 1,
+    runtime: { session_id: 'fixture-child-a', run_id: 'run-a', title: 'Fixture worker A',
+      status: 'completed', terminal: true, can_terminate: false, latest_message: 'Fixture result A' } };
+  const second = { item_id: `${turn_id}:subagent-run-b`, turn_id, kind: 'subagent_run',
+    status: 'completed', visibility: 'user', revision: 1,
+    runtime: { session_id: 'fixture-child-b', run_id: 'run-b', title: 'Fixture worker B',
+      status: 'completed', terminal: true, can_terminate: false, latest_message: 'Fixture result B' } };
+  service.items.set(first.item_id, first);
+  service.items.set(second.item_id, second);
+  await service.install(page);
+  const publish = (item: typeof first) => {
+    const change = { change_seq: item.revision, cursor: item.revision, change_type: 'item_upsert',
+      turn_id, item_id: item.item_id, revision: item.revision, payload: structuredClone(item) };
+    service.changes.push(change);
+    for (const sub of service.subscriptions) sub.socket.send(JSON.stringify({ type: 'event',
+      request_id: sub.request, payload: { event: 'thread_change', data: { session_id: MOCK_SESSION, ...change } } }));
+  };
+  try {
+    await page.goto('/login');
+    await page.locator('input[autocomplete="username"]').fill('fixture-user');
+    await page.locator('input[autocomplete="current-password"]').fill('fixture-password');
+    await page.locator('button[type="submit"]').click();
+    await page.waitForURL('**/app/**');
+    await page.goto(`/app/chat?session_id=${MOCK_SESSION}`);
+    const trigger = page.getByTestId('composer-subagents');
+    await expect(trigger).toHaveText('2');
+    await expect(trigger).not.toHaveClass(/is-active/);
+    await expect.poll(() => service.subscriptions.length).toBeGreaterThan(0);
+
+    first.revision = 2;
+    first.runtime.status = 'running';
+    first.runtime.terminal = false;
+    first.runtime.can_terminate = true;
+    publish(first);
+    await expect(trigger).toHaveText('1');
+    await expect(trigger).toHaveClass(/is-active/);
+    await expect(trigger).toHaveAttribute('title', /1/);
+    await trigger.hover();
+    await expect(page.getByTestId('composer-subagent-panel').locator('.subagent-panel__item')).toHaveCount(2);
+
+    first.revision = 3;
+    first.runtime.status = 'completed';
+    first.runtime.terminal = true;
+    first.runtime.can_terminate = false;
+    publish(first);
+    await expect(trigger).toHaveText('2');
+    await expect(trigger).not.toHaveClass(/is-active/);
+    await expect(trigger).toHaveAttribute('title', /2/);
+  } finally { await service.dispose(); }
+});

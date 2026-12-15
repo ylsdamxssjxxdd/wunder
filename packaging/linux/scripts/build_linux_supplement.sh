@@ -14,6 +14,8 @@ set -euo pipefail
 #   WUNDER_SUPPLEMENT_BUILD_ROOT  build root (downloads/stage/dist below it)
 #   WUNDER_SUPPLEMENT_PYPI_INDEX  pip index (default: manifest default)
 #   WUNDER_SUPPLEMENT_REQUIREMENTS  requirements file override
+#   WUNDER_SUPPLEMENT_BROWSER_PACK  reuse the pinned browser from a verified older pack
+#   WUNDER_SUPPLEMENT_BUILD_JOBS  compiler jobs (default: nproc)
 #
 # Output: <output_dir>/<packageName>-linux-<arch>.tar.gz with opt/ at the
 # archive root, plus README-linux-supplement.txt and the manifest JSON.
@@ -161,6 +163,8 @@ index_url="${WUNDER_SUPPLEMENT_PYPI_INDEX:-$python_index_default}"
 
 python_root="$package_root/opt/python"
 git_root="$package_root/opt/git"
+build_jobs="${WUNDER_SUPPLEMENT_BUILD_JOBS:-$(nproc)}"
+[[ "$build_jobs" =~ ^[1-9][0-9]*$ ]] || fail "build jobs must be a positive integer"
 rg_root="$package_root/opt/rg"
 ffmpeg_root="$package_root/opt/ffmpeg"
 sevenzip_root="$package_root/opt/7zip"
@@ -274,7 +278,7 @@ git_src="$stage_dir/git-$git_version"
 tar -xzf "$downloads_dir/$git_tarball_file" -C "$stage_dir"
 [[ -d "$git_src" ]] || fail "git source tree missing after extraction: $git_src"
 git_make_vars=(prefix="$git_root" NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_INSTALL_HARDLINKS=1)
-make -j"$(nproc)" -C "$git_src" "${git_make_vars[@]}" all
+make -j"$build_jobs" -C "$git_src" "${git_make_vars[@]}" all
 make -C "$git_src" "${git_make_vars[@]}" install
 git_bin="$git_root/bin/git"
 [[ -f "$git_bin" ]] || fail "git binary missing after install: $git_bin"
@@ -366,7 +370,7 @@ if [[ "$browser_enabled" = "True" || "$browser_enabled" = "true" ]] && [[ -n "$b
     cd "$node_src"
     export CC=gcc-8 CXX=g++-8
     python3 configure.py --partly-static --without-npm --without-corepack --without-inspector
-    make -j"$(nproc)"
+    make -j"$build_jobs"
   )
   driver_dir="$(dirname "$(dirname "$playwright_browsers_json")")"
   install -m 0755 "$node_src/out/Release/node" "$driver_dir/node"
@@ -390,26 +394,51 @@ PYEOF
   [[ -n "$playwright_chromium_revision" ]] || fail "Playwright browsers.json has no chromium revision: $playwright_browsers_json"
   browser_staged_rel="chromium-$playwright_chromium_revision/chrome-linux/$(basename "$browser_archive_rel")"
   log "staging Chrome $browser_version"
-  obtain_file "$browser_archive_url" "$downloads_dir/$browser_archive_file" "$browser_archive_sha256"
-  browser_extract="$stage_dir/browser-extract"
-  mkdir -p "$browser_extract"
-  unzip -q "$downloads_dir/$browser_archive_file" -d "$browser_extract"
-  browser_source="$browser_extract/$browser_archive_rel"
-  [[ -f "$browser_source" ]] || fail "Chrome executable missing after extraction: $browser_source"
-  browser_machine="$(file -bL "$browser_source")"
+  if [[ -n "${WUNDER_SUPPLEMENT_BROWSER_PACK:-}" ]]; then
+    previous_pack="$WUNDER_SUPPLEMENT_BROWSER_PACK"
+    require_file "$previous_pack"
+    require_file "$previous_pack.sha256"
+    previous_sha256="$(awk 'NR == 1 {print $1}' "$previous_pack.sha256")"
+    [[ "$previous_sha256" =~ ^[0-9a-f]{64}$ ]] || fail "invalid browser source checksum"
+    printf '%s  %s\n' "$previous_sha256" "$previous_pack" | sha256sum --check --status
+    browser_prefix="$(json_field layout.browserRoot)/chromium-$playwright_chromium_revision"
+    browser_meta="$(tar -xOzf "$previous_pack" wunder-linux-supplement.json)"
+    python3 - "$browser_meta" "$arch" "$browser_version" "$playwright_chromium_revision" "$browser_prefix/chrome-linux/chrome" <<'PYEOF'
+import json
+import sys
+
+meta = json.loads(sys.argv[1])
+browser = meta.get("browser", {})
+expected = [meta.get("arch"), browser.get("version"), browser.get("playwrightRevision"), browser.get("executable")]
+if not browser.get("bundled") or expected != sys.argv[2:]:
+    sys.exit("Previous supplement browser does not match the pinned architecture, version and registry path")
+PYEOF
+    tar -xzf "$previous_pack" -C "$package_root" --no-same-owner "$browser_prefix"
+    log "reused pinned browser from verified supplement"
+  else
+    obtain_file "$browser_archive_url" "$downloads_dir/$browser_archive_file" "$browser_archive_sha256"
+    browser_extract="$stage_dir/browser-extract"
+    mkdir -p "$browser_extract"
+    unzip -q "$downloads_dir/$browser_archive_file" -d "$browser_extract"
+    browser_source="$browser_extract/$browser_archive_rel"
+    [[ -f "$browser_source" ]] || fail "Chrome executable missing after extraction: $browser_source"
+    browser_machine="$(file -bL "$browser_source")"
+    echo "$browser_machine" | grep -qi "$elf_machine" || fail "Chrome has wrong architecture (expected $elf_machine): $browser_machine"
+    browser_platform_dir="$(dirname "$browser_archive_rel")"
+    [[ -d "$browser_extract/$browser_platform_dir" ]] || fail "Chrome archive has no $browser_platform_dir directory"
+    mkdir -p "$browser_root"
+    rm -rf "$browser_root/chromium-$playwright_chromium_revision"
+    mkdir -p "$browser_root/chromium-$playwright_chromium_revision"
+    cp -a "$browser_extract/$browser_platform_dir" "$browser_root/chromium-$playwright_chromium_revision/chrome-linux"
+    rm -rf "$browser_extract"
+  fi
+  browser_machine="$(file -bL "$browser_root/$browser_staged_rel")"
   echo "$browser_machine" | grep -qi "$elf_machine" || fail "Chrome has wrong architecture (expected $elf_machine): $browser_machine"
-  browser_platform_dir="$(dirname "$browser_archive_rel")"
-  [[ -d "$browser_extract/$browser_platform_dir" ]] || fail "Chrome archive has no $browser_platform_dir directory"
-  mkdir -p "$browser_root"
-  rm -rf "$browser_root/chromium-$playwright_chromium_revision"
-  mkdir -p "$browser_root/chromium-$playwright_chromium_revision"
-  cp -a "$browser_extract/$browser_platform_dir" "$browser_root/chromium-$playwright_chromium_revision/chrome-linux"
   chmod 0755 "$browser_root/$browser_staged_rel"
   # The staged path is the contract with Playwright's registry: verify it here
   # instead of discovering a missing browser on a user machine.
   [[ -x "$browser_root/$browser_staged_rel" ]] || fail "browser registry entry missing: opt/browser/$browser_staged_rel"
   browser_bundled=true
-  rm -rf "$browser_extract"
 else
   log "no bundled Chromium-family archive for $arch; Playwright/system-browser fallback remains available"
 fi

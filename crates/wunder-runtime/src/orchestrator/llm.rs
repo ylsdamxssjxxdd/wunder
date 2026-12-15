@@ -1335,8 +1335,7 @@ impl Orchestrator {
             }
             match result {
                 Ok(response) => {
-                    // Read the Copy flag before the response fields are moved.
-                    let transport_recovery_used = response.transport_recovery_used;
+                    let recovery = response.recovery;
                     let finish_reason = response.finish_reason;
                     let anthropic_thinking_blocks = response.anthropic_thinking_blocks;
                     let responses_reasoning = response.responses_reasoning;
@@ -1369,6 +1368,23 @@ impl Orchestrator {
                         estimated.total = estimated.total.saturating_add(tool_tokens);
                         estimated
                     });
+                    // Billing spans both attempts, but every consumer below (window,
+                    // output limit, cache and replay) needs the final attempt only.
+                    if let Some(interrupted) = recovery
+                        .as_ref()
+                        .and_then(|attempt| attempt.interrupted_usage.as_ref())
+                    {
+                        self.account_model_usage(
+                            interrupted,
+                            emitter,
+                            user_id,
+                            is_admin,
+                            round_info,
+                            emit_quota_events,
+                            "interrupted_thinking",
+                        )
+                        .await?;
+                    }
                     self.account_model_usage(
                         &usage,
                         emitter,
@@ -1414,7 +1430,7 @@ impl Orchestrator {
                     );
                     let mut output =
                         OutputDiagnostics::new(&effective_config, finish_reason, &usage);
-                    output.transport_recovery_used = transport_recovery_used;
+                    output.transport_recovery_used = recovery.is_some();
                     output.anthropic_thinking_blocks = anthropic_thinking_blocks;
                     output.responses_reasoning = responses_reasoning;
                     self.workspace
@@ -1429,7 +1445,7 @@ impl Orchestrator {
                         let tool_calls_snapshot = tool_calls.clone();
                         let mut output_payload = json!({
                             "content": content,
-                            "reasoning": reasoning,
+                            "reasoning": recovery.as_ref().map_or(&reasoning, |r| &r.display_reasoning),
                             "usage": usage,
                             "request_context_tokens": usage.prompt_tokens(),
                             "decode_output_tokens": decode_output_tokens,

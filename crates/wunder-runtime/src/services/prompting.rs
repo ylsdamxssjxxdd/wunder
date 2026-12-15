@@ -1292,35 +1292,50 @@ mod tests {
     fn shipped_engineering_prompts_allow_guarded_fallback() {
         let prompt_root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/prompts");
-        for (locale, heading, system, isolation, obsolete) in [
+        for (locale, required, obsolete) in [
             (
                 "en",
-                "[Dependency fallback]",
-                "system interpreter",
-                "isolated venv",
+                [
+                    "[Dependency fallback]",
+                    "system interpreter",
+                    "isolated venv",
+                    "user authorization and network/execution permission",
+                    "network and path rules permit",
+                    "even if it bundles runtimes or a browser",
+                    "Verify published checksums",
+                    "Download permission does not authorize installation, execution or replacement",
+                ],
                 "do not go looking elsewhere",
             ),
             (
                 "zh",
-                "[依赖回退]",
-                "系统解释器",
-                "独立 venv",
+                [
+                    "[依赖回退]",
+                    "系统解释器",
+                    "独立 venv",
+                    "用户授权且网络和执行策略允许",
+                    "网络和路径策略允许",
+                    "即使其中包含运行时或浏览器",
+                    "有发布方校验值时须核对",
+                    "下载授权不等于授权安装、执行或替换",
+                ],
                 "不要再去别的目录找",
             ),
         ] {
             let template =
                 std::fs::read_to_string(prompt_root.join(locale).join("system/engineering.txt"))
                     .expect("engineering template");
-            for bundled in [true, false] {
+            // Project downloads are independent of the installed tools.
+            for (bundled, browser) in [(false, false), (true, false), (false, true), (true, true)] {
                 let rendered = apply_prompt_flags(
                     &template,
                     &HashMap::from([
                         ("HAS_SUPPLEMENT".to_string(), bundled),
-                        ("HAS_BROWSER_TOOL".to_string(), false),
+                        ("HAS_BROWSER_TOOL".to_string(), browser),
                     ]),
                 );
-                for required in [heading, system, isolation] {
-                    assert!(rendered.contains(required), "{locale}: missing {required}");
+                for phrase in required {
+                    assert!(rendered.contains(phrase), "{locale}: missing {phrase}");
                 }
                 assert!(!rendered.contains(obsolete));
             }

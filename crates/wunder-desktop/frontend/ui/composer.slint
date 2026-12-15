@@ -2284,8 +2284,10 @@ export component Composer inherits Rectangle {
                     subagent-items: root.subagent-items;
                     subagent-count: root.subagent-count;
                     subagent-running-count: root.subagent-running-count;
-                    subagent-hint: root.subagent-count > 0
-                        ? I18n.hud_subagents_hint(root.subagent-count) : I18n.hud_subagents_empty;
+                    subagent-hint: root.subagent-running-count > 0
+                        ? I18n.hud_subagents_hint(root.subagent-running-count)
+                        : root.subagent-count > 0
+                            ? I18n.hud_subagents_hint(root.subagent-count) : I18n.hud_subagents_empty;
                     open-subagent(id) => { root.open-subagent(id); }
                     stop-subagent(id) => { root.stop-subagent(id); }
                 }

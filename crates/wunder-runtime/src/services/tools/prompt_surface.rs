@@ -164,7 +164,8 @@ const SURFACE_RULES: &[SurfaceRule] = &[
     },
     SurfaceRule {
         tool: "执行命令",
-        brief_en: "Run a shell command. content is the command; optional workdir and yield_time_ms (default 10000). If still running, the result carries command_session_id and seq; continue with command_session instead of restarting.",
+        // The catalogue supplies the compact brief with the active shell.
+        brief_en: "",
         drop_actions: &[],
         drop_fields: &["description", "dry_run"],
     },
@@ -753,6 +754,9 @@ mod tests {
     #[test]
     fn briefs_stay_within_a_bounded_length() {
         for rule in SURFACE_RULES {
+            if rule.tool == "执行命令" {
+                continue; // covered by the collected command spec regression
+            }
             assert!(
                 !rule.brief_en.is_empty(),
                 "{} lacks an English brief",

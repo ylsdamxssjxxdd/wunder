@@ -606,50 +606,32 @@ fn reasoning_consumed_entire_response(response: &LlmResponse) -> bool {
             .is_some_and(tool_call_payload_has_items)
 }
 
-/// 触顶后的重发结果合成：保留被截断的思考并附提示，正文、工具调用与结束
-/// 原因取重发响应，用量按两次请求求和。
+/// A recovery reads the prompt again. Only the successful attempt belongs in
+/// model history; the interrupted one contributes to display and turn cost.
+#[derive(Debug, Clone)]
+pub struct ReasoningRecovery {
+    pub interrupted_usage: Option<TokenUsage>,
+    pub display_reasoning: String,
+}
+
 fn merge_reasoning_capped_response(
     base_usage: Option<TokenUsage>,
     partial_reasoning: String,
-    resent: LlmResponse,
+    mut resent: LlmResponse,
     budget_tokens: Option<u32>,
 ) -> LlmResponse {
     let mut reasoning = trim_reasoning_to_budget(partial_reasoning, budget_tokens);
     reasoning.push_str(&reasoning_budget_notice());
-    let mut merged = resent;
-    let resent_reasoning = std::mem::take(&mut merged.reasoning);
-    if !resent_reasoning.trim().is_empty() {
+    // stream_attempt has already capped the resend's own reasoning.
+    if !resent.reasoning.trim().is_empty() {
         reasoning.push('\n');
-        reasoning.push_str(&trim_reasoning_to_budget(resent_reasoning, budget_tokens));
+        reasoning.push_str(&resent.reasoning);
     }
-    merged.reasoning = reasoning;
-    // 断掉的那次请求同样消耗了输入与已生成的思考 token，不能因为流被
-    // 丢弃就从统计里消失。
-    merged.usage = merge_token_usage(base_usage, merged.usage.take());
-    // This resend is the turn's single output recovery; tell the orchestrator
-    // so it does not add another empty-output retry on top of it.
-    merged.transport_recovery_used = true;
-    merged
-}
-
-fn merge_token_usage(base: Option<TokenUsage>, extra: Option<TokenUsage>) -> Option<TokenUsage> {
-    match (base, extra) {
-        (Some(a), Some(b)) => Some(TokenUsage {
-            input: a.input.saturating_add(b.input),
-            output: a.output.saturating_add(b.output),
-            total: a.total.saturating_add(b.total),
-            reasoning: match (a.reasoning, b.reasoning) {
-                (Some(a), Some(b)) => Some(a.saturating_add(b)),
-                (Some(a), None) => Some(a),
-                (None, b) => b,
-            },
-            cache_read: a.cache_read.saturating_add(b.cache_read),
-            cache_write: a.cache_write.saturating_add(b.cache_write),
-            estimated: a.estimated || b.estimated,
-        }),
-        (Some(a), None) => Some(a),
-        (None, extra) => extra,
-    }
+    resent.recovery = Some(ReasoningRecovery {
+        interrupted_usage: base_usage,
+        display_reasoning: reasoning,
+    });
+    resent
 }
 
 fn insert_chat_template_kwarg(payload: &mut Value, key: &str, value: Value) {
@@ -731,7 +713,7 @@ pub struct LlmResponse {
     /// resent the request once using the provider's recovery mode. Recovery is a
     /// once-per-turn budget shared with `EmptyOutputGuard`, so the
     /// orchestrator must not grant a second retry for the same empty answer.
-    pub transport_recovery_used: bool,
+    pub recovery: Option<ReasoningRecovery>,
 }
 
 fn llm_response_has_payload(content: &str, reasoning: &str, tool_calls: Option<&Value>) -> bool {
@@ -1588,7 +1570,7 @@ impl LlmClient {
                 && api_mode == OpenAiApiMode::Responses)
                 .then(|| responses::OutputItems::from_body(&body, self.responses_replay_scope()))
                 .flatten(),
-            transport_recovery_used: false,
+            recovery: None,
         })
     }
 
@@ -1961,7 +1943,7 @@ impl LlmClient {
                 responses_reasoning: final_response_preview
                     .responses_output
                     .into_replay(self.responses_replay_scope()),
-                transport_recovery_used: false,
+                recovery: None,
             }));
         }
     }
@@ -5266,8 +5248,9 @@ mod tests {
         assert_eq!(stored[1]["chat_template_kwargs"]["enable_thinking"], false);
         assert!(stored[1].get("thinking_token_budget").is_none());
         assert_eq!(response.content, "no-think answer");
+        assert!(response.reasoning.is_empty());
         assert_eq!(
-            response.reasoning,
+            response.recovery.unwrap().display_reasoning,
             format!("aaaabbcc{}", reasoning_budget_notice())
         );
         assert_eq!(response.finish_reason.as_deref(), Some("stop"));
@@ -5372,8 +5355,9 @@ mod tests {
         assert!(stored[1].get("reasoning_effort").is_none());
         assert!(stored[2].get("reasoning_effort").is_none());
         assert_eq!(response.content, "masked answer");
+        assert_eq!(response.reasoning, "tail");
         assert_eq!(
-            response.reasoning,
+            response.recovery.unwrap().display_reasoning,
             format!("aaaacccc{}\ntail", reasoning_budget_notice())
         );
     }
@@ -5469,8 +5453,9 @@ mod tests {
         assert_eq!(stored[1]["thinking_budget_tokens"], 2_048);
         assert_eq!(stored[1]["thinking_token_budget"], 2_048);
         assert_eq!(response.content, "rescued answer");
+        assert!(response.reasoning.is_empty());
         assert_eq!(
-            response.reasoning,
+            response.recovery.unwrap().display_reasoning,
             format!("long think{}", reasoning_budget_notice())
         );
         assert_eq!(response.finish_reason.as_deref(), Some("stop"));

@@ -33,6 +33,8 @@ async fn exercise_output_recovery(kind: &str, stream: bool, recover: bool) {
     let kind = kind.to_string();
     let tool_case = matches!(kind.as_str(), "arguments" | "final" | "valid_tool");
     let valid_first = matches!(kind.as_str(), "valid_tool" | "valid_text");
+    let transport_resend = kind == "reasoning" && stream;
+    let thinking_resend = transport_resend && recover;
     let app = Router::new().route(
         "/v1/chat/completions",
         post(move |Json(payload): Json<Value>| {
@@ -64,8 +66,14 @@ async fn exercise_output_recovery(kind: &str, stream: bool, recover: bool) {
                 } else {
                     "length"
                 };
-                let usage = json!({"prompt_tokens":100,"completion_tokens":8192,"total_tokens":8292,
-                "completion_tokens_details":{"reasoning_tokens":8192}});
+                // Neither physical prompt crosses the history threshold, but their sum does.
+                let usage = if thinking_resend && index > 0 {
+                    json!({"prompt_tokens":70_001,"prompt_tokens_details":{"cached_tokens":69_888},
+                        "completion_tokens":2,"completion_tokens_details":{"reasoning_tokens":0}})
+                } else {
+                    json!({"prompt_tokens":if thinking_resend { 70_000 } else { 100 },
+                        "completion_tokens":8192,"completion_tokens_details":{"reasoning_tokens":8192}})
+                };
                 if stream {
                     format!(
                         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
@@ -121,7 +129,23 @@ async fn exercise_output_recovery(kind: &str, stream: bool, recover: bool) {
     request.is_admin = true;
     let result = state.kernel.orchestrator.run(request).await;
     if recover {
-        assert_eq!(result.unwrap().answer, "completed");
+        let response = result.unwrap();
+        assert_eq!(response.answer, "completed");
+        if thinking_resend {
+            let usage = response.usage.unwrap();
+            assert_eq!(usage.prompt_tokens(), 70_001);
+            assert_eq!(usage.cache_read, 69_888);
+            assert_eq!(usage.total, 70_003);
+            assert_eq!(
+                state
+                    .kernel
+                    .orchestrator
+                    .workspace
+                    .load_session_context_tokens_async("user_1", "session_1")
+                    .await,
+                70_001
+            );
+        }
     } else {
         let error = result.unwrap_err();
         let error = error.downcast_ref::<OrchestratorError>().unwrap();
@@ -132,13 +156,21 @@ async fn exercise_output_recovery(kind: &str, stream: bool, recover: bool) {
         assert_eq!(error.detail().unwrap()["finish_reason"], "length");
         assert_eq!(error.detail().unwrap()["output_limit_reached"], true);
     }
-    if valid_first {
+    if valid_first || thinking_resend {
         let page = state
             .storage
             .thread_view_page("user_1", "session_1", "chat", None, 12)
             .unwrap();
         assert_eq!(page.runtime_status, "completed");
         assert_eq!(page.chat[0].assistant.content, "completed");
+        if thinking_resend {
+            let assistant = &page.chat[0].assistant;
+            let stats = assistant.stats.as_ref().unwrap();
+            assert_eq!(stats["context_occupancy_tokens"], 70_001);
+            assert_eq!(stats["round_usage"]["total_tokens"], 148_195);
+            assert_eq!(stats["round_usage"]["reasoning_tokens"], 8192);
+            assert!(assistant.reasoning.contains("analysis"));
+        }
         let reopened = crate::storage::thread_store::LocalThreadStore::open(
             state.kernel.orchestrator.thread_store.root(),
         )
@@ -151,6 +183,9 @@ async fn exercise_output_recovery(kind: &str, stream: bool, recover: bool) {
             .await
             .unwrap();
         assert_eq!(context.last().unwrap()["content"], "completed");
+        if thinking_resend {
+            assert!(context.last().unwrap().get("reasoning_content").is_none());
+        }
         assert!(context
             .iter()
             .all(|message| message.get("tool_calls").is_none()));
@@ -166,12 +201,16 @@ async fn exercise_output_recovery(kind: &str, stream: bool, recover: bool) {
         server.abort();
         return;
     }
-    assert_eq!(requests[1]["enable_thinking"], false);
-    assert_eq!(
-        requests[1]["chat_template_kwargs"]["enable_thinking"],
-        false
-    );
-    assert!(requests[1].get("thinking_token_budget").is_none());
+    if transport_resend {
+        // Transport recovery on a local server keeps the same prompt template.
+        assert_eq!(requests[1]["thinking_token_budget"], 2048);
+        assert!(requests[1].get("enable_thinking").is_none());
+        assert_eq!(requests[0]["messages"], requests[1]["messages"]);
+    } else {
+        assert_eq!(requests[1]["enable_thinking"], false);
+        assert_eq!(requests[1]["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(requests[1].get("thinking_token_budget").is_none());
+    }
     assert_eq!(
         requests[0]["messages"][0], requests[1]["messages"][0],
         "system prompt stays frozen"

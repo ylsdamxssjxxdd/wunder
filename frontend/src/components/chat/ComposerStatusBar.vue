@@ -104,7 +104,7 @@
         @click.stop="toggleDock('subagents')"
       >
         <i class="fa-solid fa-robot composer-status-icon" aria-hidden="true"></i>
-        <span>{{ compactCount(subagents.length) }}</span>
+        <span>{{ compactCount(displayedSubagentCount) }}</span>
       </button>
       <div
         v-show="subagentPanelVisible"
@@ -264,9 +264,11 @@ const subagents = computed<Record<string, unknown>[]>(() =>
   normalizeMessageSubagents([...projectedSubagents.value, ...loadedSubagents.value])
 );
 const subagentHasMore = computed(() => subagentNextOffset.value !== null);
-/** 只有仍在工作的子智能体才点亮图标；已完成的仍计入数字，供回看结果。 */
 const activeSubagentCount = computed(() =>
   subagents.value.reduce((count, item) => (isSubagentItemActive(item) ? count + 1 : count), 0)
+);
+const displayedSubagentCount = computed(() =>
+  activeSubagentCount.value > 0 ? activeSubagentCount.value : subagents.value.length
 );
 const expandedTaskIds = ref<Set<string>>(new Set());
 const taskPanelRef = ref<HTMLElement | null>(null);
@@ -283,8 +285,8 @@ const compactCount = (count: number): string => count > 9 ? '9+' : String(count)
 const taskHint = computed(() => taskCount.value > 0
   ? t('chat.composer.backgroundTasksHint', { count: taskCount.value })
   : t('chat.composer.backgroundTasksEmpty'));
-const subagentHint = computed(() => subagents.value.length > 0
-  ? t('chat.composer.subagentsHint', { count: subagents.value.length })
+const subagentHint = computed(() => displayedSubagentCount.value > 0
+  ? t('chat.composer.subagentsHint', { count: displayedSubagentCount.value })
   : t('chat.subagentPool.empty'));
 
 const clearCloseTimer = (kind: DockKind) => {

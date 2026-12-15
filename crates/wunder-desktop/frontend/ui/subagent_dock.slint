@@ -196,7 +196,7 @@ export component SubagentPanel inherits Rectangle {
 export component SubagentDock inherits Rectangle {
     in property <[SubagentItem]> items: [];
     in property <int> count: 0;
-    // 仍在执行的数量：只有它大于 0 时图标才点亮；已结束的子智能体只保留计数。
+    // 有运行时图标点亮并显示运行数；全部结束后恢复显示总数。
     in property <int> running-count: 0;
     in property <string> hint: "";
     out property <bool> hovering: cell.has-hover || panel.hovered;
@@ -223,7 +223,8 @@ export component SubagentDock inherits Rectangle {
     }
     Text {
         x: 23px; y: 0px; width: parent.width - 23px; height: 26px;
-        text: root.count > 9 ? "9+" : "\{root.count}";
+        text: root.active ? (root.running-count > 9 ? "9+" : "\{root.running-count}")
+            : (root.count > 9 ? "9+" : "\{root.count}");
         color: root.active ? Theme.accent-ink : Theme.muted;
         font-size: Theme.font-xs;
         font-weight: 600;
