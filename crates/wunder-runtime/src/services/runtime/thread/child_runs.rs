@@ -14,6 +14,7 @@ pub(crate) struct ChildRuns {
 struct Entry {
     ancestors: Vec<String>,
     token: CancellationToken,
+    delivery: CancellationToken,
     identity: Arc<()>,
     executing: bool,
 }
@@ -23,6 +24,7 @@ pub(crate) struct ChildRunGuard {
     registry: Arc<ChildRuns>,
     session_id: String,
     pub(crate) token: CancellationToken,
+    pub(crate) delivery: CancellationToken,
     identity: Arc<()>,
 }
 
@@ -55,7 +57,9 @@ impl ChildRuns {
         {
             bail!("parent run was interrupted");
         }
-        let token = CancellationToken::new();
+        // A stop cancels execution and its receipt. A deadline stops only execution.
+        let delivery = CancellationToken::new();
+        let token = delivery.child_token();
         let identity = Arc::new(());
         let mut ancestors = entries
             .get(parent)
@@ -85,17 +89,19 @@ impl ChildRuns {
             Entry {
                 ancestors,
                 token: token.clone(),
+                delivery: delivery.clone(),
                 identity: identity.clone(),
                 executing: true,
             },
         ) {
             // Reassignment consumes any delayed wake-up from the previous task.
-            previous.token.cancel();
+            previous.delivery.cancel();
         }
         Ok(ChildRunGuard {
             registry: self.clone(),
             session_id: session_id.to_string(),
             token,
+            delivery,
             identity,
         })
     }
@@ -107,7 +113,7 @@ impl ChildRuns {
             // Completed intermediate runs must not detach their background descendants.
             if id == root || entry.ancestors.iter().any(|parent| parent == root) {
                 count += 1;
-                entry.token.cancel();
+                entry.delivery.cancel();
             }
         }
         count
@@ -155,6 +161,25 @@ impl ChildRunGuard {
     pub(crate) fn session_id(&self) -> &str {
         &self.session_id
     }
+
+    /// Cancel the work, but retain the right to deliver its own deadline
+    /// receipt. Descendants have no independent right to wake this run.
+    pub(crate) fn expire(&self) {
+        let entries = self.registry.entries.lock();
+        if !entries
+            .get(&self.session_id)
+            .is_some_and(|entry| entry.executing && Arc::ptr_eq(&entry.identity, &self.identity))
+        {
+            return;
+        }
+        self.token.cancel();
+        for entry in entries.values() {
+            if entry.ancestors.contains(&self.session_id) {
+                entry.delivery.cancel();
+            }
+        }
+    }
+
     pub(crate) fn settle(&self) {
         if let Some(entry) = self.registry.entries.lock().get_mut(&self.session_id) {
             if Arc::ptr_eq(&entry.identity, &self.identity) {
@@ -179,6 +204,41 @@ impl Drop for ChildRunGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deadline_stops_descendants_but_only_parent_stop_revokes_the_receipt() {
+        let registry = Arc::new(ChildRuns::default());
+        let child = registry.register("child", "parent").unwrap();
+        let nested = registry.register("nested", "child").unwrap();
+        let sibling = registry.register("sibling", "parent").unwrap();
+        child.expire();
+        assert!(registry.is_cancelled("child"));
+        assert!(nested.delivery.is_cancelled());
+        assert!(nested.token.is_cancelled());
+        assert!(!sibling.token.is_cancelled());
+        assert!(!child.delivery.is_cancelled());
+        child.settle();
+        assert!(registry.is_cancelled("child"));
+        assert!(!child.delivery.is_cancelled());
+        registry.cancel_tree("parent");
+        assert!(child.delivery.is_cancelled());
+        assert!(registry.is_cancelled("child"));
+    }
+
+    #[test]
+    fn late_deadline_cannot_revive_a_stopped_worker_or_affect_reassignment() {
+        let registry = Arc::new(ChildRuns::default());
+        let old = registry.register("child", "parent").unwrap();
+        registry.cancel_tree("child");
+        old.expire();
+        assert!(old.delivery.is_cancelled());
+        old.settle();
+        let new = registry.register("child", "parent").unwrap();
+        let nested = registry.register("nested", "child").unwrap();
+        old.expire();
+        assert!(!new.token.is_cancelled());
+        assert!(!nested.token.is_cancelled());
+    }
 
     #[test]
     fn cancelled_durable_ancestor_blocks_sibling_dispatch() {

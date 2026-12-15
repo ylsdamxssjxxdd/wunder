@@ -1019,7 +1019,7 @@ fn schedule_parent_auto_wake(
         cancellation: dispatch
             .cancellation_guard
             .as_ref()
-            .map(|guard| guard.token.clone()),
+            .map(|guard| guard.delivery.clone()),
     };
     if try_mailbox_wake(monitor.as_deref(), &user_id, &parent_session_id, message) {
         return;
@@ -1047,7 +1047,7 @@ fn schedule_parent_auto_wake(
         let _cancellation_guard = dispatch.cancellation_guard;
         if _cancellation_guard
             .as_ref()
-            .is_some_and(|guard| guard.token.is_cancelled())
+            .is_some_and(|guard| guard.delivery.is_cancelled())
         {
             return;
         }
@@ -1085,7 +1085,7 @@ fn schedule_parent_auto_wake(
             text: request.question.clone(),
             cancellation: _cancellation_guard
                 .as_ref()
-                .map(|guard| guard.token.clone()),
+                .map(|guard| guard.delivery.clone()),
         };
         let runtime = orchestrator.task_runtime.read().upgrade();
         let result = match runtime {

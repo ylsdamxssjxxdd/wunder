@@ -62,12 +62,24 @@ async fn subagent_invalid_tool_call_exhaustion_reports_failure_to_parent() {
     run_child_pool_scenario(Scenario::InvalidToolCalls, None).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subagent_deadline_notifies_active_parent_once_without_wait() {
+    run_child_pool_scenario(Scenario::DeadlineInbox, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subagent_deadline_wakes_idle_parent_once_without_wait() {
+    run_child_pool_scenario(Scenario::DeadlineIdle, None).await;
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
     Messaging,
     Interrupt,
     Siblings,
     InvalidToolCalls,
+    DeadlineInbox,
+    DeadlineIdle,
 }
 
 async fn run_child_pool_scenario(scenario: Scenario, postgres: Option<String>) {
@@ -212,6 +224,64 @@ async fn run_child_pool_scenario(scenario: Scenario, postgres: Option<String>) {
     state
         .monitor
         .register(&parent_id, &user.user_id, "", "task", true);
+    if matches!(scenario, Scenario::DeadlineInbox | Scenario::DeadlineIdle) {
+        let inbox = (scenario == Scenario::DeadlineInbox).then(|| {
+            state
+                .monitor
+                .mailboxes
+                .open(&user.user_id, &parent_id)
+                .unwrap()
+        });
+        if inbox.is_none() {
+            state.monitor.mark_finished(&parent_id);
+        }
+        // The first HTTP request is held until cancellation. Do not query
+        // wait/status: either would consume the completion we want to observe.
+        let accepted = subagent_control::execute(
+            &context,
+            &json!({"action":"spawn","task":"fixture","session_name":"deadline",
+                "run_in_background":true,"run_timeout_seconds":1}),
+        )
+        .await
+        .unwrap();
+        let run = accepted["data"]["run_id"].as_str().unwrap();
+        let child = accepted["data"]["session_id"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while state.monitor.child_run_token(child).is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            state.storage.get_session_run(run).unwrap().unwrap().status,
+            "timeout"
+        );
+        if let Some(inbox) = inbox {
+            let messages = inbox.take(false);
+            assert_eq!(messages.len(), 1, "deadline receipt missing or duplicated");
+            let message = &messages[0];
+            assert_eq!(message.source, child);
+            assert!(!message.cancelled());
+            let notice: Value = serde_json::from_str(&message.text).unwrap();
+            assert_eq!(notice["dispatch"]["run_id"], run);
+            assert_eq!(notice["dispatch"]["status"], "timeout");
+        } else {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while calls.load(Ordering::SeqCst) < 2 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("idle parent never received deadline");
+            let requests = observed.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            let input = requests[1]["messages"].to_string();
+            assert!(input.contains(run) && input.contains("timeout"));
+        }
+        server.abort();
+        return;
+    }
     if scenario == Scenario::InvalidToolCalls {
         let inbox = state
             .monitor

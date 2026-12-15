@@ -586,6 +586,13 @@ pub(crate) async fn spawn_session_run(
                 .await
         });
         let mut timeout_triggered = false;
+        let expire = || {
+            if let Some(guard) = &_child_run {
+                guard.expire();
+            } else if let Some(monitor) = &monitor {
+                monitor.cancel(&session_id);
+            }
+        };
         let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let deadline = run_timeout_s
@@ -615,7 +622,7 @@ pub(crate) async fn spawn_session_run(
                     }
                     if !timeout_triggered && deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                         timeout_triggered = true;
-                        if let Some(monitor) = monitor.as_ref() { let _ = monitor.cancel(&session_id); }
+                        expire();
                     }
                 },
                 _ = async {
@@ -625,7 +632,7 @@ pub(crate) async fn spawn_session_run(
                     }
                 }, if !timeout_triggered => {
                     timeout_triggered = true;
-                    if let Some(monitor) = monitor.as_ref() { let _ = monitor.cancel(&session_id); }
+                    expire();
                 }
             }
         };
@@ -637,7 +644,11 @@ pub(crate) async fn spawn_session_run(
             || monitor
                 .as_ref()
                 .is_some_and(|monitor| monitor.is_cancelled(&session_id));
-        let (status, answer, error) = if timeout_triggered {
+        let expired = timeout_triggered
+            && !_child_run
+                .as_ref()
+                .is_some_and(|guard| guard.delivery.is_cancelled());
+        let (status, answer, error) = if expired {
             ("timeout".to_string(), None, Some("timeout".to_string()))
         } else if interrupted {
             (
@@ -652,17 +663,11 @@ pub(crate) async fn spawn_session_run(
                         truncate_tool_result_text(response.answer.as_deref().unwrap_or_default());
                     ("success".to_string(), Some(answer), None)
                 }
-                Err(err) => {
-                    if timeout_triggered {
-                        ("timeout".to_string(), None, Some("timeout".to_string()))
-                    } else {
-                        (
-                            "error".to_string(),
-                            None,
-                            Some(truncate_tool_result_text(&err.to_string())),
-                        )
-                    }
-                }
+                Err(err) => (
+                    "error".to_string(),
+                    None,
+                    Some(truncate_tool_result_text(&err.to_string())),
+                ),
             }
         };
         let finished_record = SessionRunRecord {
@@ -740,7 +745,8 @@ pub(crate) async fn spawn_session_run(
                     parent_user_round: announce.parent_user_round,
                     parent_model_round: announce.parent_model_round,
                     emit_parent_events: announce.emit_parent_events,
-                    auto_wake: announce.auto_wake && !interrupted,
+                    auto_wake: announce.auto_wake
+                        && (!interrupted || (expired && status == "timeout")),
                     language: request_language.clone(),
                 };
                 subagents::handle_child_completion(

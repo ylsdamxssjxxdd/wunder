@@ -2,6 +2,24 @@ use super::*;
 use crate::services::runtime::thread::mailbox::AgentMessage;
 use sha2::{Digest, Sha256};
 
+// An expired worker can no longer report progress. The runtime may still
+// deliver its own terminal receipt for this exact run or batch.
+fn source_allows_message(meta: &Value, run: &crate::storage::SessionRunRecord) -> bool {
+    if run.status == "cancelled" {
+        return false;
+    }
+    if meta["kind"] != "completion" {
+        return run.status != "timeout";
+    }
+    if let Some(id) = meta["completion_run_id"].as_str() {
+        return run.run_id == id;
+    }
+    if let Some(id) = meta["dispatch_id"].as_str() {
+        return run.dispatch_id.as_deref() == Some(id);
+    }
+    run.status != "timeout"
+}
+
 fn message_task_id(user: &str, session: &str, source: &str, id: &str) -> String {
     let mut digest = Sha256::new();
     for part in [user, session, source, id] {
@@ -95,14 +113,18 @@ impl ThreadRuntime {
                 return Ok(false);
             }
         }
-        if self.monitor.is_cancelled(&task.session_id) || self.monitor.is_cancelled(&source) {
+        if self.monitor.is_cancelled(&task.session_id) {
             return Ok(false);
         }
+        // The monitor records the stopped execution as cancelled even for
+        // deadlines. Only the matching committed timeout receipt can survive.
+        let source_cancelled = self.monitor.is_cancelled(&source);
         let storage = self.user_store.storage_backend();
         let user = task.user_id.clone();
+        let meta = meta.clone();
         blocking::run_db("thread.agent_message.validate", move || {
             let Some(expected) = expected else {
-                return Ok(true);
+                return Ok(!source_cancelled);
             };
             Ok(storage
                 .list_session_runs_by_session(&user, &source, 1)?
@@ -110,7 +132,8 @@ impl ThreadRuntime {
                 .next()
                 .is_some_and(|run| {
                     run.run_id == expected
-                        && !matches!(run.status.as_str(), "cancelled" | "timeout")
+                        && (!source_cancelled || run.status == "timeout")
+                        && source_allows_message(&meta, &run)
                 }))
         })
         .await
@@ -166,7 +189,8 @@ impl ThreadRuntime {
                     .into_iter()
                     .next();
                 if let Some(run) = run {
-                    if matches!(run.status.as_str(), "cancelled" | "timeout") {
+                    if !source_allows_message(&payload["config_overrides"]["__agent_message"], &run)
+                    {
                         return Err(anyhow!("message source was interrupted"));
                     }
                     payload["config_overrides"]["__agent_message"]["source_run_id"] =
