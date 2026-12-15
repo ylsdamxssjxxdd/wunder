@@ -2812,7 +2812,6 @@ mod tests {
     #[tokio::test]
     async fn detached_execution_keeps_parked_input_in_the_composer_queue() {
         use crate::state::{AppState, AppStateInitOptions};
-        use crate::storage::StorageBackend;
         let root = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.storage.backend = "sqlite".into();
@@ -3062,7 +3061,6 @@ mod tests {
     #[tokio::test]
     async fn capacity_queue_serializes_rank_and_advances_in_the_thread_view() {
         use crate::state::{AppState, AppStateInitOptions};
-        use crate::storage::StorageBackend;
         let root = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.storage.backend = "sqlite".into();

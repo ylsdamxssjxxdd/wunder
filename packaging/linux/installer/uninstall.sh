@@ -32,7 +32,7 @@ if [ -f "$HOME_DIR/bin/install-components.txt" ]; then
   components=$(tr ',' ' ' < "$HOME_DIR/bin/install-components.txt")
   for key in $components; do
     case "$key" in
-      python|git|rg|ffmpeg|browser)
+      python|git|rg|ffmpeg|7zip|browser)
         rm -rf -- "$HOME_DIR/opt/$key"
         ;;
     esac

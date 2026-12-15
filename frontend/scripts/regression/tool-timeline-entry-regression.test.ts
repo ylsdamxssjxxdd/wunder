@@ -610,6 +610,7 @@ test('memory entries name the concrete operation in summary and detail', () => {
   const search = baseRun({
     toolName: '记忆管理',
     toolDisplayName: '记忆管理',
+    toolRuntimeName: 'memory_manager',
     callItem: callItem({ args: { action: 'search', query: '语言偏好' } }),
     resultItem: callItem({
       ok: true,
@@ -635,6 +636,7 @@ test('memory entries name the concrete operation in summary and detail', () => {
   const legacy = baseRun({
     toolName: '记忆管理',
     toolDisplayName: '记忆管理',
+    toolRuntimeName: 'memory_manager',
     callItem: callItem({ args: { action: 'add', content: '旧数据没有 detail 字段。' } }),
     resultItem: callItem({ ok: true, data: { memory_id: 'preftone', saved: true } })
   });

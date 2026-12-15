@@ -1684,7 +1684,7 @@ export component Composer inherits Rectangle {
     callback launch-cli();
     callback screenshot();
     callback paste-image() -> bool;
-    // Returns the updated draft's UTF-8 byte length for caret placement.
+    // Returns the insertion caret's UTF-8 byte offset for caret placement.
     callback file-drop(DropEvent) -> int;
     // ---- 发送队列 (§发送队列) ----
     // Parked turns come straight from the engine's queue projection; the strip
@@ -1704,6 +1704,8 @@ export component Composer inherits Rectangle {
     // currently holds focus (touch keyboard re-taps land here; see
     // touch_keyboard.rs).
     out property <bool> editor-has-focus: editor.has-focus;
+    out property <int> editor-cursor-offset: editor.cursor-offset;
+    out property <int> editor-anchor-offset: editor.anchor-offset;
     private property <bool> queue-open: root.queue-turns.length > 0;
     // One-line card geometry for phones and for the desktop's narrow window.
     // `mobile` keeps its touch semantics (plus sheet, always-present send key);
@@ -1820,6 +1822,9 @@ export component Composer inherits Rectangle {
     out property <length> editor-height: editor.height;
     public function focus-editor() {
         editor.focus-input();
+    }
+    public function set-editor-caret(offset: int) {
+        editor.set-selection-offsets(offset, offset);
     }
     function submit() {
         root.send();

@@ -1,6 +1,6 @@
 {
   "name": "wunder-frontend",
-  "version": "1.4.0",
+  "version": "1.4.2",
   "description": "Wunder user frontend",
   "type": "module",
   "scripts": {
@@ -22,7 +22,7 @@
     "test:chat-context": "node scripts/run-regression-tests.mjs chat-context-estimate-regression.test.ts composer-context-usage-regression.test.ts",
     "test:context-window": "node scripts/run-regression-tests.mjs context-window-view-regression.test.ts",
     "test:chat-foreground-hydration": "node scripts/run-regression-tests.mjs chat-foreground-hydration-regression.test.ts",
-    "test:ws-multiplexer": "node ../node_modules/esbuild/bin/esbuild scripts/regression/ws-multiplexer-regression.test.ts --bundle --platform=node --format=cjs --alias:@/i18n=./scripts/regression/mocks/i18n.ts --alias:@/utils/authNavigation=./scripts/regression/mocks/authNavigation.ts --outfile=../temp_dir/frontend-tests/ws-multiplexer-regression.cjs && node ../temp_dir/frontend-tests/ws-multiplexer-regression.cjs",
+    "test:ws-multiplexer": "node scripts/run-regression-tests.mjs ws-multiplexer-regression.test.ts",
     "test:chat-message-array-sync": "node scripts/run-regression-tests.mjs chat-message-array-sync-regression.test.ts",
     "test:chat-message-dedup": "node scripts/run-regression-tests.mjs chat-message-dedup-regression.test.ts",
     "test:chat-history-backfill": "node scripts/run-regression-tests.mjs chat-history-backfill-regression.test.ts",

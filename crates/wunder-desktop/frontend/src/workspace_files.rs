@@ -358,14 +358,61 @@ fn read_error() -> &'static str {
     }
 }
 
-fn append_chat_reference(app: &MainWindow, reference: &str) {
-    let draft = app.get_draft();
-    let separator = if draft.is_empty() || draft.ends_with(char::is_whitespace) {
+fn clamp_utf8_offset(text: &str, offset: i32) -> usize {
+    let mut offset = (offset.max(0) as usize).min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+fn reference_insertion(
+    draft: &str,
+    reference: &str,
+    anchor_offset: i32,
+    cursor_offset: i32,
+) -> (String, i32) {
+    let anchor = clamp_utf8_offset(draft, anchor_offset);
+    let cursor = clamp_utf8_offset(draft, cursor_offset);
+    let start = anchor.min(cursor);
+    let end = anchor.max(cursor);
+    let separator = if start == 0 || draft[..start].ends_with(char::is_whitespace) {
         ""
     } else {
         "\n"
     };
-    app.set_draft(format!("{draft}{separator}@\"{reference}\" ").into());
+    let insertion = format!("{separator}@\"{reference}\" ");
+    let caret = start + insertion.len();
+    let mut next = String::with_capacity(draft.len() - (end - start) + insertion.len());
+    next.push_str(&draft[..start]);
+    next.push_str(&insertion);
+    next.push_str(&draft[end..]);
+    (next, caret as i32)
+}
+
+fn insert_chat_reference(
+    app: &MainWindow,
+    reference: &str,
+    anchor_offset: i32,
+    cursor_offset: i32,
+) -> i32 {
+    let (draft, caret) = reference_insertion(
+        app.get_draft().as_str(),
+        reference,
+        anchor_offset,
+        cursor_offset,
+    );
+    app.set_draft(draft.into());
+    caret
+}
+
+pub(crate) fn insert_chat_reference_at_cursor(app: &MainWindow, reference: &str) -> i32 {
+    insert_chat_reference(
+        app,
+        reference,
+        app.get_draft_anchor_offset(),
+        app.get_draft_cursor_offset(),
+    )
 }
 
 fn with_panel<R>(run: impl FnOnce(&mut Panel) -> R) -> Option<R> {
@@ -593,7 +640,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             }
             MENU_REFERENCE => {
                 if let Some(row) = row {
-                    // 引用到聊天：把路径追加进草稿，模型可按路径取用。
+                    // 引用到聊天：在当前光标处插入路径，并恢复输入焦点。
                     let reference = match current_target() {
                         Target::Local(root) => std::path::Path::new(&root)
                             .join(row.path.as_str())
@@ -601,7 +648,8 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
                             .into_owned(),
                         Target::Cloud => row.path.to_string(),
                     };
-                    append_chat_reference(&app, &reference);
+                    let caret = insert_chat_reference_at_cursor(&app, &reference);
+                    app.invoke_set_draft_caret(caret);
                 }
             }
             MENU_NEW_DIR => {
@@ -759,14 +807,19 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         let Ok(paths) = event.data.file_paths() else {
             return 0;
         };
+        let mut anchor = app.get_draft_anchor_offset();
+        let mut cursor = app.get_draft_cursor_offset();
+        let mut caret = cursor;
         for path in paths.take(MAX_DROP_FILES) {
-            append_chat_reference(&app, &path.to_string_lossy());
+            caret = insert_chat_reference(&app, &path.to_string_lossy(), anchor, cursor);
+            anchor = caret;
+            cursor = caret;
         }
         // External drag sources keep the OS keyboard focus unless the target
         // explicitly takes it. Restore the window before Slint places the caret.
         crate::native_window::restore_and_focus(app.window());
         app.window().request_redraw();
-        app.get_draft().len() as i32
+        caret
     });
 
     // Prompt dialog: one callback serves both stages (issue the cloud write,
@@ -3268,6 +3321,38 @@ mod tests {
             ),
             RefreshScope::All
         );
+    }
+
+    #[test]
+    fn references_insert_at_the_caret_and_place_the_caret_after_the_reference() {
+        let (draft, caret) = reference_insertion("前后", "dir/资料.txt", 3, 3);
+        assert_eq!(draft, "前\n@\"dir/资料.txt\" 后");
+        assert_eq!(caret as usize, "前\n@\"dir/资料.txt\" ".len());
+        assert_eq!(&draft[..caret as usize], "前\n@\"dir/资料.txt\" ");
+
+        let (draft, caret) = reference_insertion("前 后", "note.md", 4, 4);
+        assert_eq!(draft, "前 @\"note.md\" 后");
+        assert_eq!(caret as usize, "前 @\"note.md\" ".len());
+    }
+
+    #[test]
+    fn references_replace_the_selection_in_either_direction() {
+        for (anchor, cursor) in [(4, 8), (8, 4)] {
+            let (draft, caret) = reference_insertion("keepDROPtail", "note.md", anchor, cursor);
+            assert_eq!(draft, "keep\n@\"note.md\" tail");
+            assert_eq!(caret as usize, "keep\n@\"note.md\" ".len());
+        }
+    }
+
+    #[test]
+    fn reference_offsets_are_clamped_to_utf8_boundaries() {
+        let (draft, caret) = reference_insertion("前后", "note.md", 3, 4);
+        assert_eq!(draft, "前\n@\"note.md\" 后");
+        assert_eq!(caret as usize, "前\n@\"note.md\" ".len());
+
+        let (draft, caret) = reference_insertion("前后", "note.md", -1, -1);
+        assert_eq!(draft, "@\"note.md\" 前后");
+        assert_eq!(caret as usize, "@\"note.md\" ".len());
     }
 
     /// A drop lands where the pointer is: the hovered folder, the parent of a

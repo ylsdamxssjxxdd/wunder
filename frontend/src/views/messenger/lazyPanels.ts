@@ -63,3 +63,27 @@ export const preloadMessengerSettingsPanels = () => {
   }
   return messengerSettingsPanelPreloadPromise;
 };
+
+// Chat-first-screen extras that only mount on demand (settings, phone sheets,
+// remote threads, workspace files, context card) stay out of the shell chunk.
+export const MessengerMessagePanel = lazy(
+  () => import('@/views/messenger/sections/MessengerMessagePanel.vue')
+);
+export const MessengerTurnRuler = lazy(
+  () => import('@/views/messenger/sections/MessengerTurnRuler.vue')
+);
+export const MessengerSettingsOverlay = lazy(
+  () => import('@/views/messenger/sections/MessengerSettingsOverlay.vue')
+);
+export const PhoneModelSheet = lazy(
+  () => import('@/views/messenger/sections/PhoneModelSheet.vue')
+);
+export const RemoteThreadsPanel = lazy(
+  () => import('@/views/messenger/interlink/RemoteThreadsPanel.vue')
+);
+export const ContextWindowCard = lazy(
+  () => import('@/components/chat/ContextWindowCard.vue')
+);
+export const WorkspaceFilesPanel = lazy(
+  () => import('@/views/messenger/workspace/WorkspaceFilesPanel.vue')
+);

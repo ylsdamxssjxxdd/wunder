@@ -118,16 +118,25 @@ fn check(app: &MainWindow, directory: &std::path::Path) -> Result<(), Box<dyn st
     // real Slint DropArea pipeline can be checked without a runtime or disk IO.
     let drop_weak = app.as_weak();
     app.on_composer_file_drop(move |event| {
-        let Some(app) = drop_weak.upgrade() else { return 0 };
-        let Ok(paths) = event.data.file_paths() else { return 0 };
+        let Some(app) = drop_weak.upgrade() else {
+            return 0;
+        };
+        let Ok(paths) = event.data.file_paths() else {
+            return 0;
+        };
+        let mut caret = 0;
         for path in paths.take(1) {
-            app.set_draft(format!("@\"{}\" ", path.to_string_lossy()).into());
+            caret = crate::workspace_files::insert_chat_reference_at_cursor(
+                &app,
+                &path.to_string_lossy(),
+            );
         }
         crate::native_window::restore_and_focus(app.window());
         app.window().request_redraw();
-        app.get_draft().len() as i32
+        caret
     });
-    app.set_draft("".into());
+    app.set_draft("前后".into());
+    app.invoke_set_draft_caret("前".len() as i32);
     let drop_x = editor_x + editor_width * 0.5;
     let drop_y = editor_y + editor_height * 0.5;
     file_drag(app, drop_x, drop_y, false)?;
@@ -136,8 +145,8 @@ fn check(app: &MainWindow, directory: &std::path::Path) -> Result<(), Box<dyn st
     file_drag(app, drop_x, drop_y, true)?;
     external_drop_pause("after-drop");
     require(
-        app.get_draft().contains("@\"/sample/资料.txt\" "),
-        "dropping a file did not insert its path into the composer",
+        app.get_draft() == "前\n@\"/sample/资料.txt\" 后",
+        "dropping a file did not insert its path at the composer caret",
     )?;
     require(
         app.get_composer_editor_has_focus(),
@@ -148,8 +157,8 @@ fn check(app: &MainWindow, directory: &std::path::Path) -> Result<(), Box<dyn st
             text: "x".into(),
         })?;
     require(
-        app.get_draft().ends_with(" x"),
-        "typing after a file drop did not append after the inserted path",
+        app.get_draft() == "前\n@\"/sample/资料.txt\" x后",
+        "typing after a file drop did not continue after the inserted path",
     )?;
     app.set_draft("".into());
     drag(app, 100.0, 156.0, 800.0, 400.0)?;

@@ -2313,17 +2313,10 @@ impl ThreadLogStore for CanonicalThreadLog<'_> {
         let conn = self.connection(Some(s))?;
         let rollout = Self::rollout(&conn, s)?;
         let seq = Self::position(&conn, rollout.as_deref())?;
-        let mut turns = Self::turns(
-            &conn,
-            s,
-            w.before_turn_index,
-            None,
-            w.max_turns.min(200) as i64 + 1,
-        )?;
-        let max_turns = w.max_turns.clamp(1, 200);
-        // Bound one inspection page, not the readable thread: a 500-item ceiling
-        // made older user turns unreachable from the admin trajectory view.
-        let max_items = w.max_items.clamp(1, 20_000);
+        let window = w.clone().clamped();
+        let max_turns = window.max_turns;
+        let max_items = window.max_items;
+        let mut turns = Self::turns(&conn, s, window.before_turn_index, None, max_turns as i64 + 1)?;
         let item_bytes_cap = 16 * 1024 * 1024;
         let mut more = turns.len() > max_turns;
         turns.truncate(max_turns);
@@ -2333,7 +2326,7 @@ impl ThreadLogStore for CanonicalThreadLog<'_> {
         let mut kept_turns: Vec<Value> = Vec::new();
         let mut items = Vec::new();
         let mut item_bytes = 0usize;
-        for turn in turns.clone() {
+        for turn in turns {
             let id = turn["turn_id"].as_str().unwrap_or("");
             let remaining = max_items.saturating_sub(items.len());
             if remaining == 0 {
@@ -2371,7 +2364,7 @@ impl ThreadLogStore for CanonicalThreadLog<'_> {
             let mut turn = turn;
             if !complete {
                 turn["items_truncated"] = json!(true);
-                more = true;
+                // A clipped item page is not evidence of an older turn.
             }
             kept_turns.push(turn);
             items.extend(page.items);

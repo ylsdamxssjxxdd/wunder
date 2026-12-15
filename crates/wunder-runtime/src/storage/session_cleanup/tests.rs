@@ -119,3 +119,36 @@ fn catalog_only_delete_preserves_history_until_explicit_user_history_delete() {
         0
     );
 }
+
+#[test]
+fn deleting_user_sessions_removes_only_their_channel_bindings() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let storage = SqliteStorage::new(root.path().join("state_1.sqlite").to_string_lossy().into());
+    for user in ["sample-user", "sample-other"] {
+        let session = format!("{user}-thread");
+        storage.upsert_chat_session(&record(user, &session))?;
+        storage.upsert_channel_session(&ChannelSessionRecord {
+            channel: "sample".into(),
+            account_id: "account".into(),
+            peer_kind: "user".into(),
+            peer_id: user.into(),
+            thread_id: None,
+            session_id: session,
+            agent_id: None,
+            user_id: user.into(),
+            tts_enabled: None,
+            tts_voice: None,
+            metadata: None,
+            last_message_at: 1.0,
+            created_at: 1.0,
+            updated_at: 1.0,
+        })?;
+    }
+    let binding = |user| storage.get_channel_session("sample", "account", "user", user, None);
+    assert!(binding("sample-user")?.is_some());
+    assert_eq!(storage.delete_chat_sessions_by_user("sample-user")?, 1);
+    assert_eq!(storage.delete_chat_sessions_by_user("sample-user")?, 0);
+    assert!(binding("sample-user")?.is_none());
+    assert!(binding("sample-other")?.is_some());
+    Ok(())
+}

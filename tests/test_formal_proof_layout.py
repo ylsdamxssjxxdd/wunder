@@ -1,7 +1,3 @@
-# AI生成
-# 形式化主题现状：cron、service-history、thread-history-replay、postgres-io、
-# self-update 的 docs 模型目录已移除，对应复验脚本仍在 scripts/ 下但处于休眠
-# 状态，因此不再纳入布局校验；恢复这些主题的 docs 材料后再加回 RUNNERS。
 import contextlib
 import importlib.util
 import io
@@ -18,7 +14,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PROOFS = ROOT / "docs" / "形式化证明"
-# 只保留当前仍有 docs 模型材料的主题（见文件顶部说明）。
+# Only exercise runners that use the shared from-spec command contract.
 RUNNERS = (
     ("check_context_cache_prefix_formal", "context-cache-prefix/models", "PrefixStability", 6),
 )
@@ -40,7 +36,9 @@ class FormalProofLayoutTests(unittest.TestCase):
 
     def test_every_topic_has_an_indexed_readme(self):
         index = (PROOFS / "README.md").read_text(encoding="utf-8-sig")
-        topics = [path for path in PROOFS.iterdir() if path.is_dir()]
+        # Two retired topics can remain in older checkouts as ignored local files.
+        retired = {"android-back-navigation", "android-thread-resume"}
+        topics = [path for path in PROOFS.iterdir() if path.is_dir() and path.name not in retired]
         self.assertTrue(topics)
         for topic in topics:
             with self.subTest(topic=topic.name):
@@ -68,18 +66,23 @@ class FormalProofLayoutTests(unittest.TestCase):
     def test_runners_copy_canonical_models_before_starting_the_checker(self):
         for name, relative_source, model, log_count in RUNNERS:
             with self.subTest(runner=name), tempfile.TemporaryDirectory(prefix="formal-layout-") as folder:
+                # Model a checkout separate from scratch even when TMPDIR is inside this repo.
+                checkout = Path(folder) / "repo"
+                import shutil
+                shutil.copytree(PROOFS / relative_source, checkout / "docs" / "形式化证明" / relative_source)
                 scratch = Path(folder) / "scratch"
                 scratch.mkdir()
                 output = Path(folder) / "report"
                 source = PROOFS / relative_source
                 module = load_runner(name)
+                module.__file__ = str(checkout / "scripts" / (name + ".py"))
 
                 def run_checker(command, **kwargs):
                     self.assertEqual(command[0], "node")
                     self.assertEqual(Path(command[3]), scratch / (model + ".tla"))
                     self.assertEqual(Path(command[command.index("--out") + 1]), output)
-                    self.assertNotIn(ROOT, scratch.parents)
-                    self.assertNotIn(ROOT, output.parents)
+                    self.assertNotIn(checkout, scratch.parents)
+                    self.assertNotIn(checkout, output.parents)
                     for suffix in (".tla", ".cfg", ".map.mjs"):
                         self.assertEqual(
                             (scratch / (model + suffix)).read_bytes(),

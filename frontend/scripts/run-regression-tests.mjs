@@ -34,6 +34,7 @@ function isNodeScript(file) {
   }
 }
 
+const esbuildIsScript = isNodeScript(esbuild);
 for (const testFile of tests) {
   const source = resolve(frontendRoot, 'scripts', 'regression', testFile);
   const output = resolve(outputDir, `${basename(testFile, '.ts')}.cjs`);
@@ -45,9 +46,12 @@ for (const testFile of tests) {
     '--define:import.meta.env={}',
     '--alias:@=./src',
     `--alias:@/utils/agentAvatarCatalog=${agentAvatarCatalogMock}`,
+    ...(testFile === 'ws-multiplexer-regression.test.ts'
+      ? ['--alias:@/i18n=./scripts/regression/mocks/i18n.ts',
+         '--alias:@/utils/authNavigation=./scripts/regression/mocks/authNavigation.ts']
+      : []),
     `--outfile=${output}`
   ];
-  const esbuildIsScript = isNodeScript(esbuild);
   const build = spawnSync(
     esbuildIsScript ? process.execPath : esbuild,
     esbuildIsScript ? [esbuild, ...esbuildArgs] : esbuildArgs,

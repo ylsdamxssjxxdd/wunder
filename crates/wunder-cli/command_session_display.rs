@@ -1,8 +1,41 @@
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const BUFFER_HEAD_CHARS: usize = 2_000;
 const BUFFER_TAIL_CHARS: usize = 4_000;
+const MAX_LIVE_PROVENANCE_CHUNKS: usize = 256;
+const MAX_LIVE_PROVENANCE_CHARS: usize = 65_536;
+const MAX_SEEN_LIVE_SEQS: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputStream {
+    Stdout,
+    Stderr,
+    Pty,
+}
+
+impl OutputStream {
+    fn parse(value: Option<&str>) -> Self {
+        match value
+            .unwrap_or("stdout")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "stderr" => Self::Stderr,
+            "pty" => Self::Pty,
+            _ => Self::Stdout,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LiveOutputDelta {
+    seq: u64,
+    stream: OutputStream,
+    text: String,
+    chars: usize,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandSessionDisplayStatus {
@@ -82,9 +115,13 @@ struct CommandSessionRecord {
     timed_out: bool,
     error: Option<String>,
     interaction_input: Option<String>,
-    /// 已落到卡片里的最后一个输出序号：工具结果重放同一批增量时据此跳过，
-    /// 既不会丢早先的输出，也不会把同一段文字追加两遍。
+    /// 已并入卡片的工具结果窗口末端序号；更早的轮询窗口不再重放。
     last_seq: Option<u64>,
+    /// 尚未被工具结果窗口确认的直播增量及其序号，用于按序号剥离窗口中的重合前缀。
+    live_deltas: VecDeque<LiveOutputDelta>,
+    live_delta_chars: usize,
+    seen_live_seqs: HashSet<u64>,
+    seen_live_order: VecDeque<u64>,
     duration_ms: Option<i64>,
     stdout: BoundedTextBuffer,
     stderr: BoundedTextBuffer,
@@ -118,6 +155,60 @@ impl CommandSessionRecord {
             || !self.stdout.is_empty()
             || !self.stderr.is_empty()
             || !self.pty.is_empty()
+    }
+
+    fn mark_live_seq(&mut self, seq: u64) -> bool {
+        if !self.seen_live_seqs.insert(seq) {
+            return false;
+        }
+        self.seen_live_order.push_back(seq);
+        while self.seen_live_order.len() > MAX_SEEN_LIVE_SEQS {
+            if let Some(old) = self.seen_live_order.pop_front() {
+                self.seen_live_seqs.remove(&old);
+            }
+        }
+        true
+    }
+
+    fn remember_live_delta(&mut self, seq: u64, stream: OutputStream, text: &str) {
+        let chars = text.chars().count();
+        if chars > MAX_LIVE_PROVENANCE_CHARS {
+            return;
+        }
+        self.live_deltas.push_back(LiveOutputDelta {
+            seq,
+            stream,
+            text: text.to_string(),
+            chars,
+        });
+        self.live_delta_chars = self.live_delta_chars.saturating_add(chars);
+        while self.live_deltas.len() > MAX_LIVE_PROVENANCE_CHUNKS
+            || self.live_delta_chars > MAX_LIVE_PROVENANCE_CHARS
+        {
+            let Some(old) = self.live_deltas.pop_front() else {
+                break;
+            };
+            self.live_delta_chars = self.live_delta_chars.saturating_sub(old.chars);
+        }
+    }
+
+    fn drop_provenance_through(&mut self, seq: u64) {
+        self.live_deltas.retain(|delta| delta.seq > seq);
+        self.live_delta_chars = self
+            .live_deltas
+            .iter()
+            .map(|delta| delta.chars)
+            .sum::<usize>();
+        self.seen_live_seqs.retain(|seen| *seen > seq);
+        self.seen_live_order.retain(|seen| *seen > seq);
+    }
+
+    fn clear_provenance(&mut self) {
+        self.last_seq = None;
+        self.live_deltas.clear();
+        self.live_delta_chars = 0;
+        self.seen_live_seqs.clear();
+        self.seen_live_order.clear();
     }
 }
 
@@ -267,20 +358,21 @@ impl CommandSessionDisplayState {
             .get("delta")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        record.output.append(delta);
-        match payload
-            .get("stream")
-            .and_then(Value::as_str)
-            .unwrap_or("stdout")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "stderr" => record.stderr.append(delta),
-            "pty" => record.pty.append(delta),
-            _ => record.stdout.append(delta),
-        }
-        if let Some(seq) = payload.get("seq").and_then(Value::as_u64) {
-            record.last_seq = Some(record.last_seq.map_or(seq, |last| last.max(seq)));
+        let stream = OutputStream::parse(payload.get("stream").and_then(Value::as_str));
+        let seq = payload.get("seq").and_then(Value::as_u64);
+        let duplicate = seq.is_some_and(|seq| {
+            record.last_seq.is_some_and(|last| seq <= last) || !record.mark_live_seq(seq)
+        });
+        if !duplicate {
+            if let Some(seq) = seq {
+                record.remember_live_delta(seq, stream, delta);
+            }
+            record.output.append(delta);
+            match stream {
+                OutputStream::Stderr => record.stderr.append(delta),
+                OutputStream::Pty => record.pty.append(delta),
+                OutputStream::Stdout => record.stdout.append(delta),
+            }
         }
         Some(CommandSessionUpdate {
             view: record.view(),
@@ -420,14 +512,51 @@ impl CommandSessionDisplayState {
         let fresh_output =
             item_seq.map_or(true, |seq| record.last_seq.is_none_or(|last| seq > last));
         if fresh_output {
-            let merge = |target: &mut BoundedTextBuffer, value: Option<&Value>| match item_seq {
-                Some(_) => append_tool_result_stream(target, value),
-                None => replace_tool_result_stream(target, value),
-            };
-            merge(&mut record.stdout, item.get("stdout"));
-            merge(&mut record.stderr, item.get("stderr"));
-            merge(&mut record.pty, item.get("pty"));
-            merge(&mut record.output, item.get("output"));
+            match item_seq {
+                Some(seq) if append_poll_ranges(record, item, seq) => {
+                    record.last_seq = Some(seq);
+                    record.drop_provenance_through(seq);
+                }
+                Some(seq) => {
+                    append_tool_result_stream(
+                        &mut record.stdout,
+                        item.get("stdout"),
+                        Some(OutputStream::Stdout),
+                        seq,
+                        &record.live_deltas,
+                    );
+                    append_tool_result_stream(
+                        &mut record.stderr,
+                        item.get("stderr"),
+                        Some(OutputStream::Stderr),
+                        seq,
+                        &record.live_deltas,
+                    );
+                    append_tool_result_stream(
+                        &mut record.pty,
+                        item.get("pty"),
+                        Some(OutputStream::Pty),
+                        seq,
+                        &record.live_deltas,
+                    );
+                    append_tool_result_stream(
+                        &mut record.output,
+                        item.get("output"),
+                        None,
+                        seq,
+                        &record.live_deltas,
+                    );
+                    record.last_seq = Some(seq);
+                    record.drop_provenance_through(seq);
+                }
+                None => {
+                    replace_tool_result_stream(&mut record.stdout, item.get("stdout"));
+                    replace_tool_result_stream(&mut record.stderr, item.get("stderr"));
+                    replace_tool_result_stream(&mut record.pty, item.get("pty"));
+                    replace_tool_result_stream(&mut record.output, item.get("output"));
+                    record.clear_provenance();
+                }
+            }
             if record.output.is_empty() {
                 let stdout = record.stdout.preview();
                 let stderr = record.stderr.preview();
@@ -437,9 +566,6 @@ impl CommandSessionDisplayState {
                     .collect::<Vec<_>>()
                     .join("\n");
                 record.output.set_text(&output);
-            }
-            if let Some(seq) = item_seq {
-                record.last_seq = Some(record.last_seq.map_or(seq, |last| last.max(seq)));
             }
         }
 
@@ -621,23 +747,97 @@ fn apply_status_fields(record: &mut CommandSessionRecord, payload: &Value) {
     }
 }
 
-/// 把工具结果里的一段输出接到卡片上。已经落在卡片末尾的同一段（模型按 seq 0
-/// 重读会把这一批再带一遍）不再追加，避免同一段文字出现两遍。
-fn append_tool_result_stream(target: &mut BoundedTextBuffer, value: Option<&Value>) {
+/// New broker responses label the exact byte ranges in their combined output.
+/// Validate the entire window before applying it. Older servers use the text fallback.
+fn append_poll_ranges(record: &mut CommandSessionRecord, item: &Value, end_seq: u64) -> bool {
+    let (Some(text), Some(ranges)) = (
+        item.get("output").and_then(Value::as_str),
+        item.get("output_ranges").and_then(Value::as_array),
+    ) else {
+        return false;
+    };
+    let mut cursor = 0;
+    let mut previous = 0;
+    let parsed = ranges
+        .iter()
+        .map(|range| {
+            let fields = range.as_array()?;
+            let seq = fields.first()?.as_u64()?;
+            let stream = OutputStream::parse(Some(fields.get(1)?.as_str()?));
+            let start = usize::try_from(fields.get(2)?.as_u64()?).ok()?;
+            let end = usize::try_from(fields.get(3)?.as_u64()?).ok()?;
+            if seq <= previous || seq > end_seq || start != cursor || start >= end {
+                return None;
+            }
+            let chunk = text.get(start..end)?;
+            previous = seq;
+            cursor = end;
+            Some((seq, stream, chunk))
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(parsed) = parsed.filter(|_| cursor == text.len()) else {
+        return false;
+    };
+    for (seq, stream, chunk) in parsed {
+        if record.last_seq.is_some_and(|last| seq <= last) || !record.mark_live_seq(seq) {
+            continue;
+        }
+        record.output.append(chunk);
+        match stream {
+            OutputStream::Stderr => record.stderr.append(chunk),
+            OutputStream::Pty => record.pty.append(chunk),
+            OutputStream::Stdout => record.stdout.append(chunk),
+        }
+    }
+    true
+}
+
+/// 把工具结果窗口接到卡片上：窗口与直播增量可能重合，但只有「本次窗口末端
+/// 序号内、此前已展示的完整直播前缀」才剥离；否则可能是合法重复的新输出，全部追加。
+fn append_tool_result_stream(
+    target: &mut BoundedTextBuffer,
+    value: Option<&Value>,
+    stream: Option<OutputStream>,
+    end_seq: u64,
+    live_deltas: &VecDeque<LiveOutputDelta>,
+) {
     let Some(text) = value.and_then(Value::as_str) else {
         return;
     };
     if text.is_empty() {
         return;
     }
+    let mut known = live_deltas
+        .iter()
+        .filter(|delta| {
+            delta.seq <= end_seq && stream.is_none_or(|expected| delta.stream == expected)
+        })
+        .collect::<Vec<_>>();
+    known.sort_by_key(|delta| delta.seq);
+    let mut offset = 0usize;
+    if !known.is_empty() {
+        let mut matched = true;
+        for delta in known {
+            if text[offset..].starts_with(&delta.text) {
+                offset += delta.text.len();
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if !matched {
+            offset = 0;
+        }
+    }
+    let rest = &text[offset..];
+    if rest.is_empty() {
+        return;
+    }
     if target.is_empty() {
-        target.set_text(text);
-        return;
+        target.set_text(rest);
+    } else {
+        target.append(rest);
     }
-    if target.preview().ends_with(text) {
-        return;
-    }
-    target.append(text);
 }
 
 /// 一次执行的完整捕获：以它为准整段替换直播攒下的内容（截断窗口不会和增量叠加）。
@@ -865,4 +1065,6 @@ mod tests {
         assert_eq!(updates[1].view.primary_id, "cmd_2");
         assert_eq!(updates[1].view.stdout, "two");
     }
+
+    mod stream_merge;
 }

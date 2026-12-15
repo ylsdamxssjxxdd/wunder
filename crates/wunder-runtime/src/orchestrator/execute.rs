@@ -1563,6 +1563,19 @@ impl Orchestrator {
                     ).await.map_err(|error| OrchestratorError::internal(error.to_string()))?;
                     continue;
                 }
+                if planned_calls.is_empty()
+                    && !planning_result.rejected.is_empty()
+                    && !prepared.skip_tool_calls
+                {
+                    return Err(OrchestratorError::new(
+                        "LLM_OUTPUT_LOOP",
+                        "Model repeatedly requested tool calls that could not be executed. Correct the arguments or choose an available tool before retrying.".into(),
+                        Some(json!({
+                            "reason": "invalid_tool_calls_exhausted",
+                            "recovery_attempts": invalid_tool_call_reroute_count,
+                        })),
+                    ));
+                }
                 if planned_calls.is_empty() {
                     if prepared.skip_tool_calls {
                         answer = content.trim().to_string();

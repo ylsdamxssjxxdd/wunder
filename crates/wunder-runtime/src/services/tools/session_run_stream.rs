@@ -49,18 +49,7 @@ pub(super) fn run_request(
             if event_name != "final" {
                 continue;
             }
-            let answer = payload
-                .get("answer")
-                .or_else(|| payload.get("content"))
-                .or_else(|| payload.get("message"))
-                .or_else(|| event.data.get("answer"))
-                .or_else(|| event.data.get("content"))
-                .or_else(|| event.data.get("message"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
-            outcome = Some(SessionRunStreamOutcome { answer });
+            outcome = Some(child_outcome(&payload, &event.data));
         }
         // Drain settlement before releasing ownership of the reusable child session.
         if let Some(progress) = progress.as_mut() {
@@ -71,7 +60,36 @@ pub(super) fn run_request(
         if let Some(failure) = failure {
             return Err(anyhow!(failure));
         }
-        outcome.ok_or_else(|| anyhow!("child stream ended without a final response"))
+        outcome.unwrap_or_else(|| Err(anyhow!("child stream ended without a final response")))
+    })
+}
+
+// A `final` event acknowledges transport settlement, not task success.
+// Guard stops intentionally carry a human-readable diagnostic in `answer`.
+fn child_outcome(payload: &Value, fallback: &Value) -> Result<SessionRunStreamOutcome> {
+    let field = |name: &str| {
+        [payload, fallback]
+            .into_iter()
+            .filter_map(|data| data.get(name)?.as_str())
+            .map(str::trim)
+            .find(|text| !text.is_empty())
+    };
+    let answer = field("answer")
+        .or_else(|| field("content"))
+        .or_else(|| field("message"));
+    let reason = field("stop_reason").unwrap_or_default();
+    if matches!(
+        reason,
+        "tool_failure_guard" | "tool_no_progress_guard" | "max_rounds" | "max_tokens"
+    ) {
+        return Err(anyhow!(
+            "child stopped ({reason}): {}",
+            answer.unwrap_or("no final answer")
+        ));
+    }
+    let answer = answer.ok_or_else(|| anyhow!("child finished without a usable answer"))?;
+    Ok(SessionRunStreamOutcome {
+        answer: Some(answer.to_owned()),
     })
 }
 
@@ -102,8 +120,34 @@ fn extract_error_text(payload: &Value, fallback: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_error_text;
+    use super::{child_outcome, extract_error_text};
     use serde_json::json;
+
+    #[test]
+    fn subagent_guard_diagnostics_are_not_winning_answers() {
+        for reason in [
+            "tool_failure_guard",
+            "tool_no_progress_guard",
+            "max_rounds",
+            "max_tokens",
+        ] {
+            let err = child_outcome(
+                &json!({"answer":"diagnostic"}),
+                &json!({"stop_reason":reason}),
+            )
+            .err()
+            .unwrap();
+            assert!(err.to_string().contains(reason));
+            assert!(err.to_string().contains("diagnostic"));
+        }
+        assert!(child_outcome(&json!({"answer":"  "}), &json!({})).is_err());
+        let ok = child_outcome(
+            &json!({"answer":"done","stop_reason":"model_response"}),
+            &json!({}),
+        )
+        .unwrap();
+        assert_eq!(ok.answer.as_deref(), Some("done"));
+    }
 
     #[test]
     fn extract_error_text_prefers_payload_code_and_message() {

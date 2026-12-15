@@ -353,14 +353,14 @@
       :open-agent-by-id="openAgentById"
     />
     <PhoneModelSheet
-      v-if="isPhoneLayout && !isEmbeddedChatRoute"
+      v-if="isPhoneLayout && !isEmbeddedChatRoute && phoneModelSheetOpen"
       v-model:visible="phoneModelSheetOpen"
       :model-name="phoneHeaderModel"
       :apply-model="applyComposerModelSelection"
       :reasoning-effort="String(activeSessionRecord?.reasoning_effort || activeSessionRecord?.reasoningEffort || 'default')"
     />
     <ContextWindowCard
-      v-if="isPhoneLayout"
+      v-if="isPhoneLayout && contextCardOpen"
       v-model:open="contextCardOpen"
       :session-id="String(chatStore.activeSessionId || '')"
       :observed="phoneContextUsage.ratio !== null"
@@ -380,22 +380,24 @@ import { onUpdated as trackShellUpdate } from 'vue';
 import { chatPerf } from '@/utils/chatPerf';
 import { computed as vueComputed, onMounted, ref as vueRef, watch as vueWatch } from 'vue';
 import { defineRecoverableAsyncComponent } from '@/utils/asyncComponentRecovery';
+import {
+  ContextWindowCard,
+  MessengerMessagePanel,
+  MessengerSettingsOverlay,
+  MessengerTurnRuler,
+  PhoneModelSheet,
+  RemoteThreadsPanel
+} from '@/views/messenger/lazyPanels';
 import { useSystemAnnouncementStore } from '@/stores/systemAnnouncement';
 import { mzConfirm } from '@/utils/mzDialog';
-import MessengerMessagePanel from '@/views/messenger/sections/MessengerMessagePanel.vue';
 import MessengerChatSplitView from '@/views/messenger/sections/MessengerChatSplitView.vue';
 import { CHAT_THREAD_DRAG_TYPE, type ChatSplitCount } from '@/views/messenger/chatSplitLayout';
 import MessengerSidebar from '@/views/messenger/sections/MessengerSidebar.vue';
-import MessengerTurnRuler from '@/views/messenger/sections/MessengerTurnRuler.vue';
-import MessengerSettingsOverlay from '@/views/messenger/sections/MessengerSettingsOverlay.vue';
 import MessageGoalBar from '@/components/chat/MessageGoalBar.vue';
 import ComposerStatusDock from '@/components/chat/ComposerStatusDock.vue';
 import ContextUsageIcon from '@/components/chat/ContextUsageIcon.vue';
-import ContextWindowCard from '@/components/chat/ContextWindowCard.vue';
-import PhoneModelSheet from '@/views/messenger/sections/PhoneModelSheet.vue';
 import { useSessionContextUsage } from '@/views/messenger/sessionContextUsage';
 import { readChatLiveContextUsage } from '@/realtime/chat/chatLiveContextUsage';
-import RemoteThreadsPanel from '@/views/messenger/interlink/RemoteThreadsPanel.vue';
 import type { RemoteThreadItem } from '@/views/messenger/interlink/remoteThreadModel';
 
 const controller = useMessengerViewController();

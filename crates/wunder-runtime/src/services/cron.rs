@@ -271,6 +271,12 @@ pub async fn handle_cron_action(
             if input.job_id.is_some() {
                 return Err(anyhow!(ADD_JOB_ID_HINT));
             }
+            let requested_session_id = input
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
             let dedupe_key = input
                 .dedupe_key
                 .as_deref()
@@ -297,13 +303,40 @@ pub async fn handle_cron_action(
                 now,
             )
             .await?;
-            let job_session_id = input
-                .session_id
-                .as_ref()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .or_else(|| session_id.map(|value| value.to_string()))
-                .ok_or_else(|| anyhow!(i18n::t("error.session_not_found")))?;
+            let explicit_session_id = requested_session_id.or_else(|| {
+                session_id
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            });
+            let (job_session_id, pending_session) = if let Some(session) = workspace_session {
+                (session.session_id.clone(), Some(session))
+            } else if input.workspace_id.is_some() {
+                let session_id = input
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| anyhow!(i18n::t("error.session_not_found")))?;
+                (session_id, None)
+            } else if let Some(session_id) = explicit_session_id {
+                // An explicitly supplied thread id is honoured verbatim; it is
+                // never replaced with another thread or resolved by recency.
+                (session_id, None)
+            } else if let Some(existing) = existing.as_ref() {
+                (existing.session_id.clone(), None)
+            } else {
+                let session = build_dedicated_cron_session(
+                    user_id,
+                    scoped_agent_id.as_deref(),
+                    None,
+                    input.name.as_deref(),
+                    now,
+                );
+                let session_id = session.session_id.clone();
+                (session_id, Some(session))
+            };
             if let Some(mut record) = existing {
                 let expected = record.clone();
                 if input.workspace_id.is_some() {
@@ -317,7 +350,7 @@ pub async fn handle_cron_action(
                     now,
                     true,
                 )?;
-                if let Some(session) = workspace_session {
+                if let Some(session) = pending_session {
                     let storage = storage.clone();
                     run_cron_db("cron.action.dedupe_workspace_session", move || {
                         storage.upsert_chat_session(&session)
@@ -349,7 +382,7 @@ pub async fn handle_cron_action(
                 now,
                 input,
             )?;
-            if let Some(session) = workspace_session {
+            if let Some(session) = pending_session {
                 let storage = storage.clone();
                 run_cron_db("cron.action.create_workspace_session", move || {
                     storage.upsert_chat_session(&session)
@@ -369,6 +402,12 @@ pub async fn handle_cron_action(
         }
         "update" => {
             let mut input = payload.job.ok_or_else(|| anyhow!("job required"))?;
+            let requested_session_id = input
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
             let job_id = input
                 .job_id
                 .as_deref()
@@ -391,7 +430,7 @@ pub async fn handle_cron_action(
             if !cron_job_matches_agent_scope(&record, scoped_agent_id.as_deref()) {
                 return Err(anyhow!(i18n::t("error.task_not_found")));
             }
-            let workspace_session = prepare_cron_workspace(
+            let mut pending_session = prepare_cron_workspace(
                 storage.clone(),
                 user_id,
                 &mut input,
@@ -402,13 +441,56 @@ pub async fn handle_cron_action(
             if input.workspace_id.is_some() {
                 record.agent_id = None;
             }
-            let fallback_session_id = record.session_id.clone();
-            let job_session_id = input
-                .session_id
+            let effective_agent_id = if input.workspace_id.is_some() {
+                None
+            } else {
+                scoped_agent_id
+                    .clone()
+                    .or_else(|| normalize_agent_id(record.agent_id.as_deref()))
+            };
+            let prepared_session_id = pending_session
                 .as_ref()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .unwrap_or(fallback_session_id);
+                .map(|session| session.session_id.clone());
+            let job_session_id = if let Some(session_id) = prepared_session_id {
+                session_id
+            } else if input.workspace_id.is_some() {
+                input
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| anyhow!(i18n::t("error.session_not_found")))?
+            } else if let Some(session_id) = requested_session_id {
+                // An explicitly supplied thread id is honoured verbatim; it is
+                // never replaced with another thread or resolved by recency.
+                session_id
+            } else {
+                match validate_cron_bound_session(
+                    storage.clone(),
+                    user_id,
+                    &record.session_id,
+                    effective_agent_id.as_deref(),
+                )
+                .await?
+                {
+                    Some(bound) => bound.session_id,
+                    None => {
+                        // Legacy jobs could carry a fabricated or archived thread.
+                        // Editing without an explicit id rebinds a real task thread.
+                        let session = build_dedicated_cron_session(
+                            user_id,
+                            effective_agent_id.as_deref(),
+                            None,
+                            input.name.as_deref().or(record.name.as_deref()),
+                            now,
+                        );
+                        let session_id = session.session_id.clone();
+                        pending_session = Some(session);
+                        session_id
+                    }
+                }
+            };
             apply_job_patch(
                 &mut record,
                 &input,
@@ -417,7 +499,7 @@ pub async fn handle_cron_action(
                 now,
                 false,
             )?;
-            if let Some(session) = workspace_session {
+            if let Some(session) = pending_session {
                 let storage = storage.clone();
                 run_cron_db("cron.action.update_workspace_session", move || {
                     storage.upsert_chat_session(&session)
@@ -1331,28 +1413,81 @@ async fn prepare_cron_workspace(
             return Ok(None);
         }
     }
-    let session_id = format!("cron_{}", Uuid::new_v4().simple());
-    input.session_id = Some(session_id.clone());
+    let session =
+        build_dedicated_cron_session(user_id, None, workspace_id, input.name.as_deref(), now);
+    input.session_id = Some(session.session_id.clone());
     input.agent_id = None;
-    Ok(Some(ChatSessionRecord {
-        session_id,
+    Ok(Some(session))
+}
+
+fn build_dedicated_cron_session(
+    user_id: &str,
+    agent_id: Option<&str>,
+    workspace_id: Option<String>,
+    name: Option<&str>,
+    now: f64,
+) -> ChatSessionRecord {
+    ChatSessionRecord {
+        session_id: format!("cron_{}", Uuid::new_v4().simple()),
         user_id: user_id.to_string(),
-        title: input
-            .name
-            .clone()
+        title: name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
             .unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_string()),
         status: "active".to_string(),
         created_at: now,
         updated_at: now,
         last_message_at: now,
-        agent_id: None,
+        agent_id: agent_id.map(|value| value.to_string()),
         workspace_id,
         tool_overrides: Vec::new(),
         parent_session_id: None,
         parent_message_id: None,
         spawn_label: None,
         spawned_by: None,
-    }))
+    }
+}
+
+fn resolve_cron_bound_session(
+    storage: &dyn StorageBackend,
+    user_id: &str,
+    session_id: &str,
+    agent_id: Option<&str>,
+) -> Result<Option<ChatSessionRecord>> {
+    // Jobs bind to a task thread, never to the latest viewed/active agent thread.
+    let Some(record) = storage
+        .get_chat_session(user_id, session_id.trim())?
+        .filter(|record| !record.status.eq_ignore_ascii_case("archived"))
+    else {
+        return Ok(None);
+    };
+    if normalize_agent_id(record.agent_id.as_deref()) != normalize_agent_id(agent_id) {
+        return Err(anyhow!(
+            "scheduled task agent does not match its bound thread"
+        ));
+    }
+    Ok(Some(record))
+}
+
+async fn validate_cron_bound_session(
+    storage: Arc<dyn StorageBackend>,
+    user_id: &str,
+    session_id: &str,
+    agent_id: Option<&str>,
+) -> Result<Option<ChatSessionRecord>> {
+    let cleaned_user = user_id.trim().to_string();
+    let cleaned_session = session_id.trim().to_string();
+    let expected_agent = normalize_agent_id(agent_id);
+    run_cron_db("cron.action.validate_session", move || {
+        resolve_cron_bound_session(
+            storage.as_ref(),
+            &cleaned_user,
+            &cleaned_session,
+            expected_agent.as_deref(),
+        )
+    })
+    .await
 }
 
 fn resolve_cron_session_routing(
@@ -1378,17 +1513,13 @@ fn resolve_cron_delivery_session_id(
     storage: &dyn StorageBackend,
     job: &CronJobRecord,
 ) -> Result<String> {
-    // Jobs bind to a task thread, never to the latest viewed/active agent thread.
-    let record = storage
-        .get_chat_session(&job.user_id, job.session_id.trim())?
-        .filter(|record| !record.status.eq_ignore_ascii_case("archived"))
-        .ok_or_else(|| anyhow!(i18n::t("error.session_not_found")))?;
-    if normalize_agent_id(record.agent_id.as_deref()) != normalize_agent_id(job.agent_id.as_deref())
-    {
-        return Err(anyhow!(
-            "scheduled task agent does not match its bound thread"
-        ));
-    }
+    let record = resolve_cron_bound_session(
+        storage,
+        &job.user_id,
+        &job.session_id,
+        job.agent_id.as_deref(),
+    )?
+    .ok_or_else(|| anyhow!(i18n::t("error.session_not_found")))?;
     Ok(record.session_id)
 }
 
@@ -3849,6 +3980,8 @@ mod tests {
             .expect("run session still readable by id");
         assert_eq!(archived.status, "archived");
     }
+
+    mod task_binding;
 
     fn build_chat_session(session_id: &str, agent_id: &str, now: f64) -> ChatSessionRecord {
         ChatSessionRecord {

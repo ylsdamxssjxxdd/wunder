@@ -9,6 +9,11 @@ pub(super) fn bounded_completion(payload: Value) -> Value {
     }
     let dispatch = &payload["dispatch"];
     let mut compact = compact_item(dispatch);
+    for key in ["error", "answer"] {
+        if let Some(text) = dispatch.get(key).and_then(Value::as_str) {
+            compact[key] = json!(text.chars().take(256).collect::<String>());
+        }
+    }
     for key in [
         "total",
         "done_total",
@@ -30,7 +35,7 @@ pub(super) fn bounded_completion(payload: Value) -> Value {
     }
     json!({
         "kind":"subagent_auto_wake", "truncated":true,
-        "instruction":"Background work completed. This is a compact notice; use subagent_control status/history with the dispatch or session references to retrieve full results.",
+        "instruction":"This is a completion preview. Use subagent_control status with run_id or dispatch_id for outcomes, and history with session_id for the original message.",
         "dispatch":compact
     })
 }

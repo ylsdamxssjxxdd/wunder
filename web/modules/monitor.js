@@ -66,10 +66,11 @@ const USER_DASHBOARD_TTL_MS = 60 * 1000;
 const DEFAULT_LOG_CLEANUP_HOURS = 24;
 // 热力图需要区分常见文件操作工具的图标，避免全部显示为同一文件样式
 // 线程状态环图配色与图例配置
-const STATUS_CHART_COLORS = ["#38bdf8", "#f59e0b", "#22c55e", "#fb7185", "#94a3b8"];
+const STATUS_CHART_COLORS = ["#38bdf8", "#a78bfa", "#f59e0b", "#22c55e", "#fb7185", "#94a3b8"];
 const STATUS_CHART_EMPTY_COLOR = "#ffffff";
 const getStatusLegend = () => [
   t("monitor.status.active"),
+  t("monitor.status.waiting"),
   t("monitor.status.queued"),
   t("monitor.status.finished"),
   t("monitor.status.failed"),
@@ -82,6 +83,7 @@ let openStatusKey = null;
 // 线程状态图例与后端状态字段映射，便于点击后过滤记录
 const getStatusLabelToKey = () => ({
   [t("monitor.status.active")]: "active",
+  [t("monitor.status.waiting")]: "waiting",
   [t("monitor.status.queued")]: "queued",
   [t("monitor.status.finished")]: "finished",
   [t("monitor.status.failed")]: "error",
@@ -486,11 +488,25 @@ const applyMonitorTimeFilter = async (options = {}) => {
   if (!elements.monitorTimeFilterToggle || !elements.monitorTimeStart || !elements.monitorTimeEnd) {
     return;
   }
-  state.monitor.timeFilter = {
+  const nextFilter = {
     enabled: Boolean(elements.monitorTimeFilterToggle.checked),
     start: String(elements.monitorTimeStart.value || ""),
     end: String(elements.monitorTimeEnd.value || ""),
   };
+  const previousFilter = state.monitor.timeFilter || {};
+  const filterChanged =
+    Boolean(previousFilter.enabled) !== nextFilter.enabled ||
+    String(previousFilter.start || "") !== nextFilter.start ||
+    String(previousFilter.end || "") !== nextFilter.end;
+  state.monitor.timeFilter = nextFilter;
+  if (filterChanged) {
+    state.monitor.tokenDeltas = [];
+    state.monitor.tokenUsageBySession = {};
+    if (state.monitor.pagination) {
+      state.monitor.pagination.activePage = 1;
+      state.monitor.pagination.statusPage = 1;
+    }
+  }
   state.monitor.tokenZoomLocked = false;
   syncMonitorTimeFilterInputs();
   updateMonitorChartTitles();
@@ -506,7 +522,7 @@ const applyMonitorTimeFilter = async (options = {}) => {
   }
   if (refresh) {
     try {
-      await loadMonitorData();
+      await loadMonitorData({ force: true });
     } catch (error) {
       appendLog(t("monitor.refreshFailed", { message: error.message }));
     }
@@ -751,7 +767,14 @@ const recordTokenDeltas = (sessions) => {
     const delta = current - previous;
     if (delta > 0) {
       const timestamp = resolveSessionTimestamp(session) || Date.now();
-      state.monitor.tokenDeltas.push({ timestamp, value: delta });
+      const range = resolveMonitorTimeFilterRange();
+      const windowMs = getMonitorTimeRangeMs();
+      const inRange = range
+        ? timestamp >= range.start && timestamp <= range.end
+        : !windowMs || timestamp >= Date.now() - windowMs;
+      if (inRange) {
+        state.monitor.tokenDeltas.push({ timestamp, value: delta });
+      }
     }
     usageMap[sessionId] = current;
   });
@@ -779,7 +802,10 @@ const pruneTokenDeltas = (nowMs) => {
   }
   const filtered = deltas.filter((item) => {
     const timestamp = Number(item?.timestamp);
-    return Number.isFinite(timestamp) && timestamp >= cutoff;
+    if (!Number.isFinite(timestamp) || timestamp < cutoff) {
+      return false;
+    }
+    return !timeRange || timestamp <= timeRange.end;
   });
   if (filtered.length !== deltas.length) {
     state.monitor.tokenDeltas = filtered;
@@ -1916,27 +1942,22 @@ const resolveSessionTimestamp = (session) => {
 };
 
 const filterSessionsByInterval = (sessions) => {
+  const list = sessions || [];
   const timeRange = resolveMonitorTimeFilterRange();
   if (timeRange) {
-    return (sessions || []).filter((session) => {
+    return list.filter((session) => {
       const timestamp = resolveSessionTimestamp(session);
-      if (!timestamp) {
-        return true;
-      }
-      return timestamp >= timeRange.start && timestamp <= timeRange.end;
+      return Number.isFinite(timestamp) && timestamp >= timeRange.start && timestamp <= timeRange.end;
     });
   }
   const windowMs = getMonitorTimeRangeMs();
   if (!windowMs) {
-    return sessions || [];
+    return list;
   }
   const cutoff = Date.now() - windowMs;
-  return (sessions || []).filter((session) => {
+  return list.filter((session) => {
     const timestamp = resolveSessionTimestamp(session);
-    if (!timestamp) {
-      return true;
-    }
-    return timestamp >= cutoff;
+    return Number.isFinite(timestamp) && timestamp >= cutoff;
   });
 };
 
@@ -2021,7 +2042,8 @@ const renderTokenTrendChart = () => {
   }
 };
 
-const ACTIVE_STATUSES = new Set(["running", "cancelling", "waiting"]);
+const ACTIVE_STATUSES = new Set(["running", "cancelling"]);
+const WAITING_STATUSES = new Set(["waiting"]);
 const QUEUED_STATUSES = new Set(["queued"]);
 const TERMINAL_STATUSES = new Set(["finished", "error", "cancelled"]);
 
@@ -2034,6 +2056,9 @@ const statusMatches = (status, key) => {
   const normalized = normalizeSessionStatus(status);
   if (key === "active") {
     return ACTIVE_STATUSES.has(normalized);
+  }
+  if (key === "waiting") {
+    return WAITING_STATUSES.has(normalized);
   }
   if (key === "queued") {
     return QUEUED_STATUSES.has(normalized);
@@ -2048,6 +2073,7 @@ const statusMatches = (status, key) => {
 const resolveStatusCounts = (sessions) => {
   const counts = {
     active: 0,
+    waiting: 0,
     queued: 0,
     finished: 0,
     error: 0,
@@ -2057,6 +2083,10 @@ const resolveStatusCounts = (sessions) => {
     const status = normalizeSessionStatus(session?.status);
     if (statusMatches(status, "active")) {
       counts.active += 1;
+      return;
+    }
+    if (statusMatches(status, "waiting")) {
+      counts.waiting += 1;
       return;
     }
     if (statusMatches(status, "queued")) {
@@ -2075,10 +2105,11 @@ const resolveStatusCounts = (sessions) => {
 };
 
 const buildStatusChartData = (counts) => {
-  const [activeLabel, queuedLabel, finishedLabel, failedLabel, cancelledLabel] =
+  const [activeLabel, waitingLabel, queuedLabel, finishedLabel, failedLabel, cancelledLabel] =
     getStatusLegend();
   const raw = [
     { value: counts.active, name: activeLabel, statusKey: "active" },
+    { value: counts.waiting, name: waitingLabel, statusKey: "waiting" },
     { value: counts.queued, name: queuedLabel, statusKey: "queued" },
     { value: counts.finished, name: finishedLabel, statusKey: "finished" },
     { value: counts.error, name: failedLabel, statusKey: "error" },
@@ -2129,6 +2160,7 @@ const renderServiceStatusChart = (service, sessions) => {
     ? resolveStatusCounts(sessions)
     : {
         active: Number(service?.active_sessions) || 0,
+        waiting: Number(service?.waiting_sessions) || 0,
         queued: Number(service?.queued_sessions) || 0,
         finished: Number(service?.finished_sessions) || 0,
         error: Number(service?.error_sessions) || 0,
@@ -2277,7 +2309,7 @@ const normalizeMonitorSessionStatusFilter = (value) => {
     .trim()
     .toLowerCase();
   if (
-    ["all", "active", "queued", "history", "finished", "error", "cancelled"].includes(
+    ["all", "active", "waiting", "queued", "history", "finished", "error", "cancelled"].includes(
       normalized
     )
   ) {
@@ -2329,6 +2361,9 @@ const filterSessionsByStatus = (sessions) => {
   }
   if (filter === "active") {
     return (sessions || []).filter((session) => statusMatches(session?.status, "active"));
+  }
+  if (filter === "waiting") {
+    return (sessions || []).filter((session) => statusMatches(session?.status, "waiting"));
   }
   if (filter === "queued") {
     return (sessions || []).filter((session) => statusMatches(session?.status, "queued"));
@@ -2505,7 +2540,11 @@ const renderMonitorTable = (body, emptyNode, sessions, options = {}) => {
     elapsedCell.textContent = formatDuration(session.elapsed_s);
     const actionCell = document.createElement("td");
     appendQueuePriorityAction(actionCell, session, loadMonitorData);
-    if (statusMatches(session.status, "active") || statusMatches(session.status, "queued")) {
+    if (
+      statusMatches(session.status, "active") ||
+      statusMatches(session.status, "waiting") ||
+      statusMatches(session.status, "queued")
+    ) {
       const btn = document.createElement("button");
       btn.className = "danger";
       btn.textContent = t("monitor.actions.cancel");
@@ -2547,7 +2586,8 @@ const renderMonitorSessions = (sessions) => {
     return;
   }
   syncMonitorSessionFilterInputs();
-  const filteredByUser = filterSessionsByUser(sessions || []);
+  const filteredByInterval = filterSessionsByInterval(sessions || []);
+  const filteredByUser = filterSessionsByUser(filteredByInterval);
   const filteredByStatus = filterSessionsByStatus(filteredByUser);
   const filteredByFeedback = filterSessionsByFeedback(filteredByStatus);
   const activePage = resolveMonitorPageSlice(filteredByFeedback, "activePage");
@@ -2906,7 +2946,7 @@ const openMonitorStatusModal = (statusKey, label = "") => {
   closeMonitorDetail();
   closeMonitorToolModal();
   const displayLabel = label || getStatusLegend()[
-    ["active", "queued", "finished", "error", "cancelled"].indexOf(key)
+    ["active", "waiting", "queued", "finished", "error", "cancelled"].indexOf(key)
   ] || key;
   openStatusKey = key;
   if (elements.monitorStatusTitle) {
@@ -2925,8 +2965,16 @@ const closeMonitorStatusModal = () => {
 };
 
 export const loadMonitorData = async (options = {}) => {
+  const force = Boolean(options?.force);
   if (monitorLoadPromise) {
-    return monitorLoadPromise;
+    if (!force) {
+      return monitorLoadPromise;
+    }
+    try {
+      await monitorLoadPromise;
+    } catch (error) {
+      // 等待失败的旧请求结束，再按最新筛选重新加载。
+    }
   }
   monitorLoadPromise = (async () => {
     ensureMonitorState();

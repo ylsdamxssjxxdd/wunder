@@ -308,7 +308,7 @@
             </div>
 
             <ContextWindowCard
-              v-if="!sendRemote"
+              v-if="!sendRemote && contextCardOpen"
               v-model:open="contextCardOpen"
               :session-id="targetSessionId"
               :observed="contextUsage.ratio !== null"
@@ -340,7 +340,7 @@ import { ElMessage } from 'element-plus';
 import ComposerPresetQuestions from '@/components/chat/ComposerPresetQuestions.vue';
 import ComposerStatusBar from '@/components/chat/ComposerStatusBar.vue';
 import ContextUsageIcon from '@/components/chat/ContextUsageIcon.vue';
-import ContextWindowCard from '@/components/chat/ContextWindowCard.vue';
+import { ContextWindowCard } from '@/views/messenger/lazyPanels';
 import ModelPickerPopover from '@/components/chat/ModelPickerPopover.vue';
 
 import { processChatMediaAttachment } from '@/api/chat';

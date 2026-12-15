@@ -34,7 +34,6 @@ import { useMessengerInteractionBlocker } from '@/views/messenger/interactionBlo
 import { resolveAgentConfiguredAbilityNames, resolveAgentOverviewAbilityCounts } from '@/views/messenger/agentOverviewAbilities';
 import MessengerDialogsHost from '@/views/messenger/sections/MessengerDialogsHost.vue';
 import ChatComposer from '@/components/chat/ChatComposer.vue';
-import MessageToolWorkflow from '@/components/chat/MessageToolWorkflow.vue';
 import {
   InquiryPanel,
   MessageFeedbackActions,
@@ -268,7 +267,6 @@ export function useMessengerViewController(): Record<string, any> {
     MessageFeedbackActions,
     MessageKnowledgeCitation,
     MessageThinking,
-    MessageToolWorkflow,
     MESSENGER_RIGHT_DOCK_WIDTH_STORAGE_KEY,
     MESSENGER_SEND_KEY_STORAGE_KEY,
     MESSENGER_UI_FONT_SIZE_STORAGE_KEY,

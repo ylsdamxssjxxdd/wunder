@@ -1,4 +1,4 @@
-use super::{error_response, now_ts};
+use super::error_response;
 use crate::api::user_context::resolve_user;
 use crate::core::blocking;
 use crate::i18n;
@@ -7,15 +7,15 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::{routing::get, Json, Router};
-use chrono::{Local, TimeZone};
+use chrono::Local;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tracing::warn;
 
-/// 53 weekly columns x 7 days is the widest grid the UI renders.
-const DEFAULT_ACTIVITY_DAYS: i64 = 371;
-const MAX_ACTIVITY_DAYS: i64 = 378;
+use wunder_core::activity::{
+    activity_window_start as resolve_since_at, DEFAULT_ACTIVITY_DAYS, MAX_ACTIVITY_DAYS,
+};
 
 pub(super) fn router() -> Router<Arc<AppState>> {
     Router::new().route("/wunder/chat/activity/daily", get(daily_activity))
@@ -25,15 +25,6 @@ pub(super) fn router() -> Router<Arc<AppState>> {
 struct DailyActivityQuery {
     #[serde(default)]
     days: Option<i64>,
-}
-
-fn resolve_since_at(today: chrono::NaiveDate, days: i64) -> f64 {
-    let start_day = today - chrono::Duration::days(days.saturating_sub(1));
-    start_day
-        .and_hms_opt(0, 0, 0)
-        .and_then(|start| Local.from_local_datetime(&start).single())
-        .map(|start| start.timestamp() as f64)
-        .unwrap_or_else(|| now_ts() - (days as f64) * 86_400.0)
 }
 
 fn day_series_to_json(buckets: Vec<(String, i64)>) -> Vec<Value> {
@@ -91,7 +82,7 @@ async fn daily_activity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use chrono::{NaiveDate, TimeZone};
 
     #[test]
     fn daily_activity_window_is_bounded_to_the_grid() {

@@ -4,6 +4,7 @@
 //! modules still re-export the legacy in-crate core surface while the remaining
 //! reverse dependencies are migrated out of `wunder-runtime`.
 
+pub mod activity;
 pub mod approval;
 pub mod atomic_write;
 pub mod auth;

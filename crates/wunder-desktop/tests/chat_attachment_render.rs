@@ -5,7 +5,7 @@
 //! leaves the bubble pasting the path instead of the thumbnail.
 
 use serde_json::Value;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use wunder_desktop::{args::DesktopArgs, NativeChatAttachment, NativeChatInput, NativeDesktop};
 
 /// One runtime per home at a time: the second initializer in the same home

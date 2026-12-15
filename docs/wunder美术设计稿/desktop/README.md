@@ -94,6 +94,6 @@
 
 - 所有分页使用 Edge 按原始 1600px 宽渲染，检查文字溢出、卡片遮挡、真实图标与状态。
 - 源文件保留 `assets/app-icon.png` 外链；发布时 `build_docs_site.py` 自动内嵌为 data URI。
-- 桌面版帮助不内嵌本稿预览图，使用真实界面截图 `crates/wunder-desktop/frontend/assets/help/art/ui-overview.png`；本稿只服务设计对照与文档站画廊。
+- 桌面版帮助不内嵌本稿预览图，与安卓版共用 `docs/images/` 的配图；本稿只服务设计对照与文档站画廊。
 - 若在 Inkscape/Figma 中编辑，保留 `defs` 与命名分组；避免将文字转曲，除非确定不再修改文案。
 

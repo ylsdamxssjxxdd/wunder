@@ -18,7 +18,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64};
@@ -4106,7 +4105,7 @@ fn workspace_single_root_enabled() -> bool {
     }
     #[cfg(not(test))]
     {
-        let Some(raw) = env::var(WORKSPACE_SINGLE_ROOT_ENV).ok() else {
+        let Some(raw) = std::env::var(WORKSPACE_SINGLE_ROOT_ENV).ok() else {
             return false;
         };
         matches!(

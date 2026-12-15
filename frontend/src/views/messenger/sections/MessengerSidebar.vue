@@ -234,7 +234,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import MessengerThreadTree from './MessengerThreadTree.vue';
 import InterlinkThreadTree from '@/views/messenger/interlink/InterlinkThreadTree.vue';
-import WorkspaceFilesPanel from '@/views/messenger/workspace/WorkspaceFilesPanel.vue';
+import { WorkspaceFilesPanel } from '@/views/messenger/lazyPanels';
 import { useInterlinkNodes } from '@/views/messenger/interlink/useInterlinkNodes';
 import { useInterlinkShadow } from '@/views/messenger/interlink/useInterlinkShadow';
 import { useInterlinkNodeTarget } from '@/views/messenger/interlink/interlinkNodeTarget';

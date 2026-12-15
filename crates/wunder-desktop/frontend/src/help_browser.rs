@@ -1,6 +1,6 @@
 //! 帮助文档控制器：内嵌 Markdown 手册，投影成聊天正文同一个 `[MdBlock]` 模型。
 //!
-//! 手册的正文、目录、索引与搜索都由 `assets/help/manual.{zh,en}.md` 提供：
+//! 手册的正文、目录、索引与搜索都由 `crates/shared/help/manual.{zh,en}.md` 提供：
 //! 每个主题由一行 `<!-- topic ... -->` 元数据分隔，其余内容是标准 Markdown。
 //! 控制器读一次手册，切出主题；打开主题时用 `src/md/` 投影一次，交给
 //! `ui/help_document.slint` 的 `BlockView` 排版。选区、复制与右键菜单复用
@@ -90,9 +90,9 @@ impl Manual {
     /// 按界面语言加载内嵌 Markdown 手册。
     pub fn load(zh: bool) -> Self {
         let raw = if zh {
-            include_str!("../assets/help/manual.zh.md")
+            include_str!("../../../../crates/shared/help/manual.zh.md")
         } else {
-            include_str!("../assets/help/manual.en.md")
+            include_str!("../../../../crates/shared/help/manual.en.md")
         };
         let mut topics: Vec<Topic> = Vec::new();
         let mut current: Option<Topic> = None;
@@ -184,13 +184,13 @@ fn searchable_text(topic: &Topic) -> String {
 /// 手册只放真实界面截图，不再内嵌美术设计稿预览。
 fn help_image(slug: &str) -> Option<&'static [u8]> {
     Some(match slug {
-        "wunder-pupa" => include_bytes!("../assets/help/art/wunder-pupa.png"),
-        "wunder-hive" => include_bytes!("../assets/help/art/wunder-hive.png"),
-        "wunder-servo" => include_bytes!("../assets/help/art/wunder-servo.png"),
-        "wunder-bridge" => include_bytes!("../assets/help/art/wunder-bridge.png"),
-        "wunder-cocoon" => include_bytes!("../assets/help/art/wunder-cocoon.png"),
-        "wunder-cocoon-settings" => include_bytes!("../assets/help/art/wunder-cocoon-settings.png"),
-        "wunder-architecture" => include_bytes!("../assets/help/art/wunder-architecture.png"),
+        "wunder-pupa" => include_bytes!("../../../../docs/images/wunder-pupa.png"),
+        "wunder-hive" => include_bytes!("../../../../docs/images/wunder-hive.png"),
+        "wunder-servo" => include_bytes!("../../../../docs/images/wunder-servo.png"),
+        "wunder-bridge" => include_bytes!("../../../../docs/images/wunder-bridge.png"),
+        "wunder-cocoon" => include_bytes!("../../../../docs/images/wunder-cocoon.png"),
+        "wunder-cocoon-settings" => include_bytes!("../../../../docs/images/wunder-cocoon-settings.png"),
+        "wunder-architecture" => include_bytes!("../../../../docs/images/wunder-architecture.png"),
         _ => return None,
     })
 }

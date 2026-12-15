@@ -67,19 +67,26 @@ require_plain_xz "$DEST_ASSETS/rootfs.tar.xz"
 cp -f "$LIBS/liboperit_proot.so" "$DEST_LIBS/liboperit_proot.so"
 cp -f "$LIBS/liboperit_loader.so" "$DEST_LIBS/liboperit_loader.so"
 cp -f "$LIBS/libbusybox.so" "$DEST_LIBS/libbusybox.so"
-chmod 644 "$DEST_ASSETS"/* "$DEST_LIBS"/liboperit_*.so
+# Only change the files just staged. A second run already has a packs/ directory.
+chmod 644 "$DEST_ASSETS/rootfs.tar.xz" "$DEST_LIBS"/liboperit_*.so
 
 # Offline tool pack: python3, git, ripgrep, ffmpeg and 7zip overlaid on the
 # same rootfs. Built by builders/build-android-ubuntu-pack.sh so the APK needs
 # no network at install time.
 PACKS="${WUNDER_PACKS_SRC:-}"
 if [ -n "$PACKS" ]; then
-    if [ ! -f "$PACKS/common.tar.xz" ]; then
-        echo "missing input: $PACKS/common.tar.xz" >&2
+    # The pack builder includes the ABI; pre-staged bundles omit it.
+    common_pack="$PACKS/common.tar.xz"
+    if [ ! -f "$common_pack" ]; then
+        common_pack="$PACKS/common-arm64.tar.xz"
+    fi
+    if [ ! -f "$common_pack" ]; then
+        echo "missing input: $PACKS/common.tar.xz or $common_pack" >&2
         exit 2
     fi
     mkdir -p "$DEST_ASSETS/packs"
-    cp -f "$PACKS/common.tar.xz" "$DEST_ASSETS/packs/common.tar.xz"
+    chmod u+rwx "$DEST_ASSETS/packs"
+    cp -f "$common_pack" "$DEST_ASSETS/packs/common.tar.xz"
     chmod 644 "$DEST_ASSETS/packs/common.tar.xz"
     require_plain_xz "$DEST_ASSETS/packs/common.tar.xz"
     # Browser overlay: Playwright + offline Chromium. Release builds bundle it

@@ -134,6 +134,8 @@ export component MainWindow inherits Window {
     out property <length> composer-editor-width: composer.editor-width;
     out property <length> composer-editor-height: composer.editor-height;
     out property <bool> composer-editor-has-focus: composer.editor-has-focus;
+    out property <int> draft-cursor-offset: composer.editor-cursor-offset;
+    out property <int> draft-anchor-offset: composer.editor-anchor-offset;
     // 计划面板清单卡片的窗口坐标：原生指针过滤器据此判断按下是否落在
     // 卡片和胶囊之外，落在外面就收回，同时不拦截这一下点击。
     out property <bool> plan-card-open: activity-dock.card-open;
@@ -149,6 +151,10 @@ export component MainWindow inherits Window {
         if root.page != DesktopPage.messages || root.settings-open || root.model-sheet-open { return; }
         if root.split-count > 1 { split_workspace.focus-active(); }
         else { composer.focus-editor(); }
+    }
+    public function set-draft-caret(offset: int) {
+        composer.focus-editor();
+        composer.set-editor-caret(offset);
     }
     changed page => { root.focus-input(); }
     changed settings-open => { root.focus-input(); }

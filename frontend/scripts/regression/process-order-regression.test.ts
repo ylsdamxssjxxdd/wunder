@@ -16,16 +16,19 @@ commitThreadView(key, { session_id: key, epoch: 1, view_seq: 1, projection_state
 const tail = (round: number, offset: number, text: string) => applyThreadViewTail(key, {
   item_id: `fixture-order-turn:text-${round}`, field: 'reasoning', offset, text
 });
-tail(2, 5, 'gap');
-assert.equal(threadViewSlots(key)![0].assistant.reasoning_item_id || '', '');
-tail(2, 0, 'Fixture current');
+// A missing opener must not strand the new round. Replaying its first visible chunk is a no-op.
+tail(2, 5, 'Fixture');
+assert.equal(threadViewSlots(key)![0].assistant.reasoning_item_id, 'fixture-order-turn:text-2');
+assert.equal(threadViewSlots(key)![0].assistant.reasoning, 'Fixture');
+tail(2, 5, 'Fixture');
+tail(2, 12, ' current');
 tail(1, 'Fixture current'.length, ' stale');
 assert.equal(threadViewSlots(key)![0].assistant.reasoning, 'Fixture current');
 assert.equal(threadViewSlots(key)![0].assistant.reasoning_item_id, 'fixture-order-turn:text-2');
 applyThreadViewChanges(key, { view_seq: 2, rows: [row(2, 1)] });
 assert.equal(threadViewSlots(key)![0].assistant.reasoning, 'Fixture current');
 assert.equal(threadViewSlots(key)![0].assistant.reasoning_item_id, 'fixture-order-turn:text-2');
-tail(2, 'Fixture current'.length, ' continued');
+tail(2, 5 + 'Fixture current'.length, ' continued');
 assert.equal(threadViewSlots(key)![0].assistant.reasoning, 'Fixture current continued');
 const tool = { item_id: 'fixture-order-turn:tool-first', turn_id: 'fixture-order-turn', kind: 'tool_call', status: 'running', payload: { tool: 'fixture_tool', process_seq: 3, model_round: 2 } };
 assert.equal(applyChatThreadServerEvent({}, key, 'thread_process_item', { data: tool }), true);

@@ -1,4 +1,3 @@
-
 const DEFAULT_FALLBACK_BASE = '/wunder';
 
 type RuntimeConfig = {
@@ -47,42 +46,22 @@ const normalizeConfig = (raw: unknown): RuntimeConfig => {
   };
 };
 
-const mergeDesktopFallback = (runtime: RuntimeConfig): RuntimeConfig => {
-  const desktopRuntime = null;
-  if (!desktopRuntime) {
-    return runtime;
-  }
-  return {
-    api_base: runtime.api_base || desktopRuntime.api_base,
-    ws_base: runtime.ws_base || desktopRuntime.ws_base,
-    token: runtime.token || desktopRuntime.token,
-    user_id: runtime.user_id || desktopRuntime.user_id,
-    mode: runtime.mode || desktopRuntime.mode,
-    workspace_root: runtime.workspace_root || desktopRuntime.workspace_root
-  };
-};
-
 export const loadRuntimeConfig = async (): Promise<RuntimeConfig> => {
   if (loadPromise) {
     return loadPromise;
   }
   loadPromise = (async () => {
-    const desktopRuntime = null;
-    if (desktopRuntime?.api_base || desktopRuntime?.token || desktopRuntime?.user_id) {
-      cachedConfig = mergeDesktopFallback(normalizeConfig(desktopRuntime));
-      return cachedConfig;
-    }
     try {
       const response = await fetch('/config.json', { cache: 'no-store' });
       if (!response.ok) {
-        cachedConfig = mergeDesktopFallback({ ...EMPTY_RUNTIME });
+        cachedConfig = { ...EMPTY_RUNTIME };
         return cachedConfig;
       }
       const payload = await response.json();
-      cachedConfig = mergeDesktopFallback(normalizeConfig(payload));
+      cachedConfig = normalizeConfig(payload);
       return cachedConfig;
     } catch {
-      cachedConfig = mergeDesktopFallback({ ...EMPTY_RUNTIME });
+      cachedConfig = { ...EMPTY_RUNTIME };
       return cachedConfig;
     }
   })();
@@ -92,14 +71,6 @@ export const loadRuntimeConfig = async (): Promise<RuntimeConfig> => {
 export const getRuntimeConfig = (): RuntimeConfig => cachedConfig || { ...EMPTY_RUNTIME };
 
 export const resolveApiBase = (): string => {
-  const desktopRuntime = null;
-  if (desktopRuntime) {
-    const localWebBase = (desktopRuntime.web_base || window.location.origin || '').replace(/\/+$/, '');
-    if (localWebBase) {
-      return `${localWebBase}/wunder`;
-    }
-  }
-
   const runtime = cachedConfig?.api_base;
   if (runtime) {
     return runtime;

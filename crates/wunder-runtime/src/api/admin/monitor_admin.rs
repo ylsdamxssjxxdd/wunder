@@ -172,15 +172,6 @@ async fn admin_monitor(
     let system = state.monitor.get_system_metrics();
     let system_ms = stage_started_at.elapsed().as_millis();
     stage_started_at = Instant::now();
-    let mut sessions = state.monitor.list_sessions(active_only);
-    let sessions_ms = stage_started_at.elapsed().as_millis();
-    // 线程管理页展示「线程名称」：线程名称即用户在云端版中的会话标题，监控摘要
-    // 本身只带首条问题，这里按所属用户和线程身份批量读取标题回填 thread_name。
-    stage_started_at = Instant::now();
-    attach_thread_names(&state, &mut sessions).await?;
-    let thread_meta_ms = stage_started_at.elapsed().as_millis();
-
-    stage_started_at = Instant::now();
     let mut since_time = None;
     let mut until_time = None;
     let mut recent_window_s = None;
@@ -207,6 +198,18 @@ async fn admin_monitor(
         since_time = Some(now_ts() - window);
     }
     let query_window_ms = stage_started_at.elapsed().as_millis();
+
+    stage_started_at = Instant::now();
+    let mut sessions =
+        state
+            .monitor
+            .list_admin_sessions(active_only, since_time, until_time);
+    let sessions_ms = stage_started_at.elapsed().as_millis();
+    // 线程管理页展示「线程名称」：线程名称即用户在云端版中的会话标题，监控摘要
+    // 本身只带首条问题，这里按所属用户和线程身份批量读取标题回填 thread_name。
+    stage_started_at = Instant::now();
+    attach_thread_names(&state, &mut sessions).await?;
+    let thread_meta_ms = stage_started_at.elapsed().as_millis();
 
     stage_started_at = Instant::now();
     let service = state

@@ -9,9 +9,12 @@ use anyhow::{anyhow, Result};
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use tracing::warn;
 
+mod completions;
+pub(crate) use completions::is_auto_wake_consumed;
+use completions::Completion;
 pub(crate) mod context;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -208,22 +211,24 @@ pub(crate) fn suppress_auto_wake_from_wait_result_with_parent(
     else {
         return;
     };
-    let dispatch_id = normalize_optional(payload.get("dispatch_id").and_then(Value::as_str))
-        .or_else(|| source.iter().find_map(payload_dispatch_id));
-    mark_auto_wake_consumed(&parent_session_id, dispatch_id.as_deref(), None);
-    for item in source {
-        if let Some(run_id) = payload_run_id(item) {
-            mark_auto_wake_consumed(&parent_session_id, None, Some(&run_id));
-        }
+    // A partial wait consumes its selected terminal results, not every run
+    // mentioned by the selector or the batch containing a single queried run.
+    if let Some(key) = Completion::new(
+        &parent_session_id,
+        payload.get("dispatch_id").and_then(Value::as_str),
+        None,
+    ) {
+        key.consume();
     }
-    for run_id in payload
-        .get("run_ids")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        mark_auto_wake_consumed(&parent_session_id, None, Some(run_id));
+    for item in source {
+        if item.get("terminal").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        if let Some(key) =
+            Completion::new(&parent_session_id, None, payload_run_id(item).as_deref())
+        {
+            key.consume();
+        }
     }
 }
 
@@ -699,7 +704,6 @@ pub async fn handle_child_completion(
                 "session_id": child_session_id,
                 "answer": answer,
                 "error": error,
-                "item": runtime_item_payload(parent_item),
             });
             schedule_parent_auto_wake(
                 orchestrator,
@@ -715,7 +719,8 @@ pub async fn handle_child_completion(
         return;
     };
 
-    let dispatch_key = dispatch_guard_key(&cleaned_parent, Some(dispatch_id), None);
+    let dispatch_key =
+        Completion::new(&cleaned_parent, Some(dispatch_id), None).expect("nonempty dispatch");
     let items = match list_dispatch_runtime_items(
         storage.as_ref(),
         monitor.as_deref(),
@@ -742,7 +747,7 @@ pub async fn handle_child_completion(
     if !progress.completion_reached {
         return;
     }
-    if !mark_dispatch_once(&dispatch_key) {
+    if !dispatch_key.begin_dispatch_finish() {
         return;
     }
 
@@ -987,26 +992,19 @@ fn schedule_parent_auto_wake(
         .clone()
         .or_else(|| payload_dispatch_id(&payload));
     let auto_wake_run_id = payload_run_id(&payload);
-    if is_auto_wake_consumed(
+    let Some(wake_key) = Completion::new(
         &parent_session_id,
         auto_wake_dispatch_id.as_deref(),
         auto_wake_run_id.as_deref(),
-    ) {
+    ) else {
+        warn!("subagent completion missing run or dispatch identity");
+        return;
+    };
+    if !wake_key.begin_delivery() {
         return;
     }
-    let wake_key = dispatch_guard_key(
-        &parent_session_id,
-        dispatch.dispatch_id.as_deref(),
-        Some(dispatch.parent_turn_ref.as_deref().unwrap_or("__single__")),
-    );
-    if !mark_wake_once(&wake_key) {
-        return;
-    }
+    let message_id = wake_key.message_id();
     let payload = message_payload::bounded_completion(build_auto_wake_payload(payload, &dispatch));
-    let message_id = auto_wake_run_id
-        .clone()
-        .map(|id| format!("completion_{id}"))
-        .unwrap_or_else(|| format!("completion_{}", uuid::Uuid::new_v4().simple()));
     // 父线程正在跑：完成结果进当前轮的邮箱，在下一个模型轮次作为隐藏观测注入，
     // 不另起一条用户气泡；线程空闲或邮箱已关闭时才走持久唤醒。
     let message = crate::services::runtime::thread::mailbox::AgentMessage {
@@ -1039,7 +1037,7 @@ fn schedule_parent_auto_wake(
                 "build parent auto wake request failed: parent_session_id={}, error={err}",
                 parent_session_id
             );
-            unmark_wake_once(&wake_key);
+            wake_key.delivery_failed();
             return;
         }
     };
@@ -1066,7 +1064,7 @@ fn schedule_parent_auto_wake(
                     "inspect parent auto wake gate failed before run: parent_session_id={}, error={err}",
                     parent_session_id
                 );
-                unmark_wake_once(&wake_key);
+                wake_key.delivery_failed();
                 return;
             }
         }
@@ -1102,7 +1100,7 @@ fn schedule_parent_auto_wake(
                 "run parent auto wake failed: parent_session_id={}, error={err}",
                 parent_session_id
             );
-            unmark_wake_once(&wake_key);
+            wake_key.delivery_failed();
         }
     });
 }
@@ -1902,101 +1900,6 @@ impl RemainingAction {
             RemainingAction::Close => "close",
         }
     }
-}
-
-fn dispatch_guard_key(
-    parent_session_id: &str,
-    dispatch_id: Option<&str>,
-    suffix: Option<&str>,
-) -> String {
-    let dispatch_id = dispatch_id.unwrap_or("__single__");
-    let suffix = suffix.unwrap_or("__default__");
-    format!("{parent_session_id}::{dispatch_id}::{suffix}")
-}
-
-fn dispatch_once_registry() -> &'static Mutex<HashSet<String>> {
-    static REGISTRY: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-fn wake_once_registry() -> &'static Mutex<HashSet<String>> {
-    static REGISTRY: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-fn auto_wake_consumed_registry() -> &'static Mutex<HashSet<String>> {
-    static REGISTRY: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-fn auto_wake_consumed_key(
-    parent_session_id: &str,
-    discriminator: &str,
-    value: &str,
-) -> Option<String> {
-    let parent_session_id = parent_session_id.trim();
-    let discriminator = discriminator.trim();
-    let value = value.trim();
-    if parent_session_id.is_empty() || discriminator.is_empty() || value.is_empty() {
-        return None;
-    }
-    Some(format!("{parent_session_id}::{discriminator}::{value}"))
-}
-
-fn mark_auto_wake_consumed(
-    parent_session_id: &str,
-    dispatch_id: Option<&str>,
-    run_id: Option<&str>,
-) {
-    let registry = auto_wake_consumed_registry();
-    let mut guard = registry
-        .lock()
-        .expect("auto wake consumed registry poisoned");
-    if let Some(key) =
-        dispatch_id.and_then(|value| auto_wake_consumed_key(parent_session_id, "dispatch", value))
-    {
-        guard.insert(key);
-    }
-    if let Some(key) =
-        run_id.and_then(|value| auto_wake_consumed_key(parent_session_id, "run", value))
-    {
-        guard.insert(key);
-    }
-}
-
-pub(crate) fn is_auto_wake_consumed(
-    parent_session_id: &str,
-    dispatch_id: Option<&str>,
-    run_id: Option<&str>,
-) -> bool {
-    let registry = auto_wake_consumed_registry();
-    let guard = registry
-        .lock()
-        .expect("auto wake consumed registry poisoned");
-    dispatch_id
-        .and_then(|value| auto_wake_consumed_key(parent_session_id, "dispatch", value))
-        .is_some_and(|key| guard.contains(&key))
-        || run_id
-            .and_then(|value| auto_wake_consumed_key(parent_session_id, "run", value))
-            .is_some_and(|key| guard.contains(&key))
-}
-
-fn mark_dispatch_once(key: &str) -> bool {
-    let registry = dispatch_once_registry();
-    let mut guard = registry.lock().expect("dispatch registry poisoned");
-    guard.insert(key.to_string())
-}
-
-fn mark_wake_once(key: &str) -> bool {
-    let registry = wake_once_registry();
-    let mut guard = registry.lock().expect("wake registry poisoned");
-    guard.insert(key.to_string())
-}
-
-fn unmark_wake_once(key: &str) {
-    let registry = wake_once_registry();
-    let mut guard = registry.lock().expect("wake registry poisoned");
-    guard.remove(key);
 }
 
 #[cfg(test)]

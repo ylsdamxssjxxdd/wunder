@@ -32,8 +32,13 @@ const GIF_FRAME_BUDGET: usize = 24 * 1024 * 1024;
 /// Full worker queues are retried on a slow tick; a permanently saturated
 /// worker releases the subscribers instead of parking them forever.
 const VERSION_CAPACITY: usize = 512;
+const MODEL_SCOPE_CAPACITY: usize = 512;
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 const RETRY_LIMIT: u32 = 50;
+/// Decode failures are retried a bounded number of times per file version
+/// and workspace scope, then reported as an error instead of re-queuing on
+/// every hydration.
+const FAILURE_LIMIT: u32 = 3;
 
 struct Pixels {
     width: u32,
@@ -60,11 +65,29 @@ struct DecodedImage {
 /// only valid while this stamp matches.
 type Stamp = (u64, u128);
 
+/// Workspace scope plus message source. Relative paths in two workspaces or
+/// the same path after a workspace switch never share pixels, in-flight work
+/// or failure history.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ImageKey {
+    scope: String,
+    source: String,
+}
+
+impl ImageKey {
+    fn new(scope: &str, source: &str) -> Self {
+        Self {
+            scope: scope.to_owned(),
+            source: source.to_owned(),
+        }
+    }
+}
+
 struct Job {
     desktop: Arc<NativeDesktop>,
     agent: String,
     sources: Vec<(String, Option<Stamp>)>,
-    result: mpsc::SyncSender<Vec<(String, Option<Stamp>, Option<Decoded>)>>,
+    result: mpsc::SyncSender<Vec<(ImageKey, Option<Stamp>, Option<Decoded>)>>,
 }
 
 struct CacheEntry {
@@ -77,57 +100,93 @@ struct Inflight {
     models: Vec<ModelRc<MdBlock>>,
 }
 
+struct Failure {
+    stamp: Option<Stamp>,
+    attempts: u32,
+}
+
 /// The loader's UI-thread state: pixel cache, LRU order and the models
 /// waiting on each in-flight source.
 #[derive(Default)]
 struct Loader {
-    cache: HashMap<String, CacheEntry>,
-    order: VecDeque<String>,
-    inflight: HashMap<String, Inflight>,
+    cache: HashMap<ImageKey, CacheEntry>,
+    order: VecDeque<ImageKey>,
+    inflight: HashMap<ImageKey, Inflight>,
     /// File version each source was decoded from, kept after the pixels are
     /// evicted: an already painted block can still be recognized as stale
     /// without holding its megabytes of RGBA.
-    versions: HashMap<String, Option<Stamp>>,
+    versions: HashMap<ImageKey, Option<Stamp>>,
+    failures: HashMap<ImageKey, Failure>,
+    /// Workspace scope each block model was most recently hydrated under.
+    model_scopes: HashMap<usize, String>,
 }
 
 impl Loader {
     /// Cache hit for exactly this file version. A changed stamp drops the
     /// entry, so the caller decodes the new bytes instead of showing the
     /// picture that used to live at that path.
-    fn cached(&mut self, source: &str, stamp: Option<&Stamp>) -> Option<DecodedImage> {
-        let entry = self.cache.get(source)?;
+    fn cached(&mut self, key: &ImageKey, stamp: Option<&Stamp>) -> Option<DecodedImage> {
+        let entry = self.cache.get(key)?;
         if entry.stamp.as_ref() != stamp {
-            self.cache.remove(source);
-            if let Some(position) = self.order.iter().position(|key| key == source) {
+            self.cache.remove(key);
+            if let Some(position) = self.order.iter().position(|held| held == key) {
                 self.order.remove(position);
             }
             return None;
         }
         let image = entry.image.clone();
-        if let Some(position) = self.order.iter().position(|key| key == source) {
+        if let Some(position) = self.order.iter().position(|held| held == key) {
             self.order.remove(position);
         }
-        self.order.push_back(source.to_string());
+        self.order.push_back(key.clone());
         Some(image)
     }
 
     /// True when the cached pixels belong to an older version of the file.
     /// Sources without a cache entry claim nothing, so an evicted entry never
     /// forces a needless decode of an already painted block.
-    fn stale(&self, source: &str, stamp: Option<&Stamp>) -> bool {
-        match self.versions.get(source) {
+    fn stale(&self, key: &ImageKey, stamp: Option<&Stamp>) -> bool {
+        match self.versions.get(key) {
             Some(known) => known.as_ref() != stamp,
             None => false,
         }
     }
 
-    fn remember(&mut self, source: String, image: DecodedImage, stamp: Option<Stamp>) {
+    fn failed(&self, key: &ImageKey, stamp: Option<&Stamp>) -> bool {
+        matches!(
+            self.failures.get(key),
+            Some(failure)
+                if failure.stamp.as_ref() == stamp && failure.attempts >= FAILURE_LIMIT
+        )
+    }
+
+    fn record_failure(&mut self, key: ImageKey, stamp: Option<Stamp>) {
+        if let Some(failure) = self.failures.get_mut(&key) {
+            if failure.stamp == stamp {
+                failure.attempts = failure.attempts.saturating_add(1);
+                return;
+            }
+        }
+        self.failures.insert(
+            key,
+            Failure {
+                stamp,
+                attempts: 1,
+            },
+        );
+        if self.failures.len() > VERSION_CAPACITY {
+            self.failures.clear();
+        }
+    }
+
+    fn remember(&mut self, key: ImageKey, image: DecodedImage, stamp: Option<Stamp>) {
         // The composer's data-URL echo is replaced by the durable stored path
         // at the next history refresh; caching megabytes of URL text would
         // only bloat the key space.
-        if source.starts_with("data:") {
+        if key.source.starts_with("data:") {
             return;
         }
+        self.failures.remove(&key);
         let bytes = decoded_bytes(&image);
         let held: usize = self
             .cache
@@ -140,20 +199,26 @@ impl Loader {
             self.cache.clear();
             self.order.clear();
         }
-        self.versions.insert(source.clone(), stamp.clone());
+        self.versions.insert(key.clone(), stamp.clone());
         if self.versions.len() > VERSION_CAPACITY {
             self.versions.clear();
         }
         if self
             .cache
-            .insert(source.clone(), CacheEntry { image, stamp })
+            .insert(
+                key.clone(),
+                CacheEntry {
+                    image,
+                    stamp,
+                },
+            )
             .is_some()
         {
-            if let Some(position) = self.order.iter().position(|key| *key == source) {
+            if let Some(position) = self.order.iter().position(|held| held == &key) {
                 self.order.remove(position);
             }
         }
-        self.order.push_back(source);
+        self.order.push_back(key);
         while self.order.len() > CACHE_CAPACITY {
             let Some(oldest) = self.order.pop_front() else {
                 break;
@@ -229,7 +294,7 @@ fn worker() -> &'static mpsc::SyncSender<Job> {
                     .into_iter()
                     .map(|(source, stamp)| {
                         let pixels = load(&job.desktop, &job.agent, &source);
-                        (source, stamp, pixels)
+                        (ImageKey::new(&job.agent, &source), stamp, pixels)
                     })
                     .collect();
                 let _ = job.result.send(result);
@@ -340,11 +405,32 @@ pub fn hydrate(blocks: &mut Blocks, desktop: Arc<NativeDesktop>, agent: String) 
 ///
 /// Versions come from file metadata only and each source is stat'ed once per
 /// call, so repeated publishes of the same history stay cheap.
+fn model_identity(model: &ModelRc<MdBlock>) -> usize {
+    model.as_any() as *const _ as *const () as usize
+}
+
+fn clear_image(block: &mut MdBlock) {
+    block.image = slint::Image::default();
+    block.image_width = 0.0;
+    block.image_height = 0.0;
+    block.image_frames = ModelRc::default();
+    block.frame_delays = ModelRc::default();
+    block.image_error = false;
+}
+
 pub fn hydrate_model(model: slint::ModelRc<MdBlock>, desktop: Arc<NativeDesktop>, agent: String) {
     let mut to_fetch: Vec<(String, Option<Stamp>)> = Vec::new();
     let mut stamps: HashMap<String, Option<Stamp>> = HashMap::new();
+    let model_id = model_identity(&model);
     LOADER.with(|loader| {
         let mut loader = loader.borrow_mut();
+        let scope_changed = loader.model_scopes.get(&model_id) != Some(&agent);
+        if scope_changed {
+            if loader.model_scopes.len() >= MODEL_SCOPE_CAPACITY {
+                loader.model_scopes.clear();
+            }
+            loader.model_scopes.insert(model_id, agent.clone());
+        }
         for index in 0..model.row_count() {
             let Some(mut block) = model.row_data(index) else {
                 continue;
@@ -353,29 +439,43 @@ pub fn hydrate_model(model: slint::ModelRc<MdBlock>, desktop: Arc<NativeDesktop>
                 continue;
             }
             let source = block.image_source.to_string();
+            if scope_changed
+                && (block.image.size().width > 0
+                    || block.image_error
+                    || block.image_width != 0.0)
+            {
+                // Rows cached from another workspace must not keep pixels or
+                // failure labels resolved against the previous root.
+                clear_image(&mut block);
+                model.set_row_data(index, block.clone());
+            }
             let stamp = stamps
                 .entry(source.clone())
                 .or_insert_with(|| image_stamp(&desktop, &agent, &source))
                 .clone();
+            let key = ImageKey::new(&agent, &source);
             if block.image.size().width > 0 {
                 // Painted already: only a newer version of the file replaces
                 // it, so a steady history keeps its textures untouched.
-                if block.image_error || !loader.stale(&source, stamp.as_ref()) {
+                if block.image_error || !loader.stale(&key, stamp.as_ref()) {
                     continue;
                 }
-                block.image = slint::Image::default();
-                block.image_width = 0.0;
-                block.image_height = 0.0;
-                block.image_frames = ModelRc::default();
-                block.frame_delays = ModelRc::default();
+                clear_image(&mut block);
                 model.set_row_data(index, block.clone());
             }
-            if let Some(image) = loader.cached(&source, stamp.as_ref()) {
+            if loader.failed(&key, stamp.as_ref()) {
+                if !block.image_error {
+                    block.image_error = true;
+                    model.set_row_data(index, block.clone());
+                }
+                continue;
+            }
+            if let Some(image) = loader.cached(&key, stamp.as_ref()) {
                 fill(&mut block, &image);
                 model.set_row_data(index, block);
                 continue;
             }
-            match loader.inflight.entry(source.clone()) {
+            match loader.inflight.entry(key) {
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
                     let inflight = entry.get_mut();
                     if inflight.stamp.as_ref() != stamp.as_ref() {
@@ -404,6 +504,10 @@ fn dispatch(desktop: Arc<NativeDesktop>, agent: String, sources: Vec<(String, Op
     if sources.is_empty() {
         return;
     }
+    let pending: Vec<(ImageKey, Option<Stamp>)> = sources
+        .iter()
+        .map(|(source, stamp)| (ImageKey::new(&agent, source), stamp.clone()))
+        .collect();
     let (tx, rx) = mpsc::sync_channel(1);
     let job = Job {
         desktop,
@@ -411,35 +515,47 @@ fn dispatch(desktop: Arc<NativeDesktop>, agent: String, sources: Vec<(String, Op
         sources,
         result: tx,
     };
-    send(job, rx, 0);
+    send(job, rx, pending, 0);
 }
 
-fn send(job: Job, rx: mpsc::Receiver<Vec<(String, Option<Stamp>, Option<Decoded>)>>, attempt: u32) {
+type ImageResult = (ImageKey, Option<Stamp>, Option<Decoded>);
+
+fn fail_pending(pending: Vec<(ImageKey, Option<Stamp>)>) {
+    deliver(
+        pending
+            .into_iter()
+            .map(|(key, stamp)| (key, stamp, None))
+            .collect(),
+    );
+}
+
+fn send(
+    job: Job,
+    rx: mpsc::Receiver<Vec<ImageResult>>,
+    pending: Vec<(ImageKey, Option<Stamp>)>,
+    attempt: u32,
+) {
     match worker().try_send(job) {
-        Ok(()) => poll(rx),
+        Ok(()) => poll(rx, pending),
         Err(mpsc::TrySendError::Full(job)) if attempt < RETRY_LIMIT => {
-            slint::Timer::single_shot(RETRY_DELAY, move || send(job, rx, attempt + 1));
+            slint::Timer::single_shot(RETRY_DELAY, move || {
+                send(job, rx, pending, attempt + 1)
+            });
         }
-        Err(error) => {
-            // The worker is gone or permanently saturated: release the
-            // subscribers so the next hydration can retry instead of waiting
-            // on a decode that never starts.
-            let sources = match error {
-                mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => {
-                    job.sources
-                }
-            };
-            release(&sources);
+        Err(_) => {
+            // The worker is gone or permanently saturated: fail this batch
+            // through the bounded failure path instead of parking subscribers.
+            fail_pending(pending);
         }
     }
 }
 
 /// Deliver one finished job: fill the cache, then patch every subscribed
 /// model. Runs on the UI thread through the polling timer.
-fn deliver(images: Vec<(String, Option<Stamp>, Option<Decoded>)>) {
+fn deliver(images: Vec<ImageResult>) {
     LOADER.with(|loader| {
         let mut loader = loader.borrow_mut();
-        for (source, stamp, decoded) in images {
+        for (key, stamp, decoded) in images {
             let image = decoded.map(|decoded| DecodedImage {
                 frames: decoded
                     .frames
@@ -452,33 +568,29 @@ fn deliver(images: Vec<(String, Option<Stamp>, Option<Decoded>)>) {
                     .collect(),
                 delays: decoded.delays,
             });
-            if let Some(image) = &image {
-                loader.remember(source.clone(), image.clone(), stamp.clone());
-            }
-            let Some(inflight) = loader.inflight.remove(&source) else {
+            let Some(inflight) = loader.inflight.remove(&key) else {
                 continue;
             };
             if inflight.stamp != stamp {
                 // The file changed again while these bytes decoded: keep the
                 // subscribers for the newer request instead of painting stale
                 // pixels over the fresh ones.
-                loader.inflight.insert(source.clone(), inflight);
+                loader.inflight.insert(key, inflight);
                 continue;
             }
-            for model in inflight.models {
-                apply(&model, &source, image.as_ref());
+            if let Some(image) = &image {
+                loader.remember(key.clone(), image.clone(), stamp.clone());
+            } else {
+                loader.record_failure(key.clone(), stamp.clone());
             }
-        }
-    });
-}
-
-/// A source whose job never ran frees its subscribers; they stay on their
-/// label until a later hydration re-queues the decode.
-fn release(sources: &[(String, Option<Stamp>)]) {
-    LOADER.with(|loader| {
-        let mut loader = loader.borrow_mut();
-        for (source, _) in sources {
-            loader.inflight.remove(source);
+            for model in inflight.models {
+                if loader.model_scopes.get(&model_identity(&model)) != Some(&key.scope) {
+                    // The row moved to another workspace while this decode
+                    // was running; its new hydration owns the pixels.
+                    continue;
+                }
+                apply(&model, &key.source, image.as_ref());
+            }
         }
     });
 }
@@ -529,11 +641,11 @@ fn apply(model: &ModelRc<MdBlock>, source: &str, image: Option<&DecodedImage>) {
     }
 }
 
-fn poll(rx: mpsc::Receiver<Vec<(String, Option<Stamp>, Option<Decoded>)>>) {
+fn poll(rx: mpsc::Receiver<Vec<ImageResult>>, pending: Vec<(ImageKey, Option<Stamp>)>) {
     slint::Timer::single_shot(Duration::from_millis(33), move || match rx.try_recv() {
         Ok(images) => deliver(images),
-        Err(mpsc::TryRecvError::Empty) => poll(rx),
-        Err(mpsc::TryRecvError::Disconnected) => {}
+        Err(mpsc::TryRecvError::Empty) => poll(rx, pending),
+        Err(mpsc::TryRecvError::Disconnected) => fail_pending(pending),
     });
 }
 
@@ -596,20 +708,30 @@ mod tests {
             delays: Vec::new(),
         };
         for index in 0..CACHE_CAPACITY + 4 {
-            loader.remember(format!("workspaces/pic-{index}.png"), pixel(), Some((1, 0)));
+            loader.remember(
+                ImageKey::new("ws", &format!("workspaces/pic-{index}.png")),
+                pixel(),
+                Some((1, 0)),
+            );
         }
         assert_eq!(loader.cache.len(), CACHE_CAPACITY);
         assert!(loader
-            .cached("workspaces/pic-0.png", Some(&(1, 0)))
+            .cached(&ImageKey::new("ws", "workspaces/pic-0.png"), Some(&(1, 0)))
             .is_none());
         assert!(loader
             .cached(
-                &format!("workspaces/pic-{}.png", CACHE_CAPACITY + 3),
+                &ImageKey::new("ws", &format!("workspaces/pic-{}.png", CACHE_CAPACITY + 3)),
                 Some(&(1, 0))
             )
             .is_some());
-        loader.remember("data:image/png;base64,AAAA".into(), pixel(), None);
-        assert!(loader.cached("data:image/png;base64,AAAA", None).is_none());
+        loader.remember(
+            ImageKey::new("ws", "data:image/png;base64,AAAA"),
+            pixel(),
+            None,
+        );
+        assert!(loader
+            .cached(&ImageKey::new("ws", "data:image/png;base64,AAAA"), None)
+            .is_none());
     }
 
     #[test]
@@ -621,19 +743,45 @@ mod tests {
             )],
             delays: Vec::new(),
         };
-        loader.remember("workspaces/pic.png".into(), pixel, Some((10, 1)));
+        let key = ImageKey::new("ws", "workspaces/pic.png");
+        loader.remember(key.clone(), pixel, Some((10, 1)));
         // Same file version: the cached pixels are reused.
-        assert!(loader
-            .cached("workspaces/pic.png", Some(&(10, 1)))
-            .is_some());
-        assert!(!loader.stale("workspaces/pic.png", Some(&(10, 1))));
+        assert!(loader.cached(&key, Some(&(10, 1))).is_some());
+        assert!(!loader.stale(&key, Some(&(10, 1))));
         // Rewritten file: the entry is reported stale and dropped.
-        assert!(loader.stale("workspaces/pic.png", Some(&(11, 1))));
-        assert!(loader
-            .cached("workspaces/pic.png", Some(&(11, 1)))
-            .is_none());
+        assert!(loader.stale(&key, Some(&(11, 1))));
+        assert!(loader.cached(&key, Some(&(11, 1))).is_none());
         assert!(loader.cache.is_empty());
         // A source without a cached entry never claims to be stale.
-        assert!(!loader.stale("workspaces/other.png", Some(&(1, 1))));
+        assert!(!loader.stale(&ImageKey::new("ws", "workspaces/other.png"), Some(&(1, 1))));
+    }
+
+    #[test]
+    fn cache_and_failures_are_isolated_by_workspace_scope() {
+        let mut loader = Loader::default();
+        let pixel = DecodedImage {
+            frames: vec![slint::Image::from_rgba8(
+                slint::SharedPixelBuffer::clone_from_slice(&[255, 0, 0, 255], 1, 1),
+            )],
+            delays: Vec::new(),
+        };
+        let same_source_a = ImageKey::new("workspace-a", "chart.png");
+        let same_source_b = ImageKey::new("workspace-b", "chart.png");
+        loader.remember(same_source_a.clone(), pixel, Some((10, 1)));
+        assert!(loader.cached(&same_source_a, Some(&(10, 1))).is_some());
+        // The identical relative path in another workspace must not reuse it.
+        assert!(loader.cached(&same_source_b, Some(&(10, 1))).is_none());
+        assert!(!loader.stale(&same_source_b, Some(&(10, 1))));
+
+        // Decode failures are bounded per scope and file version.
+        let broken = ImageKey::new("workspace-a", "broken.png");
+        for _ in 0..FAILURE_LIMIT {
+            assert!(!loader.failed(&broken, None));
+            loader.record_failure(broken.clone(), None);
+        }
+        assert!(loader.failed(&broken, None));
+        // A newer file version or another workspace starts a fresh budget.
+        assert!(!loader.failed(&broken, Some(&(2, 0))));
+        assert!(!loader.failed(&ImageKey::new("workspace-b", "broken.png"), None));
     }
 }

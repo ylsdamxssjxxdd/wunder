@@ -22,10 +22,13 @@ pub struct ThreadSnapshotWindow {
 }
 
 impl ThreadSnapshotWindow {
+    pub const MAX_TURNS: usize = 200;
+    pub const MAX_ITEMS: usize = 20_000;
+
     /// Clamp caller input into safe bounds, always preserving the tail window.
     pub fn clamped(mut self) -> Self {
-        self.max_turns = self.max_turns.clamp(1, 2_000);
-        self.max_items = self.max_items.clamp(1, 200_000);
+        self.max_turns = self.max_turns.clamp(1, Self::MAX_TURNS);
+        self.max_items = self.max_items.clamp(1, Self::MAX_ITEMS);
         self
     }
 }
@@ -33,8 +36,8 @@ impl ThreadSnapshotWindow {
 impl Default for ThreadSnapshotWindow {
     fn default() -> Self {
         Self {
-            max_turns: 200,
-            max_items: 20_000,
+            max_turns: Self::MAX_TURNS,
+            max_items: Self::MAX_ITEMS,
             before_turn_index: None,
         }
     }
@@ -1996,4 +1999,23 @@ fn monitor_record_updated_time(record: &Value) -> f64 {
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite())
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod snapshot_window_tests {
+    use super::ThreadSnapshotWindow;
+
+    #[test]
+    fn snapshot_window_limits_are_identical_for_all_readers() {
+        for (requested, turns, items) in [(0, 1, 1), (501, 200, 501), (usize::MAX, 200, 20_000)] {
+            let window = ThreadSnapshotWindow {
+                max_turns: requested,
+                max_items: requested,
+                before_turn_index: Some(19),
+            }
+            .clamped();
+            assert_eq!((window.max_turns, window.max_items), (turns, items));
+            assert_eq!(window.before_turn_index, Some(19));
+        }
+    }
 }

@@ -51,6 +51,8 @@ When a child thread is running its current turn and its mailbox is open, a messa
 
 An interrupt only requests cancellation of the run and does not change session state; a close sets the session state to closed and cancels the run along with it, and can also cascade to its descendants; a resume sets the state back to active.
 
+Independent runs dispatched in the same round each report their result. Batch dispatch reports once its completion condition is met. Runs stopped by tool failure, lack of progress, or the round limit report a failure with its cause. Under first-success dispatch, other branches can still succeed.
+
 ## Subagent models and concurrency caps
 
 Desktop puts it under Settings → Models → Advanced → Subagents, Admin in the LLM section of the model form, and Android in the model editor; every conversational model exposes two capabilities:
@@ -67,5 +69,5 @@ Passing `model` explicitly at dispatch time overrides the default subagent, and 
 - A target must share the same root as the caller, and the root thread cannot be a dispatch target; nesting depth is capped at 32 levels.
 - A batch holds at most 64 tasks; beyond that the whole batch is rejected rather than truncated.
 - Each child thread's outbound messages and receipt cache are bounded, and a full one is treated as a rejection; a list holds at most 200 entries, 50 by default.
-- Model-facing result previews and status messages in an entry are truncated to 4000 characters; the full content is available from the history or that child thread's trail.
+- History results that exceed the observation budget return a `result_handle` that `read_file` can read in pages. If a completion notice or a status result shows a preview, use `history` with the returned `session_id` to read the original text.
 - In Desktop this tool is on by default as an extra; the other forms require an administrator to select it.

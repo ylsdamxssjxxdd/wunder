@@ -2,8 +2,7 @@
 """从使用说明书生成桌面版与安卓版的内嵌帮助手册。
 
 说明书（docs/使用说明书）是唯一内容源：本脚本按 site.json 的分区、分组与页面顺序
-生成 desktop 与 android 两份 manual.zh.md / manual.en.md，正文与配图保持一致；
-页面里引用的截图同时复制到两端的 assets/help/art/，手机端不再缺图。
+生成一份共享的中英文 Markdown，两端编译时直接嵌入正文与 docs/images 配图。
 
 用法：
     python3 scripts/build_help_manual.py           # 生成
@@ -14,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
+import posixpath
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,10 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MANUAL_DIR = REPO_ROOT / "docs" / "使用说明书"
 SITE_CONFIG = MANUAL_DIR / "site.json"
 IMAGES_DIR = REPO_ROOT / "docs" / "images"
-HELP_DIR = REPO_ROOT / "crates" / "wunder-desktop" / "frontend" / "assets" / "help"
-ART_DIR = HELP_DIR / "art"
-ANDROID_HELP_DIR = REPO_ROOT / "crates" / "wunder-android" / "assets" / "help"
-ANDROID_ART_DIR = ANDROID_HELP_DIR / "art"
+HELP_DIR = REPO_ROOT / "crates" / "shared" / "help"
 
 # 说明书页签 -> 帮助手册分区键。
 BLOCK_KEYS = {
@@ -45,7 +41,7 @@ IMAGE_TAG = re.compile(r'<img\s+[^>]*src="([^"]+)"[^>]*>')
 ALT_ATTR = re.compile(r'alt="([^"]*)"')
 FIGCAPTION = re.compile(r"<figcaption>(.*?)</figcaption>", re.S)
 STRUCTURE_TAG = re.compile(r"^\s*</?(?:div|figure|span|p)(?:\s[^>]*)?>\s*$")
-LINK = re.compile(r"\]\((/docs/[^)\s]+)\)")
+LINK = re.compile(r"\]\((/docs/[^)\s]+|[.\w/-]+\.md(?:#[^)\s]+)?)\)")
 TAG = re.compile(r"<[^>]+>")
 # 安卓版与桌面版共用同一套配图，正文的图片行原样保留。
 BLANK_RUN = re.compile("\n" + chr(123) + "3," + chr(125))
@@ -92,7 +88,10 @@ class Converter:
     def target(self, href: str) -> str | None:
         """站内链接换算成帮助主题 id；站外与跨语言链接返回 None。"""
         path = href.split("#", 1)[0]
-        rel = path[len("/docs/"):].strip("/")
+        if path.startswith("/docs/"):
+            rel = path[len("/docs/"):].strip("/")
+        else:
+            rel = posixpath.normpath(posixpath.join(self.directory, path[:-3]))
         if not rel:
             return None
         parts = rel.split("/")
@@ -169,6 +168,7 @@ def build_manual(language: str, pages: list[dict[str, str]], art: set[str]) -> s
     ]
     for page in pages:
         source = MANUAL_DIR / (page["slug"] + ".md")
+        converter.directory = posixpath.dirname(page["slug"])
         text = source.read_text(encoding="utf-8")
         meta, _ = parse_frontmatter(text)
         full_title = meta.get("title") or page["slug"]
@@ -219,22 +219,15 @@ def main() -> int:
         pages = collect_pages(config, language)
         text = build_manual(language, pages, art_needed)
         outputs[HELP_DIR / filename] = text
-        outputs[ANDROID_HELP_DIR / filename] = text
 
     stale = [
         str(path.relative_to(REPO_ROOT))
         for path, content in outputs.items()
         if (path.read_text(encoding="utf-8") if path.exists() else "") != content
     ]
-    missing_art = sorted(
-        name
-        for name in art_needed
-        if not (ART_DIR / name).exists()
-        or (ART_DIR / name).stat().st_mtime < (IMAGES_DIR / name).stat().st_mtime
-        # 手机端内嵌同一套配图，缺一张就与说明书不一致。
-        or not (ANDROID_ART_DIR / name).exists()
-        or (ANDROID_ART_DIR / name).stat().st_mtime < (IMAGES_DIR / name).stat().st_mtime
-    )
+    missing_art = sorted(name for name in art_needed if not (IMAGES_DIR / name).is_file())
+    if missing_art:
+        raise SystemExit("帮助配图不存在: " + ", ".join(missing_art))
 
     if check:
         if stale or missing_art:
@@ -243,17 +236,6 @@ def main() -> int:
         print("帮助手册已与说明书同步")
         return 0
 
-    removed: set[str] = set()
-    for art_dir in (ART_DIR, ANDROID_ART_DIR):
-        art_dir.mkdir(parents=True, exist_ok=True)
-        for name in sorted(art_needed):
-            source = IMAGES_DIR / name
-            if source.is_file():
-                shutil.copy2(source, art_dir / name)
-        kept = {p.name for p in art_dir.glob("*.png")} - art_needed
-        for name in kept:
-            (art_dir / name).unlink()
-        removed |= kept
     for path, content in outputs.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -268,8 +250,6 @@ def main() -> int:
         + str(len(art_needed))
         + " 张配图"
     )
-    if removed:
-        print("已移除不再引用的配图: " + ", ".join(sorted(removed)))
     return 0
 
 

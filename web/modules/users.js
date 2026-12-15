@@ -423,7 +423,7 @@ export const loadUserStats = async () => {
   state.users.search = String(elements.userSearchInput.value || "").trim();
   const wunderBase = getWunderBase();
   const endpoint = `${wunderBase}/admin/users`;
-  elements.userStatsBody.textContent = "";
+  // Repaint only after a successful refresh so a transient failure keeps the last page.
   elements.userStatsEmpty.textContent = t("common.loading");
   elements.userStatsEmpty.style.display = "block";
   try {
@@ -448,7 +448,6 @@ export const loadUserStats = async () => {
     renderUserDetailHeader();
     setMonitorUserFilter(state.users.selectedId);
   } catch (error) {
-    state.users.list = [];
     elements.userStatsEmpty.textContent = t("common.loadFailedWithMessage", {
       message: error.message,
     });

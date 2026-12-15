@@ -2038,6 +2038,47 @@ impl MonitorState {
         })
     }
 
+    /// Admin monitor projection: active means executing work only
+    /// (running/cancelling); waiting and queued remain separate statuses.
+    /// Optional time bounds use the same timestamp rule as the admin overview
+    /// (updated_time, falling back to start_time).
+    pub fn list_admin_sessions(
+        &self,
+        active_only: bool,
+        since_time: Option<f64>,
+        until_time: Option<f64>,
+    ) -> Vec<Value> {
+        self.run_guarded("monitor.list_admin_sessions", Vec::new, || {
+            let mut sessions = self.sessions.lock();
+            sessions
+                .values_mut()
+                .filter(|record| {
+                    if active_only
+                        && !matches!(
+                            record.status.as_str(),
+                            Self::STATUS_RUNNING | Self::STATUS_CANCELLING
+                        )
+                    {
+                        return false;
+                    }
+                    if since_time.is_none() && until_time.is_none() {
+                        return true;
+                    }
+                    let mut timestamp = record.updated_time;
+                    if timestamp <= 0.0 {
+                        timestamp = record.start_time;
+                    }
+                    if timestamp <= 0.0 {
+                        return false;
+                    }
+                    since_time.is_none_or(|start| timestamp >= start)
+                        && until_time.is_none_or(|end| timestamp <= end)
+                })
+                .map(SessionRecord::to_summary_cached)
+                .collect()
+        })
+    }
+
     /// How many sessions `list_sessions(true)` would return, without building a
     /// single summary. The tunnel calls this on its 2 s shadow tick and on every
     /// presence frame, so it must not pay for per-session JSON and LLM speed
@@ -4906,6 +4947,8 @@ mod tests {
         assert_eq!(running["status"], json!("running"));
         assert_eq!(running["user_rounds"], json!(1));
     }
+
+    mod admin_window;
 
     #[test]
     fn llm_speed_summary_prefers_decode_output_tokens() {

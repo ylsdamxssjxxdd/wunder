@@ -240,6 +240,21 @@ test('message stats recover a legacy zero account charge from request count', ()
   assert.equal(findEntryValue(entries, 'Credits'), '1');
 });
 
+test('aggregate speed requires a usable decode measurement, even when rounds were counted', () => {
+  for (const duration of [undefined, 0, 0.01]) {
+    const entries = buildAssistantMessageStatsEntries({
+      role: 'assistant',
+      stats: {
+        avg_model_round_speed_tps: 1050.45,
+        avg_model_round_speed_rounds: 2,
+        decode_duration_total_s: duration,
+        prefill_duration_total_s: 1
+      }
+    }, createTranslator());
+    assert.equal(findEntryValue(entries, 'Speed'), '-');
+  }
+});
+
 test('message stats show aggregate speed when it has measured rounds', () => {
   const t = createTranslator();
   const entries = buildAssistantMessageStatsEntries(
@@ -248,6 +263,7 @@ test('message stats show aggregate speed when it has measured rounds', () => {
       stats: {
         avg_model_round_speed_tps: 1050.45,
         avg_model_round_speed_rounds: 2,
+        decode_duration_total_s: 2,
         context_tokens: 4027
       }
     },

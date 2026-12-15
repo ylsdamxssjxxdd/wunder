@@ -46,33 +46,30 @@ impl PostgresMetaStorage for PostgresStorage {
         if cleaned.is_empty() {
             return Ok(false);
         }
-        let now = Self::now_ts();
         let mut conn = self.conn()?;
-        let mut tx = conn.transaction()?;
-        let current = tx
-            .query_opt(
-                "SELECT value FROM meta WHERE key = $1 FOR UPDATE",
-                &[&cleaned],
-            )?
-            .map(|row| row.get::<_, String>(0));
-        if current.as_deref() != expected {
-            tx.commit()?;
-            return Ok(false);
-        }
-        match value {
-            Some(value) => {
-                tx.execute(
-                    "INSERT INTO meta (key, value, updated_time) VALUES ($1, $2, $3) \
-                     ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value, updated_time = EXCLUDED.updated_time",
-                    &[&cleaned, &value, &now],
-                )?;
+        // A missing row cannot be locked with SELECT FOR UPDATE. Let the unique
+        // index arbitrate creation and check existing values in the write itself.
+        let affected = match (expected, value) {
+            (None, Some(value)) => conn.execute(
+                "INSERT INTO meta (key, value, updated_time) VALUES ($1, $2, $3) \
+                 ON CONFLICT(key) DO NOTHING",
+                &[&cleaned, &value, &Self::now_ts()],
+            )?,
+            (Some(expected), Some(value)) => conn.execute(
+                "UPDATE meta SET value = $2, updated_time = $3 WHERE key = $1 AND value = $4",
+                &[&cleaned, &value, &Self::now_ts(), &expected],
+            )?,
+            (Some(expected), None) => conn.execute(
+                "DELETE FROM meta WHERE key = $1 AND value = $2",
+                &[&cleaned, &expected],
+            )?,
+            (None, None) => {
+                return Ok(conn
+                    .query_opt("SELECT 1 FROM meta WHERE key = $1", &[&cleaned])?
+                    .is_none());
             }
-            None => {
-                tx.execute("DELETE FROM meta WHERE key = $1", &[&cleaned])?;
-            }
-        }
-        tx.commit()?;
-        Ok(true)
+        };
+        Ok(affected == 1)
     }
 
     fn list_meta_prefix_impl(&self, prefix: &str) -> Result<Vec<(String, String)>> {
@@ -103,5 +100,46 @@ impl PostgresMetaStorage for PostgresStorage {
         let mut conn = self.conn()?;
         let affected = conn.execute("DELETE FROM meta WHERE key LIKE $1", &[&pattern])?;
         Ok(affected as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PostgresStorage;
+    use crate::storage::MetaStore;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    #[ignore = "requires an isolated WUNDER_TEST_POSTGRES_DSN"]
+    fn metadata_creation_has_one_winner_and_replacements_check_the_value() {
+        let storage = Arc::new(
+            PostgresStorage::new(std::env::var("WUNDER_TEST_POSTGRES_DSN").unwrap(), 5, 4).unwrap(),
+        );
+        let key = format!("sample-cas-{}", uuid::Uuid::new_v4().simple());
+        assert!(storage.compare_and_swap_meta(&key, None, None).unwrap());
+        let barrier = Arc::new(Barrier::new(4));
+        let workers = ["a", "b", "c", "d"].map(|value| {
+            let (storage, key, barrier) = (storage.clone(), key.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                storage
+                    .compare_and_swap_meta(&key, None, Some(value))
+                    .unwrap()
+                    .then_some(value)
+            })
+        });
+        let winners: Vec<_> = workers
+            .into_iter()
+            .filter_map(|w| w.join().unwrap())
+            .collect();
+        assert_eq!(winners.len(), 1);
+        assert_eq!(storage.get_meta(&key).unwrap().as_deref(), Some(winners[0]));
+        let cas = |old, new| storage.compare_and_swap_meta(&key, old, new).unwrap();
+        assert!(!cas(None, None));
+        assert!(!cas(Some("other"), Some("next")));
+        assert!(cas(Some(winners[0]), Some("next")));
+        assert!(!cas(Some(winners[0]), None));
+        assert!(cas(Some("next"), None));
+        assert!(cas(None, None));
     }
 }

@@ -99,7 +99,7 @@ fn item(turn: &TurnId, id: String, kind: CanonicalItemKind, payload: Value) -> C
 
 fn append_batch(
     rt: &tokio::runtime::Runtime,
-    store: &wunder_server::storage::thread_store::LocalThreadStore,
+    store: &wunder_server::storage::RuntimeThreadStore,
     thread: &ThreadId,
     pending: &mut Vec<CanonicalRecord>,
 ) -> Result<()> {

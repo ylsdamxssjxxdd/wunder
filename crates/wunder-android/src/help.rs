@@ -1,4 +1,4 @@
-//! 内嵌使用手册：把 `assets/help/manual.{zh,en}.md` 切成主题，正文投影成
+//! 内嵌使用手册：把 `crates/shared/help/manual.{zh,en}.md` 切成主题，正文投影成
 //! 聊天正文同一个 `[MdBlock]` 模型。
 //!
 //! 手册与桌面版帮助窗口共用同一份源文件（由 `scripts/build_help_manual.py`
@@ -66,19 +66,19 @@ fn decode_entities(value: &str) -> String {
 // 手册配图：与桌面版内嵌同一套截图
 // ---------------------------------------------------------------------------
 
-/// 配图由 `scripts/build_help_manual.py` 同步到 `assets/help/art/`，正文里
+/// 配图直接取自 `docs/images/`，正文里
 /// 写成 `![说明](art/<slug>.png)`。清单必须与桌面版帮助窗口一致。
 fn help_image(slug: &str) -> Option<&'static [u8]> {
     Some(match slug {
-        "wunder-pupa" => include_bytes!("../assets/help/art/wunder-pupa.png"),
-        "wunder-hive" => include_bytes!("../assets/help/art/wunder-hive.png"),
-        "wunder-servo" => include_bytes!("../assets/help/art/wunder-servo.png"),
-        "wunder-bridge" => include_bytes!("../assets/help/art/wunder-bridge.png"),
-        "wunder-cocoon" => include_bytes!("../assets/help/art/wunder-cocoon.png"),
+        "wunder-pupa" => include_bytes!("../../../docs/images/wunder-pupa.png"),
+        "wunder-hive" => include_bytes!("../../../docs/images/wunder-hive.png"),
+        "wunder-servo" => include_bytes!("../../../docs/images/wunder-servo.png"),
+        "wunder-bridge" => include_bytes!("../../../docs/images/wunder-bridge.png"),
+        "wunder-cocoon" => include_bytes!("../../../docs/images/wunder-cocoon.png"),
         "wunder-cocoon-settings" => {
-            include_bytes!("../assets/help/art/wunder-cocoon-settings.png")
+            include_bytes!("../../../docs/images/wunder-cocoon-settings.png")
         }
-        "wunder-architecture" => include_bytes!("../assets/help/art/wunder-architecture.png"),
+        "wunder-architecture" => include_bytes!("../../../docs/images/wunder-architecture.png"),
         _ => return None,
     })
 }
@@ -140,9 +140,9 @@ fn hydrate_art(blocks: &mut [crate::MdBlock]) {
 impl Manual {
     fn load(zh: bool) -> Self {
         let raw = if zh {
-            include_str!("../assets/help/manual.zh.md")
+            include_str!("../../../crates/shared/help/manual.zh.md")
         } else {
-            include_str!("../assets/help/manual.en.md")
+            include_str!("../../../crates/shared/help/manual.en.md")
         };
         let mut topics: Vec<Topic> = Vec::new();
         let mut current: Option<Topic> = None;

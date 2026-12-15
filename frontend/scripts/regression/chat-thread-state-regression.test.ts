@@ -142,13 +142,18 @@ test('tail offsets follow the equal/less/greater/arrival branches', () => {
   assert.equal(before.droppedEphemeral, 1);
 
   const beyond = applyChatThreadFrame(state, tail('i1', 'content', 99, 'zz'), 0);
-  assert.equal(beyond.changed, false);
-  assert.equal(beyond.droppedEphemeral, 1);
+  // A forward gap re-anchors the live suffix, while replayed chunks stay idempotent.
+  assert.equal(beyond.changed, true);
+  assert.equal(beyond.droppedEphemeral, 0);
+  assert.equal(applyChatThreadFrame(state, tail('i1', 'content', 99, 'zz'), 0).changed, false);
 
   const arrival = applyChatThreadFrame(state, tail('i1', 'content', -1, 'XY'), 0);
   assert.equal(arrival.changed, true);
 
-  assert.equal(composeItemText(state, 'i1', 'content'), '0123456789ABXY');
+  assert.equal(composeItemText(state, 'i1', 'content'), '0123456789zzXY');
+  const complete = '0123456789AB'.padEnd(99, '.') + 'zzXY';
+  applyChatThreadFrame(state, upsertItem(3, { item_id: 'i1', revision: 3, content: complete }), 0);
+  assert.equal(composeItemText(state, 'i1', 'content'), complete);
 });
 
 test('tails ahead of the replay cursor are dropped until their base frame lands (I3)', () => {

@@ -214,6 +214,7 @@
   </div>
 
   <WorkspaceDocumentDialog
+    v-if="preview.visible"
     :visible="preview.visible"
     :loading="preview.loading"
     :title="preview.title"
@@ -290,7 +291,7 @@ import { mzConfirm, mzPrompt } from '@/utils/mzDialog';
 import WorkspaceNewFileDialog, {
   type WorkspaceNewFileTemplate
 } from '@/components/chat/WorkspaceNewFileDialog.vue';
-import WorkspaceDocumentDialog from '@/components/workspace/WorkspaceDocumentDialog.vue';
+import { WorkspaceDocumentDialog } from '@/views/messenger/sections/asyncDialogs';
 import WorkspaceFileTree from './WorkspaceFileTree.vue';
 import WorkspacePropertiesDialog from './WorkspacePropertiesDialog.vue';
 import { useInterlinkNodeTarget } from '@/views/messenger/interlink/interlinkNodeTarget';

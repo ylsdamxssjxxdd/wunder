@@ -56,11 +56,19 @@ test('keeps malformed markdown closings inside fenced code blocks untouched', ()
   assert.equal(repaired, content);
 });
 
-test('resolves bare relative paths for container scoped workspaces', () => {
+test('cloud links ignore a stale container id on flat workspaces', () => {
+  const resolved = resolveMarkdownWorkspacePath({
+    rawPath: 'temp_dir/sample.md', ownerId: 'demo-user', containerId: 7
+  });
+  assert.equal(resolved, '/workspaces/demo-user/temp_dir/sample.md');
+});
+
+test('local links resolve bare relative paths for container scoped workspaces', () => {
   const resolved = resolveMarkdownWorkspacePath({
     rawPath: 'temp_dir/美以伊冲突完整报告_汇总.md',
     ownerId: 'demo-user',
-    containerId: 7
+    containerId: 7,
+    desktopLocalMode: true
   });
   assert.equal(
     resolved,

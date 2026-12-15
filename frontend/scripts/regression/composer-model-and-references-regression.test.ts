@@ -20,22 +20,22 @@ import {
 test('legacy string items degrade to name-only options', () => {
   const items = normalizeComposerModelItems(['fast-model', 'deep-model'], 'deep-model');
   assert.deepEqual(items, [
-    { id: 'fast-model', name: 'fast-model', context: null, source: '', isDefault: false },
-    { id: 'deep-model', name: 'deep-model', context: null, source: '', isDefault: true }
+    { id: 'fast-model', name: 'fast-model', context: null, source: '', vendor: '', isDefault: false },
+    { id: 'deep-model', name: 'deep-model', context: null, source: '', vendor: '', isDefault: true }
   ]);
 });
 
-test('contract object items keep context/source/is_default', () => {
+test('contract object items keep context/source/vendor/is_default', () => {
   const items = normalizeComposerModelItems(
     [
-      { id: 'sys-a', name: 'Sys A', context: 128000, source: 'system', is_default: true },
+      { id: 'sys-a', name: 'Sys A', context: 128000, source: 'system', vendor: 'Sample', is_default: true },
       { id: 'usr-b', name: 'Usr B', context: null, source: 'user', is_default: false }
     ],
     'sys-a'
   );
   assert.deepEqual(items, [
-    { id: 'sys-a', name: 'Sys A', context: 128000, source: 'system', isDefault: true },
-    { id: 'usr-b', name: 'Usr B', context: null, source: 'user', isDefault: false }
+    { id: 'sys-a', name: 'Sys A', context: 128000, source: 'system', vendor: 'sample', isDefault: true },
+    { id: 'usr-b', name: 'Usr B', context: null, source: 'user', vendor: 'user', isDefault: false }
   ]);
 });
 

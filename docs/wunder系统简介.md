@@ -80,16 +80,16 @@ wunder 的多个形态各有明确分工：
 
 ## 上手
 
-- **个人用户**：从 Releases 下载桌面版安装包，装上就能用（本地 AI 工作台），见[桌面版入门](使用说明书/zh-CN/start/desktop.md)。
-- **手机用户**：安装安卓版 APK，手机上的本地 AI 工作台，会话、工作目录、语音与截图都在手机上，见[形态矩阵](使用说明书/zh-CN/start/forms.md)。
-- **团队**：需要统一治理时部署服务端（用户与智能体管理平台），成员通过浏览器访问云端版（云端 AI 工作台），管理员用管理端治理，见[服务端部署](使用说明书/zh-CN/start/server.md)。
-- **开发者与自动化**：用命令行（手工本地操作入口）或直接调 API，见[命令行使用](使用说明书/zh-CN/start/cli.md)。
+- **个人用户**：从 Releases 下载桌面版安装包，装上就能用（本地 AI 工作台），见[桌面版入门](使用说明书/zh-CN/forms/desktop-deploy.md)。
+- **手机用户**：安装安卓版 APK，手机上的本地 AI 工作台，会话、工作目录、语音与截图都在手机上，见[形态矩阵](使用说明书/zh-CN/forms/index.md)。
+- **团队**：需要统一治理时部署服务端（用户与智能体管理平台），成员通过浏览器访问云端版（云端 AI 工作台），管理员用管理端治理，见[服务端部署](使用说明书/zh-CN/forms/cloud-deploy.md)。
+- **开发者与自动化**：用命令行（手工本地操作入口）或直接调 API，见[命令行使用](使用说明书/zh-CN/forms/cli-usage.md)。
 
 对外集成面一览：REST `/wunder/*`、WebSocket 实时通道（聊天、core、网关、互通、世界会话、LAN）、系统 MCP 端点 `/wunder/sync/mcp`（管理端按需开启）、外部工作流 SSE `/wunder/external/workflow*`、渠道 webhook 回调。错误统一返回 `{ok:false, error:{code, message, hint, trace_id}}` 包络并回写 `x-trace-id` 响应头。
 
 ## 文档入口
 
-- 使用说明书（用户 / 管理员 / 开发者）：[使用说明书/zh-CN/index.md](使用说明书/zh-CN/index.md)
+- 使用说明书（用户 / 管理员 / 开发者）：[使用说明书/zh-CN/forms/index.md](使用说明书/zh-CN/forms/index.md)
 - API 文档：[API文档.md](API文档.md)
 - 技术说明书：[技术说明书/README.md](技术说明书/README.md)
 - 设计文档：[设计文档/README.md](设计文档/README.md)

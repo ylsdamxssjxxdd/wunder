@@ -139,6 +139,14 @@ impl RuntimeThreadStore {
         }
     }
 
+    pub async fn shutdown(&self, t: &ThreadId) -> ThreadStoreResult<()> {
+        match &self.inner {
+            Backend::Local(s) => s.shutdown(t).await,
+            #[cfg(feature = "postgres-storage")]
+            Backend::Postgres { store, .. } => store.shutdown(t).await,
+        }
+    }
+
     pub async fn append_model_message(
         &self,
         thread: &ThreadId,

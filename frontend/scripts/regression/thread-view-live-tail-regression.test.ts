@@ -61,6 +61,19 @@ const assistant = () => threadViewSlots(key)![0].assistant;
 const tail = (field: 'content' | 'reasoning', offset: number, text: string) =>
   applyThreadViewTail(key, { item_id: 'fixture-turn:text-1', field, offset, text });
 
+// The wire cursor counts UTF-16 units; the head and tail must stop at a whole UTF-8 character.
+start();
+const preview = '界'.repeat(682);
+const first = preview + '😀';
+tail('content', 0, first);
+assert.equal(assistant().content, preview);
+assert.equal(assistant().__thread_content_offset, first.length);
+const last = '😀' + 'x'.repeat(2045);
+tail('content', first.length, last);
+assert.equal(assistant().__thread_tail, 'x'.repeat(2045));
+assert.equal(assistant().__thread_tail_offset, first.length + last.length);
+assert.equal(assistant().__thread_live, first + last);
+
 // 1) 正文：偏移从 0 正常推进。
 start();
 let offset = 0;

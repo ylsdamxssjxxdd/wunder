@@ -14,12 +14,12 @@ use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_pool_parent_stop_then_resume_and_reassign_same_session() {
-    run_child_pool_scenario(false, None).await;
+    run_child_pool_scenario(Scenario::Interrupt, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_pool_running_messages_reports_and_frozen_prompt() {
-    run_child_pool_scenario(true, None).await;
+    run_child_pool_scenario(Scenario::Messaging, None).await;
 }
 
 #[cfg(feature = "postgres-storage")]
@@ -27,7 +27,7 @@ async fn child_pool_running_messages_reports_and_frozen_prompt() {
 #[ignore = "requires isolated PostgreSQL via WUNDER_SUBAGENT_TEST_DSN"]
 async fn child_pool_postgres_messages() {
     run_child_pool_scenario(
-        true,
+        Scenario::Messaging,
         Some(std::env::var("WUNDER_SUBAGENT_TEST_DSN").unwrap()),
     )
     .await;
@@ -40,7 +40,7 @@ async fn child_pool_pressure() {
         let started = std::time::Instant::now();
         let mut workers = tokio::task::JoinSet::new();
         for _ in 0..concurrency {
-            workers.spawn(run_child_pool_scenario(true, None));
+            workers.spawn(run_child_pool_scenario(Scenario::Messaging, None));
         }
         while let Some(result) = workers.join_next().await {
             result.unwrap();
@@ -52,7 +52,26 @@ async fn child_pool_pressure() {
     }
 }
 
-async fn run_child_pool_scenario(messaging: bool, postgres: Option<String>) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subagent_same_round_completions_reach_parent_independently() {
+    run_child_pool_scenario(Scenario::Siblings, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subagent_invalid_tool_call_exhaustion_reports_failure_to_parent() {
+    run_child_pool_scenario(Scenario::InvalidToolCalls, None).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scenario {
+    Messaging,
+    Interrupt,
+    Siblings,
+    InvalidToolCalls,
+}
+
+async fn run_child_pool_scenario(scenario: Scenario, postgres: Option<String>) {
+    let messaging = scenario == Scenario::Messaging;
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let counter = calls.clone();
@@ -65,6 +84,14 @@ async fn run_child_pool_scenario(messaging: bool, postgres: Option<String>) {
         let gate = gate.clone();
         async move {
             if index == 0 { gate.notified().await; }
+            if scenario == Scenario::InvalidToolCalls {
+                return Json(json!({"choices":[{"message":{
+                    "role":"assistant","content":"Sample invalid call",
+                    "tool_calls":[{"id":format!("call_{index}"),"type":"function","function":{
+                        "name":"fixture_unavailable_tool","arguments":"{}"
+                    }}]
+                },"finish_reason":"tool_calls"}]}));
+            }
             Json(json!({"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],
                 "usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}))
         }
@@ -91,7 +118,11 @@ async fn run_child_pool_scenario(messaging: bool, postgres: Option<String>) {
             base_url: Some(format!("http://{address}/v1")),
             stream: Some(false),
             timeout_s: Some(60),
-            max_rounds: Some(2),
+            max_rounds: Some(if scenario == Scenario::InvalidToolCalls {
+                6
+            } else {
+                2
+            }),
             ..Default::default()
         },
     );
@@ -181,6 +212,96 @@ async fn run_child_pool_scenario(messaging: bool, postgres: Option<String>) {
     state
         .monitor
         .register(&parent_id, &user.user_id, "", "task", true);
+    if scenario == Scenario::InvalidToolCalls {
+        let inbox = state
+            .monitor
+            .mailboxes
+            .open(&user.user_id, &parent_id)
+            .unwrap();
+        let accepted = subagent_control::execute(
+            &context,
+            &json!({"action":"send", "session_id":child_id,"message":"task"}),
+        )
+        .await
+        .unwrap();
+        let run_id = accepted["data"]["run_id"].as_str().unwrap();
+        release.notify_one();
+        let notice = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(message) = inbox.take(false).into_iter().next() {
+                    break serde_json::from_str::<Value>(&message.text).unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(notice["dispatch"]["run_id"], run_id);
+        assert_eq!(notice["dispatch"]["status"], "error");
+        assert!(notice["dispatch"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("LLM_OUTPUT_LOOP"));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        server.abort();
+        return;
+    }
+    if scenario == Scenario::Siblings {
+        let inbox = state
+            .monitor
+            .mailboxes
+            .open(&user.user_id, &parent_id)
+            .unwrap();
+        let mut sibling = state
+            .storage
+            .get_chat_session(&user.user_id, &child_id)
+            .unwrap()
+            .unwrap();
+        sibling.session_id = format!("sibling_{}", uuid::Uuid::new_v4().simple());
+        state.storage.upsert_chat_session(&sibling).unwrap();
+        let mut expected = Vec::new();
+        for session in [&child_id, &sibling.session_id] {
+            let accepted = subagent_control::execute(
+                &context,
+                &json!({"action":"send", "session_id":session,"message":"task"}),
+            )
+            .await
+            .unwrap();
+            expected.push(accepted["data"]["run_id"].as_str().unwrap().to_owned());
+        }
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while expected.iter().any(|run| {
+                state
+                    .storage
+                    .get_session_run(run)
+                    .unwrap()
+                    .unwrap()
+                    .finished_time
+                    == 0.0
+            }) || state.monitor.child_run_token(&child_id).is_some()
+                || state.monitor.child_run_token(&sibling.session_id).is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut received = inbox
+            .take(false)
+            .into_iter()
+            .map(|message| {
+                let notice: Value = serde_json::from_str(&message.text).unwrap();
+                assert_eq!(notice["dispatch"]["answer"], "done");
+                notice["dispatch"]["run_id"].as_str().unwrap().to_owned()
+            })
+            .collect::<Vec<_>>();
+        expected.sort();
+        received.sort();
+        assert_eq!(received, expected);
+        server.abort();
+        return;
+    }
     let accepted = subagent_control::execute(
         &context,
         &json!({"action":"send","session_id":child_id,"message":"first"}),

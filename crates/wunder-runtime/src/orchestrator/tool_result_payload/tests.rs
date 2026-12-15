@@ -2838,3 +2838,18 @@ fn text_edit_view_observation_still_obeys_the_budget() {
     );
     assert_eq!(observation["truncated"], json!(true));
 }
+
+#[test]
+fn subagent_wait_and_history_preserve_answer_and_delivery_receipt() {
+    let answer = format!("{}末尾", "回答".repeat(180));
+    let result = ToolResultPayload::from_value(json!({"ok":true,"data":{
+        "items":[{"run_id":"r","status":"success","summary":answer}],
+        "messages":[{"role":"assistant","content":answer}],
+        "message_id":"m","delivery":"queued_current_turn"
+    }}));
+    let view = result.to_compact_payload("子智能体控制");
+    assert_eq!(view["data"]["items"][0]["summary"], answer);
+    assert_eq!(view["data"]["messages"][0]["content"], answer);
+    assert_eq!(view["data"]["delivery"], "queued_current_turn");
+    assert_eq!(view["data"]["message_id"], "m");
+}

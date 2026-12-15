@@ -75,7 +75,9 @@ test('手机版大脑与模型胶囊拆成两个独立热区', () => {
   assert.equal(messengerSource.includes('messenger-mobile-head-model-usage'), false);
 
   // 手机端同样挂载上下文卡片；面板绑定不传占用读数。
-  assert.match(messengerSource, /import ContextWindowCard from/);
+  const lazyPanels = readSource('src/views/messenger/lazyPanels.ts');
+  assert.match(messengerSource, /import \{[^}]*ContextWindowCard[^}]*\} from '@\/views\/messenger\/lazyPanels'/);
+  assert.match(lazyPanels, /ContextWindowCard = lazy\([\s\S]*?import\('@\/components\/chat\/ContextWindowCard\.vue'\)/);
   assert.match(messengerSource, /<ContextWindowCard/);
   assert.equal(messengerSource.includes(':context-usage'), false);
 });

@@ -524,7 +524,7 @@ mod action_validation_tests {
     }
 
     #[test]
-    fn model_summary_preserves_substantial_results_with_a_bounded_cap() {
+    fn model_summary_preserves_stored_results_and_null_fallbacks() {
         let result = "文".repeat(3000);
         let item = compact_subagent_item_for_model(&json!({
             "session_id": "child",
@@ -539,40 +539,39 @@ mod action_validation_tests {
             "run_id": "run",
             "result": "x".repeat(5000),
         }));
-        assert_eq!(oversized["summary"].as_str().unwrap().chars().count(), 4001);
+        assert_eq!(oversized["summary"].as_str().unwrap().chars().count(), 5000);
+        let failed = compact_subagent_item_for_model(&json!({"status":"error", "result": null,
+            "result_preview":null,"agent_state":{"message":"preview"},"error":"failure detail"}));
+        assert_eq!(failed["summary"], "failure detail");
     }
 }
 
 fn compact_subagent_item_for_model(item: &Value) -> Value {
-    // Keep the model-facing card deliberately small. Full runtime snapshots
-    // remain available to the UI/audit stream; the model only needs stable
-    // identifiers, state and a short explanation for its next decision.
-    let summary = item
-        .get("result")
-        .or_else(|| item.get("result_preview"))
-        .or_else(|| item.pointer("/agent_state/message"))
-        .or_else(|| item.get("error"));
-    let summary = summary
-        .and_then(Value::as_str)
-        .map(|value| {
-            let value = value.trim();
-            if value.chars().count() <= SUBAGENT_SUMMARY_MAX_CHARS {
-                value.to_string()
-            } else {
-                let mut text: String = value.chars().take(SUBAGENT_SUMMARY_MAX_CHARS).collect();
-                text.push('…');
-                text
-            }
-        })
-        .filter(|value| !value.is_empty());
-    json!({
-        "session_id": item.get("session_id").cloned().unwrap_or(Value::Null),
-        "run_id": item.get("run_id").cloned().unwrap_or(Value::Null),
-        "dispatch_id": item.get("dispatch_id").cloned().unwrap_or(Value::Null),
-        "task_path": item.get("task_path").cloned().unwrap_or(Value::Null),
-        "status": item.get("status").cloned().unwrap_or(Value::Null),
-        "summary": summary.unwrap_or_default(),
-    })
+    // The run store already bounds results. Preserve that text until the shared
+    // observation budget can issue a recovery handle. JSON null is not a fallback.
+    let summary = [
+        "/error",
+        "/result",
+        "/result_preview",
+        "/agent_state/message",
+        "/summary",
+    ]
+    .into_iter()
+    .filter_map(|path| item.pointer(path).and_then(Value::as_str))
+    .map(str::trim)
+    .find(|text| !text.is_empty())
+    .unwrap_or_default();
+    let mut card = json!({
+        "session_id": item["session_id"], "run_id": item["run_id"],
+        "dispatch_id": item["dispatch_id"], "task_path": item["task_path"],
+        "status": item["status"], "summary": summary,
+    });
+    if summary.contains(crate::orchestrator_constants::TOOL_RESULT_TRUNCATION_MARKER) {
+        card["result_preview_only"] = json!(true);
+        card["next_step_hint"] =
+            json!("Use subagent_history with session_id for the original message.");
+    }
+    card
 }
 
 fn compact_subagent_items(items: &[Value]) -> Vec<Value> {
@@ -648,16 +647,7 @@ fn compact_history_message(message: &Value) -> Option<Value> {
         .get("content")
         .or_else(|| object.get("text"))
         .map(|value| match value {
-            Value::String(text) => {
-                let text = text.trim();
-                if text.chars().count() <= SUBAGENT_SUMMARY_MAX_CHARS {
-                    Value::String(text.to_string())
-                } else {
-                    let mut short: String = text.chars().take(SUBAGENT_SUMMARY_MAX_CHARS).collect();
-                    short.push('…');
-                    Value::String(short)
-                }
-            }
+            Value::String(text) => Value::String(text.trim().to_owned()),
             Value::Array(parts) => {
                 let text = parts
                     .iter()
@@ -666,12 +656,8 @@ fn compact_history_message(message: &Value) -> Option<Value> {
                     .join("\n");
                 if text.is_empty() {
                     json!("[structured message]")
-                } else if text.chars().count() <= SUBAGENT_SUMMARY_MAX_CHARS {
-                    Value::String(text)
                 } else {
-                    let mut short: String = text.chars().take(SUBAGENT_SUMMARY_MAX_CHARS).collect();
-                    short.push('…');
-                    Value::String(short)
+                    Value::String(text)
                 }
             }
             _ => json!("[structured message]"),

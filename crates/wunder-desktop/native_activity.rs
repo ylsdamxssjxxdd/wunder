@@ -5,22 +5,11 @@
 //! scan of the whole conversation history.
 use super::NativeDesktop;
 use anyhow::Result;
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::Local;
 use serde_json::{json, Value};
 
-/// 53 weekly columns x 7 days is the widest grid the UI renders.
-pub const DEFAULT_ACTIVITY_DAYS: i64 = 371;
-const MAX_ACTIVITY_DAYS: i64 = 378;
-
-/// First instant of the local day `days - 1` counted back from `today`.
-pub fn activity_window_start(today: NaiveDate, days: i64) -> f64 {
-    let start = today - chrono::Duration::days(days.saturating_sub(1));
-    start
-        .and_hms_opt(0, 0, 0)
-        .and_then(|at| Local.from_local_datetime(&at).single())
-        .map(|at| at.timestamp() as f64)
-        .unwrap_or(0.0)
-}
+use wunder_server::stable_core::activity::MAX_ACTIVITY_DAYS;
+pub use wunder_server::stable_core::activity::{activity_window_start, DEFAULT_ACTIVITY_DAYS};
 
 fn series(buckets: Vec<(String, i64)>) -> Vec<Value> {
     buckets
@@ -54,7 +43,7 @@ impl NativeDesktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use chrono::{NaiveDate, TimeZone};
 
     #[test]
     fn window_starts_at_local_midnight_of_the_first_day() {

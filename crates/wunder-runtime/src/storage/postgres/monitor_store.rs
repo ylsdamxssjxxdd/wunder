@@ -236,25 +236,29 @@ impl PostgresMonitorStorage for PostgresStorage {
         if cleaned_user.is_empty() || !since_at.is_finite() || since_at <= 0.0 {
             return Ok(Vec::new());
         }
+        let calendar = super::activity::ActivityCalendar::new(since_at)?;
+        if calendar.starts.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut conn = self.conn()?;
         let rows = conn.query(
             "SELECT day, COALESCE(SUM(CASE \
                  WHEN quota_used ~ '^[0-9]+$' THEN quota_used::BIGINT \
                  ELSE 0 END), 0)::BIGINT \
              FROM ( \
-                 SELECT to_char(to_timestamp(updated_time), 'YYYY-MM-DD') AS day, \
+                 SELECT width_bucket(updated_time::float8, $3::float8[]) AS day, \
                         payload::jsonb ->> 'quota_used' AS quota_used \
-                 FROM monitor_sessions WHERE user_id = $1 AND updated_time >= $2 \
+                 FROM monitor_sessions WHERE user_id = $1 AND updated_time >= $2 AND updated_time < $4 \
              ) AS monitor_usage \
              GROUP BY day ORDER BY day",
-            &[&cleaned_user, &since_at],
+            &[&cleaned_user, &since_at, &calendar.starts, &calendar.end],
         )?;
         Ok(rows
             .iter()
             .filter_map(|row| {
-                let day = row.get::<_, String>(0);
+                let day = calendar.label(row.get(0))?;
                 let credits = row.get::<_, i64>(1).max(0);
-                (!day.is_empty() && credits > 0).then_some((day, credits))
+                (credits > 0).then_some((day, credits))
             })
             .collect())
     }

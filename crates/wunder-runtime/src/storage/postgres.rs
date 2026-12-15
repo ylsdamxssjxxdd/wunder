@@ -33,6 +33,7 @@ use std::time::Duration;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::NoTls;
 
+mod activity;
 mod admission_store;
 mod agent_directory_store;
 mod agent_message;

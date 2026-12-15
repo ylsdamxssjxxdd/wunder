@@ -708,8 +708,11 @@ impl CommandSessionBroker {
                     let mut stderr = String::new();
                     let mut pty = String::new();
                     let mut output = String::new();
+                    let mut output_ranges = Vec::new();
                     for delta in record.deltas.iter().filter(|delta| delta.seq > cursor) {
+                        let start = output.len();
                         output.push_str(&delta.text);
+                        output_ranges.push((delta.seq, delta.stream, start, output.len()));
                         match delta.stream {
                             CommandSessionStream::Stdout => stdout.push_str(&delta.text),
                             CommandSessionStream::Stderr => stderr.push_str(&delta.text),
@@ -728,6 +731,7 @@ impl CommandSessionBroker {
                         "command": record.command,
                         "cwd": record.cwd,
                         "output": output,
+                        "output_ranges": output_ranges,
                         "stdout": stdout, "stderr": stderr, "pty": pty,
                         "dropped": dropped,
                         "output_truncated": dropped,

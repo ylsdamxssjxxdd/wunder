@@ -10121,6 +10121,8 @@ impl TuiApp {
             if is_plan_card {
                 self.logs[index].special = Some(special);
                 self.logs[index].text = text;
+                // The optional explanation adds a row but is not part of the summary stamp.
+                self.transcript_rows.remove(index);
                 self.invalidate_transcript_metrics();
                 return;
             }

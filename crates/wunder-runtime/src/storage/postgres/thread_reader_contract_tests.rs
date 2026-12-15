@@ -663,3 +663,31 @@ fn postgres_pending_chat_previews_and_batch_tails_preserve_body_and_active_head(
     assert_eq!(storage.delete_thread_logs_by_user(&owner).unwrap(), 1);
     assert_eq!(storage.delete_thread_logs_by_user(&other_owner).unwrap(), 1);
 }
+
+#[test]
+#[ignore = "requires an isolated WUNDER_TEST_POSTGRES_DSN"]
+fn postgres_snapshot_window_keeps_more_than_500_small_items() {
+    use wunder_core::storage_backend::ThreadSnapshotWindow;
+    let db =
+        PostgresStorage::new(std::env::var("WUNDER_TEST_POSTGRES_DSN").unwrap(), 5, 4).unwrap();
+    let owner = format!("sample-user-{}", uuid::Uuid::new_v4().simple());
+    let spec = StressThreadSpec {
+        session_id: format!("sample-thread-{}", uuid::Uuid::new_v4().simple()),
+        title: "sample".into(),
+        workspace_id: None,
+        user_rounds: 150,
+        model_rounds_per_turn: 4,
+        seed: Some(11),
+        scenario: crate::storage::StressThreadScenario::Typical,
+    };
+    db.generate_stress_thread(&owner, &spec, |_, _| {}).unwrap();
+    let window = ThreadSnapshotWindow {
+        max_items: 1000,
+        ..Default::default()
+    };
+    let snapshot = db
+        .thread_snapshot_window(&owner, &spec.session_id, &window)
+        .unwrap();
+    db.delete_thread_logs_by_user(&owner).unwrap();
+    assert!((501..=1000).contains(&snapshot["items"].as_array().unwrap().len()));
+}

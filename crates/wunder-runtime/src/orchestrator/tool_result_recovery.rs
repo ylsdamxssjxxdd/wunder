@@ -172,6 +172,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subagent_history_preview_recovers_the_unabridged_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = format!("{}终点", "原文🙂\n".repeat(4_000));
+        let result = ToolResultPayload::from_value(json!({
+            "ok":true, "data": {
+                "session_id":"child-a", "messages":[{"role":"assistant","content":answer}]
+            }
+        }));
+        let preview = result.to_compact_payload_with_token_budget("子智能体控制", Some(256));
+        assert!(super::super::tool_result_payload::observation_has_omissions(&preview, 0));
+        let result = preserve_result_at_root(result, dir.path().into(), owner()).await;
+        let preview = result.to_compact_payload_with_token_budget("子智能体控制", Some(256));
+        let handle = preview["result_handle"].as_str().unwrap();
+        let mut full = String::new();
+        let mut offset = 0;
+        loop {
+            let page = tool_result_store::read(
+                dir.path(),
+                "user-a",
+                "thread-a",
+                "workspace-a",
+                handle,
+                offset,
+                8192,
+                None,
+            )
+            .unwrap();
+            full.push_str(page["content"].as_str().unwrap());
+            match page["next_offset"].as_u64() {
+                Some(next) => offset = next,
+                None => break,
+            }
+        }
+        let recovered: Value = serde_json::from_str(&full).unwrap();
+        assert_eq!(recovered["data"]["messages"][0]["content"], answer);
+    }
+
+    #[tokio::test]
     async fn failed_save_and_result_reads_preserve_original_data_without_new_handles() {
         let dir = tempfile::tempdir().unwrap();
         let blocked = dir.path().join("blocked");

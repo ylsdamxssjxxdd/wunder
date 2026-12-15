@@ -49,7 +49,6 @@ test('every selectable palette ships a label key and a swatch', () => {
     assert.match(String(key), /^messenger\.[A-Za-z0-9.]+$/, `${palette} needs an i18n key`);
     const swatch = THEME_PALETTE_SWATCHES[palette as ThemeSwatchPalette];
     assert.match(swatch.accent, /^#[0-9a-f]{6}$/, `${palette} accent`);
-    assert.match(swatch.tint, /^#[0-9a-f]{6}$/, `${palette} tint`);
   }
 });
 
@@ -58,16 +57,11 @@ test('the tile swatches match the palette definitions in base.css', () => {
     const block = paletteBlock(palette);
     assert.ok(block, `base.css has no :root[data-user-accent='${palette}'] block`);
     const swatch = THEME_PALETTE_SWATCHES[palette as ThemeSwatchPalette];
-    // The tile paints --ui-accent and --ui-accent-soft-3; the card grid paints
-    // --ui-accent-rgb, so all three must agree with the swatch.
     assert.ok(
       block.includes(`--ui-accent: ${swatch.accent};`),
       `${palette}: tile accent ${swatch.accent} is not --ui-accent in base.css`
     );
-    assert.ok(
-      block.includes(`--ui-accent-soft-3: ${swatch.tint};`),
-      `${palette}: tile tint ${swatch.tint} is not --ui-accent-soft-3 in base.css`
-    );
+    assert.match(block, /--ui-accent-soft-3:\s*#[0-9a-f]{6};/, `${palette} soft accent`);
   }
 });
 

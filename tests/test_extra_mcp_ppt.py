@@ -12,7 +12,7 @@ from pptx.oxml.ns import qn
 
 
 def _install_mcp_stub_if_missing() -> None:
-    if importlib.util.find_spec("mcp") is not None:
+    if "mcp.server.fastmcp" in sys.modules or importlib.util.find_spec("mcp") is not None:
         return
     mcp = types.ModuleType("mcp")
     server = types.ModuleType("mcp.server")

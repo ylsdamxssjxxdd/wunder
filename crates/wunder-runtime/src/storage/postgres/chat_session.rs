@@ -694,17 +694,21 @@ impl PostgresChatSessionStorage for PostgresStorage {
         if cleaned_user.is_empty() || !since_at.is_finite() || since_at <= 0.0 {
             return Ok(Vec::new());
         }
+        let calendar = super::activity::ActivityCalendar::new(since_at)?;
+        if calendar.starts.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut conn = self.conn()?;
         let rows = conn.query(
-            "SELECT to_char(to_timestamp(created_at), 'YYYY-MM-DD'), COUNT(*) FROM chat_sessions \
-             WHERE user_id = $1 AND created_at >= $2 \
+            "SELECT width_bucket(created_at::float8, $3::float8[]), COUNT(*) FROM chat_sessions \
+             WHERE user_id = $1 AND created_at >= $2 AND created_at < $4 \
              AND TRIM(COALESCE(parent_session_id, '')) = '' \
              GROUP BY 1 ORDER BY 1",
-            &[&cleaned_user, &since_at],
+            &[&cleaned_user, &since_at, &calendar.starts, &calendar.end],
         )?;
         Ok(rows
             .iter()
-            .map(|row| (row.get::<_, String>(0), row.get::<_, i64>(1)))
+            .filter_map(|row| Some((calendar.label(row.get(0))?, row.get::<_, i64>(1))))
             .collect())
     }
 

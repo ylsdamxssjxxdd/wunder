@@ -65,11 +65,12 @@ if (-not $Supplement -and -not $CoreOnly) {
   } else {
     "temp_dir\win7-gnu-lab\win7-supplement\dist", "temp_dir\win7-supplement\dist"
   }
+  $supplementArch = if ($Arch -eq "win7-x86") { "win7-ia32" } else { $Arch }
   $found = @()
   foreach ($directory in $directories) {
     $full = Join-Path $repoRoot $directory
     if (Test-Path -LiteralPath $full -PathType Container) {
-      $found += @(Get-ChildItem -LiteralPath $full -Filter "wunder-supplement-$Arch-*.zip" -File -ErrorAction SilentlyContinue)
+      $found += @(Get-ChildItem -LiteralPath $full -Filter "wunder-supplement-$supplementArch-*.zip" -File -ErrorAction SilentlyContinue)
     }
   }
   $found = @($found | Sort-Object -Property FullName -Unique)

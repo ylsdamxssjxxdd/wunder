@@ -1890,6 +1890,21 @@ async fn snapshot_window_pages_whole_turns_back_to_the_oldest_round() {
     );
     db.ensure_initialized().unwrap();
 
+    let oldest = db
+        .thread_snapshot_window(
+            USER,
+            THREAD,
+            &ThreadSnapshotWindow {
+                max_turns: 1,
+                max_items: 1,
+                before_turn_index: Some(2),
+            },
+        )
+        .unwrap();
+    assert_eq!(oldest["truncated"], true);
+    assert_eq!(oldest["has_older"], false);
+    assert_eq!(oldest["turns"][0]["items_truncated"], true);
+
     let mut cursor = None;
     let mut seen = Vec::new();
     for page_index in 0..64 {

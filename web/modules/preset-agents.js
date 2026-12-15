@@ -3079,6 +3079,17 @@ const loadGlobalCompanionsForPresetAgents = async ({ silent = false } = {}) => {
   }
 };
 
+const isSameCronAgentScope = (left, right) => {
+  const normalize = (value) => {
+    const cleaned = String(value || "").trim();
+    if (!cleaned || cleaned.toLowerCase() === "default" || cleaned.toLowerCase() === "__default__") {
+      return "__default__";
+    }
+    return cleaned;
+  };
+  return normalize(left) === normalize(right);
+};
+
 const loadCronJobs = async () => {
   if (!state.presetAgents.userAgent?.id) {
     state.presetAgents.cronJobs = [];
@@ -3090,7 +3101,7 @@ const loadCronJobs = async () => {
   });
   state.presetAgents.cronJobs = (Array.isArray(payload?.data?.jobs) ? payload.data.jobs : [])
     .map(normalizeCronJob)
-    .filter((item) => item.agent_id === state.presetAgents.userAgent.id);
+    .filter((item) => isSameCronAgentScope(item.agent_id, state.presetAgents.userAgent.id));
   renderCronList();
 };
 
@@ -3469,22 +3480,6 @@ const collectAgentForm = () => {
   };
 };
 
-const resolveCronSessionId = async () => {
-  const agentId = state.presetAgents.userAgent?.id;
-  if (!agentId) {
-    return `cron_${Date.now()}`;
-  }
-  try {
-    const payload = await requestJson(`/agents/${encodeURIComponent(agentId)}/default-session`, {
-      query: { user_id: TEMPLATE_USER_ID },
-    });
-    const sessionId = String(payload?.data?.session_id || "").trim();
-    return sessionId || `cron_${Date.now()}`;
-  } catch (_error) {
-    return `cron_${Date.now()}`;
-  }
-};
-
 const executeCronAction = async (path, job, actionLabel) => {
   try {
     await requestJson(path, {
@@ -3524,7 +3519,6 @@ const saveCronJob = async () => {
           name,
           schedule_text,
           enabled: elements.presetCronEnabled.checked,
-          session_id: await resolveCronSessionId(),
           agent_id: agent.id,
           payload: { message },
         },

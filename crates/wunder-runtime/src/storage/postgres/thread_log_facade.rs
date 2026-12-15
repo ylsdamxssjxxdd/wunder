@@ -249,7 +249,7 @@ impl<'a> PostgresThreadLog<'a> {
         internal: bool,
         chat_only: bool,
         descending: bool,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<(Vec<Value>, bool)> {
         let order = if descending { "DESC" } else { "ASC" };
         // Select ordinals and lengths first: an API page must not materialize
         // hundreds of maximum-size records before applying its byte budget.
@@ -262,12 +262,15 @@ impl<'a> PostgresThreadLog<'a> {
             ORDER BY i.ordinal {order} LIMIT $7
         ), sized AS (
             SELECT c.ordinal,SUM(octet_length(r.record_json)) OVER (ORDER BY c.ordinal {order}) AS bytes,
-                ROW_NUMBER() OVER (ORDER BY c.ordinal {order}) AS n
+                COUNT(*) OVER () AS requested, ROW_NUMBER() OVER (ORDER BY c.ordinal {order}) AS n
             FROM candidates c JOIN service_thread_records r ON r.thread_id=$1 AND r.ordinal=c.ordinal
-        ) SELECT r.ordinal,r.record_json FROM sized s JOIN service_thread_records r
+        ) SELECT r.ordinal,r.record_json,s.requested FROM sized s JOIN service_thread_records r
             ON r.thread_id=$1 AND r.ordinal=s.ordinal WHERE s.bytes<=16777216 OR s.n=1
             ORDER BY r.ordinal {order}"),
             &[&session,&root,&before,&after,&internal,&chat_only,&limit.clamp(1,20_001)])?;
+        let clipped = rows
+            .first()
+            .is_some_and(|row| row.get::<_, i64>(2) > rows.len() as i64);
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {
             if let Some(mut item) = Self::record_item(&row.get::<_, String>(1), row.get(0))? {
@@ -298,7 +301,7 @@ impl<'a> PostgresThreadLog<'a> {
                 }
             }
         }
-        Ok(items)
+        Ok((items, clipped))
     }
 
     pub(crate) fn accept_thread_turn(
@@ -529,7 +532,7 @@ impl<'a> PostgresThreadLog<'a> {
         super::thread_display::ensure_ready(self.storage, session)?;
         let mut conn = self.storage.conn()?;
         let mut tx = conn.transaction()?;
-        let items = Self::items_in_tx(
+        let (items, _) = Self::items_in_tx(
             &mut tx,
             session,
             None,
@@ -554,7 +557,7 @@ impl<'a> PostgresThreadLog<'a> {
         super::thread_display::ensure_ready(self.storage, session)?;
         let mut conn = self.storage.conn()?;
         let mut tx = conn.transaction()?;
-        let mut items = Self::items_in_tx(
+        let (mut items, _) = Self::items_in_tx(
             &mut tx,
             session,
             None,
@@ -889,7 +892,7 @@ impl<'a> PostgresThreadLog<'a> {
         let root: String = r.get(1);
         let limit = limit.clamp(1, 500) as usize;
         let forward = after.is_some() || before.is_none();
-        let mut items = Self::items_in_tx(
+        let (mut items, _) = Self::items_in_tx(
             &mut c,
             session,
             Some(&root),
@@ -1068,12 +1071,10 @@ impl<'a> PostgresThreadLog<'a> {
             )?
             .map(|r| r.get::<_, i64>(0))
             .unwrap_or(0);
-        let max_turns = w.max_turns.clamp(1, 200);
-        // A preview page is bounded per REQUEST, not per thread: the previous
-        // 500-item ceiling stopped the admin trajectory view after a couple of
-        // dozen turns, and older windows were unreachable. `before_turn_index`
-        // now walks the whole thread one complete page at a time.
-        let max_items = w.max_items.clamp(1, if preview { 20_000 } else { 500 });
+        // A preview reads smaller bodies, not a different number of rows.
+        let w = w.clone().clamped();
+        let max_turns = w.max_turns;
+        let max_items = w.max_items;
         let item_bytes_cap = if preview {
             8 * 1024 * 1024
         } else {
@@ -1105,8 +1106,11 @@ impl<'a> PostgresThreadLog<'a> {
                 .unwrap_or_default()
                 .to_string();
             let limit = remaining as i64 + 1;
-            let mut page = if preview {
-                Self::preview_items_in_tx(&mut tx, session, &root, limit)?
+            let (mut page, clipped) = if preview {
+                (
+                    Self::preview_items_in_tx(&mut tx, session, &root, limit)?,
+                    false,
+                )
             } else {
                 Self::items_in_tx(
                     &mut tx,
@@ -1120,7 +1124,7 @@ impl<'a> PostgresThreadLog<'a> {
                     true,
                 )?
             };
-            let complete = (page.len() as i64) < limit;
+            let complete = !clipped && (page.len() as i64) < limit;
             if !complete && !turns.is_empty() {
                 more = true;
                 break;
@@ -1142,7 +1146,7 @@ impl<'a> PostgresThreadLog<'a> {
                 // page ended cleanly.
                 page.truncate(remaining);
                 turn["items_truncated"] = json!(true);
-                more = true;
+                // A clipped item page is not evidence of an older turn.
             }
             item_bytes = item_bytes.saturating_add(page_bytes);
             turns.push(turn);

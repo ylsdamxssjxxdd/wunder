@@ -175,6 +175,25 @@ fn ctrl(code: KeyCode) -> KeyEvent {
 }
 
 #[tokio::test]
+async fn plan_explanation_remeasures_the_same_card() {
+    let root = TempRoot::new("plan_rows");
+    let mut app = fixture_app(root.path()).await;
+    app.logs.clear();
+    app.transcript_rows.clear();
+    app.set_transcript_viewport(80, 20);
+    let plan = json!([{"step": "Sample", "status": "in_progress"}]);
+    app.apply_plan_update(&json!({"plan": plan}));
+    let initial = app.entry_visual_line_count(0, 80);
+    app.apply_plan_update(&json!({"plan": plan, "explanation": "Sample note"}));
+    assert_eq!(app.logs.len(), 1);
+    let rendered = app.render_entry_lines(0, false, 80).len();
+    assert!(rendered > initial);
+    assert_eq!(app.entry_visual_line_count(0, 80), rendered);
+    app.apply_plan_update(&json!({"plan": plan}));
+    assert_eq!(app.entry_visual_line_count(0, 80), initial);
+}
+
+#[tokio::test]
 async fn tool_round_preamble_survives_an_answer_that_arrives_in_one_piece() {
     let root = TempRoot::new("preamble_single_shot");
     let mut app = fixture_app(root.path()).await;

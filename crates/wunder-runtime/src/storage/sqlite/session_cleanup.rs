@@ -17,6 +17,7 @@ impl SqliteStorage {
         let mut conn = self.open()?;
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM cron_jobs WHERE user_id = ?", [user_id])?;
+        tx.execute("DELETE FROM channel_sessions WHERE user_id = ?", [user_id])?;
         let count = tx.execute("DELETE FROM chat_sessions WHERE user_id = ?", [user_id])?;
         tx.commit()?;
         Ok(count as i64)

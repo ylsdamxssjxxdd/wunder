@@ -1,5 +1,6 @@
 // AI生成
 // The display window is independent of connection and execution-log state.
+import { PREVIEW_BYTES, previewHead, previewTail } from './streamPreview';
 import { shallowRef, markRaw } from 'vue';
 import type { ProcessActivity } from '@/components/chat/timelineActivity';
 import { reconcileChatQueueRows } from '@/stores/chatQueueLiveState';
@@ -155,7 +156,7 @@ function failureDetailOf(failure: ViewFailure | undefined): string {
   return String(failure.message || failure.code || '').trim();
 }
 function utf16Units(text: string): number {
-  return [...text].reduce((total, char) => total + char.length, 0);
+  return text.length;
 }
 function mergeTail(previous: ViewMessage, next: ViewMessage): ViewMessage {
   const oldText = String(previous.tail || '');
@@ -885,7 +886,7 @@ export function applyThreadViewTail(key:string,payload:any):boolean {
       const offset = Number(p.reasoning_offset ?? p.offset);
       const cursor = Number(row.assistant.reasoning_offset || 0);
       const expected = Number.isSafeInteger(offset) && offset >= 0 ? offset : cursor;
-      const deltaUnits = [...delta].reduce((n, ch) => n + ch.length, 0);
+      const deltaUnits = utf16Units(delta);
       if (!Number.isSafeInteger(expected) || expected < 0) return true;
       // Only a chunk this window already holds is a replay. Anything else is
       // appended: a restarted offset space must not freeze the thought.
@@ -903,7 +904,7 @@ export function applyThreadViewTail(key:string,payload:any):boolean {
     }
     const offset=Number(p.content_offset??p.offset);
     const expected=row.assistant.content_offset??row.assistant.content.length;
-    const deltaUnits = [...delta].reduce((n, ch) => n + ch.length, 0);
+    const deltaUnits = utf16Units(delta);
     // Already-applied frames are idempotent; every other frame appends. A
     // forward gap (chunk dropped or coalesced upstream) and a backward one (the
     // server restarted this item's offset space) both keep streaming, and the
@@ -916,19 +917,18 @@ export function applyThreadViewTail(key:string,payload:any):boolean {
     // Read before the durable head/tail are rewritten: a seed compares the
     // previous head against the offset this frame starts from.
     const live = accumulateLiveStream(row.assistant, delta);
-    const encoder=new TextEncoder();
-    const prefix=(s:string)=>{let out='',bytes=0;for(const ch of s){const n=encoder.encode(ch).length;if(bytes+n>2048)break;out+=ch;bytes+=n;}return out;};
-    if(offset===expected && offset===row.assistant.content.length && encoder.encode(row.assistant.content).length<2048) {
-      row.assistant={...row.assistant,content:prefix(row.assistant.content+delta)};
+    const head = row.assistant.content;
+    if (offset === expected && offset === head.length && head.length < PREVIEW_BYTES && bodyBytes(head) < PREVIEW_BYTES) {
+      row.assistant = { ...row.assistant, content: previewHead(head + delta) };
     } else {
-      const tail=gap ? delta : (row.assistant.tail??'')+delta;let out='',bytes=0;for(const ch of [...tail].reverse()){const n=encoder.encode(ch).length;if(bytes+n>2048)break;out=ch+out;bytes+=n;}
-      row.assistant={...row.assistant,tail:out};
+      const tail = gap ? delta : (row.assistant.tail ?? '') + delta;
+      row.assistant = { ...row.assistant, tail: previewTail(tail) };
     }
     advanceTailActivity(row, 'responding');
     row.assistant={...row.assistant,content_offset:offset+deltaUnits,
       ...live,
       tail_offset: offset + deltaUnits,
-      body:row.assistant.body?{...row.assistant.body,bytes:row.assistant.body.bytes+encoder.encode(delta).length}:undefined};
+      body:row.assistant.body?{...row.assistant.body,bytes:row.assistant.body.bytes + bodyBytes(delta)}:undefined};
     e.slots.set(row.root_turn_id,materialize(row));notifyTail(e.key);return true;
   }
   return true;

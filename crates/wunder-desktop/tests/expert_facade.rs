@@ -2,7 +2,6 @@
 //! The desktop owns a single built-in agent, so memories and archives are
 //! user-global and unknown agent scopes are rejected.
 use wunder_desktop::{args::DesktopArgs, NativeDesktop};
-use wunder_server::storage::ThreadOpenLeaseStore;
 
 struct IsolatedDesktop {
     api: NativeDesktop,

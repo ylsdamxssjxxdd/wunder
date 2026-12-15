@@ -10,5 +10,7 @@ frontend/dist
 frontend/dist-desktop
 config/data
 docs
+!docs/images/
+!docs/images/*.png
 images
 packaging

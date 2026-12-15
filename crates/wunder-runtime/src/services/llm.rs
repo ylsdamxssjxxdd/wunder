@@ -6350,7 +6350,7 @@ mod tests {
     async fn qwen4_thinking_budget_resend_uses_enable_thinking_instead_of_none() {
         use axum::extract::State;
         use axum::http::StatusCode;
-        use axum::response::{IntoResponse, Response};
+        use axum::response::IntoResponse;
         use axum::routing::post;
         use axum::{Json, Router};
         use std::sync::{Arc, Mutex};

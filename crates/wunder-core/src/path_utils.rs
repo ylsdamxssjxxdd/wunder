@@ -54,9 +54,8 @@ pub fn is_within_root(root: &Path, target: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_within_root, normalize_path_for_compare, strip_windows_verbatim_prefix};
+    use super::{is_within_root, strip_windows_verbatim_prefix};
     use std::fs;
-    use std::path::Path;
     use tempfile::tempdir;
 
     #[test]
@@ -74,7 +73,9 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn normalize_path_for_compare_strips_verbatim_prefix() {
-        let path = normalize_path_for_compare(Path::new(r"\\?\C:\sample\file.txt"));
+        use std::path::Path;
+
+        let path = super::normalize_path_for_compare(Path::new(r"\\?\C:\sample\file.txt"));
         assert_eq!(path, Path::new(r"c:\sample\file.txt"));
     }
 

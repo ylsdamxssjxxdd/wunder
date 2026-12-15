@@ -2231,8 +2231,10 @@ struct RowCache {
     renderer: MarkdownRenderer,
     rows: HashMap<String, (u64, TimelineRow)>,
     /// Decoded workspace images by source, shared with every block model the
-    /// cache produced. `None` records a failed load.
+    /// cache produced. `None` records an exhausted load failure.
     images: HashMap<String, Option<CachedImage>>,
+    /// Workspace scope `images` was resolved against.
+    image_scope: String,
     /// Sources seen in a projection but not decoded yet; the tick forwards a
     /// bounded batch to the engine.
     wanted: Vec<String>,
@@ -2244,6 +2246,7 @@ impl Default for RowCache {
             renderer: MarkdownRenderer::new(),
             rows: HashMap::new(),
             images: HashMap::new(),
+            image_scope: String::new(),
             wanted: Vec::new(),
         }
     }
@@ -2270,9 +2273,31 @@ impl RowCache {
     }
 
 
+    /// Switch the image cache to another workspace root set. Painted rows and
+    /// failure labels from the previous roots are reset so every visible
+    /// source is resolved again against the new scope instead of being
+    /// mistaken for already-decoded.
+    fn sync_image_scope(&mut self, scope: &str) {
+        if self.image_scope == scope {
+            return;
+        }
+        self.image_scope = scope.to_owned();
+        self.images.clear();
+        self.wanted.clear();
+        let rows: Vec<TimelineRow> = self.rows.values().map(|(_, row)| row.clone()).collect();
+        for row in &rows {
+            reset_model_images(&row.blocks);
+            reset_model_images(&row.reasoning_blocks);
+            for entry in row.process_entries.iter() {
+                reset_model_images(&entry.blocks);
+            }
+        }
+    }
+
     /// Merge freshly decoded images into the cache. The pixels are shared with
     /// every block model, so this only records new sources.
     fn sync_images(&mut self, images: &HashMap<String, Option<crate::engine::SharedImage>>) {
+        self.images.retain(|source, image| image.is_some() || matches!(images.get(source), Some(None)));
         for (source, image) in images {
             if self.images.contains_key(source) {
                 continue;
@@ -2349,10 +2374,17 @@ impl RowCache {
             if block.kind != crate::md::block::IMAGE || block.image_source.is_empty() {
                 continue;
             }
-            if block.image.size().width > 0 || block.image_error {
+            if block.image.size().width > 0 {
                 continue;
             }
             let source = block.image_source.to_string();
+            if block.image_error {
+                if matches!(self.images.get(&source), Some(None)) {
+                    continue;
+                }
+                block.image_error = false;
+                model.set_row_data(index, block.clone());
+            }
             match self.images.get(&source) {
                 Some(Some(image)) => {
                     if let Some(first) = image.frames.first() {
@@ -2381,6 +2413,30 @@ impl RowCache {
                 }
             }
         }
+    }
+}
+
+/// Drop painted pixels and error labels from one block model so the next
+/// hydration resolves its images against the current workspace scope.
+fn reset_model_images(model: &ModelRc<crate::MdBlock>) {
+    for index in 0..model.row_count() {
+        let Some(mut block) = model.row_data(index) else {
+            continue;
+        };
+        if block.kind != crate::md::block::IMAGE
+            || (block.image.size().width == 0
+                && !block.image_error
+                && block.image_width == 0.0)
+        {
+            continue;
+        }
+        block.image = slint::Image::default();
+        block.image_width = 0.0;
+        block.image_height = 0.0;
+        block.image_frames = ModelRc::default();
+        block.frame_delays = ModelRc::default();
+        block.image_error = false;
+        model.set_row_data(index, block);
     }
 }
 
@@ -4431,6 +4487,7 @@ fn start_tick(
         // bounded batch. The engine owns the workspace boundary and decoder.
         if state.images_rev != last_images {
             last_images = state.images_rev;
+            cache.sync_image_scope(&state.images_scope);
             cache.sync_images(&state.images);
             cache.hydrate_all();
         }

@@ -184,8 +184,10 @@ pub enum Command {
         source: String,
     },
     /// A decoder worker finished one Markdown image; `None` is a failed load.
+    /// `scope` pins the result to the workspace root set that requested it.
     MarkdownImageLoaded {
         source: String,
+        scope: String,
         image: Option<SharedImage>,
     },
     WorkspaceSaved {
@@ -1079,12 +1081,18 @@ pub struct Shared {
     /// in the same thread replaces the slot; the older stream keeps receiving
     /// output but may only surface it through the durable projection.
     pub live_stream_id: u64,
-    /// Decoded Markdown images keyed by their message source. `None` records a
-    /// failed load so a broken reference is not retried on every projection.
+    /// Decoded Markdown images keyed by their message source for the current
+    /// workspace scope. `None` records an exhausted failure so a broken
+    /// reference is not retried on every projection.
     pub images: std::collections::HashMap<String, Option<SharedImage>>,
+    /// Workspace root set that owns `images`; switching workspaces clears the
+    /// cache and rejects callbacks started against the previous roots.
+    pub images_scope: String,
     /// Sources a decoder worker is currently reading; duplicate requests while
     /// one is in flight are dropped instead of queued.
     pub images_inflight: std::collections::HashSet<String>,
+    /// Bounded failure counters per source in the current scope.
+    pub images_attempts: std::collections::HashMap<String, u8>,
     pub images_rev: u64,
     pub sessions: Vec<MobileSession>,
     pub selected_sessions: std::collections::HashSet<String>,
@@ -1885,24 +1893,13 @@ fn run(
             Command::LoadMarkdownImage { source } => {
                 start_markdown_image(&desktop, &shared, &sender, source)
             }
-            Command::MarkdownImageLoaded { source, image } => {
+            Command::MarkdownImageLoaded {
+                source,
+                scope,
+                image,
+            } => {
                 if let Ok(mut state) = shared.lock() {
-                    state.images_inflight.remove(&source);
-                    let incoming = image.as_ref().map(shared_image_bytes).unwrap_or(0);
-                    let held: usize = state
-                        .images
-                        .values()
-                        .flatten()
-                        .map(shared_image_bytes)
-                        .sum();
-                    if state.images.len() >= IMAGE_CACHE_LIMIT
-                        || held.saturating_add(incoming) > IMAGE_CACHE_BUDGET
-                    {
-                        state.images.clear();
-                    }
-                    state.images.insert(source, image);
-                    state.images_rev = state.images_rev.wrapping_add(1);
-                    state.touch();
+                    finish_markdown_image(&mut state, &scope, source, image);
                 }
             }
             Command::WorkspaceSaved { ok, name } => {
@@ -4583,6 +4580,7 @@ fn select_session(
     // 用户切回一个有等待消息、而引擎已空闲的线程：这些消息不该再等下去。
     release_next_waiting(desktop, shared, session);
 
+    refresh_markdown_image_scope(desktop, shared);
     let desktop = desktop.clone();
     let shared = shared.clone();
     let session = session.to_owned();
@@ -7008,6 +7006,8 @@ fn refresh_workspaces(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) -> a
     }
     state.workspaces_rev = state.workspaces_rev.wrapping_add(1);
     state.touch();
+    drop(state);
+    refresh_markdown_image_scope(desktop, shared);
     Ok(())
 }
 
@@ -7037,6 +7037,8 @@ fn select_workspace(
     state.workspace = target.name.clone();
     state.workspaces_rev = state.workspaces_rev.wrapping_add(1);
     state.touch();
+    drop(state);
+    refresh_markdown_image_scope(desktop, shared);
     Ok(())
 }
 
@@ -7366,9 +7368,20 @@ fn active_workspace_root(
 /// RGBA budget instead of trusting the entry count alone.
 const IMAGE_CACHE_LIMIT: usize = 48;
 const IMAGE_CACHE_BUDGET: usize = 64 * 1024 * 1024;
+/// A failed source is attempted this many times per workspace scope before
+/// its error label is cached. Switching workspace or changing the root set
+/// starts a fresh budget instead of keeping `None` forever.
+const MAX_IMAGE_ATTEMPTS: u8 = 3;
 
 fn shared_image_bytes(image: &SharedImage) -> usize {
     image.frames.iter().map(Vec::len).sum()
+}
+
+/// Stable identity for the ordered workspace root set an image was resolved
+/// against. A workspace switch moves the active root to the front, changing
+/// the key even when the source string stays identical.
+fn markdown_image_scope(roots: &[String]) -> String {
+    roots.join("\u{1f}")
 }
 
 /// Candidate workspace roots for one image source. The active workspace goes
@@ -7403,6 +7416,12 @@ fn read_markdown_image(
     roots: &[String],
     source: &str,
 ) -> Option<SharedImage> {
+    // A missing relative file never falls through to an unrelated workspace.
+    let roots = if std::path::Path::new(source).is_absolute() {
+        roots
+    } else {
+        &roots[..roots.len().min(1)]
+    };
     for root in roots {
         let Ok(bytes) = desktop.workspace_image_bytes(root, source) else {
             continue;
@@ -7420,6 +7439,99 @@ fn read_markdown_image(
     None
 }
 
+fn reconcile_markdown_image_scope(state: &mut Shared, scope: &str) -> bool {
+    if state.images_scope == scope {
+        return false;
+    }
+    state.images_scope = scope.to_owned();
+    state.images.clear();
+    state.images_inflight.clear();
+    state.images_attempts.clear();
+    state.images_rev = state.images_rev.wrapping_add(1);
+    state.touch();
+    true
+}
+
+fn remember_shared_image(state: &mut Shared, source: String, image: Option<SharedImage>) {
+    state.images_inflight.remove(&source);
+    match image {
+        Some(image) => {
+            state.images_attempts.remove(&source);
+            let incoming = shared_image_bytes(&image);
+            let held: usize = state
+                .images
+                .values()
+                .flatten()
+                .map(shared_image_bytes)
+                .sum();
+            if state.images.len() >= IMAGE_CACHE_LIMIT
+                || held.saturating_add(incoming) > IMAGE_CACHE_BUDGET
+            {
+                state.images.clear();
+                state.images_attempts.clear();
+            }
+            state.images.insert(source, Some(image));
+        }
+        None => {
+            let attempts = state
+                .images_attempts
+                .get(&source)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(1);
+            if attempts >= MAX_IMAGE_ATTEMPTS {
+                if state.images.len() >= IMAGE_CACHE_LIMIT {
+                    state.images.clear();
+                    state.images_attempts.clear();
+                }
+                state.images_attempts.insert(source.clone(), attempts);
+                state.images.insert(source, None);
+            } else {
+                // Leave the source uncached so the next hydration requests
+                // another bounded attempt instead of parking on a failure.
+                state.images_attempts.insert(source, attempts);
+            }
+        }
+    }
+    state.images_rev = state.images_rev.wrapping_add(1);
+    state.touch();
+}
+
+/// Apply one worker result only while its workspace scope is still current.
+fn finish_markdown_image(
+    state: &mut Shared,
+    scope: &str,
+    source: String,
+    image: Option<SharedImage>,
+) -> bool {
+    if state.images_scope != scope {
+        return false;
+    }
+    remember_shared_image(state, source, image);
+    true
+}
+
+fn refresh_markdown_image_scope(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>) {
+    let roots = markdown_image_roots(desktop, shared);
+    let scope = markdown_image_scope(&roots);
+    if let Ok(mut state) = shared.lock() {
+        if !reconcile_markdown_image_scope(&mut state, &scope) {
+            retry_missing_images(&mut state);
+        }
+    }
+}
+
+// A fresh thread/workspace load may follow file creation or repair. Never
+// reset the retry budget on ordinary render ticks or individual requests.
+fn retry_missing_images(state: &mut Shared) {
+    if state.images.values().any(Option::is_none) {
+        state.images.retain(|_, image| image.is_some());
+        state.images_attempts.clear();
+        state.images_rev = state.images_rev.wrapping_add(1);
+        state.touch();
+    }
+}
+
 /// Queue one image decode on a worker. The engine loop stays free for stop,
 /// send and settings commands while a large JPEG decodes.
 fn start_markdown_image(
@@ -7432,28 +7544,50 @@ fn start_markdown_image(
     if source.is_empty() {
         return;
     }
-    let roots = match shared.lock() {
+    let roots = markdown_image_roots(desktop, shared);
+    let scope = markdown_image_scope(&roots);
+    let inserted = match shared.lock() {
         Ok(mut state) => {
-            if state.images.contains_key(&source) || !state.images_inflight.insert(source.clone()) {
-                return;
+            reconcile_markdown_image_scope(&mut state, &scope);
+            if state.images.contains_key(&source)
+                || state
+                    .images_attempts
+                    .get(&source)
+                    .copied()
+                    .unwrap_or(0)
+                    >= MAX_IMAGE_ATTEMPTS
+                || !state.images_inflight.insert(source.clone())
+            {
+                false
+            } else {
+                true
             }
-            drop(state);
-            markdown_image_roots(desktop, shared)
         }
         Err(_) => return,
     };
+    if !inserted {
+        return;
+    }
     let api = desktop.clone();
     let sender = sender.clone();
     let failed_source = source.clone();
+    let failed_scope = scope.clone();
+    let worker_scope = scope.clone();
     let spawned = thread::Builder::new()
         .name("wunder-android-image".into())
         .spawn(move || {
             let image = read_markdown_image(&api, &roots, &source);
-            let _ = sender.send(Command::MarkdownImageLoaded { source, image });
+            let _ = sender.send(Command::MarkdownImageLoaded {
+                source,
+                scope: worker_scope,
+                image,
+            });
         });
     if spawned.is_err() {
         if let Ok(mut state) = shared.lock() {
-            state.images_inflight.remove(&failed_source);
+            if state.images_scope == failed_scope {
+                remember_shared_image(&mut state, failed_source, None);
+            }
         }
     }
 }
@@ -11490,5 +11624,74 @@ mod tests {
         assert_eq!(gif.frames.len(), 3);
         assert_eq!(gif.delays, vec![120, 120, 120]);
         assert_eq!((gif.width, gif.height), (8, 6));
+    }
+
+    #[test]
+    fn markdown_image_cache_is_scoped_and_failure_bounded() {
+        let image = || SharedImage {
+            width: 1,
+            height: 1,
+            frames: vec![vec![255, 0, 0, 255]],
+            delays: Vec::new(),
+        };
+        let mut state = Shared::default();
+        assert!(reconcile_markdown_image_scope(&mut state, "root-a"));
+        assert!(finish_markdown_image(
+            &mut state,
+            "root-a",
+            "chart.png".into(),
+            Some(image())
+        ));
+        assert!(state.images.contains_key("chart.png"));
+        // A callback started under another root set is ignored.
+        assert!(!finish_markdown_image(
+            &mut state,
+            "root-b",
+            "chart.png".into(),
+            Some(image())
+        ));
+        assert_eq!(state.images_scope, "root-a");
+
+        // Switching scope clears pixels, failures and in-flight markers.
+        state.images_inflight.insert("pending.png".into());
+        assert!(reconcile_markdown_image_scope(&mut state, "root-b"));
+        assert!(state.images.is_empty());
+        assert!(state.images_inflight.is_empty());
+        assert!(state.images_attempts.is_empty());
+
+        // Failures stay absent until the bounded attempt budget is exhausted,
+        // then cache one error label instead of retrying forever.
+        for _ in 0..MAX_IMAGE_ATTEMPTS - 1 {
+            assert!(finish_markdown_image(
+                &mut state,
+                "root-b",
+                "missing.png".into(),
+                None
+            ));
+            assert!(!state.images.contains_key("missing.png"));
+        }
+        assert!(finish_markdown_image(
+            &mut state,
+            "root-b",
+            "missing.png".into(),
+            None
+        ));
+        assert!(matches!(state.images.get("missing.png"), Some(None)));
+
+        retry_missing_images(&mut state);
+        assert!(!state.images.contains_key("missing.png"));
+        assert!(!state.images_attempts.contains_key("missing.png"));
+
+        // A late callback from the old scope neither clears the new
+        // in-flight marker nor inserts pixels.
+        state.images_inflight.insert("chart.png".into());
+        assert!(!finish_markdown_image(
+            &mut state,
+            "root-a",
+            "chart.png".into(),
+            Some(image())
+        ));
+        assert!(state.images_inflight.contains("chart.png"));
+        assert!(!state.images.contains_key("chart.png"));
     }
 }
