@@ -107,6 +107,7 @@ fn claim_for_launch() -> std::io::Result<single_instance::Launch> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let startup_boot = *STARTUP_BOOT.get_or_init(std::time::Instant::now);
     // 必须最先安装：发布版 panic=abort，任何后续初始化的 panic 都要求
     // 先有崩溃日志落点，闪退才能事后定位。
     crash_log::install();
@@ -127,11 +128,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     wunder_desktop::install_local_home_env();
-    // 数据与恢复的「恢复」只解包到暂存目录；真正替换 config 与数据库必须在
-    // 任何 SQLite 连接打开之前完成，所以放在这里、窗口创建之前。
-    wunder_desktop::native_backup::apply_pending_restore();
+    let start_native = matches!(
+        first_argument.as_deref().and_then(std::ffi::OsStr::to_str),
+        None | Some("--native")
+    ) && std::env::var_os("WUNDER_LANG_PROBE").is_none();
+    if !start_native {
+        wunder_desktop::native_backup::apply_pending_restore();
+    }
     rotate_startup_log();
-    let startup_boot = *STARTUP_BOOT.get_or_init(std::time::Instant::now);
     // 引擎内部的阶段耗时默认只走 tracing，桌面版没有 subscriber；注册后同一批
     // 里程碑也写进启动日志，卡在哪个阶段可以直接读出来。
     wunder_server::startup_probe::install(engine_startup_point);
@@ -144,6 +148,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = slint::set_xdg_app_id("wunder") {
         startup_log(&format!("xdg_app_id_failed: {error}"), startup_boot);
     }
+    // Font decoding and window construction can overlap the local runtime.
+    let native_startup = start_native.then(native_runtime::start);
     register_bundled_font()?;
     startup_log("font_ready", startup_boot);
 
@@ -285,7 +291,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if first_argument.as_deref() == Some(std::ffi::OsStr::new("--hide-probe")) {
         // The hide verdict can only be measured on a window the screen really
         // shows, so the probe starts the same session production starts.
-        native_runtime::install(&app);
+        native_runtime::install(&app, native_runtime::start());
         tray::install(&app);
         show_main_window(&app)?;
         startup_log("window_show_return", startup_boot);
@@ -366,9 +372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.set_draft("帮我整理这些示例资料".into());
         }
         None | Some("--native") => {
-            native_runtime::install(&app);
-            // 设置 → 数据与恢复：只读写本机文件，装在做真实运行时的形态上。
-            backup_ui::install(&app);
+            native_runtime::install(&app, native_startup.unwrap_or_else(native_runtime::start));
         }
         Some(_) => return Err("旧 bridge 参数已移除；请直接启动桌面程序".into()),
     }

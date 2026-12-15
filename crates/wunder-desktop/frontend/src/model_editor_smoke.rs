@@ -489,12 +489,33 @@ pub fn run(
                         "subagent concurrency was not persisted",
                     )?;
                     assert_state(
-                        app.get_model_token_draft().is_empty(),
-                        "the secret stayed in the editor after saving",
+                        model.has_api_key && app.get_model_token_set(),
+                        "the saved secret did not project its masked state",
+                    )?;
+                    assert_state(
+                        app.get_model_token_draft() == "sk-smoke-token",
+                        "the masked secret was cleared after saving",
                     )?;
                     assert_state(
                         !app.get_model_draft_dirty(),
                         "a successful save left the editor dirty",
+                    )?;
+                    crate::smoke::snapshot(&app, &directory.join("model-secret-saved.png"))?;
+                    app.invoke_revert_model();
+                    assert_state(
+                        app.get_model_token_draft().is_empty() && app.get_model_token_set(),
+                        "reloading did not show the saved-secret placeholder state",
+                    )?;
+                    let revealed = app.invoke_reveal_model_token();
+                    assert_state(
+                        revealed == "sk-smoke-token",
+                        "the eye callback did not return the stored secret",
+                    )?;
+                    app.set_model_token_draft(revealed);
+                    app.invoke_model_edited();
+                    assert_state(
+                        !app.get_model_draft_dirty(),
+                        "revealing the stored secret marked the editor dirty",
                     )?;
                     // 必填项缺失、保留前缀、非法子智能体上限都必须拒绝保存，
                     // 既不落库也不丢用户输入。

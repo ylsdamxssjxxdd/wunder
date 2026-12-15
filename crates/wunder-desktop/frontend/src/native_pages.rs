@@ -1456,6 +1456,7 @@ fn to_model_card(model: wunder_desktop::ModelRecord) -> crate::ModelCard {
         model: model.model.into(),
         base_url: model.base_url.into(),
         model_type: model.model_type.into(),
+        has_api_key: model.has_api_key,
         is_default: model.is_default,
         disabled: !model.enabled,
         // Synthesized cloud entries (`cloud/<id>`) carry the badge and stay

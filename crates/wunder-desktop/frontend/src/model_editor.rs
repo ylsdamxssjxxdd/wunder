@@ -427,18 +427,9 @@ fn run_save(app: &MainWindow, api: &Arc<NativeDesktop>) {
                     if app.get_settings_model_key() != key {
                         app.set_settings_model_key(key.as_str().into());
                     }
-                    if app.get_model_token_draft().trim() == draft.secret {
-                        app.set_model_token_draft("".into());
-                    }
                     let mut clean = draft.clone();
-                    clean.secret.clear();
                     clean.card.key = key.as_str().into();
                     clean.original_key = key.clone();
-                    EDITOR.with(|slot| {
-                        if let Some(editor) = slot.borrow_mut().as_mut() {
-                            editor.baseline = Some(clean);
-                        }
-                    });
                     // The composer follows the renamed model. The key it
                     // showed has to be captured before `apply_settings`
                     // re-projects the catalogue: by then a pin on the old
@@ -449,9 +440,18 @@ fn run_save(app: &MainWindow, api: &Arc<NativeDesktop>) {
                     // 未钉选线程的标签回落到智能体模型，同样要在重投影前取。
                     let agent_model = app.get_selected_agent_model().to_string();
                     crate::native_pages::apply_settings(&app, settings);
+                    EDITOR.with(|slot| {
+                        if let Some(editor) = slot.borrow_mut().as_mut() {
+                            editor.baseline = Some(clean);
+                        }
+                    });
+                    app.set_model_draft_dirty(changed);
                     if let Some(index) = app.get_models().iter().position(|model| model.key == key)
                     {
                         app.set_selected_model(index as i32);
+                        if let Some(model) = app.get_models().row_data(index) {
+                            app.set_model_token_set(model.has_api_key);
+                        }
                     }
                     if renaming {
                         follow_rename(
@@ -513,6 +513,35 @@ pub(crate) fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             return;
         }
         crate::entity_state::revert_model_draft(&app);
+    });
+    let reveal_api = api.clone();
+    let weak = app.as_weak();
+    app.on_reveal_model_token(move || {
+        let Some(app) = weak.upgrade() else {
+            return "".into();
+        };
+        let key = app.get_settings_model_key().to_string();
+        match reveal_api.model_api_key(&key) {
+            Ok(Some(secret)) => {
+                EDITOR.with(|slot| {
+                    if let Some(baseline) = slot
+                        .borrow_mut()
+                        .as_mut()
+                        .and_then(|editor| editor.baseline.as_mut())
+                    {
+                        if baseline.original_key == key && app.get_model_token_draft().is_empty() {
+                            baseline.secret = secret.clone();
+                        }
+                    }
+                });
+                secret.into()
+            }
+            Ok(None) => "".into(),
+            Err(error) => {
+                crate::native_pages::show_toast(&app, format!("读取访问密钥失败：{error}"), 2);
+                "".into()
+            }
+        }
     });
     let save_api = api.clone();
     let weak = app.as_weak();

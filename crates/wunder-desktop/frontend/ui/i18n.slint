@@ -249,6 +249,7 @@ export global I18n {
     out property <string> agent_creator_name_label: zh ? "名称" : "Name";
     out property <string> agent_creator_name_placeholder: zh ? "输入智能体名称" : "Enter an agent name";
     out property <string> model_editor_add: zh ? "添加模型" : "Add model";
+    out property <string> st_model_revert: zh ? "复原" : "Revert";
     out property <string> model_key_label: zh ? "配置名称" : "Config name";
     out property <string> model_key_placeholder: zh ? "输入模型配置键" : "Enter a model config key";
     out property <string> model_provider_label: zh ? "提供方预设" : "Provider preset";
@@ -259,6 +260,8 @@ export global I18n {
     out property <string> model_base_url_placeholder: zh ? "输入服务地址" : "Enter the service URL";
     out property <string> model_token_label: zh ? "访问密钥（留空保留原值）" : "API key (leave empty to keep)";
     out property <string> model_token_placeholder: zh ? "仅保存到本机设置" : "Saved to local settings only";
+    out property <string> model_token_show: zh ? "显示访问密钥" : "Show API key";
+    out property <string> model_token_hide: zh ? "隐藏访问密钥" : "Hide API key";
     out property <string> model_probe_context: zh ? "探测上下文" : "Probe context";
     out property <string> model_probe_voices: zh ? "探测语音" : "Probe voices";
     out property <string> st_model_delete_title: zh ? "确认删除模型" : "Delete this model";
@@ -314,7 +317,6 @@ export global I18n {
     out property <string> cp_more_upload: zh ? "上传文件" : "Upload file";
     out property <string> cp_add_to_chat: zh ? "添加到对话" : "Add to chat";
     out property <string> cp_take_photo: zh ? "拍照" : "Take photo";
-    out property <string> cp_record_video: zh ? "录像" : "Record video";
     out property <string> cp_preset_empty: zh ? "暂无预设问题" : "No preset questions";
     out property <string> cp_more_workspace: zh ? "打开工作区文件夹" : "Open workspace folder";
     out property <string> cp_model: zh ? "模型" : "Model";
@@ -963,7 +965,6 @@ export global I18n {
     out property <string> st_model_added: zh ? "已添加模型配置" : "Model config added";
     out property <string> st_model_unchanged: zh ? "模型配置已是最新" : "Model settings are up to date";
     out property <string> st_model_unsaved: zh ? "当前有未保存的修改，请先保存" : "Unsaved changes; save first";
-    out property <string> st_model_revert: zh ? "复原" : "Revert";
     out property <string> st_model_default_updated: zh ? "已设为默认模型" : "Default model updated";
     out property <string> st_model_saved_default: zh ? "模型配置已保存，并已设为默认模型" : "Model settings saved and set as the default";
     out property <string> st_default_model_updated: zh ? "默认模型已更新" : "Default model updated";
@@ -1315,6 +1316,9 @@ export global I18n {
     out property <string> st_cl_quota_expired: zh ? "已过期" : "Expired";
     out property <string> st_cl_sync: zh ? "同步基础设置" : "Sync basic settings";
     out property <string> st_cl_sync_note: zh ? "登录后同步主题、头像与发送键等基础偏好。" : "Syncs theme, avatar and send-key preferences while signed in.";
+    out property <string> st_cl_share_local_note: zh ? "开启后只共享设备摘要，文件与线程需另行开启" : "Share device status only. Enable file and thread access separately.";
+    out property <string> st_cl_share_full: zh ? "共享工作区与线程" : "Share workspace and threads";
+    out property <string> st_cl_share_full_note: zh ? "允许读取文件和线程，写入和会话操作需本机审批" : "Allow file and thread reads. Writes and thread actions require local approval.";
     out property <string> st_cl_badge: zh ? "云" : "Cloud";
     out property <string> st_cl_remove: zh ? "移除云模型" : "Remove cloud model";
     out property <string> st_cl_locked_note: zh ? "云模型由引擎管理：登录后自动刷新，断开云端（登出）后自动移除。" : "Cloud models are engine-managed: refreshed on sign-in, removed after sign-out.";

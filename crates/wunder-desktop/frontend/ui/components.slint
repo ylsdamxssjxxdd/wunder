@@ -439,6 +439,9 @@ export component FormField inherits Rectangle {
     in property <string> label;
     in property <string> placeholder;
     in property <bool> secret: false;
+    in property <bool> revealable: false;
+    callback reveal-secret() -> string;
+    private property <bool> secret-visible: false;
     in property <bool> read-only: false;
     in property <bool> enabled: true;
     // Phone dialogs open with the caret and keyboard already on the field.
@@ -457,6 +460,11 @@ export component FormField inherits Rectangle {
     // finger. Both switch here instead of forking the field.
     in property <bool> mobile: false;
     in-out property <string> text <=> editor.text;
+    changed text => {
+        if root.text == "" {
+            root.secret-visible = false;
+        }
+    }
     callback edited();
     callback focus-changed(bool);
     // Fired when the user is done with the field (Enter or focus loss). Fields
@@ -491,12 +499,12 @@ export component FormField inherits Rectangle {
             mouse-cursor: root.read-only || !root.enabled ? MouseCursor.default : MouseCursor.text;
             clicked => { editor.focus(); }
         }
-        Text { x: 10px; width: parent.width - 20px; height: parent.height; text: editor.text == "" && editor.preedit-text == "" ? root.placeholder : ""; color: Theme.muted; font-size: Theme.font-sm; vertical-alignment: center; overflow: elide; }
+        Text { x: 10px; width: parent.width - 20px - (root.revealable ? 32px : 0px); height: parent.height; text: editor.text == "" && editor.preedit-text == "" ? root.placeholder : ""; color: Theme.muted; font-size: Theme.font-sm; vertical-alignment: center; overflow: elide; }
         // The editor is wider than this viewport once the value outgrows the
         // field; clipping here keeps the overflowing glyphs inside the box.
         viewport := Rectangle {
             x: 10px; y: 0px;
-            width: parent.width - 20px;
+            width: parent.width - 20px - (root.revealable ? 32px : 0px);
             height: parent.height;
             clip: true;
             TextFieldMenu {
@@ -516,7 +524,7 @@ export component FormField inherits Rectangle {
                     height: parent.height;
                     color: root.read-only || !root.enabled ? Theme.input-readonly-text : Theme.text;
                     font-size: Theme.font-sm;
-                    read-only: root.read-only || !root.enabled; single-line: true; vertical-alignment: center; input-type: root.secret ? InputType.password : InputType.text;
+                    read-only: root.read-only || !root.enabled; single-line: true; vertical-alignment: center; input-type: root.secret && !root.secret-visible ? InputType.password : InputType.text;
                     text-cursor-width: root.mobile ? 2px : 1px;
                     selection-background-color: root.mobile ? Theme.accent-ink : Theme.accent-soft;
                     selection-foreground-color: root.mobile ? #ffffff : Theme.text;
@@ -543,6 +551,26 @@ export component FormField inherits Rectangle {
                             if root.commit-on-blur { root.committed(); }
                         }
                     }
+                }
+            }
+        }
+        if root.revealable : Action {
+            x: parent.width - self.width - 3px;
+            y: (parent.height - self.height) / 2;
+            width: 30px;
+            height: 30px;
+            icon: @image-url("../assets/icons/eye.svg");
+            label: root.secret-visible ? I18n.model_token_hide : I18n.model_token_show;
+            selected: root.secret-visible;
+            enabled: root.enabled && !root.read-only;
+            clicked => {
+                if root.secret-visible {
+                    root.secret-visible = false;
+                } else {
+                    if root.text == "" {
+                        root.text = root.reveal-secret();
+                    }
+                    root.secret-visible = root.text != "";
                 }
             }
         }

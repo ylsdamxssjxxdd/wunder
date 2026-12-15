@@ -10,6 +10,8 @@ mod activity;
 #[cfg(target_os = "android")]
 mod android_host;
 mod app;
+#[cfg(any(test, target_os = "android"))]
+mod back;
 #[cfg(target_os = "android")]
 mod background;
 #[cfg(target_os = "android")]
@@ -52,10 +54,9 @@ pub use app::{
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-// `AndroidApp` is Slint's entry payload; the backend resolves this exact
-// signature from NativeActivity, so the lint is not actionable here.
-#[allow(improper_ctypes_definitions)]
-pub extern "C" fn android_main(app: slint::android::AndroidApp) {
+// android-activity declares this entry as extern "Rust". Matching its ABI
+// also lets its panic boundary handle failures instead of aborting at C FFI.
+pub fn android_main(app: slint::android::AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
@@ -87,6 +88,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     // such as requestPermissions need the Activity, which only the AndroidApp
     // borrows. Capture it before init consumes the app.
     let activity = app.activity_as_ptr();
+    android_host::bind_window(&app);
     // init 失败后只要 return，`android-activity` 就会立刻 finish 掉 Activity，
     // 用户看到的就是“启动闪退”。它在 Android 上只有一个失败原因（本线程的
     // 平台槽已被占用），重试注定同样失败；能做的只有把原因写进 logcat 与
@@ -95,7 +97,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         log::error!("slint android init failed, the window cannot start: {error}");
         return;
     }
-    init_tls_verifier();
+    android_host::slint_ready();
     // The runtime host is process-scoped: it survives this activity, so a
     // background turn keeps its foreground service and wake lock when the
     // window goes away. Install it before the engine starts so the first turn

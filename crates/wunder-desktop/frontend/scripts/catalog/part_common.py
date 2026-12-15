@@ -181,6 +181,7 @@ ENTRIES = [
 
     # ---- model settings form ----
     ("model_editor_add", "添加模型", "Add model"),
+    ("st_model_revert", "复原", "Revert"),
     ("model_key_label", "配置名称", "Config name"),
     ("model_key_placeholder", "输入模型配置键", "Enter a model config key"),
     ("model_provider_label", "提供方预设", "Provider preset"),
@@ -191,6 +192,8 @@ ENTRIES = [
     ("model_base_url_placeholder", "输入服务地址", "Enter the service URL"),
     ("model_token_label", "访问密钥（留空保留原值）", "API key (leave empty to keep)"),
     ("model_token_placeholder", "仅保存到本机设置", "Saved to local settings only"),
+    ("model_token_show", "显示访问密钥", "Show API key"),
+    ("model_token_hide", "隐藏访问密钥", "Hide API key"),
     ("model_probe_context", "探测上下文", "Probe context"),
     ("model_probe_voices", "探测语音", "Probe voices"),
     # 删除确认：模型配置不是智能体，文案只说模型。

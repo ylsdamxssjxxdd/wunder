@@ -9,8 +9,6 @@ import android.view.WindowInsets;
 
 /** Resolves one Back against the visible window before queuing Slint navigation. */
 public final class BackNavigation {
-    /** 尚未被引擎取走的按键上限。一次返回只该推进一层界面。 */
-    private static final int MAX_PENDING = 3;
     /**
      * 积压超过这个时间就不再回放。宿主缺失、窗口在后台或渲染 tick 停摆时按键
      * 会攒下来，恢复瞬间照单全收会一脚连退几页甚至直接退出；双击退出的判定
@@ -19,21 +17,19 @@ public final class BackNavigation {
     private static final long STALE_MS = 2000;
     /** 收键动画的时长上限：这段时间内仍报 IME 可见属于正常过渡。 */
     private static final long IME_HIDE_GRACE_MS = 400;
-    private static int pending;
-    private static long pendingSince;
-    private static long lastPress = -40;
-    /** 是否已经替用户请过一次收键盘，以及请求时间。 */
-    private static boolean imeHideRequested;
-    private static long imeHideAt;
-
-    private BackNavigation() {}
+    // 一份状态只属于一个 Activity，不跨窗口、跨前后台回放。
+    private boolean pending;
+    private long pendingSince;
+    private long lastPress = -40;
+    private boolean imeHideRequested;
+    private long imeHideAt;
 
     /**
      * Called on the Android UI thread, including native key events posted by UiBridge.
      *
      * @return 1 已记账、2 已交给软键盘、0 与上一次按键重复（丢弃）
      */
-    static synchronized int request(Activity activity) {
+    synchronized int request(Activity activity) {
         long now = SystemClock.uptimeMillis();
         if (now - lastPress < 40) {
             return 0;
@@ -58,10 +54,8 @@ public final class BackNavigation {
         } else {
             imeHideRequested = false;
         }
-        if (pending == 0) {
-            pendingSince = now;
-        }
-        pending = Math.min(pending + 1, MAX_PENDING);
+        pending = true;
+        pendingSince = now;
         return 1;
     }
 
@@ -101,17 +95,14 @@ public final class BackNavigation {
         return obscured > systemBottom ? obscured : 0;
     }
 
-    static synchronized int drain() {
-        int count = pending;
-        pending = 0;
-        if (count > 0 && SystemClock.uptimeMillis() - pendingSince > STALE_MS) {
-            return 0;
-        }
-        return count;
+    synchronized int drain() {
+        boolean fresh = pending && SystemClock.uptimeMillis() - pendingSince <= STALE_MS;
+        pending = false;
+        return fresh ? 1 : 0;
     }
 
-    static synchronized void reset() {
-        pending = 0;
+    synchronized void reset() {
+        pending = false;
         pendingSince = 0;
         lastPress = -40;
         imeHideRequested = false;

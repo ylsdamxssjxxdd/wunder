@@ -543,15 +543,24 @@ export component MobileWindow inherits Window {
 
     // ---- settings sheet ---------------------------------------------
     in-out property <bool> settings-open: false;
+    in-out property <bool> settings-from-drawer: false;
     in-out property <int> settings-page: 0;
     // 设置页里的选项浮层（类型 / 提供方 / 参数等共用一张选择器），-1 为关闭。
     // 宿主的返回键需要先收起它，否则会越过它退到设置首页。
     in-out property <int> settings-picker: -1;
+    in-out property <bool> settings-confirm-open: false;
+    in-out property <bool> settings-new-file-open: false;
+    in-out property <int> settings-archive-sheet: -1;
+    in-out property <string> settings-archive-confirm: "";
     // 设置面板关掉时顺手收起浮层：`picker` 存在面板内部，被重建后选项是空的，
     // 残留的 id 会在下次打开设置时显示一张空列表。
     changed settings-open => {
         if (!root.settings-open) {
             root.settings-picker = -1;
+            root.settings-confirm-open = false;
+            root.settings-new-file-open = false;
+            root.settings-archive-sheet = -1;
+            root.settings-archive-confirm = "";
         }
     }
     in property <string> settings-theme: "terracotta";
@@ -1963,6 +1972,10 @@ export component MobileWindow inherits Window {
             ime-height: root.ime-height;
             page <=> root.settings-page;
             picker <=> root.settings-picker;
+            confirm-open <=> root.settings-confirm-open;
+            new-file-open <=> root.settings-new-file-open;
+            archive-sheet <=> root.settings-archive-sheet;
+            archive-confirm <=> root.settings-archive-confirm;
             theme: root.settings-theme;
             font-size: root.settings-font-size;
             language: root.settings-language;
@@ -2552,7 +2565,7 @@ export component MobileWindow inherits Window {
                         }
                         SheetAction {
                             icon: @image-url("../../../crates/wunder-desktop/frontend/assets/icons/lc-video.svg");
-                            label: I18n.cp_record_video;
+                            label: root.ui-zh ? "录像" : "Record video";
                             clicked => {
                                 root.close-plus-sheet();
                                 root.record-video();

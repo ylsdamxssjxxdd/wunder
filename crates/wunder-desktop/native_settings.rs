@@ -17,6 +17,7 @@ pub struct ModelRecord {
     pub model: String,
     pub base_url: String,
     pub model_type: String,
+    pub has_api_key: bool,
     pub is_default: bool,
     pub enabled: bool,
     /// Generation and multimodal parameters, projected as editor-ready
@@ -262,6 +263,24 @@ impl NativeDesktop {
             (persisted.theme.as_str(), persisted.send_key.as_str()),
             &persisted,
         )?)
+    }
+
+    pub fn model_api_key(&self, key: &str) -> Result<Option<String>> {
+        let key = key.trim();
+        if key.is_empty() || key.starts_with("cloud/") {
+            return Ok(None);
+        }
+        let _guard = self
+            .settings_lock
+            .lock()
+            .map_err(|_| anyhow!("配置锁不可用"))?;
+        let config = self.runtime.block_on(self.state().config_store.get());
+        Ok(config
+            .llm
+            .models
+            .get(key)
+            .and_then(|model| model.api_key.clone())
+            .filter(|secret| !secret.is_empty()))
     }
 
     pub fn last_open_session(&self) -> Option<String> {
@@ -1467,6 +1486,10 @@ fn project(
                 model: value.model.clone().unwrap_or_default(),
                 base_url: value.base_url.clone().unwrap_or_default(),
                 model_type: kind.into(),
+                has_api_key: value
+                    .api_key
+                    .as_ref()
+                    .is_some_and(|secret| !secret.is_empty()),
                 is_default: default_for(&config.llm, kind) == key,
                 enabled: value.enable != Some(false),
                 temperature: value.temperature.map(format_number).unwrap_or_default(),

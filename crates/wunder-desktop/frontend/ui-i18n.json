@@ -1238,6 +1238,11 @@
   "en": "Add model"
  },
  {
+  "key": "st_model_revert",
+  "zh": "复原",
+  "en": "Revert"
+ },
+ {
   "key": "model_key_label",
   "zh": "配置名称",
   "en": "Config name"
@@ -1286,6 +1291,16 @@
   "key": "model_token_placeholder",
   "zh": "仅保存到本机设置",
   "en": "Saved to local settings only"
+ },
+ {
+  "key": "model_token_show",
+  "zh": "显示访问密钥",
+  "en": "Show API key"
+ },
+ {
+  "key": "model_token_hide",
+  "zh": "隐藏访问密钥",
+  "en": "Hide API key"
  },
  {
   "key": "model_probe_context",
@@ -6629,6 +6644,21 @@
   "key": "st_cl_sync_note",
   "zh": "登录后同步主题、头像与发送键等基础偏好。",
   "en": "Syncs theme, avatar and send-key preferences while signed in."
+ },
+ {
+  "key": "st_cl_share_local_note",
+  "zh": "开启后只共享设备摘要，文件与线程需另行开启",
+  "en": "Share device status only. Enable file and thread access separately."
+ },
+ {
+  "key": "st_cl_share_full",
+  "zh": "共享工作区与线程",
+  "en": "Share workspace and threads"
+ },
+ {
+  "key": "st_cl_share_full_note",
+  "zh": "允许读取文件和线程，写入和会话操作需本机审批",
+  "en": "Allow file and thread reads. Writes and thread actions require local approval."
  },
  {
   "key": "st_cl_badge",

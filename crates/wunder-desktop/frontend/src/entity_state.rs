@@ -280,8 +280,8 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
     app.set_settings_model_type(model.model_type.clone());
     app.set_settings_model_is_default(model.is_default);
     // The settings page edits the selected model in place, so every selection
-    // projects straight into the editor drafts (secrets stay empty: an empty
-    // key field means "keep the stored secret" on save).
+    // projects straight into the editor drafts. The stored secret is read only
+    // when the user asks to reveal it; an empty field keeps it on save.
     app.set_model_key_draft(model.key.clone());
     app.set_model_provider_draft(model.provider.clone());
     crate::native_pages::seed_model_provider_cache(
@@ -293,6 +293,7 @@ fn apply_model(app: &MainWindow, model: ModelCard) {
     app.set_model_name_draft(model.model.clone());
     app.set_model_base_url_draft(model.base_url.clone());
     app.set_model_token_draft("".into());
+    app.set_model_token_set(model.has_api_key);
     app.set_model_type_draft(model.model_type.clone());
     app.set_model_temperature_draft(model.temperature.clone());
     app.set_model_timeout_draft(model.timeout_s.clone());

@@ -1105,6 +1105,8 @@ export component MainWindow inherits Window {
     in-out property <[string]> model-candidate-options: [];
     in-out property <string> model-base-url-draft;
     in-out property <string> model-token-draft;
+    in-out property <bool> model-token-set: false;
+    callback reveal-model-token() -> string;
     in-out property <string> model-type-draft: "llm";
     in-out property <string> model-temperature-draft;
     in-out property <string> model-timeout-draft;
@@ -2361,6 +2363,8 @@ export component MainWindow inherits Window {
         model-name-draft <=> root.model-name-draft;
         model-base-url-draft <=> root.model-base-url-draft;
         model-token-draft <=> root.model-token-draft;
+        model-token-set: root.model-token-set;
+        reveal-model-token => { root.reveal-model-token(); }
         model-type-draft <=> root.model-type-draft;
         model-temperature-draft <=> root.model-temperature-draft;
         model-timeout-draft <=> root.model-timeout-draft;

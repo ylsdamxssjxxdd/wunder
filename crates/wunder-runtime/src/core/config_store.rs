@@ -7,7 +7,7 @@ use crate::config::{
 use crate::core::atomic_write::atomic_write_text;
 use crate::i18n;
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -34,6 +34,28 @@ impl ConfigStore {
         let config_path = resolve_config_path(&config_path);
         let config = load_config_from_path(&config_path);
         Self::from_value(config_path, config)
+    }
+
+    /// Open and project defaults in one locked read. Creating a store and
+    /// immediately calling `update` otherwise parses the entire file twice.
+    pub async fn open_with_update(
+        config_path: PathBuf,
+        updater: impl FnOnce(&mut Config),
+    ) -> Result<Self> {
+        let path = resolve_config_path(&config_path);
+        let _lock = acquire_config_lock(&path).await?;
+        let exists = file_fingerprint(&path).is_some();
+        let current = if exists {
+            try_load_config_from_path(&path)
+                .with_context(|| format!("reload config failed: {}", path.display()))?
+        } else {
+            load_config_from_path(&path)
+        };
+        let (updated, replacement) = project_config(current, exists, updater)?;
+        if let Some(yaml) = replacement {
+            atomic_write_text(&path, &yaml).context("write config failed")?;
+        }
+        Ok(Self::from_value(path, updated))
     }
 
     /// A store whose initial value comes from the caller instead of the file it
@@ -96,12 +118,7 @@ impl ConfigStore {
     where
         F: FnOnce(&mut Config),
     {
-        let lock_path = self
-            .config_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("config.lock");
-        let _lock = ProcessFileLock::acquire(&lock_path, Duration::from_millis(2500)).await?;
+        let _lock = acquire_config_lock(&self.config_path).await?;
         // Another client may have persisted a newer snapshot since this
         // process initialized. Re-read while holding the cross-process lock so
         // field updates are applied to the current file, never to a stale
@@ -119,13 +136,8 @@ impl ConfigStore {
         // atomic replace (and its filesystem flush) when the projection is a
         // no-op. YAML serialization is bounded by the config size and is much
         // cheaper than rewriting the shared file.
-        let current_yaml =
-            serde_yaml::to_string(&current).context("serialize current config failed")?;
-        let mut updated = current;
-        updater(&mut updated);
-        let updated_yaml =
-            serde_yaml::to_string(&updated).context("serialize updated config failed")?;
-        if disk_fingerprint.is_some() && updated_yaml == current_yaml {
+        let (updated, replacement) = project_config(current, disk_fingerprint.is_some(), updater)?;
+        let Some(updated_yaml) = replacement else {
             let mut cached_fingerprint = self
                 .disk_fingerprint
                 .lock()
@@ -144,7 +156,7 @@ impl ConfigStore {
                 Some(updated.i18n.aliases.clone()),
             );
             return Ok(updated);
-        }
+        };
         // Persist first. A write error must never leave memory claiming a
         // configuration state that another process cannot observe on disk.
         self.persist_text(&updated_yaml)?;
@@ -197,6 +209,30 @@ impl ConfigStore {
     pub fn version(&self) -> u64 {
         self.version.load(Ordering::SeqCst)
     }
+}
+
+async fn acquire_config_lock(path: &Path) -> Result<ProcessFileLock> {
+    let lock_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("config.lock");
+    ProcessFileLock::acquire(&lock_path, Duration::from_millis(2500)).await
+}
+
+fn project_config(
+    mut config: Config,
+    exists: bool,
+    updater: impl FnOnce(&mut Config),
+) -> Result<(Config, Option<String>)> {
+    let previous = if exists {
+        Some(serde_yaml::to_string(&config).context("serialize current config failed")?)
+    } else {
+        None
+    };
+    updater(&mut config);
+    let updated = serde_yaml::to_string(&config).context("serialize updated config failed")?;
+    let replacement = (previous.as_ref() != Some(&updated)).then_some(updated);
+    Ok((config, replacement))
 }
 
 #[cfg(test)]

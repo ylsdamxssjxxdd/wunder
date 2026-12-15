@@ -9,7 +9,7 @@
 use anyhow::{Context as _, Result};
 use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JValue};
 use jni::{JNIEnv, JavaVM};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::cell::OnceCell;
 use std::sync::{Mutex, OnceLock};
 
 const SERVICE_CLASS: &str = "dev.wunder.android.WunderRuntimeService";
@@ -142,87 +142,63 @@ pub fn set_input_overlay_open(open: bool) {
     }
 }
 
-// Retain native-key navigation even during early host initialization.
-static SLINT_BACK_REQUESTS: AtomicI32 = AtomicI32::new(0);
+// android-activity creates a native thread per Activity. Never infer the
+// caller from a process-wide "current activity" (which may have changed).
+// Keep window JNI independent of optional runtime-service installation.
+thread_local! {
+    static WINDOW: OnceCell<slint::android::AndroidApp> = const { OnceCell::new() };
+}
 
-/// Native key and predictive gesture deliveries use the same IME check and
-/// duplicate filter on the Android UI thread.
-pub fn request_back() {
-    let mut accepted = false;
-    if let Some(host) = HOST.get() {
-        if let Ok(mut env) = host.vm.attach_current_thread() {
-            match env.call_static_method(&host.ui_bridge, "requestBack", "()Z", &[]) {
-                Ok(value) => accepted = value.z().unwrap_or(false),
-                Err(_) => clear_java_exception(&mut env),
+pub fn bind_window(app: &slint::android::AndroidApp) {
+    WINDOW.with(|slot| {
+        slot.get_or_init(|| app.clone());
+    });
+}
+
+fn window_call<T>(
+    method: &str,
+    signature: &str,
+    read: impl FnOnce(jni::objects::JValueOwned<'_>) -> jni::errors::Result<T>,
+) -> Option<T> {
+    WINDOW.with(|slot| {
+        let app = slot.get()?;
+        // SAFETY: this thread's AndroidApp owns both references for the
+        // duration of the call; only primitive values leave this closure.
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
+        let window = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let mut env = vm.attach_current_thread().ok()?;
+        match env
+            .call_method(&window, method, signature, &[])
+            .and_then(read)
+        {
+            Ok(value) => Some(value),
+            Err(error) => {
+                clear_java_exception(&mut env);
+                log::error!("window {method}: {error}");
+                None
             }
         }
-    }
-    // Java 没接住（窗口已销毁或宿主没装上）时记在本进程里，交给渲染 tick。
-    // 否则这次返回会彻底消失——这正是“返回键整体失灵”的来源之一。
-    if !accepted {
-        SLINT_BACK_REQUESTS.store(1, Ordering::Relaxed);
-    }
+    })
 }
 
-pub fn take_slint_back_requests() -> i32 {
-    SLINT_BACK_REQUESTS.swap(0, Ordering::Relaxed)
+pub fn slint_ready() {
+    window_call("onSlintReady", "()V", |v| v.v());
 }
 
-/// Drain Back presses recorded by the activity. The UI tick turns them into
-/// page navigation; a second Back on the chat root closes the activity. Java
-/// only lets the foreground window drain, so a recreated activity cannot lose
-/// its presses to the window it replaced.
+pub fn request_back() {
+    window_call("requestBack", "()V", |v| v.v());
+}
+
 pub fn take_back_requests() -> i32 {
-    let Some(host) = HOST.get() else {
-        return 0;
-    };
-    let Ok(mut env) = host.vm.attach_current_thread() else {
-        return 0;
-    };
-    match env.call_static_method(&host.ui_bridge, "takeBackRequests", "()I", &[]) {
-        Ok(value) => value.i().unwrap_or(0).max(0),
-        Err(error) => {
-            clear_java_exception(&mut env);
-            log::error!("take back requests: {error}");
-            0
-        }
-    }
+    window_call("takeBackRequests", "()I", |v| v.i()).unwrap_or(0)
 }
 
-/// Drain foreground-departure events recorded by the activity. The UI tick
-/// clears transient surfaces (toasts) so a paused window never comes back
-/// showing a message the user already left behind.
-pub fn take_host_pause_events() -> i32 {
-    let Some(host) = HOST.get() else {
-        return 0;
-    };
-    let Ok(mut env) = host.vm.attach_current_thread() else {
-        return 0;
-    };
-    match env.call_static_method(&host.ui_bridge, "takeHostPauseEvents", "()I", &[]) {
-        Ok(value) => value.i().unwrap_or(0).max(0),
-        Err(error) => {
-            clear_java_exception(&mut env);
-            log::error!("take host pause events: {error}");
-            0
-        }
-    }
+pub fn take_host_pause() -> bool {
+    window_call("takeHostPause", "()Z", |v| v.z()).unwrap_or(false)
 }
 
-/// Close the visible activity after the shell accepted a Back-to-exit. The
-/// engine and its foreground service are process-scoped and settle on their
-/// own; only the window goes away here.
 pub fn finish_activity() {
-    let Some(host) = HOST.get() else {
-        return;
-    };
-    let Ok(mut env) = host.vm.attach_current_thread() else {
-        return;
-    };
-    if let Err(error) = env.call_static_method(&host.ui_bridge, "finishActivity", "()V", &[]) {
-        clear_java_exception(&mut env);
-        log::error!("finish activity: {error}");
-    }
+    window_call("finishFromBack", "()V", |v| v.v());
 }
 
 fn open_picker(target: PickTarget) {

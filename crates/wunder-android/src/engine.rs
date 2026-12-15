@@ -6,6 +6,7 @@
 use crate::project::{
     self, LiveTurn, RowData, STATUS_DONE, STATUS_FAILED, STATUS_RUNNING, STATUS_STOPPED,
 };
+use crate::ContextCallRow;
 use crate::{
     ContextTile, CtxItemRow, CtxPartRow, MobileChannelDraft, MobileCronDraft, MobileCronJob,
     MobileCronRun, MobileKnowledgeDraft, MobileMcpDraft, MobileMemory, MobileMemoryDraft,
@@ -24,7 +25,6 @@ use wunder_desktop::native::{
     NativeChatCommand, NativeGoal, NativeKnowledgeDraft, NativeMcpServerDraft, NativeToolFile,
     NativeToolFiles, NativeToolResource, ToolResourceKind,
 };
-use crate::ContextCallRow;
 use wunder_desktop::{
     AgentSettingsEdit, ModelEdit, NativeChatEvent, NativeChatInput, NativeChatTurn,
     NativeCronJobEdit, NativeDesktop, NativeStream, NativeThreadUpdate, NativeThreadWatchCancel,
@@ -42,7 +42,6 @@ struct CallEntry {
     matched: bool,
     text: Option<String>,
 }
-
 
 pub enum Command {
     Select(String),
@@ -1412,6 +1411,12 @@ pub fn acquire() -> &'static EngineHandle {
     static ENGINE: OnceLock<EngineHandle> = OnceLock::new();
     ENGINE.get_or_init(|| {
         let shared = Arc::new(Mutex::new(Shared::default()));
+        // The first window paints before the worker can publish a session.
+        // Mark the state loading up front so the first frame does not claim
+        // an empty, ready conversation; the startup worker clears it.
+        if let Ok(mut state) = shared.lock() {
+            state.loading = true;
+        }
         let sender = start(shared.clone());
         EngineHandle {
             shared,
@@ -1445,7 +1450,12 @@ fn run(
     commands: mpsc::Receiver<Command>,
     sender: Sender<Command>,
 ) -> anyhow::Result<()> {
+    let startup = std::time::Instant::now();
     wunder_desktop::install_local_home_env();
+    // rustls trust-store init is JNI work that no longer delays the UI thread's
+    // first frame; do it here before any HTTPS call can run.
+    #[cfg(target_os = "android")]
+    crate::init_tls_verifier();
     // The phone-control host must exist before the first turn freezes its tool
     // surface; installing it after the engine starts would hide the tool from
     // every thread created earlier in this process.
@@ -1471,71 +1481,73 @@ fn run(
     #[cfg(target_os = "android")]
     crate::backup::apply_pending();
     let desktop = Arc::new(NativeDesktop::start()?);
-    // Detect a previously installed Ubuntu rootfs before the first settings
-    // card render. The environment itself is optional; a missing one must not
-    // hold up the engine.
+    log::info!(
+        "[startup][android] runtime_ready elapsed_ms={}",
+        startup.elapsed().as_millis()
+    );
+    // Selecting a conversation can resume its waiting messages. Publish the
+    // bundled tools before select_session can start any such work.
     #[cfg(target_os = "android")]
-    crate::ubuntu::bind();
+    {
+        crate::ubuntu::bind();
+        configure_browser_runtime();
+    }
+    refresh_ubuntu(&desktop, &shared);
+
+    // The full sidebar refresh (models, settings, workspace counts) already
+    // runs in select_session. Here only the session IDs are needed to choose.
+    let sessions = desktop.list_sessions(None)?;
+    let remembered = desktop.last_open_session();
+    let initial = initial_session_id(
+        sessions.iter().map(|session| session.id.as_str()),
+        remembered.as_deref(),
+    );
+    let session = match initial {
+        Some(id) => id.to_string(),
+        None => desktop.create_session(None)?.id,
+    };
+
+    let generation = Arc::new(AtomicU64::new(1));
+    let mut watch_cancel: Option<NativeThreadWatchCancel> = None;
+    let initial_open = select_session(&desktop, &shared, &session, &generation, &mut watch_cancel);
+    // A bootstrap failure leaves the drawer available so another conversation
+    // can be picked. The selected thread's rows and model are published first
+    // on success, before the busy state clears.
+    {
+        let mut state = shared.lock().unwrap();
+        state.loading = false;
+        if let Err(error) = &initial_open {
+            state.notify(format!("无法打开会话：{error}"));
+        }
+        state.touch();
+    }
+    if initial_open.is_err() {
+        refresh_sessions(&desktop, &shared, None);
+    }
+    refresh_preset_questions(&desktop, &shared);
+    refresh_greeting(&desktop, &shared);
     // The floating companion is process-scoped like the engine: it keeps
     // animating while the activity is gone and the UI tick is suspended.
     #[cfg(target_os = "android")]
     crate::companion::install(desktop.clone(), shared.clone());
-    #[cfg(target_os = "android")]
-    configure_browser_runtime();
-    {
-        let mut state = shared.lock().unwrap();
-        state.loading = true;
-        state.touch();
-    }
-
-    refresh_sessions(&desktop, &shared, None);
-    refresh_archived(&desktop, &shared);
-    refresh_preset_questions(&desktop, &shared);
-    refresh_greeting(&desktop, &shared);
-    refresh_ubuntu(&desktop, &shared);
-    refresh_permissions(&shared);
-    refresh_companion(&desktop, &shared);
     // The bundled runtime is part of the install experience: the first launch
     // after an APK install extracts it in the background instead of waiting for
     // the user to find the settings switch.
     #[cfg(target_os = "android")]
     maybe_auto_install_ubuntu(&desktop, &shared);
 
-    let remembered = desktop.last_open_session();
-    let initial = {
-        let state = shared.lock().unwrap();
-        initial_session_id(&state.sessions, remembered.as_deref())
-    };
-    let session = match initial {
-        Some(id) => id.to_string(),
-        None => {
-            let workspace = shared.lock().unwrap().selected_workspace.clone();
-            let created = desktop
-                .create_session((!workspace.trim().is_empty()).then_some(workspace.as_str()))?;
-            refresh_sessions(&desktop, &shared, Some(&created.id));
-            created.id
-        }
-    };
-
-    let generation = Arc::new(AtomicU64::new(1));
-    let mut watch_cancel: Option<NativeThreadWatchCancel> = None;
-    if let Err(error) = select_session(&desktop, &shared, &session, &generation, &mut watch_cancel) {
-        let mut state = shared.lock().unwrap();
-        state.loading = false;
-        state.notify(format!("无法打开会话：{error}"));
-        state.touch();
+    if initial_open.is_ok() {
+        log::info!(
+            "[startup][android] chat_ready elapsed_ms={}",
+            startup.elapsed().as_millis()
+        );
     }
-
     for command in commands {
         match command {
             Command::Select(id) => {
-                if let Err(error) = select_session(
-                    &desktop,
-                    &shared,
-                    &id,
-                    &generation,
-                    &mut watch_cancel,
-                ) {
+                if let Err(error) =
+                    select_session(&desktop, &shared, &id, &generation, &mut watch_cancel)
+                {
                     notify(&shared, format!("无法打开会话：{error}"));
                 }
             }
@@ -1589,13 +1601,9 @@ fn run(
                 }
                 Err(error) => notify(&shared, format!("无法重命名会话：{error}")),
             },
-            Command::ArchiveSession(id) => archive_local_sessions(
-                &desktop,
-                &shared,
-                vec![id],
-                &generation,
-                &mut watch_cancel,
-            ),
+            Command::ArchiveSession(id) => {
+                archive_local_sessions(&desktop, &shared, vec![id], &generation, &mut watch_cancel)
+            }
             Command::ToggleSessionSelection(id) => toggle_session_selection(&shared, &id),
             Command::ClearSessionSelection => clear_session_selection(&shared),
             Command::ArchiveSelectedSessions(cloud) => {
@@ -1606,13 +1614,7 @@ fn run(
                 if cloud {
                     archive_cloud_sessions(&desktop, &shared, ids);
                 } else {
-                    archive_local_sessions(
-                        &desktop,
-                        &shared,
-                        ids,
-                        &generation,
-                        &mut watch_cancel,
-                    );
+                    archive_local_sessions(&desktop, &shared, ids, &generation, &mut watch_cancel);
                 }
             }
             Command::RestoreSession(id) => match desktop.restore_session(&id, None) {
@@ -1694,7 +1696,8 @@ fn run(
             Command::ContextMapResized(w, h) => {
                 if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
                     if let Ok(mut state) = shared.lock() {
-                        if (state.ctx_map_w - w).abs() >= 0.5 || (state.ctx_map_h - h).abs() >= 0.5 {
+                        if (state.ctx_map_w - w).abs() >= 0.5 || (state.ctx_map_h - h).abs() >= 0.5
+                        {
                             state.ctx_map_w = w;
                             state.ctx_map_h = h;
                             project_context_tiles_locked(&mut state);
@@ -1859,9 +1862,7 @@ fn run(
                 };
                 if let Some(draft) = draft {
                     if let Ok(mut state) = shared.lock() {
-                        state.pending_draft = Some(PendingDraft {
-                            text: draft,
-                        });
+                        state.pending_draft = Some(PendingDraft { text: draft });
                         state.touch();
                     }
                 }
@@ -2810,7 +2811,12 @@ fn run(
                 secret,
             } => {
                 probe_model_candidates(
-                    desktop.clone(), shared.clone(), model_key, provider, base_url, secret,
+                    desktop.clone(),
+                    shared.clone(),
+                    model_key,
+                    provider,
+                    base_url,
+                    secret,
                 );
             }
             Command::DeleteModel(key) => match desktop.delete_model(&key) {
@@ -3910,8 +3916,7 @@ fn project_context_window_locked(state: &mut Shared) {
     state.ctx_pct_text = summary.pct_text;
     state.ctx_model_label = summary.model_label;
     state.ctx_turns_text = summary.turns_text;
-    state.ctx_compaction =
-        wunder_desktop::context_map::CompactionView::of(record);
+    state.ctx_compaction = wunder_desktop::context_map::CompactionView::of(record);
     state.ctx_parts = if record.has_data() {
         crate::context_window::part_rows(record)
     } else {
@@ -3999,7 +4004,10 @@ fn open_context_item_detail(
     // ——绝不从一段旧文本里拼出调用列表。
     let (detail_text, detail_calls) =
         match desktop.context_item_detail(&session, slot, tag, name, count) {
-            Some(detail) => { let (calls, tail) = detail.into_chronology(); (tail, calls) },
+            Some(detail) => {
+                let (calls, tail) = detail.into_chronology();
+                (tail, calls)
+            }
             None => (
                 desktop
                     .context_text(&session, slot, tag, name, count)
@@ -4032,7 +4040,7 @@ fn open_context_item_detail(
     state.ctx_detail_text = detail_text;
     state.ctx_calls = detail_calls
         .into_iter()
-        .map(|(before,call)| CallEntry {
+        .map(|(before, call)| CallEntry {
             kind: call.kind.as_str(),
             before: before.into(),
             key: call.key,
@@ -4051,7 +4059,8 @@ fn open_context_item_detail(
 /// 面板要画的调用行：只画当前这一页，只有展开的那一行带正文；剩下的数量
 /// 交给「另外 N 次调用」那一行，后面的一次都不丢。
 fn publish_call_rows(state: &mut Shared) {
-    let (shown, hidden) = wunder_desktop::context_map::call_window(state.ctx_calls.len(), state.ctx_call_page);
+    let (shown, hidden) =
+        wunder_desktop::context_map::call_window(state.ctx_calls.len(), state.ctx_call_page);
     let open = state.ctx_open_call;
     let rows: Vec<ContextCallRow> = state
         .ctx_calls
@@ -4062,7 +4071,7 @@ fn publish_call_rows(state: &mut Shared) {
             let here = open == index as i32;
             ContextCallRow {
                 kind: call.kind.into(),
-                    before: call.before.clone(),
+                before: call.before.clone(),
                 key: call.key.as_str().into(),
                 name: call.name.as_str().into(),
                 count: call.count.clamp(0, i32::MAX as i64) as i32,
@@ -4120,7 +4129,9 @@ fn toggle_context_detail_call(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared
             entry.text = None;
         }
     }
-    let text = desktop.context_call_text(&session, &key).unwrap_or_default();
+    let text = desktop
+        .context_call_text(&session, &key)
+        .unwrap_or_default();
     let Ok(mut state) = shared.lock() else {
         return;
     };
@@ -4171,10 +4182,11 @@ fn open_context_compaction(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>)
         let has_part = shared
             .lock()
             .map(|state| {
-                state
-                    .ctx_record
-                    .as_ref()
-                    .is_some_and(|record| record.part(wunder_desktop::context_map::COMPACTION_SLOT).is_some())
+                state.ctx_record.as_ref().is_some_and(|record| {
+                    record
+                        .part(wunder_desktop::context_map::COMPACTION_SLOT)
+                        .is_some()
+                })
             })
             .unwrap_or(false);
         if has_part {
@@ -4248,7 +4260,6 @@ fn open_context_part_detail(shared: &Arc<Mutex<Shared>>, slot: i32) {
     state.ctx_detail_rev = state.ctx_detail_rev.wrapping_add(1);
 }
 
-
 /// 部位详情里原位展开 / 收起一条目；正文只从引擎内存缓存读。
 fn toggle_context_detail_row(
     desktop: &NativeDesktop,
@@ -4280,7 +4291,10 @@ fn toggle_context_detail_row(
     // 这一行的正文与它发起的调用一次读出：从部位里展开一行也要能点开每次
     // 调用的参数，不能只剩一段没有调用的正文。
     let (text, calls) = match desktop.context_item_detail(&session, slot, tag, name, count) {
-        Some(detail) => { let (calls, tail) = detail.into_chronology(); (tail, calls) },
+        Some(detail) => {
+            let (calls, tail) = detail.into_chronology();
+            (tail, calls)
+        }
         None => (
             desktop
                 .context_text(&session, slot, tag, name, count)
@@ -4298,7 +4312,7 @@ fn toggle_context_detail_row(
     state.ctx_detail_row_text = text;
     state.ctx_calls = calls
         .into_iter()
-        .map(|(before,call)| CallEntry {
+        .map(|(before, call)| CallEntry {
             kind: call.kind.as_str(),
             before: before.into(),
             key: call.key,
@@ -4377,13 +4391,8 @@ fn archive_local_sessions(
         };
         match next {
             Some(next) => {
-                if let Err(error) = select_session(
-                    desktop,
-                    shared,
-                    &next,
-                    generation,
-                    watch_cancel,
-                ) {
+                if let Err(error) = select_session(desktop, shared, &next, generation, watch_cancel)
+                {
                     notify(shared, format!("无法打开会话：{error}"));
                 }
             }
@@ -4549,7 +4558,6 @@ fn select_session(
         state.rows_rev = state.rows_rev.wrapping_add(1);
         state.live_rev = state.live_rev.wrapping_add(1);
         state.stream_revision = state.stream_revision.wrapping_add(1);
-        state.loading = false;
         state.generating = matches!(
             snapshot.session.runtime_status.as_str(),
             "running" | "queued" | "pending"
@@ -5237,12 +5245,24 @@ fn refresh_sessions(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, active
 
 pub(crate) fn sync_session_selection(state: &mut Shared) {
     let visible: std::collections::HashSet<String> = if state.target == 1 {
-        state.cloud_threads.iter().map(|session| session.id.to_string()).collect()
+        state
+            .cloud_threads
+            .iter()
+            .map(|session| session.id.to_string())
+            .collect()
     } else {
-        state.sessions.iter().map(|session| session.id.to_string()).collect()
+        state
+            .sessions
+            .iter()
+            .map(|session| session.id.to_string())
+            .collect()
     };
     state.selected_sessions.retain(|id| visible.contains(id));
-    for session in state.sessions.iter_mut().chain(state.cloud_threads.iter_mut()) {
+    for session in state
+        .sessions
+        .iter_mut()
+        .chain(state.cloud_threads.iter_mut())
+    {
         session.selected = state.selected_sessions.contains(session.id.as_str());
     }
 }
@@ -5269,11 +5289,17 @@ fn clear_session_selection(shared: &Arc<Mutex<Shared>>) {
     }
 }
 
-fn initial_session_id(sessions: &[MobileSession], remembered: Option<&str>) -> Option<String> {
-    remembered
-        .and_then(|id| sessions.iter().find(|session| session.id == id))
-        .or_else(|| sessions.first())
-        .map(|session| session.id.to_string())
+fn initial_session_id<'a>(
+    mut ids: impl Iterator<Item = &'a str>,
+    remembered: Option<&str>,
+) -> Option<&'a str> {
+    let first = ids.next()?;
+    if let Some(id) = remembered {
+        if first != id {
+            return ids.find(|candidate| *candidate == id).or(Some(first));
+        }
+    }
+    Some(first)
 }
 
 fn session_cards(
@@ -8323,9 +8349,7 @@ fn finish_system_voice(shared: &Arc<Mutex<Shared>>, text: String) {
         if text.trim().is_empty() {
             state.notify("语音识别没有返回文字");
         } else {
-            state.pending_draft = Some(PendingDraft {
-                text,
-            });
+            state.pending_draft = Some(PendingDraft { text });
             state.notify("语音已转写到输入区，可编辑后发送");
         }
         state.touch();
@@ -8369,9 +8393,7 @@ fn finish_voice(desktop: &Arc<NativeDesktop>, shared: &Arc<Mutex<Shared>>, path:
             state.voice_rev = state.voice_rev.wrapping_add(1);
             match result {
                 Ok(text) if !text.trim().is_empty() => {
-                    state.pending_draft = Some(PendingDraft {
-                        text,
-                    });
+                    state.pending_draft = Some(PendingDraft { text });
                     state.notify("语音已转写到输入区，可编辑后发送");
                 }
                 Ok(_) => state.notify("语音识别没有返回文字"),
@@ -8636,7 +8658,6 @@ fn truncate_chars(mut text: String, limit: usize) -> String {
     text
 }
 
-
 fn open_model_editor(desktop: &NativeDesktop, shared: &Arc<Mutex<Shared>>, key: Option<&str>) {
     let settings = desktop.get_desktop_settings();
     let editor = match key {
@@ -8764,9 +8785,13 @@ fn probe_model_candidates(
                                 candidate.model.eq_ignore_ascii_case(current.trim())
                             }) {
                                 editor.card.api_mode = candidate.api_mode.clone().into();
-                                editor.card.tool_call_mode = candidate.tool_call_mode.clone().into();
+                                editor.card.tool_call_mode =
+                                    candidate.tool_call_mode.clone().into();
                             }
-                            editor.candidate_options = candidates.into_iter().map(|candidate| candidate.model).collect();
+                            editor.candidate_options = candidates
+                                .into_iter()
+                                .map(|candidate| candidate.model)
+                                .collect();
                             editor.probe_message = "已获取模型候选".into();
                         }
                         Err(error) => {
@@ -8859,6 +8884,7 @@ fn new_model_card() -> ModelCard {
         model: "".into(),
         base_url: "".into(),
         model_type: "llm".into(),
+        has_api_key: false,
         is_default: false,
         is_cloud: false,
         disabled: false,
@@ -8917,6 +8943,7 @@ fn model_card(record: &wunder_desktop::ModelRecord) -> ModelCard {
         model: record.model.as_str().into(),
         base_url: record.base_url.as_str().into(),
         model_type: record.model_type.as_str().into(),
+        has_api_key: record.has_api_key,
         is_default: record.is_default,
         is_cloud: false,
         disabled: !record.enabled,
@@ -9132,9 +9159,7 @@ fn withdraw_waiting(shared: &Arc<Mutex<Shared>>, queue_id: &str, refill: bool) {
     }
     let mut state = shared.lock().unwrap();
     if state.session_id == turn.session {
-        state.pending_draft = Some(PendingDraft {
-            text: turn.text,
-        });
+        state.pending_draft = Some(PendingDraft { text: turn.text });
         state.touch();
     }
 }
@@ -9300,9 +9325,7 @@ fn start_stream_with_id(
                     state.turn_started = None;
                     state.generating = false;
                     settle_plan_spinner(&mut state);
-                    state.pending_draft = Some(PendingDraft {
-                        text,
-                    });
+                    state.pending_draft = Some(PendingDraft { text });
                     state.live_rev = state.live_rev.wrapping_add(1);
                     state.stream_revision = state.stream_revision.wrapping_add(1);
                     state.notify(format!("发送失败：{error}"));
@@ -10343,14 +10366,17 @@ mod tests {
 
     #[test]
     fn startup_prefers_the_remembered_visible_session() {
-        let sessions = vec![session_fixture("newest"), session_fixture("remembered")];
         assert_eq!(
-            initial_session_id(&sessions, Some("remembered")).as_deref(),
+            initial_session_id(["newest", "remembered"].into_iter(), Some("remembered")),
             Some("remembered")
         );
         assert_eq!(
-            initial_session_id(&sessions, Some("archived")).as_deref(),
+            initial_session_id(["newest", "remembered"].into_iter(), Some("archived")),
             Some("newest")
+        );
+        assert_eq!(
+            initial_session_id(std::iter::empty(), Some("remembered")),
+            None
         );
     }
 
@@ -10362,7 +10388,12 @@ mod tests {
         toggle_session_selection(&shared, "a");
         toggle_session_selection(&shared, "b");
         assert_eq!(shared.lock().unwrap().selected_sessions.len(), 2);
-        assert!(shared.lock().unwrap().sessions.iter().all(|row| row.selected));
+        assert!(shared
+            .lock()
+            .unwrap()
+            .sessions
+            .iter()
+            .all(|row| row.selected));
         clear_session_selection(&shared);
         let state = shared.lock().unwrap();
         assert!(state.selected_sessions.is_empty());
@@ -10429,11 +10460,7 @@ mod tests {
         disabled.disabled = true;
         let mut embedding = model_card_fixture("b-embedding", false);
         embedding.model_type = "embedding".into();
-        let models = vec![
-            disabled,
-            embedding,
-            model_card_fixture("c-chat", false),
-        ];
+        let models = vec![disabled, embedding, model_card_fixture("c-chat", false)];
         assert_eq!(default_llm_key(&models, None).as_deref(), Some("c-chat"));
     }
 
@@ -10460,7 +10487,10 @@ mod tests {
         let mut embedding = model_card_fixture("embedding-model", true);
         embedding.model_type = "embedding".into();
         let models = vec![embedding, model_card_fixture("chat-model", true)];
-        assert_eq!(default_llm_key(&models, None).as_deref(), Some("chat-model"));
+        assert_eq!(
+            default_llm_key(&models, None).as_deref(),
+            Some("chat-model")
+        );
     }
 
     /// 线程钉住的模型被改成非会话类型后，运行时已不再采用这个钉住，输入框
@@ -10962,8 +10992,6 @@ mod tests {
         assert_eq!(items[0].detail.chars().count(), 901);
         assert!(items[0].detail.ends_with('…'));
     }
-
-
 
     #[test]
     fn trajectory_rows_carry_expanded_audit_meta() {

@@ -918,10 +918,10 @@ component ToolsPage inherits Rectangle {
     callback save-editor(int, MobileMcpDraft, MobileKnowledgeDraft);
     callback open-picker(int, string, string);
 
-    private property <bool> confirm-delete: false;
+    in-out property <bool> confirm-delete: false;
     private property <int> pending-tab: 0;
     private property <string> pending-name: "";
-    private property <bool> new-file-open: false;
+    in-out property <bool> new-file-open: false;
     private property <string> new-file-name: "";
 
     background: Theme.panel;
@@ -1789,7 +1789,7 @@ component CronPage inherits Rectangle {
     callback pick-workspace();
 
     private property <string> expanded: "";
-    private property <bool> confirm-delete: false;
+    in-out property <bool> confirm-delete: false;
     private property <string> pending-delete: "";
 
     pure function status-label(value: string) -> string {
@@ -2014,7 +2014,7 @@ component MemoryEditorSheet inherits Rectangle {
     callback save(MobileMemoryDraft);
     callback delete(string);
 
-    private property <bool> confirm-delete: false;
+    in-out property <bool> confirm-delete: false;
 
     x: 0px; y: 0px;
     width: 100%; height: 100%;
@@ -2261,7 +2261,9 @@ component MemoryPage inherits Rectangle {
         }
     }
 
+    in-out property <bool> confirm-delete: false;
     if root.editor-open : MemoryEditorSheet {
+        confirm-delete <=> root.confirm-delete;
         inset-top: root.inset-top;
         inset-bottom: root.inset-bottom;
         is-new: root.editor-new;
@@ -2804,7 +2806,7 @@ component ChannelsPage inherits Rectangle {
     callback cancel-qr();
     callback save-qr();
 
-    private property <bool> confirm-delete: false;
+    in-out property <bool> confirm-delete: false;
     private property <string> pending-delete: "";
 
     background: Theme.panel;
@@ -5653,7 +5655,11 @@ export component MobileSettings inherits Rectangle {
 
     background: Theme.panel;
 
-    in-out property <bool> confirm-delete: false;
+    // A confirmation belongs to the visible page, never to its parent.
+    in-out property <bool> confirm-open: false;
+    in-out property <bool> new-file-open: false;
+    in-out property <int> archive-sheet: -1;
+    in-out property <string> archive-confirm: "";
     // Shared choice sheet. `picker` is the target field id (-1 = closed).
     in-out property <int> picker: -1;
     in-out property <string> picker-title: "";
@@ -5806,7 +5812,7 @@ export component MobileSettings inherits Rectangle {
     changed editor-open => {
         if (root.editor-open) {
             root.page = 2;
-            root.confirm-delete = false;
+            root.confirm-open = false;
         } else {
             if (root.page == 2) {
                 root.page = 1;
@@ -5824,6 +5830,10 @@ export component MobileSettings inherits Rectangle {
         }
     }
     changed page => {
+        root.confirm-open = false;
+        root.new-file-open = false;
+        root.archive-sheet = -1;
+        root.archive-confirm = "";
         if root.page == 5 {
             root.refresh-archived();
         }
@@ -5933,6 +5943,7 @@ export component MobileSettings inherits Rectangle {
         }
 
         if root.page == 15 : DataPage {
+            confirm-restore <=> root.confirm-open;
             inset-top: root.inset-top;
             inset-bottom: root.inset-bottom;
             backup-status: root.backup-status;
@@ -5950,6 +5961,8 @@ export component MobileSettings inherits Rectangle {
         }
 
         if root.page == 5 : ArchivePage {
+            sheet-index <=> root.archive-sheet;
+            confirm-id <=> root.archive-confirm;
             inset-top: root.inset-top;
             inset-bottom: root.inset-bottom;
             sessions: root.archived-sessions;
@@ -6003,6 +6016,8 @@ export component MobileSettings inherits Rectangle {
         }
 
         if root.page == 7 : ToolsPage {
+            confirm-delete <=> root.confirm-open;
+            new-file-open <=> root.new-file-open;
             inset-top: root.inset-top;
             inset-bottom: root.inset-bottom;
             mode: root.tools-mode;
@@ -6070,6 +6085,7 @@ export component MobileSettings inherits Rectangle {
         }
 
         if root.page == 9 : CronPage {
+            confirm-delete <=> root.confirm-open;
             inset-top: root.inset-top;
             inset-bottom: root.inset-bottom;
             jobs: root.cron-jobs;
@@ -6098,6 +6114,7 @@ export component MobileSettings inherits Rectangle {
         }
 
         if root.page == 10 : MemoryPage {
+            confirm-delete <=> root.confirm-open;
             inset-top: root.inset-top;
             inset-bottom: root.inset-bottom;
             memories: root.memories;
@@ -6152,6 +6169,7 @@ export component MobileSettings inherits Rectangle {
         }
 
         if root.page == 14 : ChannelsPage {
+            confirm-delete <=> root.confirm-open;
             inset-top: root.inset-top;
             inset-bottom: root.inset-bottom;
             accounts: root.channel-accounts;
@@ -6215,7 +6233,7 @@ export component MobileSettings inherits Rectangle {
             probe-model-candidates => { root.probe-model-candidates(); }
             select-model-candidate(value) => { root.select-model-candidate(value); }
             remove(key) => { root.delete-model(key); }
-            ask-delete() => { root.confirm-delete = true; }
+            ask-delete() => { root.confirm-open = true; }
             open-picker(id, title, value) => {
                 root.show-picker(id, title, value);
             }
@@ -6310,7 +6328,7 @@ export component MobileSettings inherits Rectangle {
         }
     }
 
-    if root.confirm-delete : ConfirmDialog {
+    if root.page == 2 && root.confirm-open : ConfirmDialog {
         width: 100%;
         height: 100%;
         title: I18n.common_confirm_delete;
@@ -6319,10 +6337,10 @@ export component MobileSettings inherits Rectangle {
         cancel-label: I18n.common_cancel;
         danger: true;
         confirmed => {
-            root.confirm-delete = false;
+            root.confirm-open = false;
             root.delete-model(root.editor-key);
         }
-        canceled => { root.confirm-delete = false; }
+        canceled => { root.confirm-open = false; }
     }
 }
 

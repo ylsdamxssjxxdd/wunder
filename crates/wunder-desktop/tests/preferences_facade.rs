@@ -274,6 +274,25 @@ fn cached_open_snapshot_does_not_resurrect_old_thread_settings() {
 }
 
 #[test]
+fn model_secret_is_read_on_demand() {
+    let _serial = serial();
+    let runtime = start_isolated().expect("isolated runtime");
+    let settings = runtime.get_desktop_settings().expect("settings");
+    let model = settings
+        .models
+        .iter()
+        .find(|model| model.key == "test-model")
+        .expect("model");
+    assert!(model.has_api_key);
+    assert_eq!(
+        runtime.model_api_key("test-model").expect("secret"),
+        Some("contract-secret".into())
+    );
+    assert_eq!(runtime.model_api_key("missing").expect("missing"), None);
+    assert_eq!(runtime.model_api_key("cloud/remote").expect("cloud"), None);
+}
+
+#[test]
 fn diagnostics_export_is_secret_free() {
     let _serial = serial();
     let runtime = start_isolated().expect("isolated runtime");

@@ -17,6 +17,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -1026,12 +1027,30 @@ public final class UbuntuRuntime {
                 + "  /usr/bin/python3 \"$@\"\n";
 
         mkdirs(wrapper.getParentFile());
-        writeText(wrapper, shellScript);
-        wrapper.setReadable(true, false);
-        wrapper.setExecutable(true, false);
-        writeText(pythonWrapper, pythonScript);
-        pythonWrapper.setReadable(true, false);
-        pythonWrapper.setExecutable(true, false);
+        // Startup runs detect() on every process start. Rewriting the wrappers
+        // (and chmodding them) when the generated text is byte-identical is a
+        // pure flash/IO cost on an already installed environment; keep the
+        // repair path by still rewriting whenever the file is missing or differs.
+        writeWrapperScript(wrapper, shellScript);
+        writeWrapperScript(pythonWrapper, pythonScript);
+    }
+
+    private static void writeWrapperScript(File file, String script) throws IOException {
+        boolean changed = true;
+        if (file.isFile()) {
+            try {
+                changed = !script.equals(readText(file));
+            } catch (IOException ignored) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            writeText(file, script);
+        }
+        if (changed || !file.canRead() || !file.canExecute()) {
+            file.setReadable(true, false);
+            file.setExecutable(true, false);
+        }
     }
 
     private static void linkTools(File bin) throws IOException {
@@ -1043,8 +1062,19 @@ public final class UbuntuRuntime {
             }
             File link = new File(bin, tool[0]);
             try {
-                Files.deleteIfExists(link.toPath());
-                Files.createSymbolicLink(link.toPath(), source.toPath());
+                Path linkPath = link.toPath();
+                Path sourcePath = source.toPath().toAbsolutePath().normalize();
+                if (Files.isSymbolicLink(linkPath)) {
+                    Path target = Files.readSymbolicLink(linkPath);
+                    Path resolved = target.isAbsolute()
+                            ? target.normalize()
+                            : linkPath.getParent().resolve(target).normalize();
+                    if (resolved.equals(sourcePath)) {
+                        continue;
+                    }
+                }
+                Files.deleteIfExists(linkPath);
+                Files.createSymbolicLink(linkPath, sourcePath);
             } catch (Exception error) {
                 throw new IOException("无法链接运行组件 " + tool[0], error);
             }

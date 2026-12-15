@@ -5,6 +5,8 @@
 //! Slint row model, caching each row by content signature so a streaming token
 //! only re-projects the live tail.
 
+#[cfg(any(test, target_os = "android"))]
+use crate::back::handle_back;
 use crate::engine::{self, Command, PendingDraftClear, Shared};
 use crate::md::MarkdownRenderer;
 use crate::project::{self, RowData};
@@ -49,8 +51,13 @@ pub fn build() -> MobileWindow {
     }
     // The engine outlives this window; a recreated activity attaches to the
     // same transcript and any turn that is still streaming.
+    // The engine acquires asynchronously; the very first frame must not look
+    // like a ready empty conversation while the session is still opening.
     let handle = engine::acquire();
     let shared = handle.shared.clone();
+    let loading = shared.lock().map(|state| state.loading).unwrap_or(true);
+    ui.set_loading(loading);
+    ui.set_spinning(loading);
     let commands = handle.command_sender();
     wire_callbacks(&ui, &commands, &shared);
     // 内嵌使用手册：目录与正文都由 CPU 侧投影，跟引擎无关，窗口一建好就绑上。
@@ -336,6 +343,7 @@ pub fn build_preview() -> MobileWindow {
     let weak = ui.as_weak();
     ui.on_open_settings(move |page| {
         if let Some(ui) = weak.upgrade() {
+            ui.set_settings_from_drawer(ui.get_drawer_open());
             ui.set_drawer_open(false);
             ui.set_settings_page(page);
             ui.set_settings_open(true);
@@ -345,11 +353,14 @@ pub fn build_preview() -> MobileWindow {
     ui.on_close_settings(move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_settings_open(false);
+            ui.set_drawer_open(ui.get_settings_from_drawer());
+            ui.set_settings_from_drawer(false);
         }
     });
     let weak = ui.as_weak();
     ui.on_open_model_settings(move || {
         if let Some(ui) = weak.upgrade() {
+            ui.set_settings_from_drawer(ui.get_drawer_open());
             ui.set_drawer_open(false);
             ui.set_settings_page(1);
             ui.set_settings_open(true);
@@ -1372,6 +1383,7 @@ fn wire_callbacks(
         let _ = sender.send(Command::RefreshUbuntu);
         let _ = sender.send(Command::RefreshCompanion);
         if let Some(ui) = weak.upgrade() {
+            ui.set_settings_from_drawer(ui.get_drawer_open());
             ui.set_drawer_open(false);
             ui.set_settings_page(page);
             ui.set_settings_open(true);
@@ -1385,6 +1397,8 @@ fn wire_callbacks(
         let _ = sender.send(Command::CloseModelEditor);
         if let Some(ui) = weak.upgrade() {
             ui.set_settings_open(false);
+            ui.set_drawer_open(ui.get_settings_from_drawer());
+            ui.set_settings_from_drawer(false);
         }
     });
 
@@ -1950,6 +1964,7 @@ fn wire_callbacks(
         let _ = sender.send(Command::LoadSettings);
         let _ = sender.send(Command::RefreshUbuntu);
         if let Some(ui) = weak.upgrade() {
+            ui.set_settings_from_drawer(ui.get_drawer_open());
             ui.set_drawer_open(false);
             ui.set_settings_page(1);
             ui.set_settings_open(true);
@@ -1964,6 +1979,7 @@ fn wire_callbacks(
         let _ = sender.send(Command::LoadSettings);
         let _ = sender.send(Command::OpenModelEditor { key: None });
         if let Some(ui) = weak.upgrade() {
+            ui.set_settings_from_drawer(ui.get_drawer_open());
             ui.set_drawer_open(false);
             ui.set_settings_page(1);
             ui.set_settings_open(true);
@@ -2844,7 +2860,7 @@ fn start_tick(
         }
         // The process host is installed once in `android_main`; a cold start
         // after an update can lose both attempts and then every Java-backed
-        // behaviour (Back gestures included) stays dead until the app is
+        // runtime service stays dead until the app is
         // killed. Retry once a second while it is missing.
         #[cfg(target_os = "android")]
         if host_ticks % 30 == 0 {
@@ -3004,14 +3020,16 @@ fn start_tick(
         // so page state, keyboard state and the exit prompt all read the same
         // snapshot the user is looking at.
         #[cfg(target_os = "android")]
-        if host_ticks % 3 == 0 {
-            // 一次 tick 只兑现一次返回。按键队列是进程级单例，宿主缺失或渲染
-            // tick 停摆时会攒下多次按键；恢复瞬间全部回放会连退几页甚至直接
-            // 退出，而那些按键早已不是用户此刻的意图。多出来的直接丢弃：界面
-            // 最多慢半拍，绝不会连退。
-            let presses = crate::android_host::take_back_requests()
-                + crate::android_host::take_slint_back_requests();
-            if presses > 0 && !handle_back(&ui, &shared, &mut last_back) {
+        let paused = crate::android_host::take_host_pause();
+        #[cfg(target_os = "android")]
+        {
+            // 一次离开聊天根页就中断双击退出，不能带到下一次回前台。
+            if paused || ui.get_overlay_state() != 0 {
+                last_back = None;
+            }
+            if crate::android_host::take_back_requests() > 0
+                && !handle_back(&ui, &shared, &mut last_back)
+            {
                 crate::android_host::finish_activity();
             }
         }
@@ -3078,9 +3096,7 @@ fn start_tick(
         // Java 的 onPause 只记一次事件，这里把消息从界面与共享状态里都
         // 清掉，后面的投影才不会把它当成新提示重放。
         #[cfg(target_os = "android")]
-        if (host_ticks % 3 == 0 || !ui.get_toast().is_empty())
-            && crate::android_host::take_host_pause_events() > 0
-        {
+        if paused {
             ui.set_toast("".into());
             toast_deadline = None;
             last_toast = state.toast_rev;
@@ -4484,166 +4500,6 @@ fn start_tick(
     TICK_TIMER.with(|slot| {
         *slot.borrow_mut() = Some(timer);
     });
-}
-
-/// Handle one Back press from the Android host. Every overlay is a level of
-/// its own: Back closes the topmost one and only the chat root offers the
-/// double-Back exit. Returns false when the activity should finish.
-///
-/// Platform-neutral on purpose: the phone calls it from the UI tick, the
-/// preview build exercises it in `settings_picker_takes_back_before_the_page_behind_it`.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn handle_back(
-    ui: &MobileWindow,
-    shared: &Arc<Mutex<Shared>>,
-    last_back: &mut Option<Instant>,
-) -> bool {
-    // 首装部署引导：等待安装和安装中返回键不离开页面；其余状态（已就绪的
-    // 收尾停留、失败、设备不支持）一律放行，否则引导页会把返回键永久吃掉——
-    // 它只在 missing/installing 时自动打开，状态一变就不会自己关掉当前帧。
-    if ui.get_env_setup_open() {
-        if !matches!(
-            ui.get_settings_ubuntu_state().as_str(),
-            "missing" | "installing"
-        ) {
-            ui.invoke_env_setup_dismiss();
-        }
-        *last_back = None;
-        return true;
-    }
-    let mut closed = true;
-    if ui.get_settings_open() && ui.get_settings_picker() >= 0 {
-        // 设置页的选项浮层（模型类型 / 提供方预设 / 参数等共用一张选择器）
-        // 叠在当前页面之上：返回键先收起它并停在原页，与点遮罩一致；否则
-        // 会越过浮层直接退一级，看起来像返回跑到了设置首页。
-        ui.set_settings_picker(-1);
-    } else if ui.get_file_rename_open() {
-        ui.set_file_rename_open(false);
-    } else if ui.get_file_delete_open() {
-        ui.set_file_delete_open(false);
-    } else if ui.get_file_move_open() {
-        ui.set_file_move_open(false);
-    } else if ui.get_file_sheet_open() {
-        ui.set_file_sheet_open(false);
-    } else if ui.get_thread_sheet_open() {
-        ui.set_thread_sheet_open(false);
-    } else if ui.get_prompt_preview_open() {
-        ui.set_prompt_preview_open(false);
-    } else if ui.get_device_sheet_open() {
-        ui.set_device_sheet_open(false);
-    } else if ui.get_workspace_sheet_open() {
-        ui.set_workspace_sheet_open(false);
-        ui.set_workspace_delete_armed(false);
-    } else if ui.get_settings_open()
-        && ui.get_settings_page() == 14
-        && ui.get_settings_channel_qr_open()
-    {
-        // 扫码面板叠在编辑面板之上，返回键先收起它并停掉轮询。
-        ui.invoke_cancel_channel_qr();
-    } else if ui.get_settings_open()
-        && ui.get_settings_page() == 14
-        && (ui.get_settings_channel_editor_open() || ui.get_settings_channel_logs_open())
-    {
-        if ui.get_settings_channel_editor_open() {
-            ui.invoke_close_channel_editor();
-        } else {
-            ui.invoke_close_channel_logs();
-        }
-    } else if ui.get_rename_open() {
-        ui.set_rename_open(false);
-    } else if ui.get_context_window_open() {
-        if ui.get_context_detail_open() {
-            ui.invoke_context_detail_dismissed();
-        } else {
-            ui.invoke_close_context_window();
-        }
-    } else if ui.get_model_sheet_open() {
-        ui.set_model_sheet_open(false);
-    } else if ui.get_plus_sheet_open() {
-        // 加号面板是两层：先回三个入口，再收起整张面板。
-        if ui.get_plus_sheet_page() > 0 {
-            ui.set_plus_sheet_page(0);
-        } else {
-            ui.set_plus_sheet_open(false);
-        }
-    } else if ui.get_trajectory_open() {
-        if ui.get_trajectory_expanded() >= 0 {
-            ui.set_trajectory_expanded(-1);
-        } else {
-            ui.set_trajectory_open(false);
-        }
-    } else if ui.get_workspaces_open() {
-        if ui.get_workspace_overlay() > 0 {
-            ui.set_workspace_overlay(0);
-        } else {
-            ui.set_workspaces_open(false);
-            ui.set_workspace_overlay(0);
-        }
-    } else if ui.get_workspace_open() {
-        if !ui.get_workspace_path().is_empty() {
-            ui.invoke_open_workspace(ui.get_workspace_parent_path());
-        } else {
-            ui.set_workspace_open(false);
-        }
-    } else if ui.get_settings_open() {
-        if ui.get_editor_open() {
-            ui.invoke_close_model_editor();
-        } else if ui.get_settings_page() == 7 && ui.get_settings_tool_editor_kind() > 0 {
-            ui.invoke_close_tool_editor();
-        } else if ui.get_settings_page() == 7 && ui.get_settings_tool_file_open() {
-            ui.invoke_close_tool_file();
-        } else if ui.get_settings_page() == 9 && ui.get_settings_cron_editor_open() {
-            ui.invoke_close_cron_editor();
-        } else if ui.get_settings_page() == 9 && ui.get_settings_cron_runs_open() {
-            ui.invoke_close_cron_runs();
-        } else if ui.get_settings_page() == 10 && ui.get_settings_memory_editor_open() {
-            ui.invoke_close_memory_editor();
-        } else if ui.get_settings_page() == 16 {
-            // 使用手册：读一篇时先回目录，目录再回「帮助与关于」。
-            if ui.get_settings_help_topic_open() {
-                ui.invoke_settings_help_back();
-            } else {
-                ui.set_settings_page(6);
-            }
-        } else if ui.get_settings_page() == 8 {
-            // The on-screen back button flushes the agent form; hardware Back
-            // bypasses Slint and must land the same pending text.
-            let _ = crate::engine::acquire()
-                .command_sender()
-                .send(Command::SaveAgentText {
-                    description: ui.get_settings_agent_description().to_string(),
-                    system_prompt: ui.get_settings_agent_prompt().to_string(),
-                });
-            ui.set_settings_page(0);
-        } else if ui.get_settings_page() != 0 {
-            ui.set_settings_page(0);
-        } else {
-            ui.invoke_close_settings();
-        }
-    } else if ui.get_drawer_open() {
-        if ui.get_thread_selection_mode() {
-            ui.set_thread_selection_mode(false);
-            ui.invoke_clear_session_selection();
-        } else {
-            ui.set_drawer_open(false);
-        }
-    } else {
-        closed = false;
-    }
-    if closed {
-        *last_back = None;
-        return true;
-    }
-    let now = Instant::now();
-    if last_back.is_some_and(|last| now.duration_since(last) <= Duration::from_secs(2)) {
-        return false;
-    }
-    *last_back = Some(now);
-    if let Ok(mut state) = shared.lock() {
-        state.notify("再按一次退出");
-        state.touch();
-    }
-    true
 }
 
 /// Seed the window with a representative transcript for layout review on a

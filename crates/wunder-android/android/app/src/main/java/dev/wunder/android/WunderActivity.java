@@ -9,6 +9,8 @@ import android.view.KeyEvent;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * NativeActivity plus the channels that the native shell cannot own.
  *
@@ -22,12 +24,26 @@ import android.window.OnBackInvokedDispatcher;
 public class WunderActivity extends NativeActivity {
     private static final String TAG = "WunderBack";
 
-    static {
-        // Slint's Android backend renders through Skia, so libwunder_android.so
-        // needs the NDK's libc++ runtime. Load the APK copy explicitly before
-        // NativeActivity loads the native shell: the emulator's system libc++
-        // is older and does not provide std::__ndk1::__hash_memory.
-        System.loadLibrary("c++_shared");
+    private final BackNavigation navigation = new BackNavigation();
+    private final AtomicBoolean paused = new AtomicBoolean();
+    private volatile int foregroundEpoch;
+    private volatile Runnable installInputView;
+
+    // The helper is constructed *inside* AndroidPlatform::new, before Slint
+    // publishes its event-loop proxy. Never dispatch insets during that gap.
+    public void prepareSlintView(Runnable installer) {
+        installInputView = installer;
+    }
+
+    // JNI: called on this window's native thread after android::init succeeds.
+    public void onSlintReady() {
+        runOnUiThread(() -> {
+            Runnable installer = installInputView;
+            installInputView = null;
+            if (installer != null && !isDestroyed() && !isFinishing()) {
+                installer.run();
+            }
+        });
     }
 
     // Kept as Object so class loading on API 26-32 never resolves the
@@ -37,12 +53,12 @@ public class WunderActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // NativeActivity starts Rust inside super.onCreate. Capture failures
+        // loading either library, not just errors after the first frame.
+        CrashHandler.install(this);
+        System.loadLibrary("c++_shared");
         super.onCreate(savedInstanceState);
         UiBridge.attach(this);
-        // Install before any UI work: a failure in the first frame should still
-        // leave a report behind. The handler only appends a file and then
-        // delegates, so the platform's own crash flow is unchanged.
-        CrashHandler.install(this);
         // MediaProjection consent is delivered to this activity; keep the
         // bridge's weak activity reference fresh across recreations.
         ScreenCaptureBridge.attach(this);
@@ -75,6 +91,7 @@ public class WunderActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         // 前台资格随 onResume 转移，重建时旧窗口的渲染 tick 从此不能再取键。
+        navigation.reset();
         UiBridge.onHostResume(this);
         registerBackCallback();
         applyLightSystemBars();
@@ -86,6 +103,9 @@ public class WunderActivity extends NativeActivity {
         // A toast raised just before the user left must not be waiting when
         // the window comes back; the engine is process-scoped.
         UiBridge.onHostPause(this);
+        foregroundEpoch++;
+        navigation.reset();
+        paused.set(true);
         super.onPause();
     }
 
@@ -117,7 +137,7 @@ public class WunderActivity extends NativeActivity {
             return;
         }
         unregisterBackCallback();
-        OnBackInvokedCallback callback = UiBridge::requestBack;
+        OnBackInvokedCallback callback = this::requestBack;
         try {
             // The IME receives system Back first while visible. The activity
             // owns one callback per window for navigation beneath it.
@@ -145,14 +165,44 @@ public class WunderActivity extends NativeActivity {
     @Override
     protected void onDestroy() {
         unregisterBackCallback();
+        installInputView = null;
         UiBridge.detach(this);
         super.onDestroy();
+    }
+
+    // JNI and framework callbacks must identify the *originating* Activity.
+    // Checking only that some window is resumed lets an old render tick drain
+    // a replacement's queue or finish it. Recheck after crossing threads.
+    public void requestBack() {
+        int epoch = foregroundEpoch;
+        runOnUiThread(() -> {
+            if (epoch == foregroundEpoch && UiBridge.ownsForeground(this)) {
+                navigation.request(this);
+            }
+        });
+    }
+
+    public int takeBackRequests() {
+        return UiBridge.ownsForeground(this) ? navigation.drain() : 0;
+    }
+
+    public boolean takeHostPause() {
+        return paused.getAndSet(false);
+    }
+
+    public void finishFromBack() {
+        int epoch = foregroundEpoch;
+        runOnUiThread(() -> {
+            if (epoch == foregroundEpoch && UiBridge.ownsForeground(this)) {
+                finish();
+            }
+        });
     }
 
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
-        UiBridge.requestBack();
+        requestBack();
     }
 
     @Override
@@ -161,8 +211,8 @@ public class WunderActivity extends NativeActivity {
         // versions). Consume both actions so the framework never finishes the
         // activity on its own; the Rust shell decides what Back means.
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0) {
-                UiBridge.requestBack();
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled() && event.getRepeatCount() == 0) {
+                requestBack();
             }
             return true;
         }

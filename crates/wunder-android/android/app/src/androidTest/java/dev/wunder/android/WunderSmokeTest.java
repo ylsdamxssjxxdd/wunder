@@ -73,12 +73,31 @@ public class WunderSmokeTest {
     public void duplicateBackCallbacksCollapseIntoOneRequest() throws Exception {
         try (ActivityScenario<WunderActivity> scenario = launchResumed()) {
             scenario.onActivity(activity -> {
-                BackNavigation.reset();
-                UiBridge.requestBack();
-                UiBridge.requestBack();
-                assertEquals(1, UiBridge.takeBackRequests());
-                assertEquals(0, UiBridge.takeBackRequests());
+                // Isolate the queue from a concurrent native tick.
+                BackNavigation queue = new BackNavigation();
+                queue.request(activity);
+                queue.request(activity);
+                assertEquals(1, queue.drain());
+                assertEquals(0, queue.drain());
             });
+        }
+    }
+
+    @Test
+    public void recreatedWindowIgnoresOldBackAndFinish() {
+        try (ActivityScenario<WunderActivity> scenario = launchResumed()) {
+            AtomicReference<WunderActivity> old = new AtomicReference<>();
+            scenario.onActivity(old::set);
+            scenario.recreate();
+            scenario.onActivity(current -> {
+                assertTrue(current != old.get());
+                old.get().requestBack();
+                assertEquals(0, old.get().takeBackRequests());
+                old.get().finishFromBack();
+                assertFalse(current.isFinishing());
+                assertTrue(UiBridge.ownsForeground(current));
+            });
+            waitForInputView(scenario);
         }
     }
 
@@ -447,6 +466,27 @@ public class WunderSmokeTest {
         JSONObject data = notifications.getJSONObject("data");
         assertTrue("notification status misses connected: " + data, data.has("connected"));
         assertTrue("notification status misses count: " + data, data.has("count"));
+    }
+
+    private static void waitForInputView(ActivityScenario<WunderActivity> scenario) {
+        long deadline = SystemClock.uptimeMillis() + RESUME_TIMEOUT_MS;
+        AtomicBoolean attached = new AtomicBoolean();
+        while (SystemClock.uptimeMillis() < deadline) {
+            scenario.onActivity(activity -> {
+                android.view.ViewGroup content = activity.findViewById(android.R.id.content);
+                for (int i = 0; i < content.getChildCount(); i++) {
+                    android.view.View view = content.getChildAt(i);
+                    if (view.onCheckIsTextEditor() && view.isShown() && view.getWidth() > 0) {
+                        assertEquals("the patched Slint helper must be loaded from the APK",
+                                activity.getClassLoader(), view.getClass().getClassLoader());
+                        attached.set(true);
+                    }
+                }
+            });
+            if (attached.get()) return;
+            SystemClock.sleep(POLL_INTERVAL_MS);
+        }
+        fail("Slint never installed a visible input view");
     }
 
     private static ActivityScenario<WunderActivity> launchResumed() {

@@ -368,36 +368,30 @@ impl DesktopRuntime {
         let desktop_token = settings.desktop_token.clone();
 
         step_start = Instant::now();
-        let config_store = ConfigStore::new(config_path);
-        if !args.background_runtime {
-            let workspace_for_update = workspace_root.clone();
-            let state_root_for_update = state_root.clone();
-            let repo_root_for_update = repo_root.clone();
-            let token_for_update = desktop_token.clone();
-            let container_roots_for_update = settings.container_roots.clone();
-            let language_for_update = settings.language.clone();
-            let _config = config_store
-                .update(move |config| {
-                    apply_desktop_defaults(
-                        config,
-                        &workspace_for_update,
-                        &state_root_for_update,
-                        &repo_root_for_update,
-                        DesktopDefaultsInput {
-                            desktop_token: &token_for_update,
-                            container_roots: &container_roots_for_update,
-                            language: &language_for_update,
-                        },
-                    );
-                    // Queue and channel switches are shared by 桌面版 and 命令行. The
-                    // native facade starts its dispatcher below; it must not
-                    // rewrite the shared YAML according to this process only.
-                })
-                .await
-                .context("apply desktop runtime config failed")?;
-        }
-        let config = if args.background_runtime {
+        let config_store = if args.background_runtime {
             // Read-only: the UI process owns config normalization and writes.
+            ConfigStore::new(config_path)
+        } else {
+            ConfigStore::open_with_update(config_path, |config| {
+                apply_desktop_defaults(
+                    config,
+                    &workspace_root,
+                    &state_root,
+                    &repo_root,
+                    DesktopDefaultsInput {
+                        desktop_token: &desktop_token,
+                        container_roots: &settings.container_roots,
+                        language: &settings.language,
+                    },
+                );
+                // Queue and channel switches are shared by 桌面版 and 命令行. The
+                // native facade starts its dispatcher below; it must not
+                // rewrite the shared YAML according to this process only.
+            })
+            .await
+            .context("apply desktop runtime config failed")?
+        };
+        let config = if args.background_runtime {
             config_store.get().await
         } else {
             admin_skills::normalize_server_admin_skill_layout(&config_store).await

@@ -1,28 +1,25 @@
 //! Start the embedded runtime without delaying the first frame.
 use slint::ComponentHandle;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use wunder_desktop::NativeDesktop;
 
-pub fn install(app: &crate::MainWindow) {
-    app.set_conversations(slint::ModelRc::default());
-    app.set_agents(slint::ModelRc::default());
-    app.set_tools(slint::ModelRc::default());
-    app.set_models(slint::ModelRc::default());
-    app.set_chat_loading(true);
-    app.set_startup_note("正在准备本地运行环境…".into());
-    app.set_status("正在启动内嵌运行时…".into());
-    let weak = app.as_weak();
+pub fn start() -> mpsc::Sender<slint::Weak<crate::MainWindow>> {
+    let (window, attach) = mpsc::channel::<slint::Weak<crate::MainWindow>>();
     crate::startup_point("runtime_begin");
-    // SQLite setup and resource discovery must not block the first frame.
     std::thread::spawn(move || {
+        // Restore finishes before opening SQLite. The shell can already paint
+        // while a pending restore swaps configs and data into place.
+        wunder_desktop::native_backup::apply_pending_restore();
         let result = NativeDesktop::start().map(Arc::new);
         crate::startup_point(if result.is_ok() {
             "runtime_initialized"
         } else {
             "runtime_failed"
         });
+        let Ok(weak) = attach.recv() else { return };
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_chat_loading(false);
+            crate::backup_ui::install(&app);
             match result {
                 Ok(runtime) => {
                     install_ready(&app, runtime);
@@ -39,6 +36,18 @@ pub fn install(app: &crate::MainWindow) {
             }
         });
     });
+    window
+}
+
+pub fn install(app: &crate::MainWindow, startup: mpsc::Sender<slint::Weak<crate::MainWindow>>) {
+    app.set_conversations(slint::ModelRc::default());
+    app.set_agents(slint::ModelRc::default());
+    app.set_tools(slint::ModelRc::default());
+    app.set_models(slint::ModelRc::default());
+    app.set_chat_loading(true);
+    app.set_startup_note("正在准备本地运行环境…".into());
+    app.set_status("正在启动内嵌运行时…".into());
+    let _ = startup.send(app.as_weak());
 }
 
 pub fn install_ready(app: &crate::MainWindow, runtime: Arc<NativeDesktop>) {

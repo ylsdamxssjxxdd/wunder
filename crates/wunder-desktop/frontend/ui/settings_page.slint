@@ -826,6 +826,8 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> model-name-draft;
     in-out property <string> model-base-url-draft;
     in-out property <string> model-token-draft;
+    in property <bool> model-token-set: false;
+    callback reveal-model-token() -> string;
     in-out property <string> model-type-draft: "llm";
     in-out property <string> model-temperature-draft;
     in-out property <string> model-timeout-draft;
@@ -1762,13 +1764,13 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
                             SettingRow {
-                                label: I18n.zh ? "允许远程访问本地" : "Allow remote local access";
-                                note: I18n.zh ? "开启后只共享设备摘要，文件与线程需另行开启" : "Share device status only. Enable file and thread access separately.";
+                                label: I18n.il_allow_remote_local;
+                                note: I18n.st_cl_share_local_note;
                                 ThemeSwitch { checked <=> root.cloud-inbound-enabled; enabled: root.cloud-logged-in && !root.cloud-busy; toggled => { root.cloud-toggle-sharing(self.checked, root.cloud-full-shadow); } }
                             }
                             SettingRow {
-                                label: I18n.zh ? "共享工作区与线程" : "Share workspace and threads";
-                                note: I18n.zh ? "允许读取文件和线程，写入和会话操作需本机审批" : "Allow file and thread reads. Writes and thread actions require local approval.";
+                                label: I18n.st_cl_share_full;
+                                note: I18n.st_cl_share_full_note;
                                 ThemeSwitch { checked <=> root.cloud-full-shadow; enabled: root.cloud-inbound-enabled && !root.cloud-busy; toggled => { root.cloud-toggle-sharing(root.cloud-inbound-enabled, self.checked); } }
                             }
                         }
@@ -2049,7 +2051,15 @@ export component SettingsPage inherits Rectangle {
                                                 }
                                             }
                                             FormField { label: I18n.model_base_url_label; placeholder: I18n.model_base_url_placeholder; read-only: root.cloud-locked; text <=> root.model-base-url-draft; }
-                                            FormField { label: I18n.model_token_label; placeholder: I18n.model_token_placeholder; secret: true; read-only: root.cloud-locked; text <=> root.model-token-draft; }
+                                            FormField {
+                                                label: I18n.model_token_label;
+                                                placeholder: root.model-token-set ? "••••••••••••" : I18n.model_token_placeholder;
+                                                secret: true;
+                                                revealable: true;
+                                                read-only: root.cloud-locked;
+                                                text <=> root.model-token-draft;
+                                                reveal-secret => { root.reveal-model-token(); }
+                                            }
                                             // 上下文长度只对 LLM 有意义（与管理端一致）：
                                             // 图像/语音/视频模型没有窗口压缩与用量占比，
                                             // 常显只会造成误解。
