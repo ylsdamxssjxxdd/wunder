@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 KNOWN_COMPONENTS = ("python", "git", "rg", "ffmpeg", "7zip", "browser")
+SUPPLEMENT_NORMALIZATION_VERSION = 2
 ELF_MACHINES = {"x64": 0x3E, "arm64": 0xB7}
 # The supplement keeps its published amd64/arm64 file names.
 SUPPLEMENT_ARCH = {"x64": "amd64", "arm64": "arm64"}
@@ -276,10 +277,32 @@ def safe_link_name(raw):
     return "/".join(parts)
 
 
+def safe_symlink_name(member_name, raw):
+    """Allow parent hops only from the link's directory and within its component."""
+    name = raw.replace("\\", "/")
+    if name.startswith("/"):
+        return None
+    parts = [part for part in name.split("/") if part not in ("", ".")]
+    parent_hops = 0
+    for part in parts:
+        if part != "..":
+            break
+        parent_hops += 1
+    # The last segment of member_name names the symlink. opt/<component>
+    # is the root that gets extracted when this component is selected.
+    if parent_hops > member_name.count("/") - 2 or parent_hops == len(parts):
+        return None
+    # A hop after a directory segment would depend on whether it was a link.
+    if ".." in parts[parent_hops:]:
+        return None
+    return "/".join(parts)
+
+
 def normalize_supplement(source, destination):
     components = dict((key, {"bytes": 0, "files": 0, "version": ""}) for key in KNOWN_COMPONENTS)
     metadata = {}
     unknown = set()
+    entry_dirs = {}
     temporary = destination.with_name(destination.name + ".tmp")
     if temporary.exists():
         temporary.unlink()
@@ -322,7 +345,7 @@ def normalize_supplement(source, destination):
                     components[component]["bytes"] += member.size
                     components[component]["files"] += 1
                 elif member.issym():
-                    link = safe_link_name(member.linkname)
+                    link = safe_symlink_name(name, member.linkname)
                     if link is None:
                         fail(
                             "supplement contains an unsafe symlink: %s -> %s"
@@ -347,6 +370,10 @@ def normalize_supplement(source, destination):
                 else:
                     continue
 
+                # Check even aliases or children that precede their parent in the archive.
+                if name in entry_dirs and not (entry_dirs[name] and member.isdir()):
+                    fail("supplement contains a duplicate member: " + name)
+                entry_dirs[name] = member.isdir()
                 copied = tarfile.TarInfo(name)
                 copied.mode = member.mode
                 copied.mtime = member.mtime
@@ -366,8 +393,21 @@ def normalize_supplement(source, destination):
                     target_tar.addfile(copied, extracted)
                 elif member.issym() or member.islnk():
                     target_tar.addfile(copied)
+
+            # A link's directory must be an actual directory, so leading '..'
+            # in its target cannot resolve differently on extraction.
+            for name in entry_dirs:
+                parent = name.rpartition("/")[0]
+                while parent:
+                    if entry_dirs.get(parent) is False:
+                        fail("supplement member uses a non-directory parent: " + name)
+                    parent = parent.rpartition("/")[0]
         finally:
             close_xz_tar(target_tar, target_process, target_raw, target_compressor)
+    except BaseException:
+        if temporary.exists():
+            temporary.unlink()
+        raise
     finally:
         source_tar.close()
 
@@ -676,6 +716,7 @@ def main():
                 cached = None
         if (
             cached
+            and cached.get("normalizationVersion") == SUPPLEMENT_NORMALIZATION_VERSION
             and cached.get("sourceSha256") == source_hash
             and cached.get("archiveSha256") == sha256_file(normalized_supplement)
             and cached.get("components")
@@ -686,6 +727,7 @@ def main():
             print("[wunder-pack] normalizing supplement archive")
             components = normalize_supplement(supplement, normalized_supplement)
             cache = {
+                "normalizationVersion": SUPPLEMENT_NORMALIZATION_VERSION,
                 "sourceSha256": source_hash,
                 "archiveSha256": sha256_file(normalized_supplement),
                 "components": components,
