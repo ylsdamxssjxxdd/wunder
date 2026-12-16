@@ -7,7 +7,7 @@
  * 时间戳水印负责告诉用户这份投影有多旧（§6.3）。
  */
 
-import { onScopeDispose, getCurrentScope, ref } from 'vue';
+import { onScopeDispose, getCurrentScope, ref, shallowRef } from 'vue';
 
 import { fetchInterlinkShadow } from '@/api/interlink';
 import type { InterlinkShadow } from '@/api/interlink';
@@ -15,7 +15,10 @@ import { resolveApiError } from '@/utils/apiError';
 import { INTERLINK_REFRESH_DEBOUNCE_MS } from './interlinkNodeModel';
 
 export const useInterlinkShadow = () => {
-  const shadow = ref<InterlinkShadow | null>(null);
+  // The response is replaced as a whole and only read through computeds;
+  // deep-proxying every workspace tree and thread row wastes memory and setup
+  // time on large shadows.
+  const shadow = shallowRef<InterlinkShadow | null>(null);
   const loading = ref(false);
   const error = ref('');
   const loadedAt = ref(0);

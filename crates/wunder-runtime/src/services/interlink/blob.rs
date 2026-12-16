@@ -5,10 +5,14 @@
 //! buffer is strictly bounded and time-limited - nothing settles in the
 //! database (docs §9.3 2).
 
+use bytes::Bytes;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::services::interlink::secret;
 
 /// Concurrent inbound streams across the whole server.
 pub const MAX_ACTIVE_STREAMS: usize = 16;
@@ -88,6 +92,7 @@ struct OpenStream {
     declared_size: Option<u64>,
     mime: Option<String>,
     buffer: Vec<u8>,
+    hasher: Sha256,
     idle_since: f64,
 }
 
@@ -95,6 +100,7 @@ struct OpenStream {
 struct StoredBlob {
     command_id: String,
     bytes: Arc<Vec<u8>>,
+    digest_prefix: String,
     mime: Option<String>,
     expires_at: f64,
 }
@@ -148,6 +154,7 @@ impl BlobStore {
                 declared_size,
                 mime: mime.map(str::to_string),
                 buffer: Vec::new(),
+                hasher: Sha256::new(),
                 idle_since: now_unix_seconds(),
             },
         );
@@ -183,6 +190,7 @@ impl BlobStore {
                 return Err(StreamError::TooLarge);
             }
             stream.buffer.extend_from_slice(payload);
+            stream.hasher.update(payload);
             stream.idle_since = now_unix_seconds();
             stream.buffer.len()
         };
@@ -198,11 +206,14 @@ impl BlobStore {
             return Err(StreamError::CacheFull);
         }
         state.cache_bytes += size;
+        let digest = stream.hasher.finalize();
+        let digest_prefix = secret::to_hex(&digest[..8]);
         state.blobs.insert(
             header.stream_id,
             StoredBlob {
                 command_id: stream.command_id,
                 bytes: Arc::new(stream.buffer),
+                digest_prefix,
                 mime: stream.mime,
                 expires_at: now_unix_seconds() + BLOB_TTL_S,
             },
@@ -213,15 +224,29 @@ impl BlobStore {
         })
     }
 
-    /// Fetch an assembled blob by command id (the blob endpoint's lookup).
-    pub fn get(&self, command_id: &str) -> Option<Arc<Vec<u8>>> {
+    /// Fetch an assembled blob and its MIME type under one lock and one scan.
+    pub fn get_with_mime(&self, command_id: &str) -> Option<(Arc<Vec<u8>>, Option<String>)> {
         let now = now_unix_seconds();
         let state = self.lock();
         state
             .blobs
             .values()
             .find(|blob| blob.command_id == command_id && blob.expires_at > now)
-            .map(|blob| blob.bytes.clone())
+            .map(|blob| (blob.bytes.clone(), blob.mime.clone()))
+    }
+
+    /// Fetch an assembled blob by command id (the blob endpoint's lookup).
+    pub fn get(&self, command_id: &str) -> Option<Arc<Vec<u8>>> {
+        self.get_with_mime(command_id).map(|(bytes, _)| bytes)
+    }
+
+    /// SHA-256 prefix computed while chunks arrived; no full-file rescan.
+    pub fn digest_of_stream(&self, stream_id: u64) -> Option<String> {
+        let state = self.lock();
+        state
+            .blobs
+            .get(&stream_id)
+            .map(|blob| blob.digest_prefix.clone())
     }
 
     /// Which command opened this stream. The stream itself is closed when the
@@ -289,10 +314,12 @@ impl BlobStore {
         command_id: &str,
         bytes: Vec<u8>,
         mime: Option<&str>,
-    ) -> Result<(), StreamError> {
+    ) -> Result<String, StreamError> {
         if bytes.len() > MAX_STREAM_BYTES {
             return Err(StreamError::TooLarge);
         }
+        let digest = secret::sha256_hex(&bytes);
+        let digest_prefix = digest[..16].to_string();
         let mut state = self.lock();
         if state.cache_bytes + bytes.len() > MAX_CACHE_BYTES {
             return Err(StreamError::CacheFull);
@@ -305,10 +332,11 @@ impl BlobStore {
                 command_id: command_id.to_string(),
                 mime: mime.map(str::to_string),
                 bytes: Arc::new(bytes),
+                digest_prefix,
                 expires_at: now_unix_seconds() + BLOB_TTL_S,
             },
         );
-        Ok(())
+        Ok(digest)
     }
 
     /// Read the assembled buffer of one live or finished stream.
@@ -352,6 +380,21 @@ pub fn store() -> &'static BlobStore {
     INSTANCE.get_or_init(BlobStore::default)
 }
 
+struct SharedBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+/// Zero-copy `Bytes` slice over an assembled blob, so HTTP range responses do
+/// not duplicate up to 64 MiB just to hand the body to Hyper.
+pub fn bytes_range(bytes: Arc<Vec<u8>>, start: usize, end: usize) -> Bytes {
+    let all = Bytes::from_owner(SharedBytes(bytes));
+    all.slice(start..end)
+}
+
 fn now_unix_seconds() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -371,6 +414,15 @@ mod tests {
             offset,
             body_len: payload.len(),
         }
+    }
+
+    #[test]
+    fn range_slice_shares_the_blob_allocation_without_copying() {
+        let blob = Arc::new(b"0123456789".to_vec());
+        let base = blob.as_ptr();
+        let slice = bytes_range(blob, 2, 6);
+        assert_eq!(&slice[..], b"2345");
+        assert_eq!(slice.as_ptr(), base.wrapping_add(2));
     }
 
     #[test]
@@ -405,6 +457,10 @@ mod tests {
         assert_eq!(&assembled[..6], b"hello ");
         assert_eq!(assembled.len(), 12);
         assert_eq!(store.mime_of("cmd_a").as_deref(), Some("text/markdown"));
+        assert_eq!(
+            store.digest_of_stream(7),
+            Some(crate::services::interlink::secret::sha256_hex(b"hello world!")[..16].to_string())
+        );
     }
 
     #[test]

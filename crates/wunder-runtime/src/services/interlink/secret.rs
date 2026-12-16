@@ -151,7 +151,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     to_hex(&hasher.finalize())
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push_str(&format!("{byte:02x}"));

@@ -338,6 +338,23 @@ impl CommandLedger {
 
     /// Publish the terminal result and remember it for the rest of the window.
     pub async fn finish(&self, command_id: &str, result: Value, now: f64) {
+        let encoded_len = serde_json::to_vec(&result)
+            .map(|body| body.len())
+            .unwrap_or(usize::MAX);
+        self.finish_prechecked(command_id, Some(result), encoded_len, now)
+            .await;
+    }
+
+    /// Finish with the result body already measured (and optionally omitted
+    /// when it exceeds the 32 KiB replay cache so the wire path can move it
+    /// directly into the outbound frame).
+    pub async fn finish_prechecked(
+        &self,
+        command_id: &str,
+        result: Option<Value>,
+        encoded_len: usize,
+        now: f64,
+    ) {
         let mut state = self.state.lock().await;
         state.running.remove(command_id);
         if state.seen.contains_key(command_id) {
@@ -355,8 +372,14 @@ impl CommandLedger {
         // Large result bodies remain available on the server while cached.
         // The local replay ledger keeps a small tombstone instead of retaining
         // hundreds of file bodies on a low-memory desktop.
-        let result = if serde_json::to_vec(&result).is_ok_and(|body| body.len() <= 32 * 1024) {
-            result
+        let result = if encoded_len <= 32 * 1024 {
+            result.unwrap_or_else(|| {
+                CommandReport::failed(
+                    "RESULT_EXPIRED",
+                    "result body is no longer retained on this node",
+                )
+                .payload()
+            })
         } else {
             CommandReport::failed(
                 "RESULT_EXPIRED",
@@ -516,6 +539,27 @@ impl CommandReport {
     pub fn with_extra(mut self, key: &str, value: Value) -> Self {
         self.extra.insert(key.to_string(), value);
         self
+    }
+
+    /// Consume the report into its wire payload without cloning large result
+    /// bodies (inline files, thread history snapshots).
+    pub fn into_payload(self) -> Value {
+        let error = self.error.as_ref().map(|(code, message)| json!({
+            "code": code,
+            "message": message.chars().take(200).collect::<String>(),
+        }));
+        let mut payload = json!({
+            "status": self.status,
+            "result": self.result,
+            "usage": self.usage,
+            "error": error,
+        });
+        if let Some(map) = payload.as_object_mut() {
+            for (key, value) in self.extra {
+                map.insert(key, value);
+            }
+        }
+        payload
     }
 
     /// `command_result` payload (docs §4.2 phase 3).

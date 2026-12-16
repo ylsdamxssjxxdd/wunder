@@ -1817,7 +1817,13 @@ async fn write_pump<S>(
 }
 
 /// Fill `channel_id` on a frame that was built before the ack landed.
+///
+/// Frames built after the ack already carry the channel id; checking the
+/// compact sentinel avoids parsing and reserializing every outbound JSON body.
 fn with_channel(writer: &Arc<TunnelWriter>, text: String) -> String {
+    if !text.contains("\"channel_id\":null") {
+        return text;
+    }
     let Some(channel_id) = writer.channel_id() else {
         return text;
     };
@@ -2122,28 +2128,31 @@ async fn run_command(inner: Arc<ClientInner>, writer: Arc<TunnelWriter>, spec: C
         cancel,
     )
     .await;
-    let payload = report.payload();
-    let payload = if serde_json::to_vec(&payload).map_or(true, |body| body.len() > 480 * 1024) {
-        CommandReport::failed(
+    let mut payload = report.into_payload();
+    let mut encoded_len = serde_json::to_vec(&payload)
+        .map(|body| body.len())
+        .unwrap_or(usize::MAX);
+    if encoded_len > 480 * 1024 {
+        payload = CommandReport::failed(
             "PAYLOAD_TOO_LARGE",
             "command result exceeds the tunnel frame limit; request a smaller page",
         )
-        .payload()
-    } else {
-        payload
-    };
+        .payload();
+        encoded_len = serde_json::to_vec(&payload)
+            .map(|body| body.len())
+            .unwrap_or(usize::MAX);
+    }
+    // Keep a replay copy only for the small bodies the ledger retains; large
+    // results move directly into the outgoing frame with no extra clone.
+    let retained = (encoded_len <= 32 * 1024).then(|| payload.clone());
     writer
-        .send_frame(
-            FRAME_COMMAND_RESULT,
-            Some(&spec.command_id),
-            payload.clone(),
-        )
+        .send_frame(FRAME_COMMAND_RESULT, Some(&spec.command_id), payload)
         .await
         .ok();
     inner.in_flight.remove(&spec.command_id);
     inner
         .ledger
-        .finish(&spec.command_id, payload, now_ts())
+        .finish_prechecked(&spec.command_id, retained, encoded_len, now_ts())
         .await;
     // Any command may have moved local state; the delta window picks it up.
     inner
@@ -2228,6 +2237,19 @@ async fn request_decision(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_channel_stamp_only_parses_pre_ack_frames() {
+        let (writer, _control, _data) = TunnelWriter::new();
+        writer.set_channel_id("ch_live");
+        let stamped = r#"{"v":1,"type":"event","channel_id":"ch_live","payload":{}}"#.to_string();
+        assert_eq!(with_channel(&writer, stamped.clone()), stamped);
+        let pre_ack = r#"{"v":1,"type":"event","channel_id":null,"payload":{"ok":true}}"#;
+        let filled = with_channel(&writer, pre_ack.to_string());
+        let value: Value = serde_json::from_str(&filled).expect("json");
+        assert_eq!(value["channel_id"], "ch_live");
+        assert_eq!(value["payload"]["ok"], true);
+    }
 
     #[test]
     fn remote_snapshot_keeps_cursor_and_bounds_large_payloads() {

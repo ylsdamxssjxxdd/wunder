@@ -1351,16 +1351,14 @@ async fn get_command_blob(
     if record.actor_user_id != resolved.user.user_id {
         return error_response(StatusCode::FORBIDDEN, "not your command".to_string());
     }
-    let Some(bytes) = blob::store().get(command_id) else {
+    let Some((bytes, mime)) = blob::store().get_with_mime(command_id) else {
         return error_response(
             StatusCode::NOT_FOUND,
             "blob is absent or expired (results are kept 10 minutes)".to_string(),
         );
     };
     let total = bytes.len();
-    let mime = blob::store()
-        .mime_of(command_id)
-        .unwrap_or_else(|| "application/octet-stream".to_string());
+    let mime = mime.unwrap_or_else(|| "application/octet-stream".to_string());
 
     // Range support lets the frontend resume an interrupted download.
     let range = headers
@@ -1380,7 +1378,7 @@ async fn get_command_blob(
         )
             .into_response();
     }
-    let slice = bytes[start..=end].to_vec();
+    let slice = blob::bytes_range(bytes, start, end + 1);
     let partial = start > 0 || end + 1 < total;
     let status = if partial {
         StatusCode::PARTIAL_CONTENT

@@ -944,12 +944,11 @@ async fn store_inline(
         let _ = live;
         return;
     }
-    if blob::store()
-        .store_inline(command_id, bytes.clone(), mime)
-        .is_err()
-    {
-        return;
-    }
+    let size = bytes.len();
+    let digest = match blob::store().store_inline(command_id, bytes, mime) {
+        Ok(digest) => digest,
+        Err(_) => return,
+    };
     write_audit(
         state,
         audit::record(
@@ -960,8 +959,8 @@ async fn store_inline(
             Some(command_id),
             None,
             vec![
-                ("size", json!(bytes.len())),
-                ("sha256", json!(secret::sha256_hex(&bytes)[..16])),
+                ("size", json!(size)),
+                ("sha256", json!(digest[..16])),
                 ("transport", json!("inline")),
             ],
         ),
@@ -986,8 +985,7 @@ async fn handle_data_frame(state: &Arc<AppState>, live: &LiveChannel, bytes: &[u
     match blob::store().push(&header, payload) {
         Ok(blob::ChunkOutcome::Complete { size, .. }) => {
             let digest = blob::store()
-                .get_by_stream(header.stream_id)
-                .map(|buffer| secret::sha256_hex(&buffer)[..16].to_string())
+                .digest_of_stream(header.stream_id)
                 .unwrap_or_default();
             let command_id = blob::store().command_id_of_stream(header.stream_id);
             write_audit(

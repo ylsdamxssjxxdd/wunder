@@ -161,14 +161,15 @@ pub async fn pump_file(
     };
     let started = Instant::now();
     let mut sent_bytes: u64 = 0;
-    let mut buffer = vec![0u8; chunk_bytes];
     loop {
         if cancel.is_cancelled() {
             return PumpOutcome::Cancelled;
         }
         let remaining = expected.saturating_sub(sent_bytes) as usize;
-        let capacity = buffer.len().min(remaining);
-        let read = match file.read(&mut buffer[..capacity]).await {
+        let capacity = chunk_bytes.min(remaining);
+        let mut frame = Vec::with_capacity(blob::HEADER_BYTES + capacity);
+        frame.resize(blob::HEADER_BYTES, 0);
+        let read = match (&mut file).take(capacity as u64).read_buf(&mut frame).await {
             Ok(read) => read,
             Err(_) => {
                 let frame = encode_error(stream_id, sent_bytes as u32);
@@ -181,19 +182,18 @@ pub async fn pump_file(
                 let _ = send_chunk(tx, cancel, encode_error(stream_id, sent_bytes as u32)).await;
                 return PumpOutcome::Failed;
             }
-            // EOF: close the stream with a zero-length LAST chunk.
+            // Empty file: close the stream with a zero-length LAST chunk.
             let frame = blob::encode_chunk(stream_id, DATA_FLAG_LAST, sent_bytes as u32, &[]);
             if let Err(outcome) = send_chunk(tx, cancel, frame).await {
                 return outcome;
             }
             return PumpOutcome::Completed;
         }
-        let chunk = Chunk {
-            offset: sent_bytes as u32,
-            len: read,
-            last: false,
-        };
-        let frame = encode(stream_id, &chunk, &buffer[..read]);
+        let last = sent_bytes + read as u64 >= expected;
+        let flags = if last { DATA_FLAG_LAST } else { 0 };
+        frame[0..8].copy_from_slice(&stream_id.to_be_bytes());
+        frame[8..12].copy_from_slice(&flags.to_be_bytes());
+        frame[12..16].copy_from_slice(&(sent_bytes as u32).to_be_bytes());
         if let Err(outcome) = send_chunk(tx, cancel, frame).await {
             return outcome;
         }
@@ -207,6 +207,9 @@ pub async fn pump_file(
                 _ = tokio::time::sleep(wait) => {}
                 _ = cancel.cancelled() => return PumpOutcome::Cancelled,
             }
+        }
+        if last {
+            return PumpOutcome::Completed;
         }
     }
 }
@@ -226,6 +229,38 @@ async fn send_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn pump_file_marks_the_last_payload_chunk_without_a_trailing_frame() {
+        let path = std::env::temp_dir().join(format!(
+            "wunder-stream-{}-{}.bin",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, b"hello").expect("fixture");
+        let (tx, mut rx) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let outcome = pump_file(&tx, &cancel, 42, &path, 2, 0).await;
+        drop(tx);
+        let mut frames = Vec::new();
+        while let Ok(OutboundFrame::Binary(bytes)) = rx.try_recv() {
+            frames.push(bytes);
+        }
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(outcome, PumpOutcome::Completed);
+        assert_eq!(frames.len(), 3);
+        let expected = [(0u32, 0u32, b"he".as_slice()), (2, 0, b"ll"), (4, DATA_FLAG_LAST, b"o")];
+        for (frame, (offset, flags, body)) in frames.iter().zip(expected) {
+            let (header, payload) = blob::parse_header(frame).expect("header");
+            assert_eq!(header.stream_id, 42);
+            assert_eq!(header.offset, offset);
+            assert_eq!(header.flags, flags);
+            assert_eq!(payload, body);
+        }
+    }
+
     #[tokio::test]
     async fn cancel_interrupts_full_data_queue() {
         let (sender, _receiver) = mpsc::channel(1);
