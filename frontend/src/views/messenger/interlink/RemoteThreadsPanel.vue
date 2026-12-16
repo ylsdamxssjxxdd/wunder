@@ -33,7 +33,7 @@ import { useI18n } from '@/i18n';
 import { resolveAccessToken } from '@/api/requestAuth';
 import { resolveApiBase } from '@/config/runtime';
 import { interlinkCommandError, runInterlinkCommand } from './interlinkCommandRunner';
-import { remoteThreadModel, remoteHistoryItems, type RemoteThreadItem } from './remoteThreadModel';
+import { remoteThreadModel, remoteHistoryItems, remotePresets, type RemoteThreadItem } from './remoteThreadModel';
 import MessengerTurnRow from '@/views/messenger/sections/MessengerTurnRow.vue';
 import type { MessengerControllerContext } from '@/views/messenger/controller/messengerControllerContext';
 import { buildChatThreadTurnSlots } from '@/realtime/chat/chatThreadProjection';
@@ -53,11 +53,21 @@ const selected = ref('');
 const historyLoading = ref(false);
 const historyError = ref('');
 const sending = ref(false);
+const stopping = ref(false);
+const presetQuestions = shallowRef<string[] | null>(null);
 const waitingApproval = ref(false);
-const busy = computed(() => historyLoading.value || sending.value);
 const messages = shallowRef<RemoteThreadItem[]>([]);
 let activeModel: ReturnType<typeof remoteThreadModel> | null = null;
 const renderVersion = ref(0);
+const running = computed(() => {
+  void renderVersion.value;
+  return activeModel?.running() ?? false;
+});
+// Only execution (or a just-admitted turn) owns Stop. A history read does not.
+const awaitingTurn = ref('');
+const busy = computed(() => running.value || Boolean(awaitingTurn.value) || stopping.value);
+const blocked = computed(() => Boolean(props.accessError) || stopping.value ||
+  (!busy.value && (historyLoading.value || sending.value || Boolean(historyError.value))));
 const slots = computed(() => {
   void renderVersion.value;
   if (!activeModel) return [];
@@ -108,6 +118,7 @@ let socket: WebSocket | null = null;
 let generation = 0;
 let historyRequest = 0;
 let reconnect: ReturnType<typeof setTimeout> | null = null;
+let reconcile: ReturnType<typeof setTimeout> | null = null;
 let render: ReturnType<typeof setTimeout> | null = null;
 let retries = 0;
 
@@ -120,9 +131,17 @@ const closeWatch = () => {
   socket = null;
   old?.close();
 };
+function clearAdmission() {
+  if (reconcile) clearTimeout(reconcile);
+  reconcile = null;
+  awaitingTurn.value = '';
+}
 const stop = () => {
   generation += 1;
   historyRequest += 1;
+  clearAdmission();
+  stopping.value = false;
+  presetQuestions.value = null;
   commandAbort?.abort();
   commandAbort = null;
   waitingApproval.value = false;
@@ -153,6 +172,7 @@ async function command(kind: string, args: Record<string, unknown>) {
       }
     });
     if (outcome.status !== 'succeeded') throw new Error(interlinkCommandError(outcome));
+    return outcome.submit?.command_id || '';
   } finally {
     if (commandAbort === operation) {
       commandAbort = null;
@@ -162,6 +182,7 @@ async function command(kind: string, args: Record<string, unknown>) {
 }
 async function loadHistory() {
   if (!selected.value || props.accessError) return;
+  clearAdmission();
   closeWatch();
   historyError.value = '';
   status.value = '';
@@ -180,6 +201,7 @@ async function loadHistory() {
     });
     if (current !== generation || request !== historyRequest) return;
     if (result.status !== 'succeeded') throw new Error(interlinkCommandError(result));
+    presetQuestions.value = remotePresets(result.result);
     const snapshot = result.result?.snapshot;
     if (activeModel && snapshot) {
       activeModel.replace(snapshot);
@@ -195,7 +217,10 @@ async function loadHistory() {
   } catch (error) {
     if (current === generation && request === historyRequest && !controller.signal.aborted) historyError.value = error instanceof Error ? error.message : String(error);
   } finally {
-    if (current === generation && request === historyRequest) historyLoading.value = false;
+    if (current === generation && request === historyRequest) {
+      historyLoading.value = false;
+      historyAbort = null;
+    }
   }
 }
 function watchThread() {
@@ -228,6 +253,7 @@ function watchThread() {
           render = null;
           if (socket !== connection) return;
           renderVersion.value += 1;
+          if (awaitingTurn.value && (model.running() || model.hasSubmission(awaitingTurn.value))) clearAdmission();
           setMessages(model.items());
         }, 33);
       }
@@ -267,17 +293,26 @@ function remoteAttachments(value: unknown): Array<{ name?: string; content?: str
 async function sendMessage(content: string, attachments: unknown[] = []): Promise<boolean> {
   const normalized = String(content || '').trim();
   const remote = remoteAttachments(attachments);
-  if (props.accessError || busy.value || !selected.value || (!normalized && !remote.length)) return false;
+  if (blocked.value || busy.value || !selected.value || (!normalized && !remote.length)) return false;
   sending.value = true;
   const current = generation;
   try {
-    await command('thread.message', { local_thread_id: selected.value, message: normalized, ...(remote.length ? { attachments: remote } : {}) });
-    if (current !== generation) return false;
+    const id = await command('thread.message', { local_thread_id: selected.value, message: normalized, ...(remote.length ? { attachments: remote } : {}) });
+    if (current !== generation || stopping.value) return false;
     status.value = '';
-    if (socket?.readyState !== WebSocket.OPEN) await loadHistory();
+    // The receipt may precede the first turn event or follow the final one.
+    // Bridge only the former gap and re-read once if the stream is silent.
+    if (socket?.readyState !== WebSocket.OPEN) {
+      await loadHistory();
+    } else if (!activeModel?.running() && !activeModel?.hasSubmission(id)) {
+      awaitingTurn.value = id;
+      reconcile = setTimeout(() => {
+        if (current === generation && awaitingTurn.value === id) void loadHistory();
+      }, 1500);
+    }
     return true;
   } catch (error) {
-    if (current === generation) status.value = error instanceof Error ? error.message : String(error);
+    if (current === generation && !stopping.value) status.value = error instanceof Error ? error.message : String(error);
     return false;
   } finally {
     if (current === generation) sending.value = false;
@@ -285,14 +320,11 @@ async function sendMessage(content: string, attachments: unknown[] = []): Promis
 }
 async function stopMessage(): Promise<void> {
   const thread = selected.value;
-  if (!thread || props.accessError) return;
-  if (commandAbort || historyLoading.value) {
-    stop();
-    await loadHistory();
-    return;
-  }
+  if (!thread || props.accessError || !busy.value || stopping.value) return;
   const current = generation;
-  sending.value = true;
+  stopping.value = true;
+  clearAdmission();
+  commandAbort?.abort();
   try {
     await command('thread.cancel', { local_thread_id: thread });
     if (current !== generation) return;
@@ -300,10 +332,10 @@ async function stopMessage(): Promise<void> {
   } catch (error) {
     if (current === generation) status.value = error instanceof Error ? error.message : String(error);
   } finally {
-    if (current === generation) sending.value = false;
+    if (current === generation) stopping.value = false;
   }
 }
-defineExpose({ messages, busy, sendMessage, stopMessage, reload: loadHistory });
+defineExpose({ messages, busy, blocked, presetQuestions, historyLoading, sendMessage, stopMessage, reload: loadHistory });
 watch([() => props.target, () => props.workspaceId, () => props.openThreadId, () => props.accessError], ([, , id]) => {
   stop();
   retries = 0;

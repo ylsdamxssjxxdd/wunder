@@ -1,6 +1,6 @@
 # wunder · 心舰天使光环
 
-这里的四张透明 PNG 是正式原稿。16、32 像素有单独的光环和翼尖画法，不从大图直接缩放。保留 `eva01-head` 和 `eva01-mark` 文件名，兼容现有安装、升级和网页资源路径。
+这里的六张透明 PNG 是正式原稿（16/20/24/32/64/128）。16、20、24、32 像素各自手绘了光环、机翼和核心，不从大图直接缩放；这样 Win7 在 100%/125%/150% 缩放下的标题栏与托盘 16/20/24/32px 图标都落在原生像素网格上。保留 `eva01-head` 和 `eva01-mark` 文件名，兼容现有安装、升级和网页资源路径。
 
 更换原稿后在仓库根目录依次执行（需要 Pillow 和 NumPy）：
 
@@ -8,10 +8,9 @@
 python scripts/generate_eva01_icons.py
 python scripts/generate_eva01_mark.py
 python scripts/generate_installer_banner.py
-python scripts/generate_cli_logo.py
 ```
 
-命令行与 Linux 安装器共享字符画数据。Windows 图标使用多尺寸 DIB 以兼容旧版资源编译器。macOS 在打包时从 512 像素 PNG 生成 ICNS。
+Windows 图标使用多尺寸 DIB 以兼容旧版资源编译器，含 20px 帧（Win7 125% DPI）且透明区写入 AND 掩码，兼顾 Classic 主题下的剪影。`crates/wunder-desktop/frontend/assets/app-icon-{16,20,24,32}.{png,rgba}` 供标题栏、通知与托盘按实际像素尺寸直接显示。macOS 在打包时从 512 像素 PNG 生成 ICNS。
 
 ## 图形出处
 

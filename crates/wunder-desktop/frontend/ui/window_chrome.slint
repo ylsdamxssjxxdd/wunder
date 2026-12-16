@@ -2,7 +2,7 @@
 // minimize, maximize/restore and close, plus the client-area border a
 // borderless Win32 window needs to stay distinct on a light desktop. Mirrors
 // the rcho workbench's window-chrome, recolored to the wunder Theme tokens.
-import { Theme } from "theme.slint";
+import { DeviceScale, Theme } from "theme.slint";
 import { I18n } from "i18n.slint";
 
 export component WindowChrome inherits Rectangle {
@@ -30,8 +30,10 @@ export component WindowChrome inherits Rectangle {
     }
 
     Image {
-        x: 10px;
-        y: (parent.height - 16px) / 2;
+        // 位图必须落在物理像素网格上；分数缩放下的半像素起点会让软件栅格器
+        // 重新双线性采样，把 16px 像素画整体抹糊。
+        x: DeviceScale.snap(10px, DeviceScale.factor);
+        y: DeviceScale.snap((parent.height - 16px) / 2, DeviceScale.factor);
         width: 16px;
         height: 16px;
         source: root.icon;

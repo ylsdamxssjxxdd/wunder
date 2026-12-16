@@ -9,6 +9,8 @@ updated_at: 2026-12-16
 
 ## 1. Enable sharing on the target device
 
+**For a CLI target**, sign in to the same account, run `wunder-cli cloud share full`, then start `wunder-cli` and keep its interactive session open. A one-shot command alone does not maintain a connection. In another terminal, use `wunder-cli cloud share` to check the scope or `wunder-cli cloud share off` to disable access. Summary sharing does not permit thread control.
+
 [Sign in](index.md) on the computer or phone you want to use. **Permitted remote actions do not prompt for individual confirmation on the device.** Check the account and scope first. Enable the following only when you need remote access.
 
 1. Open **Settings → Account**. On Android, find the switches under Interlink and sync.
@@ -42,6 +44,8 @@ On the target computer, put two different lines of non-sensitive text in `interl
 > Read only interlink-sample.txt in the current working directory. Quote the second line exactly. Do not change any files.
 
 Compare the reply with the original on the computer. Choose **Local** on that computer and open the thread in the same workspace to check the task history. You can also stop a running task there. The file stays local, but its contents may go to the model provider. Interlink does not sync the whole folder to Cloud.
+
+The composer’s **+** shows preset questions from the thread’s agent on the target device. Leaving the page does not stop the task. Reopen a running thread and click **Stop** in Cloud to cancel it.
 
 ## 4. End remote access
 

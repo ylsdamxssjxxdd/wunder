@@ -3,7 +3,9 @@
 //! chain here: every command delegates to `wunder_server::cloud::shared()` and
 //! the process config store, exactly like the desktop facade.
 
-use crate::args::{CloudCommand, CloudLoginCommand, CloudLogsCommand, CloudSubcommand, GlobalArgs};
+use crate::args::{
+    CloudCommand, CloudLoginCommand, CloudLogsCommand, CloudShareMode, CloudSubcommand, GlobalArgs,
+};
 use crate::runtime::CliRuntime;
 use anyhow::{anyhow, Context, Result};
 use std::io::{self, IsTerminal, Write};
@@ -18,24 +20,7 @@ pub(crate) async fn handle_cloud(
     command: CloudCommand,
 ) -> Result<()> {
     match command.command {
-        CloudSubcommand::Share { mode } => {
-            use crate::args::CloudShareMode;
-            cloud_shared()
-                .set_local_sharing(
-                    !matches!(mode, CloudShareMode::Off),
-                    matches!(mode, CloudShareMode::Full),
-                )
-                .await?;
-            println!(
-                "{}",
-                if matches!(mode, CloudShareMode::Off) {
-                    "Local sharing disabled"
-                } else {
-                    "Local sharing enabled; remote mutations require approval"
-                }
-            );
-            Ok(())
-        }
+        CloudSubcommand::Share { mode } => cloud_share(runtime, global, mode).await,
         CloudSubcommand::Login(command) => cloud_login(runtime, global, command).await,
         CloudSubcommand::Logout => cloud_logout(runtime, global).await,
         CloudSubcommand::Status => cloud_status(runtime, global).await,
@@ -140,6 +125,139 @@ async fn cloud_logout(runtime: &CliRuntime, global: &GlobalArgs) -> Result<()> {
         crate::locale::tr(language.as_str(), "已登出", "logged out")
     );
     Ok(())
+}
+
+/// Explicit two-layer local consent: `summary` publishes only the device
+/// summary; `full` also exposes workspace/thread metadata and requires the
+/// server-side capability grant and per-device enablement. Omitting the mode
+/// (or `status`) is read-only and never changes the session file.
+async fn cloud_share(
+    runtime: &CliRuntime,
+    global: &GlobalArgs,
+    mode: Option<CloudShareMode>,
+) -> Result<()> {
+    let language = crate::locale::resolve_cli_language(global);
+    let is_zh = crate::locale::is_zh_language(language.as_str());
+    match mode.unwrap_or(CloudShareMode::Status) {
+        CloudShareMode::Status => {
+            let status = cloud_shared().status();
+            for line in share_status_lines(&status, is_zh) {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        selected => {
+            if !cloud_shared().status().logged_in {
+                return Err(anyhow!(crate::locale::tr(
+                    language.as_str(),
+                    "未登录；先运行 wunder-cli cloud login --server http://ip:port",
+                    "not logged in; run wunder-cli cloud login --server http://ip:port first",
+                )));
+            }
+            let off = matches!(selected, CloudShareMode::Off);
+            if matches!(selected, CloudShareMode::Full) {
+                // Full sharing drives remote thread admission, which resolves
+                // the engine's local user record; refuse an owner id that
+                // cannot be registered instead of silently switching owners.
+                crate::runtime::validate_local_identity_user(&runtime.user_id)?;
+            }
+            cloud_shared()
+                .set_local_sharing(!off, matches!(selected, CloudShareMode::Full))
+                .await?;
+            let notice = match selected {
+                CloudShareMode::Off => crate::locale::tr(
+                    language.as_str(),
+                    "已关闭本地远程访问；运行中的 wunder-cli 界面会断开互通隧道。",
+                    "local remote access disabled; a running wunder-cli TUI will drop the tunnel.",
+                ),
+                CloudShareMode::Summary => crate::locale::tr(
+                    language.as_str(),
+                    "已开启本地远程访问（仅设备摘要）；保持 wunder-cli 交互界面运行可维持连接，停用: wunder-cli cloud share off",
+                    "local remote access enabled (summary only); keep the wunder-cli TUI running to stay connected; disable with: wunder-cli cloud share off",
+                ),
+                CloudShareMode::Full => crate::locale::tr(
+                    language.as_str(),
+                    "已开启本地远程访问（工作区与线程）；仍需服务端授权，保持 wunder-cli 交互界面运行可维持连接，停用: wunder-cli cloud share off",
+                    "local remote access enabled (workspace and threads); server grants still apply; keep the wunder-cli TUI running to stay connected; disable with: wunder-cli cloud share off",
+                ),
+                CloudShareMode::Status => unreachable!("status handled above"),
+            };
+            println!("{notice}");
+            Ok(())
+        }
+    }
+}
+
+/// Human-readable local sharing state and the exact commands to change it.
+fn share_status_lines(status: &CloudStatus, is_zh: bool) -> Vec<String> {
+    if !status.logged_in {
+        return vec![crate::locale::tr(
+            if is_zh { "zh" } else { "en" },
+            "未登录；先运行 wunder-cli cloud login --server http://ip:port，再开启共享",
+            "not logged in; run wunder-cli cloud login --server http://ip:port first",
+        )];
+    }
+    let mut lines = Vec::new();
+    if is_zh {
+        lines.push(format!(
+            "本地远程访问: {} / 目录共享: {}",
+            if status.inbound_enabled { "开启" } else { "关闭" },
+            match (status.inbound_enabled, status.full_shadow) {
+                (false, _) => "关闭",
+                (true, true) => "完整（工作区与线程）",
+                (true, false) => "摘要（仅设备摘要）",
+            }
+        ));
+        lines.push(
+            "开启: wunder-cli cloud share summary（仅摘要）或 wunder-cli cloud share full（工作区与线程）"
+                .to_string(),
+        );
+        lines.push("停用: wunder-cli cloud share off".to_string());
+        lines.push(
+            "提示: 需保持 wunder-cli 交互界面运行；一次性命令或退出后不会保留隧道，仍需服务端授权。"
+                .to_string(),
+        );
+    } else {
+        lines.push(format!(
+            "local remote access: {} / catalog: {}",
+            if status.inbound_enabled { "on" } else { "off" },
+            match (status.inbound_enabled, status.full_shadow) {
+                (false, _) => "off",
+                (true, true) => "full (workspaces and threads)",
+                (true, false) => "summary (device summary only)",
+            }
+        ));
+        lines.push(
+            "enable: wunder-cli cloud share summary (summary only) or wunder-cli cloud share full (workspaces and threads)"
+                .to_string(),
+        );
+        lines.push("disable: wunder-cli cloud share off".to_string());
+        lines.push(
+            "note: keep the wunder-cli TUI running; one-shot commands and exits leave no tunnel; server grants still apply."
+                .to_string(),
+        );
+    }
+    lines
+}
+
+/// One-line next step appended to `cloud status` / `cloud login` so the
+/// operator sees where remote access is configured without reading docs.
+fn share_hint_line(status: &CloudStatus, is_zh: bool) -> Option<String> {
+    if !status.logged_in {
+        return None;
+    }
+    if !status.inbound_enabled {
+        return Some(crate::locale::tr(
+            if is_zh { "zh" } else { "en" },
+            "远程访问未开启: 运行 wunder-cli cloud share summary|full，并保持 wunder-cli 交互界面运行（cloud share off 停用）",
+            "remote access is off: run wunder-cli cloud share summary|full and keep the wunder-cli TUI running (cloud share off disables)",
+        ));
+    }
+    Some(crate::locale::tr(
+        if is_zh { "zh" } else { "en" },
+        "远程访问已开启: 保持 wunder-cli 交互界面运行；停用: wunder-cli cloud share off",
+        "remote access is on: keep the wunder-cli TUI running; disable with: wunder-cli cloud share off",
+    ))
 }
 
 async fn cloud_status(_runtime: &CliRuntime, global: &GlobalArgs) -> Result<()> {
@@ -333,7 +451,9 @@ fn cloud_status_lines_at(status: &CloudStatus, is_zh: bool, now: f64) -> Vec<Str
             } else {
                 "关闭"
             },
-            if status.full_shadow {
+            if !status.inbound_enabled {
+                "关闭"
+            } else if status.full_shadow {
                 "完整"
             } else {
                 "摘要"
@@ -343,13 +463,18 @@ fn cloud_status_lines_at(status: &CloudStatus, is_zh: bool, now: f64) -> Vec<Str
         format!(
             "inbound access: {} / catalog: {}",
             status.inbound_enabled,
-            if status.full_shadow {
+            if !status.inbound_enabled {
+                "off"
+            } else if status.full_shadow {
                 "full"
             } else {
                 "summary"
             }
         )
     });
+    if let Some(hint) = share_hint_line(status, is_zh) {
+        lines.push(hint);
+    }
     if let Some(max) = status.max_concurrent_calls {
         let active = status.concurrency_active.unwrap_or(0);
         let queued = status.concurrency_queued.unwrap_or(0);
@@ -738,6 +863,48 @@ mod tests {
             cloud_status_lines(&logged_out_status(), true),
             vec!["未登录（未连接云端）"]
         );
+        // Logged-in status always tells the operator where remote access is
+        // configured instead of leaving a bare off switch.
+        assert!(text.contains("远程访问未开启"), "{text}");
+        assert!(text.contains("cloud share summary|full"), "{text}");
+    }
+
+    #[test]
+    fn share_status_explains_both_consent_layers_and_the_resident_tui() {
+        let mut off = logged_in_status(980);
+        off.inbound_enabled = false;
+        off.full_shadow = false;
+        let zh = share_status_lines(&off, true).join("\n");
+        assert!(zh.contains("本地远程访问: 关闭 / 目录共享: 关闭"), "{zh}");
+        assert!(zh.contains("cloud share summary"), "{zh}");
+        assert!(zh.contains("cloud share full"), "{zh}");
+        assert!(zh.contains("cloud share off"), "{zh}");
+        assert!(zh.contains("交互界面运行"), "{zh}");
+        let en = share_status_lines(&off, false).join("\n");
+        assert!(en.contains("local remote access: off / catalog: off"), "{en}");
+        assert!(en.contains("keep the wunder-cli TUI running"), "{en}");
+
+        let mut summary = logged_in_status(980);
+        summary.inbound_enabled = true;
+        summary.full_shadow = false;
+        let zh = share_status_lines(&summary, true).join("\n");
+        assert!(zh.contains("开启 / 目录共享: 摘要（仅设备摘要）"), "{zh}");
+        assert!(share_hint_line(&summary, true)
+            .expect("enabled hint")
+            .contains("cloud share off"));
+
+        let mut full = logged_in_status(980);
+        full.inbound_enabled = true;
+        full.full_shadow = true;
+        let zh = share_status_lines(&full, true).join("\n");
+        assert!(zh.contains("完整（工作区与线程）"), "{zh}");
+        assert!(share_hint_line(&off, false)
+            .expect("off hint")
+            .contains("cloud share summary|full"));
+
+        let logged_out = share_status_lines(&logged_out_status(), true).join("\n");
+        assert!(logged_out.contains("未登录"), "{logged_out}");
+        assert!(share_hint_line(&logged_out_status(), true).is_none());
     }
 
     /// A logged-in status forced onto one engine connection state, with the

@@ -2,9 +2,36 @@ import { emptyChatThreadState } from '@/realtime/chat/chatThreadTypes';
 import { toChatThreadFrame } from '@/realtime/chat/chatThreadRuntime';
 import { applyChatThreadFrame, applyChatThreadSnapshot, composeItemText, type ChatThreadSnapshot } from '@/realtime/chat/chatThreadState';
 import type { ChatThreadState, ThreadItemTailFrame } from '@/realtime/chat/chatThreadTypes';
+import { normalizeAgentPresetQuestions } from '@/utils/agentPresetQuestions';
 
 export type RemoteThreadItem = { id: string; role: 'user' | 'assistant'; content: string };
-const COMPLETE_TURNS = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rejected', 'stopped']);
+const COMPLETE_TURNS = new Set(['completed', 'failed', 'cancelled', 'canceled', 'aborted', 'interrupted', 'rejected', 'stopped']);
+const LIVE_TURNS = new Set([
+  'accepted', 'admitted', 'queued', 'running', 'streaming', 'executing', 'cancelling',
+  'waiting', 'waiting_input', 'waiting_user_input', 'waiting_approval', 'needs_input'
+]);
+
+// Use the device's durable turns, not the lifetime of the REST command. An
+// assistant message can finish while the turn is still using tools.
+function hasLiveTurn(state: ChatThreadState): boolean {
+  for (const turn of state.turns.values()) {
+    if (LIVE_TURNS.has(turn.status || '')) return true;
+  }
+  // Live text can arrive before the durable turn upsert. Never let a stale
+  // partial message resurrect a turn that already has a terminal status.
+  for (const item of state.items.values()) {
+    if (item.kind === 'assistant_message' && item.status === 'running' &&
+        item.visibility === 'user' && !state.turns.get(item.turnId)?.status) return true;
+  }
+  return false;
+}
+
+export function remotePresets(result: Record<string, unknown> | null): string[] | null {
+  const questions = result?.preset_questions;
+  return Array.isArray(questions)
+    ? normalizeAgentPresetQuestions(questions.filter(item => typeof item === 'string'))
+    : null;
+}
 
 function applyRemoteTail(state: ChatThreadState, frame: ThreadItemTailFrame): boolean {
   if (frame.field !== 'content' && frame.field !== 'reasoning') return false;
@@ -41,6 +68,14 @@ export function remoteThreadModel(thread: string) {
   let overflow = false;
   return {
     state(): ChatThreadState { return state; },
+    running(): boolean { return hasLiveTurn(state); },
+    hasSubmission(commandId: string): boolean {
+      if (!commandId) return false;
+      for (const turn of state.turns.values()) {
+        if (turn.clientMessageId === `remote:${commandId}` && turn.status) return true;
+      }
+      return false;
+    },
     needsSnapshot(): boolean { return overflow || state.items.size > 256; },
     replace(snapshot: unknown): boolean {
       if (!snapshot || typeof snapshot !== 'object') return false;

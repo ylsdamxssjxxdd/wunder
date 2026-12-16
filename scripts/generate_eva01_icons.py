@@ -21,13 +21,14 @@ SOURCE = IMAGES / "brand"
 ICO = IMAGES / "eva01-head.ico"
 ANDROID = ROOT / "crates/wunder-android/android/app/src/main/res"
 DESIGN = ROOT / "docs/wunder美术设计稿/desktop/assets"
-ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+ICO_SIZES = (16, 20, 24, 32, 48, 64, 128, 256)
+TRAY_SIZES = (16, 20, 24, 32)
 
 
 def render(size: int) -> Image.Image:
     # Use the nearest hand-drawn grid above the target. Integer multiples stay
     # pixel-exact; fractional scales use Lanczos filtering to keep the halo intact.
-    grid = next((n for n in (16, 32, 64, 128) if n >= size), 128)
+    grid = next((n for n in (16, 20, 24, 32, 64, 128) if n >= size), 128)
     with Image.open(SOURCE / f"{grid}.png") as source:
         if source.size != (grid, grid) or source.mode != "RGBA":
             raise ValueError(f"invalid {grid}px icon master")
@@ -103,7 +104,14 @@ def dib(image: Image.Image) -> bytes:
             red, green, blue, alpha = pixels[x, y]
             xor.extend((blue, green, red, alpha))
     stride = ((width + 31) // 32) * 4
-    and_mask = bytes(stride * height)
+    # The AND mask is the pre-alpha fallback: set a bit for fully transparent
+    # pixels so Win7's non-DWM icon paths (classic tray/theme) cut out the
+    # silhouette instead of painting a dark rectangle around it.
+    and_mask = bytearray(stride * height)
+    for row, y in enumerate(range(height - 1, -1, -1)):
+        for x in range(width):
+            if pixels[x, y][3] == 0:
+                and_mask[row * stride + x // 8] |= 0x80 >> (x % 8)
     header = struct.pack(
         "<IiiHHIIiiII",
         40,
@@ -145,13 +153,13 @@ def main() -> None:
         frames[256].save(target / "app-icon.png", optimize=True)
     write_ico(frames)
 
-    tray = frames[32]
-    tray.save(ASSETS / "app-icon-32.png")
-    (ASSETS / "app-icon.rgba").write_bytes(tray.tobytes())
+    for size in TRAY_SIZES:
+        taskbar = frames[size]
+        taskbar.save(ASSETS / f"app-icon-{size}.png", optimize=True)
+        (ASSETS / f"app-icon-{size}.rgba").write_bytes(taskbar.tobytes())
 
     print(f"wrote {ICO.relative_to(ROOT)} ({ICO.stat().st_size} bytes, {len(frames)} frames)")
-    print(f"wrote {(ASSETS / 'app-icon-32.png').relative_to(ROOT)}")
-    print(f"wrote {(ASSETS / 'app-icon.rgba').relative_to(ROOT)} ({32 * 32 * 4} bytes)")
+    print(f"wrote {len(TRAY_SIZES)} window/tray icon frames to {(ASSETS / 'app-icon-16.png').relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

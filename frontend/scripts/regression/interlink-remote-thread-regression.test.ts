@@ -1,7 +1,7 @@
 import './mocks/browserStorage';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { remoteThreadModel, remoteHistoryItems } from '../../src/views/messenger/interlink/remoteThreadModel';
+import { remoteThreadModel, remoteHistoryItems, remotePresets } from '../../src/views/messenger/interlink/remoteThreadModel';
 import { buildChatThreadTurnSlots } from '../../src/realtime/chat/chatThreadProjection';
 
 // 远端历史只做数据规整（角色 / 身份 / 截断），标记由渲染层当纯文本插值，
@@ -27,6 +27,47 @@ test('remote subscription fences another thread and requests overflow recovery',
   assert.equal(model.needsSnapshot(), true);
   assert.equal(model.replace({ cursor: 2, turns: [], items: [], blocks: [] }), true);
   assert.equal(model.needsSnapshot(), false);
+});
+
+test('returning to a running device thread restores Stop until the durable turn settles', () => {
+  const model = remoteThreadModel('a');
+  const turns = [{turn_id: 'run', client_message_id: 'remote:request', status: 'running'}];
+  assert.equal(model.running(), false);
+  model.replace({cursor: 7, turns, items: []});
+  assert.equal(model.running(), true);
+  assert.equal(model.hasSubmission('request'), true);
+  assert.equal(remoteThreadModel('b').running(), false);
+  const status = (thread_id: string, cursor: number, status: string) =>
+    model.apply({thread_id, type: 'delta', payload: {event: 'thread_change', data: {
+      cursor, change_type: 'turn_status', turn_id: 'run', payload: {status}
+    }}});
+  status('b', 8, 'completed');
+  assert.equal(model.running(), true);
+  status('a', 9, 'cancelled');
+  assert.equal(model.running(), false);
+  assert.equal(model.hasSubmission('request'), true);
+  assert.equal(model.replace({cursor: 7, turns, items: []}), false);
+  assert.equal(model.running(), false);
+});
+
+test('one completed message or turn must not hide other active work', () => {
+  const model = remoteThreadModel('a');
+  for (const status of ['queued', 'accepted', 'waiting_approval', 'running']) {
+    model.replace({cursor: 1, turns: [{turn_id:'first',status},{turn_id:'next',status:'rejected'}],
+      items:[{turn_id:'first',item_id:'first:text-1',kind:'assistant_message',status:'completed'}]});
+    assert.equal(model.running(), true);
+  }
+  for (const status of ['completed','failed','cancelled','aborted','interrupted','rejected','stopped']) {
+    model.replace({cursor: 2, turns: [{turn_id:'first',status}],
+      items:[{turn_id:'first',item_id:'first:text-1',kind:'assistant_message',status:'running',visibility:'user'}]});
+    assert.equal(model.running(), false);
+  }
+});
+
+test('device presets distinguish missing projection from an empty list', () => {
+  assert.equal(remotePresets({}), null);
+  assert.deepEqual(remotePresets({preset_questions: []}), []);
+  assert.deepEqual(remotePresets({preset_questions: [' one ', '', 'one', {}, 'two']}), ['one', 'two']);
 });
 test('snapshot replay keeps text stable and excludes internal content', () => {
   const model = remoteThreadModel('thread_fixture');

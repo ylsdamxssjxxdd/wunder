@@ -271,10 +271,11 @@ pub struct CloudCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum CloudSubcommand {
-    /// Local inbound sharing: off / summary / full; writes still require approval.
+    /// Local inbound sharing: status / off / summary / full; writes still require approval.
+    /// 本机远程访问共享：查看状态 / 关闭 / 仅摘要 / 完整；写入仍需服务端与本地授权。
     Share {
         #[arg(value_enum)]
-        mode: CloudShareMode,
+        mode: Option<CloudShareMode>,
     },
     /// Log in to the cloud server / 登录服务端。
     Login(CloudLoginCommand),
@@ -324,6 +325,8 @@ pub enum CloudSubcommand {
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum CloudShareMode {
+    /// Show the current local sharing setting without changing it.
+    Status,
     Off,
     Summary,
     Full,
@@ -1296,6 +1299,46 @@ mod tests {
         };
         assert_eq!(approve.command_id, "cmd-1");
         assert!(approve.yes);
+
+        // Share is optional and defaults to a read-only status view.
+        for argv in [
+            vec!["wunder-cli", "cloud", "share"],
+            vec!["wunder-cli", "cloud", "share", "status"],
+        ] {
+            let cli = parse(&argv);
+            let Some(Command::Cloud(command)) = cli.command else {
+                panic!("cloud subcommand expected");
+            };
+            let CloudSubcommand::Share { mode } = command.command else {
+                panic!("cloud share expected");
+            };
+            assert!(
+                mode.is_none() || matches!(mode, Some(CloudShareMode::Status)),
+                "unexpected share mode: {mode:?}"
+            );
+        }
+        for (word, expected) in [
+            ("off", CloudShareMode::Off),
+            ("summary", CloudShareMode::Summary),
+            ("full", CloudShareMode::Full),
+        ] {
+            let cli = parse(&["wunder-cli", "cloud", "share", word]);
+            let Some(Command::Cloud(command)) = cli.command else {
+                panic!("cloud subcommand expected");
+            };
+            let CloudSubcommand::Share { mode } = command.command else {
+                panic!("cloud share expected");
+            };
+            assert!(
+                matches!(
+                    (mode, expected),
+                    (Some(CloudShareMode::Off), CloudShareMode::Off)
+                        | (Some(CloudShareMode::Summary), CloudShareMode::Summary)
+                        | (Some(CloudShareMode::Full), CloudShareMode::Full)
+                ),
+                "unexpected share mode for {word}: {mode:?}"
+            );
+        }
     }
 
     #[test]

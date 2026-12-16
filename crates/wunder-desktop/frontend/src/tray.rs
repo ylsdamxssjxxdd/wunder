@@ -33,10 +33,7 @@ pub fn install(app: &MainWindow) {
             return;
         }
     };
-    const ICON_RGBA: &[u8] = include_bytes!("../assets/app-icon.rgba");
-    tray.set_tray_icon(slint::Image::from_rgba8(
-        slint::SharedPixelBuffer::clone_from_slice(ICON_RGBA, 32, 32),
-    ));
+    tray.set_tray_icon(tray_icon());
     let weak = app.as_weak();
     tray.on_show_main_requested(move || {
         if let Some(app) = weak.upgrade() {
@@ -78,6 +75,32 @@ pub fn install(app: &MainWindow) {
         crate::shutdown::request_exit();
     });
     TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
+}
+
+/// Match the tray HICON to the shell's notification-area metric. Handing
+/// Windows a 32px bitmap made Win7 resize it into its 16/20/24px slot, which
+/// smears the pixel-art halo and outline; each DPI bucket ships its own frame.
+fn tray_icon() -> slint::Image {
+    const FRAMES: &[(u32, &[u8])] = &[
+        (16, include_bytes!("../assets/app-icon-16.rgba")),
+        (20, include_bytes!("../assets/app-icon-20.rgba")),
+        (24, include_bytes!("../assets/app-icon-24.rgba")),
+        (32, include_bytes!("../assets/app-icon-32.rgba")),
+    ];
+    #[cfg(windows)]
+    let target = unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+        GetSystemMetrics(SM_CXSMICON)
+    };
+    #[cfg(not(windows))]
+    let target = 32;
+    let target = target.max(1) as u32;
+    let (size, bytes) = FRAMES
+        .iter()
+        .min_by_key(|(size, _)| size.abs_diff(target))
+        .map(|(size, bytes)| (*size, *bytes))
+        .expect("at least one tray icon frame");
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(bytes, size, size))
 }
 
 pub fn uninstall() {

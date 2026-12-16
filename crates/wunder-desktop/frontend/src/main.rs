@@ -673,6 +673,8 @@ fn sync_device_scale(app: &MainWindow) {
 /// Show the workbench and settle its native silhouette before the first frame.
 pub(crate) fn show_main_window(app: &MainWindow) -> Result<(), slint::PlatformError> {
     app.show()?;
+    #[cfg(windows)]
+    native_window::apply_app_icons(app.window());
     native_window::sync_main_window_shape(app.window(), app.global::<Theme>().get_radius_lg());
     // The window only knows its monitor's ratio once it exists on screen.
     sync_device_scale(app);

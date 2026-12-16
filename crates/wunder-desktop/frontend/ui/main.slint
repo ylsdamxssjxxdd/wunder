@@ -2160,8 +2160,11 @@ export component MainWindow inherits Window {
         z: 1000;
         width: root.width;
         title: root.title;
-        // 16px 标题栏用 32px 小尺寸图：1x 时缩小仍保留绿天线，2x 时直接原生显示。
-        icon: @image-url("../assets/app-icon-32.png");
+        // 标题栏 16 逻辑像素：按设备像素比选原尺寸图，避免软件栅格器双向采样发虚。
+        icon: DeviceScale.factor < 1.125 ? @image-url("../assets/app-icon-16.png")
+            : DeviceScale.factor < 1.375 ? @image-url("../assets/app-icon-20.png")
+            : DeviceScale.factor < 1.75 ? @image-url("../assets/app-icon-24.png")
+            : @image-url("../assets/app-icon-32.png");
         maximized: root.maximized;
         pinned: root.pinned;
         drag-requested => { root.window-drag-requested(); }

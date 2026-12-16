@@ -214,6 +214,9 @@
             <ChatComposer
               :key="`${localThreadTarget}:${localThreadId}`"
               :loading="localThreadSending"
+              :remote-blocked="remoteThreadPanelRef?.blocked ?? true"
+              :preset-questions="remoteThreadPanelRef?.presetQuestions ?? []"
+              :preset-hint="remotePresetHint"
               :send-key="messengerSendKey"
               :context-messages="localThreadMessages"
               approval-mode="full_auto"
@@ -473,10 +476,18 @@ vueWatch([deviceTarget, deviceWorkspace], () => {
 const remoteThreadPanelRef = vueRef<{
   messages?: RemoteThreadItem[];
   busy?: boolean;
+  blocked?: boolean;
+  historyLoading?: boolean;
+  presetQuestions?: string[] | null;
   sendMessage?: (content: string, attachments?: unknown[]) => Promise<boolean>;
   stopMessage?: () => Promise<void>;
 } | null>(null);
 const localThreadSending = vueComputed(() => Boolean(remoteThreadPanelRef.value?.busy));
+const remotePresetHint = vueComputed(() => {
+  const panel = remoteThreadPanelRef.value;
+  if (!panel || panel.historyLoading) return t('common.loading');
+  return panel.presetQuestions == null ? t('interlink.operation.presetsUnavailable') : '';
+});
 const localThreadMessages = vueComputed(() => remoteThreadPanelRef.value?.messages || []);
 const sendLocalThreadMessage = async (content: string, attachments: unknown[]) =>
   await remoteThreadPanelRef.value?.sendMessage?.(content, attachments) ?? false;

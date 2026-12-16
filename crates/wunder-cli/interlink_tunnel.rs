@@ -159,10 +159,52 @@ pub enum RemoteApprovalAction {
     Deny(&'static str),
 }
 
-/// Nothing can start a link without a cloud session, and the local kill switch
-/// outranks everything else (docs §3.3).
-pub fn start_allowed(has_session: bool, config_enabled: bool) -> bool {
-    has_session && config_enabled
+/// Opening a link needs every layer of explicit consent: a cloud session, the
+/// operator's own `cloud share` switch on that session, and the server kill
+/// switch. A missing layer always fails closed.
+pub fn start_allowed(has_session: bool, sharing_enabled: bool, config_enabled: bool) -> bool {
+    has_session && sharing_enabled && config_enabled
+}
+
+/// The session file is the explicit local sharing grant (`cloud share`). A
+/// freshly logged-in session defaults to off and must never auto-open a tunnel.
+pub fn sharing_enabled(session: Option<&wunder_server::cloud::CloudSessionFile>) -> bool {
+    session.is_some_and(|session| session.interlink.enabled)
+}
+
+/// The session's full-sharing layer (`cloud share full`). Only this layer
+/// exposes workspace/thread metadata and thread driving; summary sharing must
+/// never trigger remote identity creation or thread admission setup.
+pub fn full_sharing_enabled(session: Option<&wunder_server::cloud::CloudSessionFile>) -> bool {
+    session.is_some_and(|session| session.interlink.enabled && session.interlink.full_shadow)
+}
+
+pub fn full_sharing_present() -> bool {
+    full_sharing_enabled(cloud_shared().session().as_ref())
+}
+
+/// Register the CLI's local owner just before the resident tunnel opens (or
+/// is upgraded) under explicit full sharing. Remote thread admission resolves
+/// this record; one-shot commands and summary-only sharing never touch it.
+pub async fn ensure_remote_identity(runtime: &CliRuntime) -> anyhow::Result<()> {
+    crate::runtime::ensure_local_identity(runtime.state.clone(), runtime.user_id.as_str())
+        .await
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "无法准备互通本地用户 {user_id}：{err} / cannot prepare local interlink user {user_id}: {err}",
+                user_id = runtime.user_id
+            )
+        })
+}
+
+/// Full gate for opening the tunnel from this CLI process.
+pub async fn allowed(runtime: &CliRuntime) -> bool {
+    let session = cloud_shared().session();
+    if !sharing_enabled(session.as_ref()) {
+        return false;
+    }
+    let config_enabled = runtime.state.config_store.get().await.interlink.enabled;
+    start_allowed(true, true, config_enabled)
 }
 
 pub fn remote_approval_action(
@@ -308,13 +350,18 @@ pub fn phase_notice(previous: TunnelPhase, current: TunnelPhase, is_zh: bool) ->
     }
 }
 
-/// Open the tunnel when this form may. A no-session start would only add an
-/// idle poller, so the CLI refuses it here rather than in the engine.
+/// Open the tunnel when this form may. A no-session / non-shared start would
+/// only add an idle poller or bypass explicit consent, so the CLI refuses it
+/// here rather than in the engine.
 pub async fn start(runtime: &CliRuntime) -> bool {
-    let has_session = cloud_shared().session().is_some();
-    let config_enabled = runtime.state.config_store.get().await.interlink.enabled;
-    if !start_allowed(has_session, config_enabled) {
+    if !allowed(runtime).await {
         return false;
+    }
+    if full_sharing_present() {
+        if let Err(err) = ensure_remote_identity(runtime).await {
+            tracing::warn!(%err, "ensure cli local identity failed; remote thread admission unavailable");
+            return false;
+        }
     }
     let state = Arc::clone(&runtime.state);
     // A controlled node has to drain its own queue. The CLI profile deliberately
@@ -393,11 +440,39 @@ mod tests {
     }
 
     #[test]
-    fn a_session_and_the_local_switch_both_gate_the_link() {
-        assert!(start_allowed(true, true));
-        assert!(!start_allowed(false, true));
-        assert!(!start_allowed(true, false));
-        assert!(!start_allowed(false, false));
+    fn a_session_the_local_share_switch_and_the_server_switch_all_gate_the_link() {
+        assert!(start_allowed(true, true, true));
+        assert!(!start_allowed(false, true, true));
+        assert!(!start_allowed(true, false, true));
+        assert!(!start_allowed(true, true, false));
+        assert!(!start_allowed(true, false, false));
+        assert!(!start_allowed(false, true, false));
+        // Default session consent is off: no session, or a session that never
+        // opted in, must not open a link.
+        assert!(!sharing_enabled(None));
+        let default_session: wunder_server::cloud::CloudSessionFile =
+            serde_json::from_value(serde_json::json!({
+                "server": "http://127.0.0.1:8000",
+                "user_id": "u-test",
+                "username": "u-test",
+                "scope": "local_cli",
+                "token": "wund_test",
+                "device_id": "device-cli",
+                "device_name": "cli",
+                "client": "cli",
+                "logged_in_at": 1.0
+            }))
+            .expect("legacy-format session");
+        assert!(!sharing_enabled(Some(&default_session)));
+        let mut enabled_session = default_session;
+        enabled_session.interlink.enabled = true;
+        assert!(sharing_enabled(Some(&enabled_session)));
+        assert!(
+            !full_sharing_enabled(Some(&enabled_session)),
+            "summary sharing is enabled but must not trigger remote identity setup"
+        );
+        enabled_session.interlink.full_shadow = true;
+        assert!(full_sharing_enabled(Some(&enabled_session)));
     }
 
     #[test]

@@ -2274,6 +2274,7 @@ export default {
   // ------------------------------------------- B4 composer (§8)
   'chat.composer.commands': '命令',
   'chat.composer.presetEmpty': '该智能体还没有预设问题',
+  'interlink.operation.presetsUnavailable': '未能读取目标设备的预设问题，请检查设备连接和版本',
   'chat.composer.moreActions': '更多操作',
   'chat.composer.queue.title': '排队中',
   'chat.composer.queue.count': '共 {count} 条',
@@ -2912,6 +2913,8 @@ export default {
   'interlink.nodeType.unknown': '未知设备',
 
   'interlink.reason.disabled': '该设备已禁止云端互联',
+  'interlink.reason.cliOffline': '命令行未连接。请用 wunder-cli cloud share 查看共享状态，并保持 wunder-cli 交互界面运行。',
+  'interlink.reason.cliSummary': '仅共享命令行摘要。如需远程操作线程，请在本机执行 wunder-cli cloud share full，并确认管理端已授权。',
   'interlink.reason.offline': '设备未连接，请检查设备是否运行并已开启远程访问',
   'interlink.reason.summaryOnly': '仅共享设备摘要。请在目标设备的设置 → 账号中开启“共享工作区与线程”，并确认管理端已授权。',
   'interlink.reason.capability': '设备未授予该操作的能力',

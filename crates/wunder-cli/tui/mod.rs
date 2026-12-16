@@ -49,11 +49,6 @@ pub async fn run_main(
     let (frame_requester, frame_notifications) = spawn_frame_scheduler();
     let (mut terminal, keyboard_enhancement) = setup_terminal()?;
     crate::runtime::cli_ui_startup_point("tui_terminal_ready");
-    // Raw mode is on, so the terminal's answer lands on stdin promptly; the
-    // probe then runs beside the engine's own startup work instead of in front
-    // of it. A VTE terminal needs about 100 ms to answer, which is longer than
-    // the first frame should ever wait.
-    crate::terminal_geometry::start_cell_aspect_probe();
     let mut app = match TuiApp::new(
         runtime.clone(),
         global.clone(),
@@ -82,6 +77,10 @@ pub async fn run_main(
     // Interlink tunnel (互通方案 I9): the TUI is the only resident 命令行 form, so
     // it is the only place a node may open its outbound link. One-shot
     // subcommands never reach here, and the same exit path always closes it.
+    // Start before the first frame when the session already carries explicit
+    // sharing consent; otherwise the idle loop keeps checking so a login or
+    // `cloud share` in another terminal takes effect without a TUI restart.
+    let _tunnel_guard = TunnelExitGuard;
     let tunnel_open = crate::interlink_tunnel::start(runtime).await;
     crate::runtime::cli_ui_startup_point("tui_tunnel_scheduled");
     app.set_tunnel_open(tunnel_open);
@@ -100,9 +99,7 @@ pub async fn run_main(
     app.request_redraw();
 
     let run_result = run_loop(&mut terminal, &mut app, frame_notifications).await;
-    if tunnel_open {
-        crate::interlink_tunnel::stop();
-    }
+    crate::interlink_tunnel::stop();
     let restore_result = restore_terminal(&mut terminal, keyboard_enhancement);
 
     run_result?;
@@ -132,12 +129,19 @@ async fn run_loop(
     // idle loop wakes on feed depth instead of waiting for a keystroke.
     let mut feed_tick = tokio::time::interval(std::time::Duration::from_millis(400));
     feed_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Tunnel consent/login can change from another process while the TUI sits
+    // idle; one bounded tick reconciles it on the same cadence as the poll.
+    let mut tunnel_tick = tokio::time::interval(crate::interlink_tunnel::POLL_INTERVAL);
+    tunnel_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         sync_mouse_mode(terminal, app, &mut mouse_capture_enabled)?;
 
         let mut should_draw = false;
         tokio::select! {
+            _ = tunnel_tick.tick() => {
+                should_draw = app.reconcile_tunnel().await;
+            }
             _ = feed_tick.tick() => {
                 app.ensure_engine_queue_follow().await;
                 app.ensure_durable_follow().await;
@@ -217,12 +221,6 @@ async fn run_loop(
         sync_mouse_mode(terminal, app, &mut mouse_capture_enabled)?;
         app.tick_transcript_selection_autoscroll();
 
-        if first_frame_pending {
-            // The welcome head grows while the first screens are painted, so the
-            // clock starts here rather than when the app object was built: any
-            // slow startup work before this point must not eat the animation.
-            crate::empty_state_animation::start_reveal();
-        }
         render_frame(terminal, app)?;
         if first_frame_pending {
             first_frame_pending = false;
@@ -463,6 +461,16 @@ fn sync_mouse_mode(
 
 fn looks_like_missing_saved_console_mode(error: &io::Error) -> bool {
     cfg!(windows) && error.to_string().contains("Initial console modes not set")
+}
+
+/// Every exit path out of the TUI closes the tunnel, including an error while
+/// submitting the first prompt. `stop` is idempotent when nothing was opened.
+struct TunnelExitGuard;
+
+impl Drop for TunnelExitGuard {
+    fn drop(&mut self) {
+        crate::interlink_tunnel::stop();
+    }
 }
 
 #[cfg(test)]

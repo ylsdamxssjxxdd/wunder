@@ -7,7 +7,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::plan_panel::PlanLogEntry;
 use crate::command_session_display::{CommandSessionDisplayStatus, CommandSessionView};
-use crate::empty_state_animation::Banner;
+use crate::welcome_banner::Banner;
 use crate::patch_diff::{
     build_patch_diff_preview, patch_diff_preview_from_blocks, PatchDiffBlock, PatchDiffBlockKind,
     PatchDiffLine, PatchDiffLineKind, PatchDiffPreview,
@@ -37,7 +37,7 @@ fn status_icon_span(icon: &str, icon_style: Style) -> Span<'static> {
 
 #[derive(Debug, Clone)]
 pub(super) enum SpecialLogEntry {
-    Art(ArtLogEntry),
+    Banner(BannerLogEntry),
     Patch(PatchLogEntry),
     Command(CommandLogEntry),
     Tool(GenericToolLogEntry),
@@ -92,7 +92,7 @@ impl SpecialLogEntry {
 
     pub(super) fn summary_text(&self) -> String {
         match self {
-            Self::Art(entry) => entry.summary_text(),
+            Self::Banner(entry) => entry.summary_text(),
             Self::Patch(entry) => entry.summary_text(),
             Self::Command(entry) => entry.summary_text(),
             Self::Tool(entry) => entry.summary_text(),
@@ -110,7 +110,7 @@ impl SpecialLogEntry {
 
     pub(super) fn render_lines_for_width(&self, width: u16, expanded: bool) -> Vec<Line<'static>> {
         match self {
-            Self::Art(entry) => entry.render_lines_for_width(width),
+            Self::Banner(entry) => entry.render_lines_for_width(),
             Self::Patch(entry) => entry.render_lines_for_width(width, expanded),
             Self::Command(entry) => entry.render_lines_for_width(width, expanded),
             Self::Tool(entry) => entry.render_lines_for_width(width, expanded),
@@ -166,21 +166,18 @@ impl SpecialLogEntry {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ArtLogEntry {
+pub(super) struct BannerLogEntry {
     summary: String,
     banner: Banner,
 }
 
-impl ArtLogEntry {
+impl BannerLogEntry {
     fn summary_text(&self) -> String {
         self.summary.clone()
     }
 
-    /// The banner is laid out for the width it is painted at, so a resize
-    /// re-fits and re-centres the head instead of leaving the art baked at the
-    /// column count of the first frame.
-    fn render_lines_for_width(&self, width: u16) -> Vec<Line<'static>> {
-        self.banner.lines(width)
+    fn render_lines_for_width(&self) -> Vec<Line<'static>> {
+        self.banner.lines()
     }
 }
 
@@ -1610,7 +1607,7 @@ pub(super) fn build_command_session_log(view: &CommandSessionView, is_zh: bool) 
 }
 
 pub(super) fn build_welcome_banner_log(summary: String, banner: Banner) -> SpecialLogEntry {
-    SpecialLogEntry::Art(ArtLogEntry { summary, banner })
+    SpecialLogEntry::Banner(BannerLogEntry { summary, banner })
 }
 
 pub(super) fn build_completed_command_log(payload: &Value, is_zh: bool) -> Option<SpecialLogEntry> {

@@ -247,6 +247,7 @@ impl CliRuntime {
         let user_id = global
             .user
             .clone()
+            .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| CLI_DEFAULT_USER_ID.to_string());
         let workspace = ensure_workspace_binding(state.clone(), user_id.as_str(), &launch_dir)
             .await
@@ -467,6 +468,61 @@ fn resolve_launch_dir(global: &GlobalArgs) -> Result<PathBuf> {
 /// prefix and the repo stores the plain form, so strip it for a stable key.
 fn normalize_workspace_root(path: &Path) -> PathBuf {
     wunder_server::local_bootstrap::normalize_local_workspace_path(path)
+}
+
+/// The engine user record can only use the `UserStore` id alphabet. The CLI
+/// owner is kept as passed (never silently swapped to another local user), and
+/// remote full sharing refuses an id that cannot be registered verbatim.
+pub(crate) fn validate_local_identity_user(user_id: &str) -> Result<()> {
+    let Some(normalized) = wunder_server::user_store::UserStore::normalize_user_id(user_id) else {
+        return Err(anyhow!(
+            "CLI 用户 ID {user_id:?} 无法用于互通本地身份（仅支持字母、数字、_ 和 -）；请用有效的 --user 或默认 local_user 重新启动 / CLI user id {user_id:?} cannot be used for the local interlink identity (letters, digits, _ and - only); start with a valid --user or the default local_user"
+        ));
+    };
+    if normalized != user_id {
+        return Err(anyhow!(
+            "CLI 用户 ID {user_id:?} 含首尾空白，无法与本地身份一致；请去掉空白后重新启动 / CLI user id {user_id:?} has surrounding whitespace and cannot match the local identity; remove it and restart"
+        ));
+    }
+    Ok(())
+}
+
+/// Ensure the CLI's local owner exists in the user store. Remote interlink
+/// commands resolve this identity for thread admission; local-only chats did
+/// not require a row, so older/standalone CLI homes had none. The resident TUI
+/// calls this only when full workspace/thread sharing is explicitly enabled.
+pub(crate) async fn ensure_local_identity(state: Arc<AppState>, user_id: &str) -> Result<()> {
+    let owner = user_id.to_string();
+    tokio::task::spawn_blocking(move || ensure_local_identity_blocking(state.as_ref(), &owner))
+        .await
+        .map_err(|err| anyhow!("ensure cli local identity cancelled: {err}"))?
+}
+
+fn ensure_local_identity_blocking(state: &AppState, user_id: &str) -> Result<()> {
+    // Validate first: the storage lookup trims its key, so checking existence
+    // before validation would silently accept a padded id that does not match
+    // the CLI owner the tunnel will identify as.
+    validate_local_identity_user(user_id)?;
+    if state.user_store.get_user_by_id(user_id)?.is_some() {
+        return Ok(());
+    }
+    let username = user_id.to_string();
+    let password = format!("wunder_cli_{}", uuid::Uuid::new_v4().simple());
+    match state.user_store.create_user(
+        &username,
+        None,
+        &password,
+        Some("A"),
+        None,
+        vec!["user".to_string()],
+        "active",
+        false,
+    ) {
+        Ok(_) => Ok(()),
+        // A concurrent CLI process may have won the insert race.
+        Err(_) if state.user_store.get_user_by_id(user_id)?.is_some() => Ok(()),
+        Err(err) => Err(err).context("create cli local user failed"),
+    }
 }
 
 /// Find (or create) the workspace row bound to `dir`. Creation is idempotent:
@@ -2065,5 +2121,79 @@ mod workspace_tests {
             config.llm.default, "template-model",
             "the floor still replaces a default the user stopped naming"
         );
+    }
+
+    #[tokio::test]
+    async fn cli_start_registers_the_local_owner_for_remote_thread_admission() {
+        let temp = TempRoot::new("local_identity");
+        let state = fixture_state(temp.path());
+        assert!(
+            state
+                .user_store
+                .get_user_by_id(CLI_DEFAULT_USER_ID)
+                .expect("lookup")
+                .is_none(),
+            "fresh CLI stores start without a local user row"
+        );
+        ensure_local_identity_blocking(state.as_ref(), CLI_DEFAULT_USER_ID)
+            .expect("create local identity");
+        let record = state
+            .user_store
+            .get_user_by_id(CLI_DEFAULT_USER_ID)
+            .expect("lookup")
+            .expect("local owner must exist after init");
+        assert_eq!(record.user_id, CLI_DEFAULT_USER_ID);
+        assert_eq!(record.status, "active");
+        assert!(
+            !wunder_server::user_store::UserStore::is_admin(&record),
+            "the CLI owner is a local identity, not an automatic admin grant"
+        );
+
+        // Idempotent on the next process start and safe for invalid explicit ids.
+        ensure_local_identity_blocking(state.as_ref(), CLI_DEFAULT_USER_ID)
+            .expect("second ensure");
+        ensure_local_identity_blocking(state.as_ref(), "bad/user")
+            .expect_err("invalid ids must be refused instead of mapped to another owner");
+        assert!(state
+            .user_store
+            .get_user_by_id("bad/user")
+            .expect("lookup")
+            .is_none());
+        ensure_local_identity_blocking(state.as_ref(), " local_user ")
+            .expect_err("non-normalized ids must be refused instead of creating a mismatched row");
+        // The storage lookup trims its key, so the padded id would otherwise
+        // have matched the default owner before validation ran.
+        assert_eq!(
+            state
+                .user_store
+                .get_user_by_id(" local_user ")
+                .expect("lookup")
+                .expect("trimmed lookup still resolves the default owner")
+                .user_id,
+            CLI_DEFAULT_USER_ID
+        );
+        ensure_local_identity_blocking(state.as_ref(), "alice-x_1")
+            .expect("custom owner with the allowed alphabet");
+        assert_eq!(
+            state
+                .user_store
+                .get_user_by_id("alice-x_1")
+                .expect("lookup")
+                .expect("custom owner row")
+                .user_id,
+            "alice-x_1",
+            "stored id must equal the CLI owner verbatim"
+        );
+    }
+
+    #[test]
+    fn cli_owner_id_is_never_silently_replaced_for_remote_identity() {
+        validate_local_identity_user("local_user").expect("default owner");
+        validate_local_identity_user("alice-x_1").expect("valid custom owner");
+        assert!(
+            validate_local_identity_user("bad/user").is_err(),
+            "invalid ids are rejected with guidance, never rewritten to local_user"
+        );
+        assert!(validate_local_identity_user(" alice ").is_err());
     }
 }

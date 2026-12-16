@@ -228,9 +228,6 @@ struct TranscriptRenderCache {
     offset_from_bottom: usize,
     log_entries: usize,
     raw_output: bool,
-    /// 欢迎头像升起动画的帧号，静止时为 `None`。相位是画出来的而不是转录内容
-    /// 的一部分，所以必须进键：否则动画期间整帧复用，头像冻在首帧。
-    reveal_frame: Option<u64>,
     /// Logical text (tabs intact): what copying, word picks and URL hits read.
     lines: Arc<Vec<Line<'static>>>,
     /// The same lines after eight-column tab projection: what the frame paints.
@@ -750,6 +747,9 @@ pub struct TuiApp {
     /// Whether this process opened the tunnel, so the poll stops paying for a
     /// link a signed-out or disabled node never has.
     tunnel_open: bool,
+    /// Local owner record has been ensured for this full-sharing session.
+    remote_identity_ready: bool,
+    remote_identity_error_notified: bool,
     tunnel_polled_at: Option<Instant>,
     /// The remote approval shown as a confirm row. `active_approval` stays the
     /// engine's own tool gate for this thread; the two are never merged.
@@ -987,6 +987,8 @@ impl TuiApp {
             cloud_error_notice: None,
             tunnel: crate::interlink_tunnel::TunnelSummary::default(),
             tunnel_open: false,
+            remote_identity_ready: false,
+            remote_identity_error_notified: false,
             tunnel_polled_at: None,
             active_remote_approval: None,
             background_task_footer: BackgroundTaskFooter::new(&session_id),
@@ -1061,16 +1063,12 @@ impl TuiApp {
             crate::session_header::BRAND_MARK,
             env!("CARGO_PKG_VERSION")
         );
-        // The welcome avatar is the C6 angel-halo sprite: its sprite palette
-        // sits under the brand header, centred and re-fitted to whatever width
-        // the transcript is painted at, while the text keeps the left margin.
-        // `session_header` stays the single owner of the text so the two never
-        // drift apart.
-        let banner = crate::empty_state_animation::Banner::new(
+        // The opening banner is the product header: brand and working directory
+        // stay text-only so the first frame is ordinary CLI output.
+        let banner = crate::welcome_banner::Banner::new(
             env!("CARGO_PKG_VERSION"),
             app.runtime.launch_dir.to_string_lossy().as_ref(),
             is_zh,
-            app.runtime.wunder_home.as_path(),
         );
         app.push_special_log(
             LogKind::Tool,
@@ -1427,12 +1425,6 @@ impl TuiApp {
     }
 
     pub fn schedule_periodic_redraw_if_needed(&self) {
-        // The opening frame rises from the bottom of the terminal; keep the
-        // frames coming until it settles, then stop scheduling for it.
-        if crate::empty_state_animation::reveal_active() {
-            self.frame_requester
-                .schedule_frame_in(crate::empty_state_animation::REVEAL_FRAME);
-        }
         self.schedule_trajectory_redraw();
         // Keep the cross-process open lease alive even while the selected
         // thread is idle and no stream animation is running.
@@ -1826,6 +1818,78 @@ impl TuiApp {
     /// The TUI is the only form that may hold a tunnel open (互通方案 I9).
     pub fn set_tunnel_open(&mut self, open: bool) {
         self.tunnel_open = open;
+    }
+
+    /// Keep the resident tunnel in step with the cloud login and the explicit
+    /// local share switch. A login or `cloud share` finished in another
+    /// terminal becomes visible here without restarting the TUI; logging out
+    /// or `cloud share off` closes the link and clears pending approval UI.
+    pub async fn reconcile_tunnel(&mut self) -> bool {
+        // Only prepare/keep a link when the full gate still passes (session +
+        // local `cloud share` + server kill switch). A disabled feature never
+        // touches the user store.
+        let permitted = crate::interlink_tunnel::allowed(&self.runtime).await;
+        if self.tunnel_open {
+            if permitted {
+                // Upgrading summary -> full in another terminal must register
+                // the local owner before remote turns can be admitted.
+                if !self.remote_identity_ready && crate::interlink_tunnel::full_sharing_present() {
+                    match crate::interlink_tunnel::ensure_remote_identity(&self.runtime).await {
+                        Ok(()) => {
+                            self.remote_identity_ready = true;
+                            self.remote_identity_error_notified = false;
+                        }
+                        Err(err) => {
+                            if !self.remote_identity_error_notified {
+                                self.remote_identity_error_notified = true;
+                                self.push_log(LogKind::Error, err.to_string());
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            crate::interlink_tunnel::stop();
+            self.tunnel_open = false;
+            self.active_remote_approval = None;
+            let previous = self.tunnel.phase;
+            self.tunnel = crate::interlink_tunnel::snapshot();
+            if self.tunnel.phase != previous {
+                let notice = crate::interlink_tunnel::phase_notice(
+                    previous,
+                    self.tunnel.phase,
+                    self.is_zh_language(),
+                );
+                self.push_log(LogKind::Info, notice);
+            }
+            return true;
+        }
+        if !permitted {
+            return false;
+        }
+        if !self.remote_identity_ready && crate::interlink_tunnel::full_sharing_present() {
+            match crate::interlink_tunnel::ensure_remote_identity(&self.runtime).await {
+                Ok(()) => {
+                    self.remote_identity_ready = true;
+                    self.remote_identity_error_notified = false;
+                }
+                Err(err) => {
+                    if !self.remote_identity_error_notified {
+                        self.remote_identity_error_notified = true;
+                        self.push_log(LogKind::Error, err.to_string());
+                    }
+                    // Refuse to open a tunnel whose remote turns have no local
+                    // identity; summary-only sharing never enters this branch.
+                    return false;
+                }
+            }
+        }
+        if crate::interlink_tunnel::start(&self.runtime).await {
+            self.tunnel_open = true;
+            self.poll_tunnel();
+            return true;
+        }
+        false
     }
 
     /// One tunnel tick on the existing status window. Both engine reads are
@@ -3493,7 +3557,6 @@ impl TuiApp {
         self.set_transcript_viewport(width, height);
 
         let selected_transcript = self.selected_transcript_index();
-        let reveal_frame = crate::empty_state_animation::reveal_frame();
         if let Some(cache) = self.transcript_render_cache.as_ref().filter(|cache| {
             cache.width == width
                 && cache.height == height
@@ -3502,7 +3565,6 @@ impl TuiApp {
                 && cache.offset_from_bottom == self.transcript_offset_from_bottom
                 && cache.log_entries == self.logs.len()
                 && cache.raw_output == self.raw_output
-                && cache.reveal_frame == reveal_frame
         }) {
             return TranscriptRenderedView {
                 lines: Arc::clone(&cache.projected),
@@ -3584,7 +3646,6 @@ impl TuiApp {
             offset_from_bottom: self.transcript_offset_from_bottom,
             log_entries: self.logs.len(),
             raw_output,
-            reveal_frame,
             lines: Arc::clone(&logical),
             projected: Arc::clone(&projected),
             local_scroll: transcript_scroll,

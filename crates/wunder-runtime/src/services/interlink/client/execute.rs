@@ -48,6 +48,9 @@ use crate::services::interlink::secret::sha256_hex;
 use crate::services::tools::{execute_builtin_tool, sessions_spawn, DetachedToolContext};
 use crate::state::AppState;
 
+#[path = "execute_preset_questions.rs"]
+mod preset_questions;
+
 /// Longest window a command id is remembered for (docs §4.3).
 pub const SEEN_TTL_S: f64 = 24.0 * 3_600.0;
 /// Hard bound of the idempotency set.
@@ -980,19 +983,18 @@ async fn threads_get(spec: &CommandSpec, ctx: &ExecContext) -> CommandReport {
     let Some(thread_id) = arg_str(&spec.args, "local_thread_id") else {
         return CommandReport::failed("THREAD_REQUIRED", "local_thread_id is required");
     };
-    if !ctx
+    let Some(session) = ctx
         .state
         .user_store
         .get_chat_session(&ctx.local_user_id, &thread_id)
         .ok()
         .flatten()
-        .is_some()
-    {
+    else {
         return CommandReport::failed(
             "THREAD_NOT_FOUND",
             "thread is not owned by the current user",
         );
-    }
+    };
 
     let limit = spec
         .args
@@ -1029,7 +1031,36 @@ async fn threads_get(spec: &CommandSpec, ctx: &ExecContext) -> CommandReport {
                 .load_history_async(&owner, &lookup, limit)
                 .await
                 .unwrap_or_default();
-            history_report(&thread_id, limit, snapshot, items)
+            // Preset questions are presentation metadata for the thread's own
+            // agent.  Resolve them on the DB lane and degrade any failure (or
+            // missing/restricted agent) to an empty list: opening a thread must
+            // never fail because its agent metadata cannot be projected.
+            let preset_questions = {
+                let storage = ctx.state.storage.clone();
+                let owner = ctx.local_user_id.clone();
+                let agent_id = session.agent_id.clone();
+                crate::core::blocking::run_db("interlink.client.thread_presets", move || {
+                    Ok::<_, anyhow::Error>(
+                        match preset_questions::load_thread_preset_questions(
+                            storage.as_ref(),
+                            &owner,
+                            agent_id.as_deref(),
+                        ) {
+                            Ok(questions) => questions,
+                            Err(err) => {
+                                tracing::debug!(
+                                    "thread preset questions omitted: {}",
+                                    sanitize(&err.to_string())
+                                );
+                                Vec::new()
+                            }
+                        },
+                    )
+                })
+                .await
+                .unwrap_or_default()
+            };
+            history_report(&thread_id, limit, snapshot, items, preset_questions)
         }
         Err(err) => CommandReport::failed("THREAD_ERROR", sanitize(&err.to_string())),
     }
@@ -1042,10 +1073,22 @@ fn history_report(
     limit: i64,
     snapshot: Value,
     mut items: Vec<Value>,
+    preset_questions: Vec<String>,
 ) -> CommandReport {
     let snapshot = super::bound_remote_snapshot(snapshot);
-    let mut budget =
-        (464 * 1024usize).saturating_sub(serde_json::to_vec(&snapshot).unwrap_or_default().len());
+    // The preset list belongs to the result envelope and shares the 464 KiB
+    // in-frame budget with the snapshot and legacy rows.  Account for it before
+    // deciding how many transcript rows still fit.
+    let mut result = json!({
+        "local_thread_id": thread_id,
+        "limit": limit,
+        "items_truncated": false,
+        "items": [],
+        "snapshot": snapshot,
+        "preset_questions": preset_questions,
+    });
+    let mut budget = (464 * 1024usize)
+        .saturating_sub(serde_json::to_vec(&result).unwrap_or_default().len());
     let mut start = items.len();
     for item in items.iter().rev() {
         let cost = serde_json::to_vec(item).unwrap_or_default().len() + 1;
@@ -1057,10 +1100,8 @@ fn history_report(
     }
     items.drain(..start);
     let rows = items.len();
-    let mut result =
-        json!({"local_thread_id":thread_id, "limit":limit, "items_truncated":start > 0});
     result["items"] = Value::Array(items);
-    result["snapshot"] = snapshot;
+    result["items_truncated"] = json!(start > 0);
     CommandReport {
         usage: json!({"rows": rows}),
         ..CommandReport::succeeded(result)
@@ -2543,6 +2584,29 @@ mod tests {
         }
     }
 
+    fn cloud_thread_session(
+        user_id: &str,
+        session_id: &str,
+        agent_id: Option<&str>,
+    ) -> crate::storage::ChatSessionRecord {
+        crate::storage::ChatSessionRecord {
+            session_id: session_id.to_string(),
+            user_id: user_id.to_string(),
+            title: format!("Thread {session_id}"),
+            status: "active".to_string(),
+            created_at: 1.0,
+            updated_at: 1.0,
+            last_message_at: 1.0,
+            agent_id: agent_id.map(str::to_string),
+            workspace_id: None,
+            tool_overrides: Vec::new(),
+            parent_session_id: None,
+            parent_message_id: None,
+            spawn_label: None,
+            spawned_by: None,
+        }
+    }
+
     fn cloud_thread_test_state(dir: &tempfile::TempDir) -> Arc<AppState> {
         let mut config = crate::config::Config::default();
         config.server.mode = "desktop".into();
@@ -2778,6 +2842,200 @@ mod tests {
         assert!(default_request
             .tool_names
             .contains(&"read_file".to_string()));
+    }
+
+    #[tokio::test]
+    async fn threads_get_projects_only_owning_agent_preset_questions() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = cloud_thread_test_state(&dir);
+        let create_user = |name: &str| {
+            state
+                .user_store
+                .create_user(
+                    name,
+                    None,
+                    "fixture_password",
+                    None,
+                    None,
+                    vec!["user".into()],
+                    "active",
+                    false,
+                )
+                .unwrap()
+                .user_id
+        };
+        let user = create_user("preset_questions_owner");
+        let other = create_user("preset_questions_other");
+
+        let long_question = format!(
+            "  {}  ",
+            "长".repeat(preset_questions::PRESET_QUESTION_MAX_CHARS + 25)
+        );
+        let mut agent = cloud_agent_record(&user, "agent_preset_a", Some("model-agent"), &["read_file"]);
+        agent.system_prompt = "SECRET_SYSTEM_PROMPT_MARKER".to_string();
+        agent.preset_questions = vec![
+            "  自定义问题一  ".to_string(),
+            "".to_string(),
+            "自定义问题一".to_string(),
+            long_question,
+        ];
+        for index in 0..20 {
+            agent.preset_questions.push(format!("问题 {index}"));
+        }
+        state.user_store.upsert_user_agent(&agent).unwrap();
+
+        let mut other_agent =
+            cloud_agent_record(&other, "agent_other_private", None, &["list_files"]);
+        other_agent.preset_questions = vec!["SECRET_OTHER_USER_QUESTION".to_string()];
+        state.user_store.upsert_user_agent(&other_agent).unwrap();
+
+        let mut blocked_agent = cloud_agent_record(&user, "agent_blocked", None, &[]);
+        blocked_agent.preset_questions = vec!["blocked question".to_string()];
+        state.user_store.upsert_user_agent(&blocked_agent).unwrap();
+
+        let default_meta = crate::services::default_agent_protocol::DefaultAgentConfig {
+            preset_questions: vec![
+                "  元数据默认一  ".to_string(),
+                "元数据默认一".to_string(),
+                "元数据默认二".to_string(),
+            ],
+            ..Default::default()
+        };
+        state
+            .user_store
+            .set_meta(
+                &crate::services::default_agent_protocol::default_agent_meta_key(&user),
+                &serde_json::to_string(&default_meta).unwrap(),
+            )
+            .unwrap();
+
+        for (session_id, agent_id) in [
+            ("thread_custom", Some("agent_preset_a")),
+            ("thread_default", None),
+            ("thread_default_alias", Some("__default__")),
+            ("thread_other_private", Some("agent_other_private")),
+            ("thread_missing", Some("agent_missing")),
+            ("thread_blocked", Some("agent_blocked")),
+        ] {
+            state
+                .user_store
+                .upsert_chat_session(&cloud_thread_session(
+                    &user, session_id, agent_id,
+                ))
+                .unwrap();
+        }
+
+        let ctx = ExecContext {
+            state: state.clone(),
+            local_user_id: user.clone(),
+            workspace_id: None,
+            max_file_pull_bytes: 1024,
+            chunk_bytes: 1024,
+            rate_bps: 1024,
+            source_tag: "remote:cloud:fixture".into(),
+        };
+        let (writer, _control, _data) = TunnelWriter::new();
+        let collector = Arc::new(shadow::ShadowCollector::new());
+        let wake = Arc::new(Notify::new());
+        let read = |thread_id: &str| {
+            let writer = writer.clone();
+            let collector = collector.clone();
+            let wake = wake.clone();
+            let ctx = ctx.clone();
+            let args = json!({"local_thread_id": thread_id, "limit": 20});
+            async move {
+                execute(
+                    &spec(CMD_THREADS_GET, args),
+                    &ctx,
+                    &writer,
+                    &collector,
+                    &wake,
+                    CancellationToken::new(),
+                )
+                .await
+            }
+        };
+
+        let custom = read("thread_custom").await;
+        assert_eq!(
+            custom.status,
+            COMMAND_STATUS_SUCCEEDED,
+            "{}",
+            custom.payload()
+        );
+        let projected = custom.result["preset_questions"]
+            .as_array()
+            .expect("preset_questions array on result top level");
+        assert_eq!(projected.len(), preset_questions::PRESET_QUESTIONS_MAX);
+        assert_eq!(projected[0], json!("自定义问题一"));
+        assert_eq!(
+            projected[1].as_str().unwrap().chars().count(),
+            preset_questions::PRESET_QUESTION_MAX_CHARS
+        );
+        let payload_text = custom.payload().to_string();
+        assert!(!payload_text.contains("SECRET_SYSTEM_PROMPT_MARKER"));
+        assert!(custom.result.get("system_prompt").is_none());
+        assert!(custom.result.get("model_name").is_none());
+        assert!(custom.result.get("tool_names").is_none());
+
+        for thread_id in ["thread_default", "thread_default_alias"] {
+            let report = read(thread_id).await;
+            assert_eq!(
+                report.status,
+                COMMAND_STATUS_SUCCEEDED,
+                "{}",
+                report.payload()
+            );
+            assert_eq!(
+                report.result["preset_questions"],
+                json!(["元数据默认一", "元数据默认二"])
+            );
+        }
+
+        // A real locally saved default-agent record takes precedence over the
+        // metadata snapshot and keeps the user's custom questions.
+        let mut default_record =
+            cloud_agent_record(&user, "__default__", Some("model-default"), &[]);
+        default_record.preset_questions =
+            vec![" 本地默认记录问题 ".to_string(), "本地默认记录问题".to_string()];
+        state.user_store.upsert_user_agent(&default_record).unwrap();
+        let local_default = read("thread_default").await;
+        assert_eq!(local_default.status, COMMAND_STATUS_SUCCEEDED);
+        assert_eq!(
+            local_default.result["preset_questions"],
+            json!(["本地默认记录问题"])
+        );
+
+        state
+            .user_store
+            .set_user_agent_access(
+                &user,
+                Some(&vec!["agent_blocked".to_string()]),
+                Some(&vec!["agent_blocked".to_string()]),
+            )
+            .unwrap();
+        for thread_id in [
+            "thread_other_private",
+            "thread_missing",
+            "thread_blocked",
+        ] {
+            let report = read(thread_id).await;
+            assert_eq!(
+                report.status,
+                COMMAND_STATUS_SUCCEEDED,
+                "{thread_id}: {}",
+                report.payload()
+            );
+            assert_eq!(
+                report.result["preset_questions"],
+                json!([]),
+                "{thread_id}"
+            );
+            assert!(!report
+                .payload()
+                .to_string()
+                .contains("SECRET_OTHER_USER_QUESTION"));
+        }
     }
 
     #[tokio::test]
@@ -3141,11 +3399,45 @@ mod tests {
             100,
             snapshot.clone(),
             vec![message, recent.clone()],
+            Vec::new(),
         );
         assert_eq!(report.result["snapshot"], snapshot);
         assert_eq!(report.result["items"], json!([recent]));
         assert_eq!(report.result["items_truncated"], true);
+        assert_eq!(report.result["preset_questions"], json!([]));
         assert!(serde_json::to_vec(&report.payload()).unwrap().len() < 480 * 1024);
+    }
+
+    #[test]
+    fn history_report_keeps_preset_questions_inside_the_frame_budget() {
+        let question = "q".repeat(preset_questions::PRESET_QUESTION_MAX_CHARS);
+        let preset_questions = vec![question; preset_questions::PRESET_QUESTIONS_MAX];
+        let snapshot = json!({"cursor": 1, "items": [{"content": "s".repeat(360 * 1024)}]});
+        let items = vec![
+            json!({"role": "user", "content": "a".repeat(300 * 1024)}),
+            json!({"role": "assistant", "content": "recent"}),
+        ];
+        let report = history_report(
+            "thread",
+            100,
+            snapshot,
+            items,
+            preset_questions,
+        );
+        assert!(report.status == wunder_core::interlink::COMMAND_STATUS_SUCCEEDED);
+        assert_eq!(
+            report.result["preset_questions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            preset_questions::PRESET_QUESTIONS_MAX
+        );
+        assert!(serde_json::to_vec(&report.payload()).unwrap().len() < 480 * 1024);
+        assert_eq!(report.result["items_truncated"], true);
+        assert_eq!(
+            report.result["items"].as_array().unwrap().last(),
+            Some(&json!({"role": "assistant", "content": "recent"}))
+        );
     }
 
     #[test]

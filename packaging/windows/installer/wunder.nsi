@@ -7,6 +7,7 @@ Unicode true
 !include "StrFunc.nsh"
 !include "WinMessages.nsh"
 !include "WinVer.nsh"
+!include "nsDialogs.nsh"
 !include "x64.nsh"
 
 ${Using:StrFunc} UnStrRep
@@ -52,13 +53,11 @@ VIAddVersionKey "LegalCopyright" "wunder"
 !define MUI_UNICON "eva01-head.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "wizard-banner.bmp"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "请选择心舰的安装目录，该目录也是用户数据目录。"
-!define MUI_COMPONENTSPAGE_NODESC
-!define MUI_COMPONENTSPAGE_TEXT_TOP "已默认全选：桌面版与命令行是程序本体，补充组件默认随装，可按需取消勾选。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\bin\wunder-desktop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "启动桌面版"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchDesktop
 
-!insertmacro MUI_PAGE_COMPONENTS
+Page custom ComponentsPageCreate ComponentsPageLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -68,6 +67,8 @@ VIAddVersionKey "LegalCopyright" "wunder"
 Var TaskSpec
 Var SelectedComponents
 Var UninstallComponents
+
+!include "components-page-vars.generated.nsh"
 
 Function NormalizePathEntry
   Exch $0
@@ -86,6 +87,16 @@ Function NormalizePathEntry
   ${Loop}
   Pop $1
   Exch $0
+FunctionEnd
+
+Function RefreshUserEnvironment
+  DetailPrint "正在刷新用户环境变量…"
+  System::Call 'user32::SendMessageTimeoutW(p ${HWND_BROADCAST}, i ${WM_WININICHANGE}, p 0, w "Environment", i 0x0002, i 500, p 0) p .r0'
+FunctionEnd
+
+Function un.RefreshUserEnvironment
+  DetailPrint "正在刷新用户环境变量…"
+  System::Call 'user32::SendMessageTimeoutW(p ${HWND_BROADCAST}, i ${WM_WININICHANGE}, p 0, w "Environment", i 0x0002, i 500, p 0) p .r0'
 FunctionEnd
 
 Function AddAppToUserPath
@@ -115,7 +126,7 @@ Function AddAppToUserPath
     ${EndIf}
   ${EndIf}
   WriteRegExpandStr HKCU "Environment" "Path" "$R1$R0"
-  SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  Call RefreshUserEnvironment
 FunctionEnd
 
 Function un.RemoveAppFromUserPath
@@ -137,10 +148,11 @@ Function un.RemoveAppFromUserPath
   StrCpy $R4 $R4 "" 1
   StrCpy $R4 $R4 -1
   WriteRegExpandStr HKCU "Environment" "Path" "$R4"
-  SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  Call un.RefreshUserEnvironment
 FunctionEnd
 
 !include "payload.generated.nsi"
+!include "components-page.generated.nsh"
 
 Function ApplyTaskSelection
 !include "tasks.generated.nsh"
@@ -148,6 +160,10 @@ FunctionEnd
 
 Function AppendSelectedComponents
 !include "selected-components.generated.nsh"
+FunctionEnd
+
+Function MergeInstalledComponents
+!include "merge-components.generated.nsh"
 FunctionEnd
 
 Function un.RemoveSelectedComponents
@@ -216,6 +232,15 @@ Section "-Finalize"
   CreateDirectory "$INSTDIR\bin"
   StrCpy $SelectedComponents ""
   Call AppendSelectedComponents
+  StrCpy $UninstallComponents ""
+  ClearErrors
+  FileOpen $0 "$INSTDIR\bin\wunder-install-components.txt" r
+  ${IfNot} ${Errors}
+    FileRead $0 $UninstallComponents
+    FileClose $0
+  ${EndIf}
+  ClearErrors
+  Call MergeInstalledComponents
   FileOpen $0 "$INSTDIR\bin\wunder-install-components.txt" w
   FileWrite $0 "$SelectedComponents"
   FileClose $0

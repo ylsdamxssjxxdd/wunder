@@ -61,13 +61,13 @@ fn create_user(state: &AppState, username: &str) -> String {
         .user_id
 }
 
-fn register_device(state: &AppState, user_id: &str) {
+fn register_device(state: &AppState, user_id: &str, client: &str) {
     state
         .storage
         .upsert_cloud_device(&CloudDeviceRecord {
             device_id: DEVICE_ID.to_string(),
             user_id: user_id.to_string(),
-            client: "desktop".to_string(),
+            client: client.to_string(),
             name: "loopback".to_string(),
             os: None,
             arch: None,
@@ -201,6 +201,10 @@ fn scratch_dir() -> TempDir {
 }
 
 async fn spawn_server() -> Server {
+    spawn_server_for("desktop").await
+}
+
+async fn spawn_server_for(client: &str) -> Server {
     let dir = scratch_dir();
     let mut config = base_config(&dir, "server.db");
     configure_mock_model(&mut config, spawn_mock_llm().await);
@@ -228,7 +232,7 @@ async fn spawn_server() -> Server {
         .create_session_token(&user_id)
         .expect("server token")
         .token;
-    register_device(&state, &user_id);
+    register_device(&state, &user_id, client);
 
     let app = build_router(state.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind server");
@@ -268,6 +272,10 @@ async fn spawn_local_node(server: &Server) -> LocalNode {
 /// still down. The idle measurement needs a same-process baseline where only
 /// the two engines run, so it can subtract them from the tunnel's own cost.
 async fn build_local_node(server: &Server) -> LocalNode {
+    build_local_node_for(server, "desktop", LOCAL_USER).await
+}
+
+async fn build_local_node_for(server: &Server, form: &str, owner: &str) -> LocalNode {
     let dir = scratch_dir();
     let mock_base = spawn_mock_llm().await;
     let mut config = base_config(&dir, "local.db");
@@ -286,29 +294,30 @@ async fn build_local_node(server: &Server) -> LocalNode {
         )
         .expect("local app state"),
     );
-    create_user(&state, LOCAL_USER);
+    create_user(&state, owner);
 
     // The tunnel session is separate from this node's local engine identity.
     let session: CloudSessionFile = serde_json::from_value(json!({
         "server": server.base_url,
         "user_id": server.user_id,
         "username": SERVER_USER,
-        "scope": "local_desktop",
+        "scope": format!("local_{form}"),
         "token": server.token,
         "device_id": DEVICE_ID,
         "device_name": "loopback",
-        "client": "desktop",
+        "client": form,
         "logged_in_at": 0.0,
         "interlink": {"inbound_consent":true,"full_shadow":true},
     }))
     .expect("session file");
     session.save(dir.path()).expect("save session");
+    cloud_shared().set_client_kind(form);
     cloud_shared().set_session_base_dir(dir.path().to_path_buf());
     assert!(cloud_shared().session().is_some());
     let client = InterlinkClient::new(
         state.clone(),
         InterlinkLocalOptions {
-            local_user_id: LOCAL_USER.to_string(),
+            local_user_id: owner.to_string(),
             workspace_id: None,
             session_base_dir: dir.path().to_path_buf(),
         },
@@ -743,14 +752,45 @@ fn interactive_workspace_thread() {
         .build()
         .unwrap()
         .block_on(async {
-            let server = spawn_server().await;
-            let node = spawn_local_node(&server).await;
-            wait_connected(&node.client).await;
-            check_workspace_thread(&server, &node).await;
+            for (form, owner) in [("desktop", LOCAL_USER), ("cli", "local_user")] {
+                let server = spawn_server_for(form).await;
+                let node = build_local_node_for(&server, form, owner).await;
+                respawn_tunnel(&node).await;
+                wait_connected(&node.client).await;
+                let (_, nodes) = get_json(
+                    &format!(
+                        "{}/wunder/interlink/nodes?node_type=device",
+                        server.base_url
+                    ),
+                    &server.token,
+                )
+                .await;
+                assert!(
+                    data_of(&nodes)["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["node_type"] == form && row["connected"] == true),
+                    "{nodes}"
+                );
+                check_workspace_thread(&server, &node, owner).await;
+            }
         });
 }
 
-async fn check_workspace_thread(server: &Server, node: &LocalNode) {
+async fn check_workspace_thread(server: &Server, node: &LocalNode, owner: &str) {
+    use wunder_server::default_agent_protocol::{default_agent_meta_key, DefaultAgentConfig};
+    let defaults = DefaultAgentConfig {
+        preset_questions: vec!["预设一".into(), "预设二".into()],
+        ..Default::default()
+    };
+    node.state
+        .user_store
+        .set_meta(
+            &default_agent_meta_key(owner),
+            &serde_json::to_string(&defaults).unwrap(),
+        )
+        .unwrap();
     let workspace = "ws_loopback";
     let root = node._dir.path().join(workspace);
     std::fs::create_dir_all(&root).unwrap();
@@ -758,7 +798,7 @@ async fn check_workspace_thread(server: &Server, node: &LocalNode) {
         .storage
         .upsert_workspace(&wunder_server::storage::WorkspaceRecord {
             workspace_id: workspace.into(),
-            user_id: LOCAL_USER.into(),
+            user_id: owner.into(),
             name: "Loopback".into(),
             root_path: root.to_string_lossy().into(),
             icon: String::new(),
@@ -807,11 +847,46 @@ async fn check_workspace_thread(server: &Server, node: &LocalNode) {
     )
     .await;
     assert_eq!(history["result"]["local_thread_id"], id);
+    assert_eq!(
+        history["result"]["preset_questions"],
+        json!(defaults.preset_questions)
+    );
     assert!(history["result"]["snapshot"].is_object());
     let mut watcher = RemoteView::open(server, DEVICE_ID, id).await;
     let frame = watcher.next(Duration::from_secs(5)).await;
     assert_eq!(frame["type"], "snapshot", "{frame}");
+    // Leaving the page detaches a viewer, not the device's model invocation.
+    let args = json!({"workspace_id":workspace,"local_thread_id":id});
+    let mut send = args.clone();
+    send["message"] = json!("loopback-slow");
+    SLOW_ROUND.store(false, std::sync::atomic::Ordering::SeqCst);
+    let accepted = run("thread.message", send).await;
+    assert_eq!(accepted["result"]["queued"], false, "{accepted}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !SLOW_ROUND.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "no active model call");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     drop(watcher);
+    let restored = run("threads.get", args.clone()).await;
+    let turn = &restored["result"]["snapshot"]["turns"][0];
+    assert_eq!(turn["status"], "running", "{turn}");
+    let mut returned = RemoteView::open(server, DEVICE_ID, id).await;
+    let baseline = returned.next(Duration::from_secs(3)).await;
+    assert_eq!(
+        baseline["payload"]["turns"][0]["status"], "running",
+        "{baseline}"
+    );
+    let stopped = run("thread.cancel", args.clone()).await;
+    assert_eq!(stopped["result"]["cancelled"], true, "{stopped}");
+    returned
+        .next_change_containing("cancel", Duration::from_secs(5))
+        .await;
+    let last = run("threads.get", args).await;
+    let settled = &last["result"]["snapshot"]["turns"][0];
+    assert_eq!(settled["turn_id"], turn["turn_id"]);
+    assert_eq!(settled["status"], "cancelled", "{settled}");
+    drop(returned);
     node.client.stop();
     wait_channel_gone(DEVICE_ID, Duration::from_secs(10)).await;
     check_offline_threads(server).await;

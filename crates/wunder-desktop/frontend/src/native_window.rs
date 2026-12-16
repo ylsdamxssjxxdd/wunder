@@ -162,6 +162,45 @@ pub fn set_always_on_top(window: &slint::Window, pinned: bool) -> bool {
         .unwrap_or(false)
 }
 
+/// Load the executable's multi-size icon resource at the exact system icon
+/// metrics. Slint hands winit only the 256px source PNG, so Win7's title bar,
+/// taskbar and Alt+Tab end up GDI-resampling pixel art. Loading the
+/// SM_CXSMICON / SM_CXICON frames from resource id 1 keeps every size crisp.
+/// The HICONs stay owned by the process, so the window class keeps them too
+/// and dialogs inherit the same frames.
+#[cfg(windows)]
+pub fn apply_app_icons(window: &slint::Window) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, SetClassLongPtrW, GCLP_HICON, GCLP_HICONSM,
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SM_CYICON,
+        SM_CYSMICON, WM_SETICON,
+    };
+
+    let Some(hwnd) = native_hwnd(window) else {
+        return;
+    };
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        if module == 0 {
+            return;
+        }
+        let load = |cx: i32, cy: i32| {
+            LoadImageW(module, 1 as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
+        };
+        let small = load(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        if small != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small);
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, small);
+        }
+        let big = load(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+        if big != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big);
+            SetClassLongPtrW(hwnd, GCLP_HICON, big);
+        }
+    }
+}
+
 /// Tray restore: map the window again, undo an iconic state and pull it into
 /// the foreground. `slint::Window::show()` alone re-maps the HWND but leaves
 /// it behind the current foreground window (and can be dropped entirely by

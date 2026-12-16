@@ -209,7 +209,7 @@ def windows_switch_cleanup():
         ])
     lines.extend(['  Goto keep_windows_runtime', 'switch_windows_runtime:'])
     binaries = (r"bin\wunder-desktop.exe", r"bin\wunder-cli.exe")
-    for relative in (*binaries, r"opt\supplement.json"):
+    for relative in (*binaries, r"opt\supplement.json", r"bin\wunder-install-components.txt"):
         lines.append(r'  Delete "$INSTDIR\%s"' % relative)
     for component in COMPONENT_ORDER:
         lines.append(r'  RMDir /r "$INSTDIR\opt\%s"' % component)
@@ -258,6 +258,150 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
     (stage_root / "selected-components.generated.nsh").write_text(
         "\r\n".join(selected_lines) + "\r\n", encoding="utf-8-sig")
 
+    merge_lines = [
+        '  StrCpy $R2 $UninstallComponents',
+        '  ${Do}',
+        '    StrCpy $R3 $R2 1 -1',
+        '    ${If} $R3 == "$\\r"',
+        '    ${OrIf} $R3 == "$\\n"',
+        '      StrCpy $R2 $R2 -1',
+        '    ${Else}',
+        '      ${ExitDo}',
+        '    ${EndIf}',
+        '  ${Loop}',
+        '  StrCpy $R0 ",$SelectedComponents,"',
+        '  StrCpy $R1 ",$R2,"',
+        '  StrCpy $R5 ""',
+    ]
+    for component in COMPONENT_ORDER + ("fonts",):
+        merge_lines.extend([
+            '  ${StrStr} $R3 $R1 ",%s,"' % component,
+            '  ${If} $R3 != ""',
+            '    ${StrStr} $R4 $R0 ",%s,"' % component,
+            '    ${If} $R4 == ""',
+            '      ${If} $R5 != ""',
+            '        StrCpy $R5 "$R5,"',
+            '      ${EndIf}',
+            '      StrCpy $R5 "$R5%s"' % component,
+            '    ${EndIf}',
+            '  ${EndIf}',
+        ])
+    merge_lines.extend([
+        '  ${If} $R5 != ""',
+        '    ${If} $SelectedComponents != ""',
+        '      StrCpy $SelectedComponents "$SelectedComponents,"',
+        '    ${EndIf}',
+        '    StrCpy $SelectedComponents "$SelectedComponents$R5"',
+        '  ${EndIf}',
+    ])
+    (stage_root / "merge-components.generated.nsh").write_text(
+        "\r\n".join(merge_lines) + "\r\n", encoding="utf-8-sig")
+
+    component_labels = {}
+    for name in ("desktop", "cli"):
+        executable = "wunder-%s.exe" % name
+        size = (core / executable).stat().st_size
+        component_labels[name] = format_label(labels, name, version, size)
+    for name in available:
+        component_labels[name] = format_label(
+            labels, name, component_version(metadata, name), sizes[name])
+
+    page_items = [name for name in names]
+    page_lines = [
+        'Function ComponentsPageCreate',
+        '  !insertmacro MUI_HEADER_TEXT "选择组件" "默认全部勾选，可用“全选 / 取消全选”一键切换，也可逐项调整。"',
+        '  nsDialogs::Create 1018',
+        '  Pop $0',
+        '  ${If} $0 == error',
+        '    Abort',
+        '  ${EndIf}',
+        '  ${NSD_CreateCheckbox} 0u 0u 100% 12u "全选 / 取消全选"',
+        '  Pop $UiChkAll',
+        '  ${NSD_OnClick} $UiChkAll ComponentsPageSelectAllClick',
+    ]
+    offset = 13
+    for index, name in enumerate(page_items):
+        page_lines.extend([
+            '  ${NSD_CreateCheckbox} 0u %du 100%% 11u %s' % (offset, nsis_quote(component_labels[name])),
+            '  Pop $UiChk%d' % index,
+            '  ${NSD_OnClick} $UiChk%d ComponentsPageItemClick' % index,
+            '  SectionGetFlags ${%s} $0' % section_name(name),
+            '  IntOp $0 $0 & ${SF_SELECTED}',
+            '  ${If} $0 != 0',
+            '    ${NSD_Check} $UiChk%d' % index,
+            '  ${EndIf}',
+        ])
+        offset += 11
+    page_lines.extend([
+        '  Call ComponentsPageSyncSelectAll',
+        '  nsDialogs::Show',
+        'FunctionEnd',
+        '',
+        'Function ComponentsPageSyncSelectAll',
+        '  StrCpy $1 1',
+    ])
+    for index in range(len(page_items)):
+        page_lines.extend([
+            '  ${NSD_GetState} $UiChk%d $0' % index,
+            '  ${If} $0 != ${BST_CHECKED}',
+            '    StrCpy $1 0',
+            '  ${EndIf}',
+        ])
+    page_lines.extend([
+        '  ${If} $1 == 1',
+        '    ${NSD_Check} $UiChkAll',
+        '  ${Else}',
+        '    ${NSD_Uncheck} $UiChkAll',
+        '  ${EndIf}',
+        'FunctionEnd',
+        '',
+        'Function ComponentsPageSelectAllClick',
+        '  Pop $0',
+        '  ${NSD_GetState} $UiChkAll $1',
+        '  ${If} $1 == ${BST_CHECKED}',
+    ])
+    for index in range(len(page_items)):
+        page_lines.append('    ${NSD_Check} $UiChk%d' % index)
+    page_lines.append('  ${Else}')
+    for index in range(len(page_items)):
+        page_lines.append('    ${NSD_Uncheck} $UiChk%d' % index)
+    page_lines.extend([
+        '  ${EndIf}',
+        '  Call ComponentsPageApplySelection',
+        'FunctionEnd',
+        '',
+        'Function ComponentsPageItemClick',
+        '  Pop $0',
+        '  Call ComponentsPageSyncSelectAll',
+        '  Call ComponentsPageApplySelection',
+        'FunctionEnd',
+        '',
+        'Function ComponentsPageApplySelection',
+    ])
+    for index, name in enumerate(page_items):
+        section = "${%s}" % section_name(name)
+        page_lines.extend([
+            '  ${NSD_GetState} $UiChk%d $0' % index,
+            '  ${If} $0 == ${BST_CHECKED}',
+            '    !insertmacro SelectSection %s' % section,
+            '  ${Else}',
+            '    !insertmacro UnselectSection %s' % section,
+            '  ${EndIf}',
+        ])
+    page_lines.extend([
+        'FunctionEnd',
+        '',
+        'Function ComponentsPageLeave',
+        '  Call ComponentsPageApplySelection',
+        'FunctionEnd',
+    ])
+    (stage_root / "components-page.generated.nsh").write_text(
+        "\r\n".join(page_lines) + "\r\n", encoding="utf-8-sig")
+    vars_lines = ['Var UiChkAll']
+    vars_lines.extend('Var UiChk%d' % index for index in range(len(page_items)))
+    (stage_root / "components-page-vars.generated.nsh").write_text(
+        "\r\n".join(vars_lines) + "\r\n", encoding="utf-8-sig")
+
     uninstall_lines = ['  StrCpy $0 ",$UninstallComponents,"']
     for name in COMPONENT_ORDER + ("fonts",):
         uninstall_lines.extend([
@@ -276,12 +420,7 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
         '  Delete "$INSTDIR\\bin\\wunder.exe"',
         '  RMDir /r "$INSTDIR\\bin\\resources"',
         '  RMDir "$INSTDIR\\sessions"',
-        '  RMDir /r "$INSTDIR\\opt\\node"',
         '  RMDir /r "$INSTDIR\\opt\\remotion"',
-        '  Delete "$INSTDIR\\bin\\desktop.cmd"',
-        '  Delete "$DESKTOP\\wunder 桌面版.lnk"',
-        '  Delete "$SMPROGRAMS\\心舰\\wunder 桌面版.lnk"',
-        '  Delete "$SMPROGRAMS\\心舰\\wunder 命令行.lnk"',
     ]
     if available:
         lines.append('  CreateDirectory "$INSTDIR\\opt"')
@@ -293,8 +432,7 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
     ])
     for name in ("desktop", "cli"):
         executable = "wunder-%s.exe" % name
-        size = (core / executable).stat().st_size
-        label = format_label(labels, name, version, size)
+        label = component_labels[name]
         lines.extend([
             "Section %s %s" % (nsis_quote(label), section_name(name)),
             '  SetOutPath "$INSTDIR\\bin"',
@@ -318,7 +456,7 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
         task = task_name(name)
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", task):
             fail("NSIS 任务名必须以字母或下划线开头，请为组件 %s 配置 TASK_NAMES" % name)
-        label = format_label(labels, name, component_version(metadata, name), sizes[name])
+        label = component_labels[name]
         root = supplement_root / "opt" / name
         lines.extend([
             "Section %s %s" % (nsis_quote(label), section_name(name)),

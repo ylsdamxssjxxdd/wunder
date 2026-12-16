@@ -32,8 +32,10 @@ fn main() {
     }
     // Window, tray and notification icons are embedded from these assets.
     println!("cargo:rerun-if-changed=assets/app-icon.png");
-    println!("cargo:rerun-if-changed=assets/app-icon-32.png");
-    println!("cargo:rerun-if-changed=assets/app-icon.rgba");
+    for size in [16, 20, 24, 32] {
+        println!("cargo:rerun-if-changed=assets/app-icon-{size}.png");
+        println!("cargo:rerun-if-changed=assets/app-icon-{size}.rgba");
+    }
     let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     for font in ["MiSans-Regular.ttf", "DejaVuSans.ttf", "NotoEmoji-Regular.ttf"] {
         let raw = std::fs::read(format!("assets/fonts/{font}"))

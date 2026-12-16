@@ -54,6 +54,8 @@ export default {
   'interlink.operation.sendHint': 'Send to the selected device thread',
   'interlink.operation.noUpload': 'Remote threads do not support uploads. Use files in the device workspace instead.',
   'interlink.reason.disabled': 'Cloud interlink is disabled for this device',
+  'interlink.reason.cliOffline': 'CLI disconnected. Check sharing with wunder-cli cloud share and keep the interactive wunder-cli session open.',
+  'interlink.reason.cliSummary': 'Only CLI status is shared. To control threads, run wunder-cli cloud share full locally and check administrator permissions.',
   'interlink.reason.offline': 'Device disconnected. Check that it is running and remote access is enabled.',
   'interlink.reason.summaryOnly': 'Only device status is shared. Enable “Share workspace and threads” in Settings → Account on the device and check administrator access.',
   'interlink.reason.capability': 'The device has not granted this action',
@@ -2357,6 +2359,7 @@ export default {
   // ------------------------------------------- B4 composer (§8)
   'chat.composer.commands': 'Commands',
   'chat.composer.presetEmpty': 'This agent has no preset questions yet',
+  'interlink.operation.presetsUnavailable': 'Could not load preset questions. Check the device connection and version.',
   'chat.composer.moreActions': 'More actions',
   'chat.composer.queue.title': 'Queued',
   'chat.composer.queue.count': '{count} in queue',

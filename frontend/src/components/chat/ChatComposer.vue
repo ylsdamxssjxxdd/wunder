@@ -254,7 +254,7 @@
                   :items="presetQuestionItems"
                   @pick="applyPresetQuestion"
                 />
-                <div v-else class="composer-panel-hint">{{ t('chat.composer.presetEmpty') }}</div>
+                <div v-else class="composer-panel-hint">{{ presetHint || t('chat.composer.presetEmpty') }}</div>
               </template>
             </div>
           </div>
@@ -394,6 +394,8 @@ const props = defineProps({
     type: Function as PropType<(content: string, attachments: unknown[]) => Promise<boolean>>,
     default: null
   },
+  remoteBlocked: Boolean,
+  presetHint: String,
   loading: {
     type: Boolean,
     default: false
@@ -770,7 +772,7 @@ const hasSendableContent = computed(() =>
 );
 const stopButtonActive = computed(() => Boolean(props.loading) && (Boolean(props.sendRemote) || !hasSendableContent.value));
 const canSendOrStop = computed(() => {
-
+  if (props.sendRemote && props.remoteBlocked) return false;
   if (stopButtonActive.value) return true;
   if (composerBusy.value > 0) return false;
   return hasSendableContent.value;
@@ -2220,7 +2222,7 @@ const handleSend = async () => {
     hasInquirySelection: hasInquirySelection.value
   });
   if (props.sendRemote) {
-    if (props.loading) return;
+    if (props.loading || props.remoteBlocked) return;
     const original = inputText.value;
     if (!await props.sendRemote(content, payloadAttachments) || original !== inputText.value) return;
   } else {

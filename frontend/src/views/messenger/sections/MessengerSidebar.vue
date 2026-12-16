@@ -581,6 +581,10 @@ const blockedMessage = (kind: string) => {
   const node = remoteInterlinkNode.value;
   const reason = resolveDisabledReason(node, kind);
   if (!reason || !interlinkRemoteSelected.value) return '';
+  if (node?.node_type === 'cli') {
+    if (reason === 'offline') return t('interlink.reason.cliOffline');
+    if (reason === 'capability' && node.meta?.sharing === 'minimal') return t('interlink.reason.cliSummary');
+  }
   return t(reason === 'capability' && node?.meta?.sharing === 'minimal'
     ? 'interlink.reason.summaryOnly' : DISABLED_REASON_KEY[reason]);
 };

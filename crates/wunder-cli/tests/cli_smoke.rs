@@ -349,6 +349,42 @@ fn the_cloud_interlink_commands_parse_and_refuse_without_a_session() {
     }
 }
 
+#[test]
+fn cloud_share_status_and_enable_require_an_explicit_login() {
+    for lang in ["zh-CN", "en-US"] {
+        let expected = if lang == "zh-CN" {
+            "未登录"
+        } else {
+            "not logged in"
+        };
+        for args in [
+            &["cloud", "share"][..],
+            &["cloud", "share", "status"][..],
+        ] {
+            let (success, stdout, stderr) = run_cli_isolated_home(args, lang);
+            assert!(
+                success,
+                "viewing the share state must not fail: {args:?}, lang={lang}, stderr={stderr}"
+            );
+            assert!(
+                stdout.contains(expected),
+                "the share status must point at login: {args:?}, lang={lang}, stdout={stdout}"
+            );
+        }
+        let (success, stdout, stderr) =
+            run_cli_isolated_home(&["cloud", "share", "full"], lang);
+        assert!(
+            !success,
+            "enabling sharing without a cloud session must be refused: lang={lang}"
+        );
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(
+            combined.contains(expected),
+            "the refusal must explain the missing login: lang={lang}, output={combined}"
+        );
+    }
+}
+
 /// `ws pull` refuses a landing path outside the workspace before it reads
 /// anything, so a typo can never write next to the repo.
 #[test]
