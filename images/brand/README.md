@@ -8,6 +8,7 @@
 python scripts/generate_eva01_icons.py
 python scripts/generate_eva01_mark.py
 python scripts/generate_installer_banner.py
+python scripts/generate_linux_banner_logo.py
 ```
 
 Windows 图标使用多尺寸 DIB 以兼容旧版资源编译器，含 20px 帧（Win7 125% DPI）且透明区写入 AND 掩码，兼顾 Classic 主题下的剪影。`crates/wunder-desktop/frontend/assets/app-icon-{16,20,24,32}.{png,rgba}` 供标题栏、通知与托盘按实际像素尺寸直接显示。macOS 在打包时从 512 像素 PNG 生成 ICNS。

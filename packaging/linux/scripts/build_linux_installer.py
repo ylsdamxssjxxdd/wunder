@@ -557,39 +557,38 @@ BANNER_MARK = b"# __WUNDER_BANNER__"
 
 
 def read_logo_art(root):
-    """Parse the CLI pixel logo so the installer prints the very same picture.
+    """Parse the installer banner's pixel logo.
 
-    The installer ships no second copy of the art: it is read from
-    crates/wunder-cli/welcome_logo_art.rs, which is generated from
-    images/brand/. A new CLI logo therefore reaches the installer on the
-    next pack run without touching any packaging script.
-    Rows use one byte per pixel (ff = transparent); colours follow the CLI palette.
+    The CLI welcome screen is text-only, so the .run banner keeps its own
+    generated data under packaging/linux/installer/banner_logo.rs. It is
+    produced from images/brand/128.png by scripts/generate_linux_banner_logo.py.
+    Rows use one byte per pixel (ff = transparent); colours are neutral greys.
     """
-    source_path = root / "crates" / "wunder-cli" / "welcome_logo_art.rs"
+    source_path = root / "packaging" / "linux" / "installer" / "banner_logo.rs"
     if not source_path.is_file():
-        fail("CLI logo art is missing: " + str(source_path))
+        fail("Linux installer banner logo art is missing: " + str(source_path))
     text = source_path.read_text(encoding="utf-8").replace("\r\n", "\n")
     rows_match = re.search(r"ROWS:\s*\[&str;\s*(\d+)\]\s*=\s*\[(.*?)\];", text, re.S)
     palette_match = re.search(r"PALETTE:\s*\[\[u8;\s*3\];\s*(\d+)\]\s*=\s*\[(.*?)\];", text, re.S)
     width_match = re.search(r"SOURCE_WIDTH:\s*usize\s*=\s*(\d+)", text)
     if not rows_match or not palette_match or not width_match:
-        fail("could not parse CLI logo art: " + str(source_path))
+        fail("could not parse Linux installer banner logo art: " + str(source_path))
     rows = re.findall(r'"([0-9a-f]+)"', rows_match.group(2))
     if not rows or len(rows) != int(rows_match.group(1)):
-        fail("CLI logo art rows do not match their declared count")
+        fail("Linux installer banner logo art rows do not match their declared count")
     width = int(width_match.group(1))
     if any(len(row) != width * 2 for row in rows):
-        fail("CLI logo art row length does not match SOURCE_WIDTH")
+        fail("Linux installer banner logo art row length does not match SOURCE_WIDTH")
     colours = re.findall(r"\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]", palette_match.group(2))
     if len(colours) != int(palette_match.group(1)) or not 1 <= len(colours) <= 255:
-        fail("CLI logo art palette does not match its declared size")
+        fail("Linux installer banner logo art palette does not match its declared size")
     if any(slot != 255 and slot >= len(colours) for row in rows for slot in bytes.fromhex(row)):
-        fail("CLI logo contains an unknown colour")
+        fail("Linux installer banner logo contains an unknown colour")
     return rows, [";".join(rgb) for rgb in colours], width
 
 
 def inject_banner(header, installer_dir, version, arch, root):
-    """Splice banner.sh and the CLI logo data into the .run header."""
+    """Splice banner.sh and the installer pixel-logo data into the .run header."""
     if BANNER_MARK not in header:
         fail("run-header.sh does not contain the banner marker")
     banner = (installer_dir / "banner.sh").read_text(encoding="utf-8").replace("\r\n", "\n")

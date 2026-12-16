@@ -1,8 +1,9 @@
 # Wunder Linux 安装器开场画面：先把命令行版的心舰像素 logo 从块底升起来。
 #
 # 像素数据、调色板与尺寸由 build_linux_installer.py 从
-# crates/wunder-cli/welcome_logo_art.rs 注入，命令行版换 logo 后安装包自动
-# 跟随，不再维护第二份像素；注入前占位符原样保留，此时只打印文字标题。
+# packaging/linux/installer/banner_logo.rs 注入；该文件由
+# scripts/generate_linux_banner_logo.py 从 images/brand/128.png 生成。
+# 注入前占位符原样保留，此时只打印文字标题。
 #
 # 输出走 stdout（摘要也走 stdout，进度条走 stderr），所以 stdout 被重定向时
 # 退化为一次性静态画面，日志里依然能看到品牌行。
