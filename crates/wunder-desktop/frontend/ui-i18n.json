@@ -5086,8 +5086,8 @@
  },
  {
   "key": "il_local_access_hint",
-  "zh": "启用设备互通；写入和线程操作仍需本地审批",
-  "en": "Enable device interlink; writes and thread actions still require local approval"
+  "zh": "开启后只共享设备摘要，文件与线程需另行开启",
+  "en": "Share device status only. Enable file and thread access separately."
  },
  {
   "key": "il_share_catalog",
@@ -6657,8 +6657,8 @@
  },
  {
   "key": "st_cl_share_full_note",
-  "zh": "允许读取文件和线程，写入和会话操作需本机审批",
-  "en": "Allow file and thread reads. Writes and thread actions require local approval."
+  "zh": "云端可按授权操作本机文件和线程，无需本机逐项确认",
+  "en": "Cloud can use permitted files and threads without individual prompts on this device."
  },
  {
   "key": "st_cl_badge",

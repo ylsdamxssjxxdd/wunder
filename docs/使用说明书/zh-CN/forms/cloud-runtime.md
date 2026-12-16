@@ -1,6 +1,6 @@
 ---
 title: 云端版运行环境
-nav_title: 云端运行环境
+nav_title: 运行环境
 summary: 云端版依赖的服务与容器、端口与存储、资源下限和浏览器要求。
 updated_at: 2026-12-15
 ---

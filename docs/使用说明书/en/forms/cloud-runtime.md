@@ -1,6 +1,6 @@
 ---
 title: Cloud Runtime
-nav_title: Cloud runtime
+nav_title: Runtime
 summary: Services and containers behind the Cloud, ports and storage, resource floor and browser requirements.
 updated_at: 2026-12-15
 ---

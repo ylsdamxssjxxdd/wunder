@@ -1,6 +1,6 @@
 ---
 title: Android Runtime
-nav_title: Android runtime
+nav_title: Runtime
 summary: The bundled Ubuntu runtime, tool list, two browser engines, app permissions and capability boundaries on Android.
 updated_at: 2026-12-15
 ---

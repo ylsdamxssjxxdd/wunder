@@ -1,6 +1,6 @@
 ---
 title: 桌面版界面
-nav_title: 工作台与快捷操作
+nav_title: 界面
 summary: 桌面版界面：主界面、工作区与工作目录、输入区、设置页与线程轨迹。
 updated_at: 2026-12-15
 ---

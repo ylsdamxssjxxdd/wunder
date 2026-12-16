@@ -1,6 +1,6 @@
 ---
 title: Cloud Deployment
-nav_title: Deploy the server
+nav_title: Deployment
 summary: Deploy the Cloud together with the Server via Docker Compose: startup commands, access URLs, ports and the post-deploy setup order.
 updated_at: 2026-12-15
 ---

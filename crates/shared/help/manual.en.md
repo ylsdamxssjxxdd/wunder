@@ -2,71 +2,41 @@
 
 <!-- 由 scripts/build_help_manual.py 从 docs/使用说明书 生成，请勿手工修改。 -->
 
-<!-- topic id="forms-index" block="forms" title="Start here" group="Quick start" keywords="Get started with wunder,Pick your starting point,Try two messages" -->
+<!-- topic id="forms-index" block="forms" title="First task" group="Quick start" keywords="Make your first checklist with wunder,1. Connect a model on first launch,2. Start a new thread" -->
 
-For files on your own computer, choose **wunder Desktop**, the local AI workbench. You don't need to run a server. If your team gave you a web address and an account, open **wunder Cloud** in your browser.
+If you already have a model set up or are signed in to [Cloud](topic:forms-cloud-usage), start at **step 2**. The sample text is below. You don’t need any files.
 
-## Pick your starting point
+## 1. Connect a model on first launch
 
-- **Computer**: [Install Desktop](topic:forms-desktop-deploy) → [Find your way around](topic:forms-desktop-ui) → [Connect a model and chat](topic:forms-desktop-usage).
-- **Android phone**: [Install the APK](topic:forms-android-deploy) → [Find chat and settings](topic:forms-android-ui) → [Send a message and choose a file](topic:forms-android-usage).
-- **Browser**: [Explore Cloud](topic:forms-cloud-ui) → [Sign in and work with files](topic:forms-cloud-usage). Files on your computer aren't in your cloud workspace until you upload them.
-- **Terminal**: [Install the CLI](topic:forms-cli-deploy) → [Interactive and command examples](topic:forms-cli-usage).
-- **Administrator**: [Deploy the server](topic:forms-cloud-deploy) → [Find the admin console](topic:forms-admin-ui) → [Manage users and agents](topic:forms-admin-usage).
+1. Download the installer for your system from [Releases](https://github.com/ylsdamxssjxxdd/wunder/releases), then [install and open Desktop](topic:forms-desktop-deploy). No server is required.
+2. Click **Set up model** above the message box. In **Settings → Models**, keep **Language model** and select a **Provider preset**.
+3. Enter the **Model name**, check the **Base URL** and fill in the **API key** using the details from your provider. Click **Save** at the top right. Enter the key only in [model settings](topic:forms-desktop-usage).
 
-## Try two messages
+## 2. Start a new thread
 
-1. Choose an agent and send “Reply with just: Received”. A text reply confirms that the model can respond in this chat. If you get no reply, [check the connection and account](topic:forms-troubleshooting) before changing file permissions.
-2. Put two different lines of non-sensitive text in `sample.txt` in the current workspace. In Cloud, upload it and wait for it to appear in the file list. Send “Read sample.txt and quote the second line exactly. Do not change the file.”
-3. Compare the reply with your file. If you get instructions instead of a quote, or the line doesn't match, inspect the tool result and check the [workspace and directory](topic:concepts-workspaces).
+Return to the chat. Find **Default workspace** in the sidebar and click **+ on the workspace row**. A new session appears below it.
 
-**Use a copy of your own material first.** Request changes in a new file, then open it to check the result. Review the destination and scope before deleting, overwriting or sending anything externally. A remote model may receive excerpts even if the file itself stays on your device.
+![Desktop sidebar: the orange circle marks New thread beside Default workspace, with a new session below it](art/guide-quick-start-thread.png)
 
-## Next steps
+In **Cloud**, click **+** beside the cloud workspace. On **[Android](topic:forms-android-usage)**, open the top-left menu in chat and tap **+** beside the workspace.
 
-- [Organize files, read a web page or work with images and audio](topic:tools-index)
-- [Continue a task or start a separate thread](topic:concepts-sessions-and-rounds)
-- [Save a preference for future chats](topic:concepts-memory)
-- [Schedule a reminder or recurring task](topic:concepts-core-scheduled-tasks)
-- [Find missing files, unavailable tools and stalled tasks](topic:forms-troubleshooting)
+## 3. Send your first message
 
-<!-- topic id="forms-troubleshooting" block="forms" title="Troubleshooting" group="Quick start" keywords="Failed messages, missing files and stalled tasks,The first message fails,A message is queued or a task seems stuck" -->
+Paste this into the message box and click the send button at the bottom right:
 
-## The first message fails
+> List these tasks from earliest to latest, one per line: 16:00 return books, 08:00 water plants, 12:00 collect a parcel.
 
-- **On your device**: Check which model the current agent uses. Compare the endpoint, model ID and key with the provider's instructions. The ID may differ from the display name. Save and try a short text message. See [Desktop settings](topic:forms-desktop-usage) or [Android instructions](topic:forms-android-usage).
-- **In a browser**: Open the address your team supplied and check that you can still sign in. If no models are available, access is denied or your quota is exhausted, ask an administrator to check [access and quota](topic:concepts-quota-and-token-usage). Never paste a private key in chat.
-- **Text works but media fails**: Try a small image or short recording. Text support doesn't imply [vision](topic:tools-read-image) or [audio input](topic:tools-multimodal-generation). If you just need a transcript, check whether speech-to-text is configured.
+Look for three lines in this order: **08:00 water plants → 12:00 collect a parcel → 16:00 return books**.
 
-## A message is queued or a task seems stuck
+## 4. Save the list in the same thread
 
-1. Return to the thread where you sent the message. For a pending approval, review the operation and files involved. For a question, submit your selection. A queued message won't resolve either prompt.
-2. If the task is running, check the latest tool output. Long commands and subtasks may still be active. Switching threads or closing a page doesn't confirm cancellation.
-3. After reconnecting, check the end of the original thread and the destination file. Don't resubmit a job that already wrote a file or sent a message. To cancel, stop the task in its thread and inspect any changes. Stopping doesn't undo completed actions.
+Send this follow-up without repeating the list:
 
-See [Running, waiting and idle states](topic:concepts-presence-and-runtime).
+> Save that list as checklist.txt in the current working directory. Do not overwrite an existing file.
 
-## Chat works but the agent can't read a file
+If prompted for approval, check the filename and location before agreeing. Open `checklist.txt` in the working directory and check the three lines. To revise the list later, return to [the same thread](topic:concepts-sessions-and-rounds).
 
-1. Check the device, account, agent and working directory. Files with the same name can exist in different folders. In Cloud, [verify the upload](topic:forms-cloud-usage). On Android, choose the file again and check which item you granted access to.
-2. Ask the agent to “List just the file names in the current directory”. If the file isn't there, switch to the correct [workspace](topic:concepts-workspaces) or copy only that file into it.
-3. If the file is listed but unreadable, try a small plain text copy. If that works, check the original for encryption, damage or a format requiring conversion. For permission errors, narrow the request instead of granting access to an entire drive.
-
-## The reply says the file was saved but it's missing
-
-- Ask “Don't regenerate the file. Report its relative path and size, then read back the first two lines.” A text reply or code sample alone doesn't confirm a write.
-- Refresh the folder in the workspace **used for the task** and search subfolders by name. Download cloud files to your device. On Android, app storage may differ from Downloads.
-- Compare contents and modification times before replacing anything. If you need to repeat a job, save it under a new name. See [Reading and writing files](topic:tools-workspace-files).
-
-## An existing chat ignores a change to preferences
-
-Compare the same message in a new thread. The initial instructions and memories already supplied to an existing thread aren't rewritten on each change. To adjust just this task, add the instruction in the current thread. See [Memory](topic:concepts-memory) and [Prompts and skills](topic:concepts-prompt-and-skills).
-
-## Asking for help
-
-Include the app version, operating system, time of failure, last successful step and exact error. Reproduce with a non-sensitive sample. Crop screenshots and hide accounts, keys, QR codes, addresses and document contents. Back up your data before clearing storage or uninstalling.
-
-<!-- topic id="forms-desktop-deploy" block="forms" title="Install and migrate" group="Desktop" keywords="Desktop Deployment,Systems and installers,First launch" -->
+<!-- topic id="forms-desktop-deploy" block="forms" title="Deployment" group="Desktop" keywords="Desktop Deployment,Systems and installers,First launch" -->
 
 wunder Desktop is the local AI workbench and the default entry point for individuals. It runs on your computer with the app and engine in one process, needs no Server, and does not listen on any port.
 
@@ -111,7 +81,7 @@ Back up and restore from Settings → Data & recovery; backups include `config` 
 - **Uninstall**: on Windows uninstall from the "心舰" Start menu group or system settings; on Linux run `<root>/uninstall.sh`. Uninstalling removes the programs, selected components, command links and shortcuts, and keeps user data such as `config`, `data`, `workspace` and `logs`.
 - Online updates are covered in [Desktop Usage](topic:forms-desktop-usage); see [Desktop Runtime](topic:forms-desktop-runtime) for components and versions.
 
-<!-- topic id="forms-desktop-ui" block="forms" title="Find controls" group="Desktop" keywords="Desktop Interface,Main window,Workspaces and working directory" -->
+<!-- topic id="forms-desktop-ui" block="forms" title="Interface" group="Desktop" keywords="Desktop Interface,Main window,Workspaces and working directory" -->
 
 The local AI workbench and default entry point for individuals: it runs on your own computer, calls the engine natively in the same process, binds no port, makes no local HTTP/WebSocket hop, and needs no Server. The main window has only two pages, chat and Settings; everything else unfolds as panels and dialogs.
 
@@ -180,7 +150,7 @@ The left side of Settings has a search box and 13 categories; the right side sho
 
 The UI uses MiSans (a free commercial font from Xiaomi) for body text, with DejaVu Sans for symbols and monochrome Noto Emoji for emoji (colour emoji fonts do not render under the Desktop's software rendering, so emoji are black and white). MiSans and both fallbacks are embedded in the app, so target machines need no preinstalled Chinese fonts; where MiSans and a fallback overlap, MiSans provides the glyph. Chinese text therefore matches Android and does not change with the system language.
 
-<!-- topic id="forms-desktop-usage" block="forms" title="Models and chat" group="Desktop" keywords="Desktop Usage,First launch,Configure a model" -->
+<!-- topic id="forms-desktop-usage" block="forms" title="Usage" group="Desktop" keywords="Desktop Usage,First launch,Configure a model" -->
 
 Desktop keeps configuration, files, tools and thread records on your computer. Configure a model first, then send messages; when something fails, check the matching settings page.
 
@@ -192,7 +162,7 @@ Desktop keeps configuration, files, tools and thread records on your computer. C
 1. Start wunder Desktop; it opens the Default workspace and a new session.
 2. Click Set up model above the composer. Desktop opens Settings → Models and immediately creates a new model config.
 3. You can also open Settings → Models later and click Add model above the config list.
-4. After saving, return to chat and send a message to test; a reply confirms the model is connected.
+4. After saving, return to chat, click + beside Default workspace to start a thread and send a message; a reply confirms the model is connected.
 
 ## Configure a model
 
@@ -269,8 +239,8 @@ When the card appears, check the action type, target file or command before choo
 
 - **Sign in**: enter the server address from your organization (for example `https://cloud.example.com`) and your cloud username and password; the password is never stored. After signing in you can use cloud models and shared quota; local models and files do not depend on signing in.
 - **Sync basic settings**: syncs theme, avatar and send-key preferences while signed in.
-- **Allow remote local access**: enables device interlink; writes and thread actions still require local approval.
-- **Share workspace and threads**: allows reading local files and threads; writes and session actions require local approval, and the server admin must also grant it. When off, only the device summary is shared.
+- **Allow remote local access**: shares only device status by itself. To [use Cloud from Desktop](topic:interlink-local-device), just sign in and leave this off.
+- **Share workspace and threads**: turn this on as well to [operate this device from Cloud](topic:interlink-cloud-control). Authorized remote operations do not prompt individually on this device.
 - **Usage**: shows runtime, tokens and quota for the last 14 days; quota is managed by the cloud server.
 
 ## Backup and restore
@@ -296,7 +266,7 @@ When the card appears, check the action type, target file or command before choo
 ## Workspaces and threads
 
 - **New workspace**: click + beside the device row in the left sidebar, choose a local folder and enter a name. The working directory then points at that folder.
-- **New thread**: click New session in the sidebar or + beside a workspace row. Threads belong to the current workspace.
+- **New thread**: click + beside the workspace name in the sidebar. The new thread appears under that workspace.
 - **Archive a thread**: choose Archive from a thread's context menu. Settings → Archived threads lets you review, restore or permanently delete archived threads; permanent deletion cannot be recovered locally.
 - **View trajectory**: choose Trajectory view from a thread's context menu to inspect per-turn duration, tokens, tool calls and failures, or export a `.jsonl` log. See [Desktop Interface](topic:forms-desktop-ui) for the interface.
 
@@ -310,7 +280,7 @@ When the card appears, check the action type, target file or command before choo
 - **Nothing changed after restoring a backup**: restore takes effect on the next process start; fully quit the app and reopen it. Closing the window to the tray does not quit.
 - **The app crashed**: reopen it and go to Settings → Data & recovery → View latest crash log for the latest report. If it keeps crashing, back up first and then consider reinstalling. Uninstalling keeps configuration, session data and workspaces.
 
-<!-- topic id="forms-desktop-runtime" block="forms" title="Check components" group="Desktop" keywords="Desktop Runtime,Components,Bundled components" -->
+<!-- topic id="forms-desktop-runtime" block="forms" title="Runtime" group="Desktop" keywords="Desktop Runtime,Components,Bundled components" -->
 
 Desktop puts the engine in the same process: the UI, agent scheduling and tool execution all run locally without a local HTTP/WebSocket hop, so no separate service is needed. It relies on the app binary and the supplements under the install root; model calls, web fetches and cloud access make outbound requests on demand.
 
@@ -370,7 +340,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 
 `wunder-cli doctor` runs deeper checks; see [CLI Runtime](topic:forms-cli-runtime). Daily model, prompt and skill operations are covered in [Desktop Usage](topic:forms-desktop-usage).
 
-<!-- topic id="forms-android-deploy" block="forms" title="Install and start" group="Android" keywords="Android Deployment,Requirements,Install and first launch" -->
+<!-- topic id="forms-android-deploy" block="forms" title="Deployment" group="Android" keywords="Android Deployment,Requirements,Install and first launch" -->
 
 Android is the Desktop's phone form. The APK ships the engine and an Ubuntu 24.04 runtime, so conversations, workspace files and commands run on the phone without a Server, a computer or root.
 
@@ -408,7 +378,7 @@ Android is the Desktop's phone form. The APK ships the engine and an Ubuntu 24.0
 - The downloaded package is checked for size, sha256, package name and signature before it is handed to the system installer. The first update needs the Install apps permission. Updating replaces the app and keeps chats, workspaces and settings.
 - Uninstalling clears the app's private directory. After reinstalling, restore config and databases from Data & recovery; keep workspace files separately.
 
-<!-- topic id="forms-android-ui" block="forms" title="Drawer and files" group="Android" keywords="Android Interface,Main screen,Settings" -->
+<!-- topic id="forms-android-ui" block="forms" title="Interface" group="Android" keywords="Android Interface,Main screen,Settings" -->
 
 Use wunder on your phone without connecting to a computer. Send a message in the current thread, or open the top-left menu to switch workspaces, find files and open settings.
 
@@ -447,7 +417,7 @@ Settings groups entries into three sections:
 - **Permissions and runtime**: open Permissions and Runtime from Settings; states and actions are described in [Android Runtime](topic:forms-android-runtime).
 - The Desktop's interactive terminal, tray, global hotkeys and desktop control are not available on the phone.
 
-<!-- topic id="forms-android-usage" block="forms" title="Chat and export" group="Android" keywords="Android Usage,Configure models,Chat, inquiries and approvals" -->
+<!-- topic id="forms-android-usage" block="forms" title="Usage" group="Android" keywords="Android Usage,Configure models,Chat, inquiries and approvals" -->
 
 ## Configure models
 
@@ -485,6 +455,8 @@ Tap + on the left of the composer to open the plus panel:
 - Screen capture is authorized per session and can take repeated screenshots; stop it from the system notification.
 
 ## Threads, workspaces and files
+
+After [signing in](topic:interlink-index), switch to [Cloud threads](topic:interlink-local-device) at the top of the drawer. To use files on the phone from a browser, follow [Cloud to local](topic:interlink-cloud-control).
 
 - **New thread**: tap the pencil button at the top of chat, or + on the workspace row in the drawer. The new thread belongs to the active workspace.
 - **Switch workspace**: tap the workspace row in the drawer to open the workspaces page. Switching opens that workspace's latest thread, or creates one if it has none; the working directory and later tasks use that workspace's folder. A new workspace can use an app-managed folder or an existing phone folder (choosing a phone folder needs All files access).
@@ -537,7 +509,7 @@ Packages are checked for size, sha256, package name and signature. Updating repl
 - **App crash**: reopen the app and check Settings → Data & recovery → View latest crash log, which keeps the latest 10 entries. If crashes repeat, back up local data before reinstalling. Clearing app data or uninstalling removes local sessions, config and workspaces.
 - **Update check fails**: check the network and source; Cloud needs a signed-in cloud account, so switch to GitHub when signed out. Retry a failed or interrupted download, and grant Install apps if installation is blocked.
 
-<!-- topic id="forms-android-runtime" block="forms" title="Android runtime" group="Android" keywords="Android Runtime,Parts,Ubuntu runtime" -->
+<!-- topic id="forms-android-runtime" block="forms" title="Runtime" group="Android" keywords="Android Runtime,Parts,Ubuntu runtime" -->
 
 Android packs the Desktop engine together with an Ubuntu 24.04 environment into the APK. The UI, conversations, model calls, files and sessions all run inside the app process; Ubuntu only supplies the Linux command environment for command tools. No root, Server or computer is needed.
 
@@ -601,7 +573,60 @@ Settings → Permissions lists the nine items below. Tap one to jump to the matc
 - Tool semantics match Desktop, but tray, global hotkeys and desktop control do not exist on a phone; phone control and screenshots come from the accessibility service and screen capture permission.
 - Phone input and permissions are designed for touch; wide tables and complex views unfold on demand. See [Android Interface](topic:forms-android-ui) and [Android Usage](topic:forms-android-usage).
 
-<!-- topic id="forms-cloud-ui" block="forms" title="Chat and settings" group="Cloud" keywords="Cloud Interface,Left column,Timeline and replies" -->
+<!-- topic id="forms-cloud-deploy" block="forms" title="Deployment" group="Cloud" keywords="Cloud Deployment,Start,Access" -->
+
+Cloud is not installed separately; it is deployed together with the Server. One deployment provides the API, the Admin and the member-facing Cloud pages.
+
+## Start
+
+Run the Compose file for your architecture from the repository root:
+
+```bash
+# x86_64
+docker compose -f docker-compose-x86.yml up -d
+
+# arm64
+docker compose -f docker-compose-arm.yml up -d
+```
+
+- **Requirements**: Docker and Docker Compose; at least 4 GB of free memory, with more headroom when OnlyOffice, draw.io and browser automation run at the same time; timezone defaults to `Asia/Shanghai` — edit the `TZ` value of the services in the compose file for another timezone.
+- **First start**: builds the Server image and generates the frontend static files, which takes a while. Afterwards check the containers: the Server health check should pass and the web container should be serving pages.
+- **Data directory**: the database, workspaces, uploads, OnlyOffice data and browser caches live under `config/data/` (the online-update release directory defaults to `config/data/releases` as well). Back up the database and the whole `config/data/` before upgrading or migrating.
+
+## Access
+
+- **Members (Cloud)**: `http://<host>:18001/`.
+- **Administrators (Admin)**: `http://<host>:18000/`. Access and sign-in requirements are covered in [Admin Deployment](topic:forms-admin-deploy).
+- The Login button in Admin → User Accounts automatically uses the Cloud page port.
+
+## Ports
+
+| Service | Default port | Notes |
+| --- | --- | --- |
+| Server / API / Admin | 18000 | Overridable with `WUNDER_HOST` / `WUNDER_PORT`; when changing it, update the web container's reverse proxy and the access URLs too |
+| Cloud pages | 18001 | Overridable with `NGINX_PORT`; a dedicated web container serves the static files and proxies `/wunder` and WebSocket upgrades to the Server |
+| Sandbox | 9001 | Internal to the container network; not published on the host |
+| OnlyOffice | 18080 | Online editing for Word, spreadsheets and presentations |
+| draw.io | 18081 | Online editing for flowcharts |
+| extra-mcp | 18004 | Extra MCP service entry |
+| PostgreSQL | 5432 | Bound to `127.0.0.1` only |
+
+- The Cloud build output is served read-only by a dedicated web container; the Server process does not host it.
+- A small single-host deployment can switch the storage backend to SQLite (`WUNDER_STORAGE_BACKEND=sqlite`) and drop the PostgreSQL container, at the cost of different concurrent-write and backup behaviour.
+
+## Post-deploy setup
+
+1. Confirm the administrator login method and restrict access to port 18000 as described in [Admin Deployment](topic:forms-admin-deploy). For public or HTTPS access, configure the reverse proxy to forward `/`, `/wunder` (including WebSocket upgrade) and `/docs`, and raise its upload limit for large files.
+2. Open System Settings in the Admin and check Allow user registration; adjust OnlyOffice, draw.io, CORS and related settings as needed.
+3. Open Model Config, add a chat model (LLM) and set it as default; add embedding, speech, image or video models when needed. Chat cannot start without an available default LLM.
+4. Open Org Units and build the organisation tree (up to 4 levels); members choose their unit when registering.
+5. Open Preset Agents, create a template with its model, prompt, tools, approval mode and user-customizable fields, and make it the default. Each member's single agent is created from the bound preset when the account is opened.
+6. Open User Accounts to create or bulk-import accounts, or enable Allow user registration in System Settings; adjust quota, tool allowlist, roles and preset binding as needed.
+7. For Feishu, WeCom, QQ Bot and other channels, connect them under Preset Agents → Channels; publish announcements through System Messages.
+
+Members sign in at `http://<host>:18001/` and start chatting. For the container breakdown and browser requirements see [Cloud Runtime](topic:forms-cloud-runtime); for every Admin panel see [Admin Usage](topic:forms-admin-usage).
+
+<!-- topic id="forms-cloud-ui" block="forms" title="Interface" group="Cloud" keywords="Cloud Interface,Left column,Timeline and replies" -->
 
 The Cloud is the browser workbench delivered with the Server. Once the Server is deployed, members open `http://<host>:18001/` and sign in. The page is a single-page app, while data, models and tool execution stay on the Server. Each account maps to one agent and one fixed Cloud workspace.
 
@@ -671,7 +696,7 @@ Click the user at bottom left to open Settings. The categories on the left are s
 - The Cloud cannot see local files that were not uploaded. Use [Desktop](topic:forms-desktop-usage) to work with local files directly or to open an interactive terminal.
 - Cloud and the Admin are separate interfaces; ordinary members never see the Admin. The Admin entry and panels are documented in [Admin Interface](topic:forms-admin-ui).
 
-<!-- topic id="forms-cloud-usage" block="forms" title="Sign in and use files" group="Cloud" keywords="Cloud Usage,Sign in, register and reset a password,Sending messages and handling approvals" -->
+<!-- topic id="forms-cloud-usage" block="forms" title="Usage" group="Cloud" keywords="Cloud Usage,Sign in, register and reset a password,Sending messages and handling approvals" -->
 
 The Cloud runs in a browser, and each account maps to one Cloud workspace and one agent. Day-to-day work happens in the thread tree on the left and the composer on the right.
 
@@ -729,7 +754,7 @@ The Cloud runs in a browser, and each account maps to one Cloud workspace and on
 - Threads run on the Server. Switching or creating threads, refreshing the page or going briefly offline does not cancel a running thread. After reconnecting, state and pending approvals are restored from saved events without reopening the page.
 - Right-click a thread row or hover it to Rename, open Trajectory or Archive. The trajectory view lays out input, model and tool lanes by turn, supports search and exports the log.
 - Archived threads disappear from the left column; restore or permanently delete them in Settings → Archived threads.
-- My devices lists interlinked devices (Desktop, Android and CLI). For first-time setup, sign in to the same Server and account under Settings → Account on the target Desktop or Android device and turn on Allow remote local access (device summary only); turn on Share workspace and threads as well when files and threads should be readable. Then switch to that device from the device selector at the top of the Cloud sidebar, pick a workspace and open or create threads. Settings → My devices toggles Allow device connection, opens the remote workspace, clears the snapshot and removes the device. See [Device interlink](topic:capabilities-interlink) for grants and limits.
+- **Interlink**: [sign in to the same account](topic:interlink-index) on your computer or phone and enable sharing as needed. Click the device name at the top left in Cloud to [switch devices and send a task](topic:interlink-cloud-control). In [Settings → My devices](topic:interlink-devices), check the connection, disconnect or clear the snapshot.
 
 ## Boundaries
 
@@ -738,60 +763,7 @@ The Cloud runs in a browser, and each account maps to one Cloud workspace and on
 - **Cloud and the Admin are separate interfaces**: Cloud serves members, the Admin serves administrators. Ordinary members never see the Admin; models and quota are managed by administrators.
 - **Administrators decide which models you can use**: the composer only switches among models configured and granted to you. If the list is empty or access is denied, contact an administrator.
 
-<!-- topic id="forms-cloud-deploy" block="forms" title="Deploy the server" group="Cloud" keywords="Cloud Deployment,Start,Access" -->
-
-Cloud is not installed separately; it is deployed together with the Server. One deployment provides the API, the Admin and the member-facing Cloud pages.
-
-## Start
-
-Run the Compose file for your architecture from the repository root:
-
-```bash
-# x86_64
-docker compose -f docker-compose-x86.yml up -d
-
-# arm64
-docker compose -f docker-compose-arm.yml up -d
-```
-
-- **Requirements**: Docker and Docker Compose; at least 4 GB of free memory, with more headroom when OnlyOffice, draw.io and browser automation run at the same time; timezone defaults to `Asia/Shanghai` — edit the `TZ` value of the services in the compose file for another timezone.
-- **First start**: builds the Server image and generates the frontend static files, which takes a while. Afterwards check the containers: the Server health check should pass and the web container should be serving pages.
-- **Data directory**: the database, workspaces, uploads, OnlyOffice data and browser caches live under `config/data/` (the online-update release directory defaults to `config/data/releases` as well). Back up the database and the whole `config/data/` before upgrading or migrating.
-
-## Access
-
-- **Members (Cloud)**: `http://<host>:18001/`.
-- **Administrators (Admin)**: `http://<host>:18000/`. Access and sign-in requirements are covered in [Admin Deployment](topic:forms-admin-deploy).
-- The Login button in Admin → User Accounts automatically uses the Cloud page port.
-
-## Ports
-
-| Service | Default port | Notes |
-| --- | --- | --- |
-| Server / API / Admin | 18000 | Overridable with `WUNDER_HOST` / `WUNDER_PORT`; when changing it, update the web container's reverse proxy and the access URLs too |
-| Cloud pages | 18001 | Overridable with `NGINX_PORT`; a dedicated web container serves the static files and proxies `/wunder` and WebSocket upgrades to the Server |
-| Sandbox | 9001 | Internal to the container network; not published on the host |
-| OnlyOffice | 18080 | Online editing for Word, spreadsheets and presentations |
-| draw.io | 18081 | Online editing for flowcharts |
-| extra-mcp | 18004 | Extra MCP service entry |
-| PostgreSQL | 5432 | Bound to `127.0.0.1` only |
-
-- The Cloud build output is served read-only by a dedicated web container; the Server process does not host it.
-- A small single-host deployment can switch the storage backend to SQLite (`WUNDER_STORAGE_BACKEND=sqlite`) and drop the PostgreSQL container, at the cost of different concurrent-write and backup behaviour.
-
-## Post-deploy setup
-
-1. Confirm the administrator login method and restrict access to port 18000 as described in [Admin Deployment](topic:forms-admin-deploy). For public or HTTPS access, configure the reverse proxy to forward `/`, `/wunder` (including WebSocket upgrade) and `/docs`, and raise its upload limit for large files.
-2. Open System Settings in the Admin and check Allow user registration; adjust OnlyOffice, draw.io, CORS and related settings as needed.
-3. Open Model Config, add a chat model (LLM) and set it as default; add embedding, speech, image or video models when needed. Chat cannot start without an available default LLM.
-4. Open Org Units and build the organisation tree (up to 4 levels); members choose their unit when registering.
-5. Open Preset Agents, create a template with its model, prompt, tools, approval mode and user-customizable fields, and make it the default. Each member's single agent is created from the bound preset when the account is opened.
-6. Open User Accounts to create or bulk-import accounts, or enable Allow user registration in System Settings; adjust quota, tool allowlist, roles and preset binding as needed.
-7. For Feishu, WeCom, QQ Bot and other channels, connect them under Preset Agents → Channels; publish announcements through System Messages.
-
-Members sign in at `http://<host>:18001/` and start chatting. For the container breakdown and browser requirements see [Cloud Runtime](topic:forms-cloud-runtime); for every Admin panel see [Admin Usage](topic:forms-admin-usage).
-
-<!-- topic id="forms-cloud-runtime" block="forms" title="Cloud runtime" group="Cloud" keywords="Cloud Runtime,What it is made of,Resource floor" -->
+<!-- topic id="forms-cloud-runtime" block="forms" title="Runtime" group="Cloud" keywords="Cloud Runtime,What it is made of,Resource floor" -->
 
 The Cloud is a workbench in a browser and is not a process of its own: a dedicated web container serves the pages read-only, while data, model calls and tool execution live on the Server. Its runtime is therefore one Server deployment.
 
@@ -833,7 +805,7 @@ PostgreSQL 16 starts with compose by default. Small single-host deployments can 
 - Desktop, Android and the CLI can sign in to the same Server as interlinked devices; the Cloud reaches their workspaces and threads through the device selector in the left column. See [Device interlink](topic:capabilities-interlink).
 - Commands and file access in the sandbox reuse the engine, so tool semantics match Desktop; the difference is that execution happens inside a Server container rather than on the user's machine.
 
-<!-- topic id="forms-cli-deploy" block="forms" title="Install the CLI" group="CLI" keywords="CLI Deployment,System requirements,Getting and installing" -->
+<!-- topic id="forms-cli-deploy" block="forms" title="Deployment" group="CLI" keywords="CLI Deployment,System requirements,Getting and installing" -->
 
 `wunder-cli` is the terminal entry point of the same engine. It is a single executable, installs no service, and listens on no port. It can share the desktop install root and configuration, or be built and used on its own.
 
@@ -931,7 +903,7 @@ Replace the executable; `WUNDER_HOME`, configuration and session data are kept. 
 
 See [Desktop Runtime](topic:forms-desktop-runtime) for shared supplements, [CLI Interface](topic:forms-cli-ui) for the terminal UI and [CLI Usage](topic:forms-cli-usage) for commands and workflows.
 
-<!-- topic id="forms-cli-ui" block="forms" title="Terminal controls" group="CLI" keywords="CLI Interface,Main screen,Keys" -->
+<!-- topic id="forms-cli-ui" block="forms" title="Interface" group="CLI" keywords="CLI Interface,Main screen,Keys" -->
 
 The CLI is a keyboard-first full-screen terminal UI: session title and workspace at the top, conversation and tool output in the middle, composer and status bar at the bottom. It shares the engine with the desktop app, so models, tools, skills and session data are the same.
 
@@ -1017,7 +989,7 @@ Each item has a stable ID and typed body. Long output keeps the tail and marks t
 
 See [CLI Runtime](topic:forms-cli-runtime) for configuration, permissions and troubleshooting, and [CLI Usage](topic:forms-cli-usage) for subcommands and slash commands.
 
-<!-- topic id="forms-cli-usage" block="forms" title="Commands and keys" group="CLI" keywords="CLI Usage,Common workflows,First session" -->
+<!-- topic id="forms-cli-usage" block="forms" title="Usage" group="CLI" keywords="CLI Usage,Common workflows,First session" -->
 
 The CLI puts model chat, tool execution and local data in one terminal. This page starts with ready-to-run workflows, then lists subcommands and slash commands.
 
@@ -1189,7 +1161,7 @@ wunder-cli cloud approve <COMMAND_ID> [--yes]
 wunder-cli cloud share off|summary|full
 ```
 
-`share` controls local inbound exposure as an interlink node: `off`, `summary` (status only) or `full`; writes still require approval.
+`share` sets local sharing: `off` disables access, `summary` shares status only and `full` allows workspace and thread access within the granted scope. Authorized operations from Cloud do not prompt individually on the device. See [Interlink permissions](topic:capabilities-interlink).
 
 ## Interactive session and slash commands
 
@@ -1250,7 +1222,7 @@ Long text and command output are capped with the tail kept and a truncation mark
 
 See [CLI Deployment](topic:forms-cli-deploy) for startup and paths, [CLI Runtime](topic:forms-cli-runtime) for config and permissions, and [CLI Interface](topic:forms-cli-ui) for keys and views.
 
-<!-- topic id="forms-cli-runtime" block="forms" title="Check the runtime" group="CLI" keywords="CLI Runtime,Components,Launch modes" -->
+<!-- topic id="forms-cli-runtime" block="forms" title="Runtime" group="CLI" keywords="CLI Runtime,Components,Launch modes" -->
 
 The CLI runs the engine locally: no server, no GUI process. It shares `WUNDER_HOME`, engine config, SQLite data and `opt/` supplements with the desktop app.
 
@@ -1349,7 +1321,85 @@ The CLI starts with `approval_policy = never` and `sandbox_mode = workspace-writ
 
 See [CLI Deployment](topic:forms-cli-deploy) for setup, [CLI Interface](topic:forms-cli-ui) for the TUI and [CLI Usage](topic:forms-cli-usage) for commands and workflows.
 
-<!-- topic id="forms-admin-ui" block="forms" title="Console panels" group="Admin" keywords="Admin Interface,Navigation overview,Panel groups" -->
+<!-- topic id="forms-admin-deploy" block="forms" title="Deployment" group="Admin" keywords="Admin Deployment,Entry and prerequisites,Deployment steps" -->
+
+The admin console is not a separate application. It is a set of native HTML + JS pages served by the server on the same port as the server API.
+
+## Entry and prerequisites
+
+- **Entry**: open `http://<host>:18000/` in a browser. The port equals the server port, 18000 by default (`WUNDER_HOST` / `WUNDER_PORT` override it).
+- **Prerequisite**: a running server deployment, see [Cloud Deployment](topic:forms-cloud-deploy). Local-only Desktop and CLI do not need the admin console.
+- **Browser**: a recent Chrome, Edge, Firefox or Safari. The console is table- and chart-heavy; narrow screens work but are inefficient, so use at least 1280 px width.
+
+| Path | Purpose |
+| --- | --- |
+| `/` | Admin static pages |
+| `/wunder/*` | Server API and admin endpoints |
+| `/wunder/sync/mcp` | Sync MCP endpoint; reachable only after enabling it in the Sync panel |
+| `/wunder/external/workflows` | External workflow entry (stream URL `/wunder/external/workflows:stream`) |
+| `/docs/` | Embedded manual and API docs |
+
+## Deployment steps
+
+1. Start the server as described in the server deployment docs (Docker Compose or a standalone binary).
+2. Verify port 18000:
+
+   ```bash
+   curl -I http://<host>:18000/
+   curl -s http://<host>:18000/wunder/admin/settings
+   ```
+
+   The first returns HTML; a 401 from an unauthenticated API call is expected.
+3. Open `http://<host>:18000/` and pass the Tree of Life pattern lock.
+4. After login, initialize the console: check System Settings, configure models, create org units and accounts, configure a preset agent, then enable the sync interface or publish updates as needed.
+
+### Login
+
+Use the address and sign-in procedure provided by your administrator on a restricted network. The console can change accounts, models and permissions. Do not expose it to the public internet or rely on the pattern lock alone.
+
+Changing the administrator password can prevent the current pattern screen from signing in. Confirm a supported recovery method with your operator and test it in isolation before making changes. Do not restore a default password to regain access.
+
+## Configuration and data locations
+
+The admin console has no independent config or database; everything reads and writes server storage.
+
+- Server config and storage paths are shared with the cloud frontend; see [Cloud Deployment](topic:forms-cloud-deploy) and [Cloud Runtime](topic:forms-cloud-runtime).
+- Console settings are saved to server config. Items marked "Instant" apply on save; items marked "Restart required" need a server restart.
+- The online update panel shows the release directory at the top; inside the container it defaults to `/app/config/data/releases`. Persist and keep it writable across upgrades.
+- The browser stores only the admin session in `localStorage` (`wunder_admin_auth`), not business data. Static assets are served with `no-store`; refresh after a server update.
+
+## Pre-launch checklist
+
+| Check | How |
+| --- | --- |
+| Access | Restrict access to authorized administrators. Verify sign-out and recovery. |
+| Models | Add and enable an LLM in Models, set it as default; add Embedding, ASR, TTS, Image or Video models if needed |
+| Units and accounts | Build the org tree (max 4 levels) in Org Units; create accounts or enable self-registration in User Accounts |
+| Preset agents | Create and set a default preset in Preset Agents; review customizable fields and visible units |
+| Persistence | Keep the database volume, `config/data/releases`, workspaces and upload dirs on persistent storage |
+| Backup | Back up PostgreSQL (or the SQLite file) and data directories regularly; stop the server before restoring |
+| Monitoring | Open Internal Status and check CPU, memory, disk, logs, workspace usage, tool heatmap and thread status |
+
+## Upgrade and rollback
+
+- Upgrade the server image or binary and restart; admin pages ship with the server and need no separate build or install.
+- Back up the database and release directory before upgrading. Roll back to the matching server version and data snapshot, not just page files.
+- Admin pages are not cached. If old pages appear after an upgrade, force-refresh and clear site data.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Page unreachable or connection refused | Server stopped or port not mapped; run `curl -I http://127.0.0.1:18000/` on the host and check `WUNDER_PORT` and container mappings |
+| Page loads but APIs return 401 | Session or token expired; refresh and pass the pattern lock again; check that localStorage is not disabled |
+| Sign-in fails | Check server availability. Contact your operator if sign-in settings recently changed. |
+| Unit leader sees almost no menus | Expected: leaders only see User Accounts and Org Units, limited to their own unit |
+| Saving settings fails | Check backend permission and config write access; frontend confirmation never replaces server authorization |
+| Login or API fails behind a proxy | Forward `/`, `/wunder/*` and `/docs/`; preserve Host and Authorization headers; point the proxy at 18000 |
+
+See [Admin Runtime](topic:forms-admin-runtime) for components and runtime behavior, [Admin Interface](topic:forms-admin-ui) for panels and [Admin Usage](topic:forms-admin-usage) for task workflows.
+
+<!-- topic id="forms-admin-ui" block="forms" title="Interface" group="Admin" keywords="Admin Interface,Navigation overview,Panel groups" -->
 
 The admin console is the server's governance and debugging backend for administrators and unit leaders; chat happens in desktop, cloud or CLI. The left sidebar has four collapsible groups, the right side shows the active panel, and logout stays at the bottom.
 
@@ -1466,7 +1516,7 @@ On save, Sync and Bindings reports affected users and expected updates. Overwrit
 
 See [Admin Usage](topic:forms-admin-usage) for task workflows, [Admin Deployment](topic:forms-admin-deploy) for login and deployment, and [Admin Runtime](topic:forms-admin-runtime) for runtime behavior and troubleshooting.
 
-<!-- topic id="forms-admin-usage" block="forms" title="Users and agents" group="Admin" keywords="Admin Usage,First-time setup,Accounts and organizations" -->
+<!-- topic id="forms-admin-usage" block="forms" title="Usage" group="Admin" keywords="Admin Usage,First-time setup,Accounts and organizations" -->
 
 The console is for administrators and unit leaders: it configures global models, organizations, accounts, preset agents, tools and client releases. Chat happens in the desktop app, cloud frontend or CLI. The workflows below are ordered as you would perform them.
 
@@ -1481,6 +1531,8 @@ The console is for administrators and unit leaders: it configures global models,
 7. **Publish a system message** (optional): fill title and body, check Push to users on sign-in, then Save and push.
 
 ## Accounts and organizations
+
+To grant file or thread access to a signed-in device, open **User management → Devices** and follow [Interlink permissions](topic:capabilities-interlink).
 
 ### Create or import users
 
@@ -1553,85 +1605,7 @@ In Debug Panel fill `user_id` (leave `session_id` empty to create one), pick a m
 - **No standalone panels for user-level scheduled tasks, channels or long-term memory**: scheduled tasks and channels are configured as preset-agent templates; long-term memory is maintained by tools in conversation.
 - **No separate process or database**: see [Admin Deployment](topic:forms-admin-deploy) and [Admin Runtime](topic:forms-admin-runtime) for deployment and troubleshooting, and [Admin Interface](topic:forms-admin-ui) for each panel.
 
-<!-- topic id="forms-admin-deploy" block="forms" title="Set up access" group="Admin" keywords="Admin Deployment,Entry and prerequisites,Deployment steps" -->
-
-The admin console is not a separate application. It is a set of native HTML + JS pages served by the server on the same port as the server API.
-
-## Entry and prerequisites
-
-- **Entry**: open `http://<host>:18000/` in a browser. The port equals the server port, 18000 by default (`WUNDER_HOST` / `WUNDER_PORT` override it).
-- **Prerequisite**: a running server deployment, see [Cloud Deployment](topic:forms-cloud-deploy). Local-only Desktop and CLI do not need the admin console.
-- **Browser**: a recent Chrome, Edge, Firefox or Safari. The console is table- and chart-heavy; narrow screens work but are inefficient, so use at least 1280 px width.
-
-| Path | Purpose |
-| --- | --- |
-| `/` | Admin static pages |
-| `/wunder/*` | Server API and admin endpoints |
-| `/wunder/sync/mcp` | Sync MCP endpoint; reachable only after enabling it in the Sync panel |
-| `/wunder/external/workflows` | External workflow entry (stream URL `/wunder/external/workflows:stream`) |
-| `/docs/` | Embedded manual and API docs |
-
-## Deployment steps
-
-1. Start the server as described in the server deployment docs (Docker Compose or a standalone binary).
-2. Verify port 18000:
-
-   ```bash
-   curl -I http://<host>:18000/
-   curl -s http://<host>:18000/wunder/admin/settings
-   ```
-
-   The first returns HTML; a 401 from an unauthenticated API call is expected.
-3. Open `http://<host>:18000/` and pass the Tree of Life pattern lock.
-4. After login, initialize the console: check System Settings, configure models, create org units and accounts, configure a preset agent, then enable the sync interface or publish updates as needed.
-
-### Login
-
-Use the address and sign-in procedure provided by your administrator on a restricted network. The console can change accounts, models and permissions. Do not expose it to the public internet or rely on the pattern lock alone.
-
-Changing the administrator password can prevent the current pattern screen from signing in. Confirm a supported recovery method with your operator and test it in isolation before making changes. Do not restore a default password to regain access.
-
-## Configuration and data locations
-
-The admin console has no independent config or database; everything reads and writes server storage.
-
-- Server config and storage paths are shared with the cloud frontend; see [Cloud Deployment](topic:forms-cloud-deploy) and [Cloud Runtime](topic:forms-cloud-runtime).
-- Console settings are saved to server config. Items marked "Instant" apply on save; items marked "Restart required" need a server restart.
-- The online update panel shows the release directory at the top; inside the container it defaults to `/app/config/data/releases`. Persist and keep it writable across upgrades.
-- The browser stores only the admin session in `localStorage` (`wunder_admin_auth`), not business data. Static assets are served with `no-store`; refresh after a server update.
-
-## Pre-launch checklist
-
-| Check | How |
-| --- | --- |
-| Access | Restrict access to authorized administrators. Verify sign-out and recovery. |
-| Models | Add and enable an LLM in Models, set it as default; add Embedding, ASR, TTS, Image or Video models if needed |
-| Units and accounts | Build the org tree (max 4 levels) in Org Units; create accounts or enable self-registration in User Accounts |
-| Preset agents | Create and set a default preset in Preset Agents; review customizable fields and visible units |
-| Persistence | Keep the database volume, `config/data/releases`, workspaces and upload dirs on persistent storage |
-| Backup | Back up PostgreSQL (or the SQLite file) and data directories regularly; stop the server before restoring |
-| Monitoring | Open Internal Status and check CPU, memory, disk, logs, workspace usage, tool heatmap and thread status |
-
-## Upgrade and rollback
-
-- Upgrade the server image or binary and restart; admin pages ship with the server and need no separate build or install.
-- Back up the database and release directory before upgrading. Roll back to the matching server version and data snapshot, not just page files.
-- Admin pages are not cached. If old pages appear after an upgrade, force-refresh and clear site data.
-
-## Troubleshooting
-
-| Symptom | Cause and fix |
-| --- | --- |
-| Page unreachable or connection refused | Server stopped or port not mapped; run `curl -I http://127.0.0.1:18000/` on the host and check `WUNDER_PORT` and container mappings |
-| Page loads but APIs return 401 | Session or token expired; refresh and pass the pattern lock again; check that localStorage is not disabled |
-| Sign-in fails | Check server availability. Contact your operator if sign-in settings recently changed. |
-| Unit leader sees almost no menus | Expected: leaders only see User Accounts and Org Units, limited to their own unit |
-| Saving settings fails | Check backend permission and config write access; frontend confirmation never replaces server authorization |
-| Login or API fails behind a proxy | Forward `/`, `/wunder/*` and `/docs/`; preserve Host and Authorization headers; point the proxy at 18000 |
-
-See [Admin Runtime](topic:forms-admin-runtime) for components and runtime behavior, [Admin Interface](topic:forms-admin-ui) for panels and [Admin Usage](topic:forms-admin-usage) for task workflows.
-
-<!-- topic id="forms-admin-runtime" block="forms" title="Troubleshooting" group="Admin" keywords="Admin Runtime,Components,Requirements" -->
+<!-- topic id="forms-admin-runtime" block="forms" title="Runtime" group="Admin" keywords="Admin Runtime,Components,Requirements" -->
 
 The admin console is native HTML + JS pages served by the server. It has no separate process, port, database or build step. All reads and writes go through same-origin `/wunder/*` APIs into server storage.
 
@@ -1712,6 +1686,42 @@ A wrong address may still save; failures then appear as timeouts in Multimodal D
 
 See [Admin Interface](topic:forms-admin-ui) for panels, [Admin Usage](topic:forms-admin-usage) for workflows and [Admin Deployment](topic:forms-admin-deploy) for login and deployment details.
 
+<!-- topic id="forms-troubleshooting" block="forms" title="Troubleshooting" group="Support" keywords="Failed messages, missing files and stalled tasks,The first message fails,A message is queued or a task seems stuck" -->
+
+## The first message fails
+
+- **On your device**: Check which model the thread uses. Compare the endpoint, model ID and key with the provider's instructions. The ID may differ from the display name. Save and try a short text message. See [Desktop settings](topic:forms-desktop-usage) or [Android instructions](topic:forms-android-usage).
+- **In a browser**: Open the address your team supplied and check that you can still sign in. If no models are available, access is denied or your quota is exhausted, ask an administrator to check [access and quota](topic:concepts-quota-and-token-usage). Never paste a private key in chat.
+- **Text works but media fails**: Try a small image or short recording. Text support doesn't imply [vision](topic:tools-read-image) or [audio input](topic:tools-read-audio). If you just need a transcript, check whether [Speech to Text](topic:tools-multimodal-generation) is configured.
+
+## A message is queued or a task seems stuck
+
+1. Return to the thread where you sent the message. For a pending approval, review the operation and files involved. For a question, submit your selection. A queued message won't resolve either prompt.
+2. If the task is running, check the latest tool output. Long commands and subtasks may still be active. Switching threads or closing a page doesn't confirm cancellation.
+3. After reconnecting, check the end of the original thread and the destination file. Don't resubmit a job that already wrote a file or sent a message. To cancel, stop the task in its thread and inspect any changes. Stopping doesn't undo completed actions.
+
+See [Running, waiting and idle states](topic:concepts-presence-and-runtime).
+
+## Chat works but the agent can't read a file
+
+1. Check the device, account, agent and working directory. Files with the same name can exist in different folders. In Cloud, [verify the upload](topic:forms-cloud-usage). On Android, choose the file again and check which item you granted access to.
+2. Ask the agent to “List just the file names in the current directory”. If the file isn't there, switch to the correct [workspace](topic:concepts-workspaces) or copy only that file into it.
+3. If the file is listed but unreadable, try a small plain text copy. If that works, check the original for encryption, damage or a format requiring conversion. For permission errors, narrow the request instead of granting access to an entire drive.
+
+## The reply says the file was saved but it's missing
+
+- Ask “Don't regenerate the file. Report its relative path and size, then read back the first two lines.” A text reply or code sample alone doesn't confirm a write.
+- Refresh the folder in the workspace **used for the task** and search subfolders by name. Download cloud files to your device. On Android, app storage may differ from Downloads.
+- Compare contents and modification times before replacing anything. If you need to repeat a job, save it under a new name. See [Reading and writing files](topic:tools-workspace-files).
+
+## An existing chat ignores a change to preferences
+
+Compare the same message in a new thread. The initial instructions and memories already supplied to an existing thread aren't rewritten on each change. To adjust just this task, add the instruction in the current thread. See [Memory](topic:concepts-memory) and [Prompts and skills](topic:concepts-prompt-and-skills).
+
+## Asking for help
+
+Include the app version, operating system, time of failure, last successful step and exact error. Reproduce with a non-sensitive sample. Crop screenshots and hide accounts, keys, QR codes, addresses and document contents. Back up your data before clearing storage or uninstalling.
+
 <!-- topic id="tools-index" block="tools" title="Tools Overview" group="Overview" keywords="Tools Overview,Find a tool by task,Tool names at a glance" -->
 
 Describe the goal, the file or URL, and the result you expect in plain language; the agent chooses the right tool. Expand "Work process" during a run to see which tool was called, its arguments, and the result. The pages below help confirm capability boundaries, check tool availability, or name a specific tool when needed.
@@ -1726,7 +1736,8 @@ Describe the goal, the file or URL, and the result you expect in plain language;
 | Read the body of a known public URL or JSON and summarize it | [Web Fetch](topic:tools-web-fetch) |
 | Open pages, log in, click, fill forms, wait for dynamic content, upload files, take screenshots | [Browser](topic:tools-browser) |
 | View screenshots, photos, GIFs or videos; extract frames, contact sheets, compare versions, read numeric stats | [Image Reader](topic:tools-read-image) |
-| Generate speech, transcribe recordings, listen to tone or music, generate or edit images, generate videos | [Multimodal Generation](topic:tools-multimodal-generation) |
+| Listen to tone, music or background sounds in recordings and videos, compare clips | [Audio Reader](topic:tools-read-audio) |
+| Generate speech, transcribe recordings, generate or edit images, generate videos | [Multimodal Generation](topic:tools-multimodal-generation) |
 | Operate the local desktop: click, type, scroll, drag, observe the screen | [Desktop Control](topic:tools-desktop-control) |
 | Split work across temporary subagents, send follow-ups, wait, stop, collect results | [Subagent Control](topic:tools-subagent-control) |
 | Have the agent create task threads, switch, go back to a parent, rename, archive or restore | [Thread Control](topic:tools-thread-control) |
@@ -1756,7 +1767,7 @@ You do not need these names day to day; describing the task is enough. Use them 
 | Web Fetch | `web_fetch` | [Web Fetch](topic:tools-web-fetch) |
 | Browser | `browser` (old `browser_*` names cannot be called) | [Browser](topic:tools-browser) |
 | Image Reader | `read_image` | [Image Reader](topic:tools-read-image) |
-| Listen to Audio | `read_audio` | [Audio Listening](topic:tools-multimodal-generation) |
+| Audio Reader | `read_audio` | [Audio Reader](topic:tools-read-audio) |
 | Speech Generation | `generate_speech` | [Multimodal Generation](topic:tools-multimodal-generation) |
 | Speech to Text | `transcribe_speech` | [Multimodal Generation](topic:tools-multimodal-generation) |
 | Image Generation | `generate_image` (legacy name `绘图生成` remains an alias) | [Multimodal Generation](topic:tools-multimodal-generation) |
@@ -1775,7 +1786,7 @@ Extensions register names from configuration: skills, MCP tools and knowledge ba
 - Tools must be selected in the agent's settings. Changes apply to newly created threads; existing threads keep their original tool set.
 - The browser needs both the browser tool and the browser runtime switches enabled. wunder Desktop and wunder CLI bundle the browser runtime; wunder Android uses the system WebView; wunder Server and wunder Cloud are configured by an administrator.
 - Image reading, desktop control, phone control and Android screen capture need a model with vision support. When the model explicitly declares no image support, these tools are filtered out.
-- The audio-listening tool is off by default and must be selected separately in agent settings. The active chat model must have "supports hearing" enabled, and on wunder Server an administrator must also enable the built-in tool.
+- [Audio Reader](topic:tools-read-audio) is off by default and must be enabled in agent settings. The active chat model must support audio input, and on wunder Server an administrator must also enable the built-in tool.
 - Speech generation, speech-to-text, image generation and video generation require a model of the matching type configured first, then selected for the agent. Without such a model the tool does not appear.
 - Desktop control is available only on local surfaces, wunder Desktop and wunder CLI, on Windows or Linux/X11. Pure Wayland sessions cannot capture frames. wunder Server and wunder Cloud have no access to this machine's screen; wunder Android uses phone control instead of desktop control.
 - The goal tool is injected automatically by the session runtime and does not appear in wunder Desktop's tool selector. Thread control is also an internal system tool on wunder Desktop; use the thread list directly. On wunder Cloud, wunder Server and wunder CLI, administrators decide whether to expose it.
@@ -2101,7 +2112,7 @@ Every action is strictly validated; cross-action fields are rejected with a hint
 
 <!-- topic id="tools-read-image" block="tools" title="Image Reader" group="Multimodal" keywords="Image Reader,Typical requests,Pictures in the conversation" -->
 
-Image Reader reads local images, screenshots, design drafts, GIFs and videos by path and brings the picture into the current conversation for the model to understand. It is not a networked image fetcher: the path must point inside the current workspace or an allowed local location. To modify an image (replace a background, remove objects, inpaint, upscale), use Image Generation under [Multimodal Generation](topic:tools-multimodal-generation). For a text transcript use speech-to-text; to judge tone, music or ambient sound use the audio-listening tool.
+Image Reader reads local images, screenshots, design drafts, GIFs and videos by path and brings the picture into the current conversation for the model to understand. It is not a networked image fetcher: the path must point inside the current workspace or an allowed local location. To modify an image (replace a background, remove objects, inpaint, upscale), use Image Generation under [Multimodal Generation](topic:tools-multimodal-generation). For a text transcript use speech-to-text; to judge tone, music or ambient sound use [Audio Reader](topic:tools-read-audio).
 
 ## Typical requests
 
@@ -2140,26 +2151,50 @@ A contact sheet samples the whole clip uniformly into at most 16 frames, at most
 - **Stats look different from expectation**: stats are computed inside the crop region; use `stats_only` for precise numeric checks without spending vision budget.
 - **Model has no vision**: when the active model explicitly rejects image input, Image Reader is filtered or refused. Switch to a vision model or process the content as text first.
 
+<!-- topic id="tools-read-audio" block="tools" title="Audio Reader" group="Multimodal" keywords="Audio Reader,Listen to a recording,Select or compare clips" -->
+
+Audio Reader (`read_audio`) sends the sound of a selected clip to the current chat model. Use it for tone, rhythm or ambient sounds. For a transcript or subtitles, use [Speech to Text](topic:tools-multimodal-generation). For video frames, use [Image Reader](topic:tools-read-image).
+
+## Listen to a recording
+
+1. In model settings, enable **Audio** for a language model that accepts native audio input. Connections using the Anthropic Messages protocol don’t support this tool.
+2. Audio Reader is off by default. Enable it in the agent’s tool settings, save and start a new thread. On Cloud, an administrator must also enable it under **Built-in tools**.
+3. Put a recording in the current [workspace](topic:concepts-workspaces). Substitute its filename in this message and send it:
+
+> Listen to the first 15 seconds of recording.m4a. List the background sounds and the time each one starts. Mark anything you can’t hear clearly.
+
+The tool reports the actual start and end times. The model hears only that clip. With a remote model, the clip goes to the model provider with the next request. Chat history keeps only the path and time range. Specify the clip again to replay it.
+
+## Select or compare clips
+
+- **Video soundtrack**: “Listen only to seconds 12.5 through 23 of clip.mp4 and mark where the music fades out.” The tool uses FFmpeg to read the first audio track, not the picture.
+- **Compare two clips**: “Compare seconds 0–10 and 30–40 of recording.m4a. Describe changes in speech rate and pauses.” Each round allows two clips. Send another message for a third.
+- **Keep listening**: Each clip lasts at most 60 seconds. If more audio remains, `next_start` gives the next starting point. Say “Continue listening from where you stopped.”
+
+## Files and time ranges
+
+`path` must point to an accessible local audio or video file, not a URL. Both `start` and `end` are measured in seconds from the beginning of the file and accept decimals. The default start is 0. Without an end time, the tool reads up to 60 seconds. Each clip must be 0.025 to 60 seconds long.
+
+If the tool can’t read the sound, check that the file is in the current workspace, plays correctly and has an audio track. Try a short clip starting at 0 to rule out a start time beyond the end of the file.
+
 <!-- topic id="tools-multimodal-generation" block="tools" title="Generation" group="Multimodal" keywords="Multimodal Generation,Typical requests,Artifacts and confirmation" -->
 
-This group generates and listens to media: reading text aloud as speech, transcribing recordings, letting the model listen to a clip directly, generating or editing images, and generating short videos. Each depends on a matching model type. Configure the model and select the tool first, then describe what you need in the conversation.
+Describe what you want to generate in chat, or specify the recording to transcribe. For tone, music or background sounds, use [Audio Reader](topic:tools-read-audio).
 
 | Tool | Use | Prerequisite |
 | --- | --- | --- |
 | Speech Generation `generate_speech` | Narration, announcements, accessibility playback; can clone a voice from reference audio | A configured text-to-speech (TTS) model |
 | Speech to Text `transcribe_speech` | Meeting recordings and voice messages into text, optionally with timestamps or subtitle formats | A configured speech-recognition (ASR) model |
-| Audio Listening `read_audio` | Hear tone, music or ambient sound directly; no transcription | The active model has "supports hearing" enabled and the listening tool is selected separately in agent settings |
 | Image Generation `generate_image` | Text-to-image, or edit, inpaint or restore an existing image | A configured image-generation model |
 | Video Generation `generate_video` | Generate a short video from a prompt | A configured video-generation model |
 
-The audio-listening tool is off by default; on wunder Server an administrator must also enable it as a built-in tool. It requires the active chat model to accept native audio and does not support Anthropic-protocol connections. After changing an agent's tools, start a new thread for the change to take effect. Generation tools only appear when a model of the matching type is configured.
+Configure a model of the matching type in model settings, then enable the tool in agent settings. Save and start a new thread to apply the change.
 
 ## Typical requests
 
 - "Read this announcement aloud as speech, save it to `deliverables/notice.mp3`, and speak a little faster."
 - "Clone the voice from `voice/ref.wav` and read the opening line below; the reference text is 'Welcome to this episode'."
 - "Transcribe `meeting.m4a`, mixed Chinese and English, and output the content as timestamped SRT subtitles."
-- "Listen to the first 15 seconds of `calls/part1.m4a` and judge whether the caller sounds calm or anxious."
 - "Generate a 1024x1024 cover, dark blue tech style, no text, saved to `deliverables/cover.png`."
 - "Replace the background of `photos/team.png` with a night city while keeping the people unchanged; change only the background."
 - "Inpaint the area indicated by this mask; white regions should become grass." (supply the original image and `mask_path`)
@@ -2171,28 +2206,25 @@ The three generation tools write into the current workspace. An explicit output 
 
 Image Generation refuses to overwrite an existing path by default and only overwrites when `overwrite` is explicitly enabled. Paths pointing to directories, escaping the workspace, or matching an input image are rejected. When an output format is specified it must agree with the path suffix. An empty `seed` is randomized and returned in the receipt; pass it back next time to reproduce the same image.
 
-Speech-to-text writes nothing and returns recognized text plus the raw response. The listening tool returns the audio clip and its audible start and end times on first use. Since each clip lasts at most 60 seconds, longer audio returns `next_start` for the next segment. The audio clip is sent to the current model provider only with the next model request; chat history keeps only the path and time range, so call again to listen again.
+Speech to Text returns the transcript and the raw response without saving a file. To keep subtitles, give a filename in chat and ask to save them.
 
 ## Parameters at a glance
 
 - **Speech Generation**: `text` is required and cannot be blank after trimming; optional `path`, `model_name`, `voice`, `instructions`, `response_format`, `speed`. For voice cloning, supply a workspace reference audio path `reference_path` or a direct URL/path `ref_audio`, together with `ref_text`. `ref_text` without reference audio errors, and an empty reference audio errors immediately. Leave the voice parameters empty to keep the model's fixed voice across segments. Extra model-specific parameters go in `model_specific_params` as a JSON object.
 - **Speech to Text**: provide either `path` (workspace audio path) or `source_public_path`; the file must exist and be a regular file. Optional `model_name`, `language`, `prompt`, `response_format` (json, text, verbose_json, srt, vtt and similar), `temperature`, `filename`, `content_type`.
-- **Audio Listening**: `path` is required and must be a local audio or video file, not a network URL; `start` defaults to 0 seconds and accepts decimals; `end` defaults to 60 seconds from the start when omitted. Each clip lasts 0.025 to 60 seconds, with at most two clips per round. FFmpeg extracts the first audio track.
 - **Image Generation**: `prompt` is required; optional `path`, `model_name`, `size` such as 1024x1024, `output_format` (png/jpeg/webp), `negative_prompt`, `num_inference_steps`, `guidance_scale`, `seed`, `overwrite`. For edits, put input images in the `input_paths` array (first is primary) and describe only the change in `prompt`. Inpainting uses `mask_path` where white means regenerate and must match the primary image size; extra references use `reference_path` together with `input_paths`. The legacy `input_path` still works but cannot be combined with `input_paths`. Size must have both sides divisible by 16, short side at least 32, and long side within the model limit (1024x1024 by default, raised in model configuration); oversized requests are scaled down with a warning. Do not pass `size` for upscaling or detail restoration; keep the original dimensions.
 - **Video Generation**: `prompt` is required; optional `path`, `model_name`, `size`, `seconds`, `fps`, `num_frames`, `negative_prompt`, `num_inference_steps`, `guidance_scale`, `guidance_scale_2`, `boundary_ratio`, `flow_shift`, `seed`, `enable_frame_interpolation`. Video generation runs synchronously and takes longer than images.
 
 ## When something goes wrong
 
-- **Tool unavailable**: confirm a model of the matching type is configured and the current agent selected the tool; on wunder Server an administrator must also enable it under built-in tools. For audio listening also check "supports hearing" and whether the connection protocol is unsupported.
+- **Tool unavailable**: confirm a model of the matching type is configured and the current agent selected the tool; on wunder Server an administrator must also enable it under built-in tools.
 - **Empty text or prompt**: fill in the content and retry. Long text is not truncated by the platform; the upstream provider returns a length error, so split it yourself.
 - **Reference audio and text mismatch**: confirm the reference audio exists, is non-empty and accessible; reference text without audio, or audio without the required settings, errors.
-- **Source audio missing, empty or has no track**: use a local file, make sure it is not a video without audio or protected audio, and pass a path rather than a network URL.
-- **Both clips in this round are used up**: listen in a later round, or extract the needed segment first.
 - **Image size rejected**: adjust to the suggested size with both sides multiples of 16; the result reports the actual size and its source.
 - **Image generation failure without throwing**: the failure result includes the model, mode, size, input image and failure summary; fix the parameters accordingly. Retryable failures such as a busy provider or timeout may work with a smaller scope; invalid parameters or an unconfigured model need configuration changes. Do not loop on the same request.
 - **Mask or reference image error**: the mask must match the primary image size and is only valid with input images; a standalone `reference_path` or mixing it with `input_path` errors.
 - **Artifact missing**: check the workspace used during execution; without a path, look under `temp/generated_media/` by type and timestamp. Give an explicit path for deliverables.
-- **Slow or expensive generation**: call once per task and adjust parameters after a failure. Use [Image Reader](topic:tools-read-image) to inspect images, Audio Listening for sound, and Speech to Text when only text is needed.
+- **Slow or expensive generation**: call once per task and adjust parameters after a failure. Use [Image Reader](topic:tools-read-image) to inspect images, [Audio Reader](topic:tools-read-audio) for sound, and Speech to Text when only text is needed.
 
 <!-- topic id="tools-desktop-control" block="tools" title="Control" group="Desktop" keywords="Desktop Control,When it is available,Typical requests" -->
 
@@ -2566,13 +2598,13 @@ An agent can run several threads. Each has its own conversation and activity his
 
 ## Pick up yesterday’s work
 
-1. Check the device, account, workspace and agent. Look for the title or last activity in the conversation list. Restore the conversation from the archive if you archived it.
+1. Return to the same device, account and workspace. Find the thread by title or last activity. Restore the conversation from the archive if you archived it.
 2. Read the latest request, run status and output filename. Load earlier messages as needed. A partial view of a long conversation does not mean earlier work was lost.
 3. Try “Continue with the copy we just made. Check its name and list the changes you would make to paragraph two before editing.” If you switched devices, confirm you can still access the file.
 
 ## Start a separate task
 
-Include the materials and constraints you want to carry over. A new thread does not automatically include the other conversation. Give parallel tasks separate output folders. Independent conversations can still edit the same file. See [parallel threads](topic:concepts-core-multithreading).
+Click + beside the workspace name to start a thread. Include the materials and constraints you want to carry over. A new thread does not automatically include the other conversation. Give parallel tasks separate output folders. Independent conversations can still edit the same file. See [parallel threads](topic:concepts-core-multithreading).
 
 ## Read the activity history
 
@@ -2633,7 +2665,7 @@ Check the context or usage indicator in the conversation. Long attachments, past
 
 ## Save a preference
 
-Choose an agent and say “Remember to use YYYY-MM-DD for dates in exported spreadsheets.” After the agent confirms, open **Settings → Memory Fragments** in Desktop, Android or Cloud and check what was saved. The agent needs permission to use [memory management](topic:tools-memory-manager).
+In a thread, say “Remember to use YYYY-MM-DD for dates in exported spreadsheets.” After the agent confirms, open **Settings → Memory Fragments** in Desktop, Android or Cloud and check what was saved. The agent needs permission to use [memory management](topic:tools-memory-manager).
 
 Keep one preference per memory. Put one-off instructions in the conversation. Keep original files and full reference material in a [workspace](topic:concepts-workspaces) or knowledge base. Store only short reminders for future work in memory. Keep passwords and API keys in credential settings.
 
@@ -3100,87 +3132,6 @@ Verification differs by platform: some use a configured verification token, some
 - Desktop and CLI do not go through the channel layer: Desktop calls the engine natively, and CLI uses its own entry point.
 
 The WeChat-specific setup and troubleshooting steps are on [WeChat iLink Channel](topic:capabilities-weixin-channel).
-
-<!-- topic id="capabilities-interlink" block="capabilities" title="Interlink" group="Integrations" keywords="Interlink,First access from Cloud,States and permissions" -->
-
-Desktop and Android are offline-capable local workbenches first. After signing in to the Server, they reach Cloud agents and threads without opening a local port. Once the user explicitly enables local sharing, Cloud can view and operate that device's workspaces and threads through the Server relay, within the granted scope. The CLI offers the same capability for manual and scripted use.
-
-Use these entry points when accessing a local workspace, thread, or file from Cloud or another device. To use Cloud threads on the local machine only, sign in to the same account; local sharing can stay off.
-
-## First access from Cloud
-
-1. On the target Desktop or Android device, open Settings → Account and sign in to the same Server with the same account. Stop here if you only need Cloud threads locally.
-2. Turn on "Allow remote access to this device" to share only the device summary. To let Cloud read files and threads, also turn on "Share workspaces and threads". Keep the target device running and online.
-3. In Cloud, select the device at the top of the sidebar, then choose a workspace. Open an existing thread to view it, or click "+" next to a workspace to create one. Interlink actions and remote thread turns no longer wait for per-item confirmation on the device; the target device can still stop a thread at any time.
-4. If access fails, refresh under Settings → My devices in Cloud and check the connection and interlink switches. If it says an administrator disabled interlink, contact the administrator; if the device is offline, check the two switches on the target device first.
-
-After an upgrade, older sessions cannot distinguish automatic sharing from explicit user authorization; choose again on the local device. Turning local remote access off and on again starts from the summary. Interlink records disabled by an older Server are treated as administrator-disabled and must be restored by an administrator first.
-
-## States and permissions
-
-| State | Meaning |
-| --- | --- |
-| Signed in | Can access Cloud resources |
-| Tunnel online | The device is connected and may share only the summary |
-| Operation authorized | Whether a specific write or execute is allowed |
-
-Effective permission is the intersection of the local sharing scope, the Cloud user switches, and the administrator's capability ceiling. Re-enabling interlink as an administrator does not turn on switches the user has turned off. Changing permission triggers a reconnect.
-
-## Device status
-
-`online` is idle and available, `busy` is executing, `away` is connected but idle, `reconnecting` is recovering from a drop, and `offline` is disconnected. The Server records login sessions, tunnel connections, and available capabilities separately, so the three may disagree.
-
-## Capabilities
-
-| Capability | Description |
-| --- | --- |
-| Workspace visibility | Local workspaces appear in Cloud as a shadow projection of metadata summaries (thread list, directory-tree summary, scheduled tasks, usage). File contents are not mirrored; they are fetched on demand through the tunnel. |
-| Cloud controls local | Signed-in interlink operations and remote thread turns skip per-item approval. Local sharing, administrator capability grants, local tool permissions, and audit logging still apply. |
-| Local controls Cloud | Desktop, Android, and CLI treat Cloud as a peer node: switch device, browse Cloud threads, send messages, and read event streams. |
-| Devices | My devices lists Desktop, Android, and CLI, excluding browser login sessions. Signing in does not mean the tunnel is online. |
-
-## Entry points
-
-| Form | Entry |
-| --- | --- |
-| Desktop | Settings → Account manages local sharing; switch between local and Cloud in the sidebar; view and stop local threads. |
-| Android | Settings → Account manages local sharing; the sidebar can switch to Cloud threads, while the file panel stays local. Other devices show status only; operate them from Cloud. |
-| Cloud | Switch devices at the top of the sidebar; workspaces, threads, and directories follow the selection. Settings → My devices manages connection, stops interlink, or clears the Cloud shadow. |
-| Admin | User Management → Device Interlink shows login and connection status, adjusts capability ceilings, or disables interlink. Remote file changes require "Modify files" to be allowed first. |
-| CLI | `cloud` subcommands: `devices`, `ws`, `threads`, `thread`, `send`, `watch`, `audit`, `approve`; `cloud status` summarizes tunnels, pending approvals, other devices, and usage. |
-
-## Levels and approval
-
-| Level | Operations | When Cloud controls local |
-| --- | --- | --- |
-| Read-only | Device summary, shadow refresh, workspace list/search/read, thread list and details | No approval |
-| Read-only binary | Read binary files | No approval; audited |
-| Session | Create thread, send message, cancel, answer | No per-item approval; remote thread turns temporarily use full-auto approval |
-| Workspace write | Write, create directory, move, copy, delete | No per-item approval; administrator must still grant the capability |
-| Execute | Allowlisted command execution, spawning subagents | No per-item approval; administrator must still grant the capability |
-
-Full-auto approval and execution policy for a remote thread turn apply only to that turn and do not change local agent settings. The thread can still use only tools and capabilities granted locally and by the administrator; command allowlists, path checks, and workspace write backups remain in effect. Workspace writes are backed up under `workspace/.interlink_backup/<command id>/` (last 50 generations), and results include before-and-after checksums. Execution is off by default in the device capability set and requires explicit administrator authorization.
-
-## Security boundaries
-
-- **No public entry point**: Reverse tunnel. The local device only opens an outbound long connection and listens on no port.
-- **Least capability**: Local sharing is off by default. Sharing only the summary prevents remote reads of file and thread contents.
-- **Stop sharing**: Disabling interlink does not sign out or delete uploaded directory summaries. To delete them, stop sharing first, then choose "Clear Cloud shadow" under My devices.
-
-## Disconnects and recovery
-
-Desktop reconnects with backoff. While the Server process keeps running, queued commands that have not been sent are delivered after reconnect; commands already sent or running fail explicitly when the old connection ended, avoiding duplicate operations.
-
-After a Server restart, leftover commands are settled in batches as "server restarted" instead of staying pending indefinitely. Command bodies are not persisted, so parameters are not rebuilt from summaries and writes are not retried automatically. Queries can be restarted; for writes, verify the actual result before retrying.
-
-## Boundaries
-
-- Local and Cloud threads are not merged: interlink is remote operation, not data synchronization.
-- Workspaces are not fully mirrored or bidirectionally synced; there is a metadata projection plus on-demand fetch.
-- No graphical remote desktop; control stops at the engine and file interfaces.
-- No NAT hole punching; all traffic goes through the Server relay, and Desktop and CLI do not connect directly to each other.
-
-Remote file reads return inline results up to 256 KiB; larger files use bounded chunks. Direct Cloud execution has no device data channel, so reads or writes beyond that size must be split. Cloud does not offer binary upload, archive, or batch file operations.
 
 <!-- topic id="capabilities-weixin-channel" block="capabilities" title="WeChat iLink Channel" group="Integrations" keywords="WeChat iLink Channel,Choosing,Create an account" -->
 
@@ -3864,3 +3815,208 @@ Desktop and CLI both cover the systems above. Installation and upgrade steps are
 - Windows 7 interlink nodes do not advertise command execution. Remote control of such a device cannot execute commands, while other file and session operations remain available within the granted scope.
 - Under software rendering, emoji use monochrome glyphs. Body and UI fonts are bundled with the program and do not depend on system fonts.
 - When installation or startup fails on older devices, check the system components and runtime versions listed on the deployment page first.
+
+<!-- topic id="interlink-index" block="interlink" title="Local sign-in" group="Account" keywords="Sign in to Cloud on a local device,Sign in on Desktop,Choose where to work" -->
+
+If you’re already signed in to wunder, go to [Local to Cloud](topic:interlink-local-device) or [Cloud to local](topic:interlink-cloud-control).
+
+## Sign in on Desktop
+
+1. In wunder Desktop, click **Settings** at the bottom left and choose **Account**.
+2. Under **Cloud account**, enter the **wunder Server address** supplied by your administrator, for example `https://cloud.example.com`. Include the protocol and any port. Do not use a model endpoint or the path to a browser sign-in page.
+3. Enter the **Username** and **Password** you use in [Cloud](topic:forms-cloud-usage) and click **Sign in**. Leave both sharing switches off for now.
+
+![Desktop Account settings with the server address, username, password and Sign in button below the fields](art/guide-interlink-login.png)
+*The address shown is an example. When you see Connected and your username, close Settings and switch devices at the top of the sidebar.*
+
+If you only have the browser URL, ask your administrator for the address to use in local apps. The [default deployment](topic:forms-cloud-deploy) can use different ports for the Server and the Cloud website. Enter your password in the sign-in form, never in chat.
+
+## Choose where to work
+
+- **Continue a browser task on your computer**: click **Local** at the top left, choose **Cloud** and open a [Cloud thread](topic:interlink-local-device). No need to share your computer’s files.
+- **Use files on your computer from a browser**: [enable both sharing switches](topic:interlink-cloud-control) in Account on that computer, then select it in Cloud. **Sync basic settings** only syncs preferences such as your theme and avatar, not workspaces.
+
+## Sign in on Android or the CLI
+
+**Android**: open the top-left menu in chat, then **Settings → Account** at the bottom of the drawer. Enter the same server address, username and password, and tap **Sign in**. Check your username, device and connection status under Cloud account.
+
+**CLI**: replace the example address with yours. Run the first command and enter your username and password at the prompts. Run the second to check your sign-in status.
+
+```bash
+wunder-cli cloud login --server https://cloud.example.com
+wunder-cli cloud status
+```
+
+See [CLI usage](topic:forms-cli-usage) for more commands. If sign-in succeeds but files are missing in the browser, check [My devices and sharing](topic:interlink-devices) before changing any model settings.
+
+<!-- topic id="interlink-local-device" block="interlink" title="Local to Cloud" group="Two-way access" keywords="Work on Cloud threads from a local device,1. Switch to the Cloud workspace,2. Pick up the task in a browser" -->
+
+## 1. Switch to the Cloud workspace
+
+After [signing in](topic:interlink-index), close Settings. Click the arrow beside **Local** at the top of the Desktop sidebar and choose **Cloud**. Under **Cloud workspace**, open an existing thread or click **+ on the workspace row** to start a new one.
+
+![Desktop device menu with a check mark next to Cloud rather than Local](art/guide-interlink-local-picker.png)
+*Choose a device: selecting Cloud changes the workspace list.*
+![Plus button beside Cloud workspace showing the New thread tooltip above existing threads](art/guide-interlink-local-cloud-sidebar.png)
+*Start a thread: use the + on the second row, not the one beside the device name.*
+
+**Android**: open the top-left menu in chat and tap the device name at the top of the drawer. Choose **Cloud** in the device picker and open or create a Cloud thread. The phone’s file panel still shows local files. Other local devices show status only. To operate another computer, [select it in the browser](topic:interlink-cloud-control).
+
+## 2. Pick up the task in a browser
+
+Send this message in the new Cloud thread:
+
+> Make a three-line checklist: clear the desk, tidy the bookshelf, water the plants. Put an empty checkbox before each line. Reply only in chat.
+
+1. When the three lines appear, sign in to [Cloud](topic:forms-cloud-usage) in a browser with the same account. Select **Cloud** at the top left.
+2. Find the new thread under **Cloud workspace**, check the list and send “Mark the second item as done.”
+3. Back on Desktop, reopen **that same Cloud thread** and check the updated list. To interrupt a running task, click Stop in that thread.
+
+## 3. Work with files or switch back to Local
+
+When Desktop is on Cloud, **Working directory** shows Cloud files. To use a file from your computer, upload a copy to the Cloud working directory and reference it in the Cloud thread. Tool calls follow the Cloud thread’s approval settings.
+
+To use files that stay on your computer, choose **Local** at the top left and open the local workspace. **Choosing a Cloud model does not move a local thread to Cloud.** Check the device and workspace names to see where a task runs.
+
+<!-- topic id="interlink-cloud-control" block="interlink" title="Cloud to local" group="Two-way access" keywords="Operate a local device from Cloud,1. Enable sharing on the target device,2. Choose a device and workspace in the browser" -->
+
+## 1. Enable sharing on the target device
+
+[Sign in](topic:interlink-index) on the computer or phone you want to use. **Permitted remote actions do not prompt for individual confirmation on the device.** Check the account and scope first. Enable the following only when you need remote access.
+
+1. Open **Settings → Account**. On Android, find the switches under Interlink and sync.
+2. Turn on **Allow remote local access**. This shares a device summary only. Files and thread contents are not yet accessible.
+3. Turn on **Share workspace and threads** as well. Keep the app running and the device online. No inbound port is needed.
+
+![Desktop Account shows Connected and the two orange switches for remote access and workspace sharing](art/guide-interlink-account.png)
+*Check the bottom two switches. Sync basic settings at the top is for preferences only.*
+
+## 2. Choose a device and workspace in the browser
+
+Sign in to [Cloud](topic:forms-cloud-usage) on **the same Server with the same account**. Click the arrow beside **Cloud** at the top left and select your online device. The example uses a demo computer. Expand the target workspace and open a thread or click **+** beside the workspace to start one.
+
+![Cloud device picker showing a green status dot next to the demo computer and an offline CLI device](art/guide-interlink-cloud-picker.png)
+*Choose a computer: select the demo computer marked with a green dot.*
+![The selected computer shows two threads and a plus button next to the document workspace](art/guide-interlink-cloud-workspace.png)
+*Choose a workspace: check the computer name at the top, then start a thread on the workspace row.*
+
+## 3. Verify with a local file
+
+On the target computer, put two different lines of non-sensitive text in `interlink-sample.txt` in the workspace folder. In the browser, check the device and workspace, refresh **Working directory** and look for the file. Send this in the new remote thread:
+
+> Read only interlink-sample.txt in the current working directory. Quote the second line exactly. Do not change any files.
+
+Compare the reply with the original on the computer. Choose **Local** on that computer and open the thread in the same workspace to check the task history. You can also stop a running task there. The file stays local, but its contents may go to the model provider. Interlink does not sync the whole folder to Cloud.
+
+## 4. End remote access
+
+Choosing Cloud in the browser changes the workspace. **It does not turn off sharing.** Turn off **Allow remote local access** on the target device. If it is out of reach, disconnect it in [My devices](topic:interlink-devices). If a workspace is missing or you cannot send a task, check [device status and permissions](topic:interlink-devices).
+
+<!-- topic id="interlink-devices" block="interlink" title="My devices and troubleshooting" group="Device management" keywords="Check connections and stop sharing in My devices,Find the device,Restore access" -->
+
+## Find the device
+
+In Cloud, click your account at the bottom left, open **Settings → My devices** and click **Refresh** at the top right. Find the computer, phone or CLI by name and type. Browser sessions are not listed.
+
+![My devices: the online demo computer can open its remote workspace, while the offline CLI cannot despite allowing connections](art/guide-interlink-cloud-devices.png)
+*Both example devices allow connections. Only the computer on the left is online and ready to open.*
+
+Click **Open remote workspace** to [choose a workspace and send a task](topic:interlink-cloud-control). If the button is unavailable, check the **Access** row first.
+
+## Restore access
+
+| What you see | Next step |
+| --- | --- |
+| Device missing | Check the [server address and username](topic:interlink-index) in Settings → Account on the device. Sign in to the same account as in the browser, then refresh. |
+| Disabled in Cloud | Confirm that you still use the device, then turn on **Allow device connection** on its card. |
+| Disconnected. Check device sharing. | Keep the local app open and online. Check **Allow remote local access**, wait for the connection and refresh. |
+| No workspace access | Check **Share workspace and threads**. The first switch alone can bring the device online without sharing files or threads. |
+| Disabled by administrator, or you can read but cannot act | Ask the administrator to check [device permissions](topic:capabilities-interlink). Permission to read files does not grant permission to send messages or edit files. |
+
+After a disconnect, reopen the original thread and check its latest message and the target file. A task may already have run. Do not immediately repeat a write or deletion.
+
+## Stop access
+
+- **Disconnect temporarily**: stop any tasks you no longer want running. Turn off **Allow device connection** and confirm **Disconnect**. The device stays signed in. You can also turn off **Allow remote local access** on the device itself.
+- **Delete Cloud listings**: stop sharing first and click **Clear snapshot**. The snapshot contains directory, thread and task listings, not a backup of local files. Sharing again can rebuild it.
+- **Retire a device**: verify its name, click **Remove device** and confirm. This signs the device out and disconnects it without deleting local files or threads. Signing in again registers it anew.
+
+<!-- topic id="capabilities-interlink" block="interlink" title="Permissions and security" group="Device management" keywords="Interlink permissions and limits,Check device grants as an administrator,States and permissions" -->
+
+To [use Cloud threads locally](topic:interlink-local-device), just sign in. To [operate a local device from Cloud](topic:interlink-cloud-control), the device must share its workspace, the user must allow connections in Cloud and the administrator must grant the required permissions.
+
+## Check device grants as an administrator
+
+1. In Admin, open **User management → Devices**. Filter by user ID and check the device name and type. Review sign-in and connection status separately.
+2. For viewing, check **Device summary**, **Workspace and thread index** and **Read files and threads**. To start threads or send messages, also check **Control threads**. Direct binary reads and file changes require **Read binary files** and **Modify files** respectively.
+3. Click **Save grants** and confirm. If an administrator disabled interlink for the device, verify the request before choosing **Enable tunnel**. After reconnection, ask the user to refresh [My devices](topic:interlink-devices) and check access.
+
+**Modify files** governs direct file operations. Before granting **Control threads**, also review which tools the agent can use on the device. Remote turns from Cloud do not wait for individual prompts on that device.
+
+After an upgrade, older sessions cannot distinguish automatic sharing from explicit user authorization; choose again on the local device. Turning local remote access off and on again starts from the summary. Interlink records disabled by an older Server are treated as administrator-disabled and must be restored by an administrator first.
+
+## States and permissions
+
+| State | Meaning |
+| --- | --- |
+| Signed in | Can access Cloud resources |
+| Tunnel online | The device is connected and may share only the summary |
+| Operation authorized | Whether a specific write or execute is allowed |
+
+Effective permission is the intersection of the local sharing scope, the Cloud user switches, and the administrator's capability ceiling. Re-enabling interlink as an administrator does not turn on switches the user has turned off. Changing permission triggers a reconnect.
+
+## Device status
+
+`online` is idle and available, `busy` is executing, `away` is connected but idle, `reconnecting` is recovering from a drop, and `offline` is disconnected. The Server records login sessions, tunnel connections, and available capabilities separately, so the three may disagree.
+
+## Capabilities
+
+| Capability | Description |
+| --- | --- |
+| Workspace visibility | Local workspaces appear in Cloud as a shadow projection of metadata summaries (thread list, directory-tree summary, scheduled tasks, usage). File contents are not mirrored; they are fetched on demand through the tunnel. |
+| Cloud controls local | Signed-in interlink operations and remote thread turns skip per-item approval. Local sharing, administrator capability grants, local tool permissions, and audit logging still apply. |
+| Local controls Cloud | Desktop, Android, and CLI treat Cloud as a peer node: switch device, browse Cloud threads, send messages, and read event streams. |
+| Devices | My devices lists Desktop, Android, and CLI, excluding browser login sessions. Signing in does not mean the tunnel is online. |
+
+## Entry points
+
+| Form | Entry |
+| --- | --- |
+| Desktop | Settings → Account manages local sharing; switch between local and Cloud in the sidebar; view and stop local threads. |
+| Android | Settings → Account manages local sharing; the sidebar can switch to Cloud threads, while the file panel stays local. Other devices show status only; operate them from Cloud. |
+| Cloud | Switch devices at the top of the sidebar; workspaces, threads, and directories follow the selection. Settings → My devices manages connection, stops interlink, or clears the Cloud shadow. |
+| Admin | User management → Devices shows login and connection status, adjusts capability ceilings, or disables interlink. Remote file changes require "Modify files" to be allowed first. |
+| CLI | `cloud` subcommands: `devices`, `ws`, `threads`, `thread`, `send`, `watch`, `audit`, `approve`; `cloud status` summarizes tunnels, pending approvals, other devices, and usage. |
+
+## Levels and approval
+
+| Level | Operations | When Cloud controls local |
+| --- | --- | --- |
+| Read-only | Device summary, shadow refresh, workspace list/search/read, thread list and details | No approval |
+| Read-only binary | Read binary files | No approval; audited |
+| Session | Create thread, send message, cancel, answer | No per-item approval; remote thread turns temporarily use full-auto approval |
+| Workspace write | Write, create directory, move, copy, delete | No per-item approval; administrator must still grant the capability |
+| Execute | Allowlisted command execution, spawning subagents | No per-item approval; administrator must still grant the capability |
+
+Full-auto approval and execution policy for a remote thread turn apply only to that turn and do not change local agent settings. The thread can still use only tools and capabilities granted locally and by the administrator; command allowlists, path checks, and workspace write backups remain in effect. Workspace writes are backed up under `workspace/.interlink_backup/<command id>/` (last 50 generations), and results include before-and-after checksums. Execution is off by default in the device capability set and requires explicit administrator authorization.
+
+## Security boundaries
+
+- **No public entry point**: Reverse tunnel. The local device only opens an outbound long connection and listens on no port.
+- **Least capability**: Local sharing is off by default. Sharing only the summary prevents remote reads of file and thread contents.
+- **Stop sharing**: Disabling interlink does not sign out or delete uploaded directory summaries. To delete them, stop sharing first, then choose "Clear snapshot" under My devices.
+
+## Disconnects and recovery
+
+Desktop reconnects with backoff. While the Server process keeps running, queued commands that have not been sent are delivered after reconnect; commands already sent or running fail explicitly when the old connection ended, avoiding duplicate operations.
+
+After a Server restart, leftover commands are settled in batches as "server restarted" instead of staying pending indefinitely. Command bodies are not persisted, so parameters are not rebuilt from summaries and writes are not retried automatically. Queries can be restarted; for writes, verify the actual result before retrying.
+
+## Boundaries
+
+- Local and Cloud threads are not merged: interlink is remote operation, not data synchronization.
+- Workspaces are not fully mirrored or bidirectionally synced; there is a metadata projection plus on-demand fetch.
+- No graphical remote desktop; control stops at the engine and file interfaces.
+- No NAT hole punching; all traffic goes through the Server relay, and Desktop and CLI do not connect directly to each other.
+
+Remote file reads return inline results up to 256 KiB; larger files use bounded chunks. Direct Cloud execution has no device data channel, so reads or writes beyond that size must be split. Cloud does not offer binary upload, archive, or batch file operations.

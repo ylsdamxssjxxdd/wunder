@@ -23,7 +23,7 @@ pub(super) const ROWS: [&str; 40] = [
     "ffffffffffffffffffffffffff0608090403030303030304090806ffffffffffffffffffffffffff",
     "ffffffffffffffffffffffff0804040b04ffffffffffff040b040408ffffffffffffffffffffffff",
     "ffffffffffffffffffffff08030308ffffffffffffffffffff08030308ffffffffffffffffffffff",
-    "ffffffffffffffffffffff060403030b04040404040404040b03030406ffffffffffffffffffffff",
+    "ffffffffffffffffffffff06040303ffffffffffffffffffff03030406ffffffffffffffffffffff",
     "ffffffffffffffffffffffffff0609040303030303030303040906ffffffffffffffffffffffffff",
     "ffffffffffffffffffffffffffffffff0005ffffffff0500ffffffffffffffffffffffffffffffff",
     "ffffffffffffffffffffffffffffff010200ffffffff000201ffffffffffffffffffffffffffffff",

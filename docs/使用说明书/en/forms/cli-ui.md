@@ -1,6 +1,6 @@
 ---
 title: CLI Interface
-nav_title: Terminal controls
+nav_title: Interface
 summary: Layout, shortcuts, thread center and trajectory view.
 updated_at: 2026-12-15
 ---

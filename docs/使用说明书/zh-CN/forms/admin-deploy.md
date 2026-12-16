@@ -1,6 +1,6 @@
 ---
 title: 管理端部署
-nav_title: 配置管理入口
+nav_title: 部署
 summary: 服务端自带入口、登录、部署检查与备份。
 updated_at: 2026-12-15
 ---

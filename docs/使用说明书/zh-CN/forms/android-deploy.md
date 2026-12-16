@@ -1,6 +1,6 @@
 ---
 title: 安卓版部署
-nav_title: 安装与首次启动
+nav_title: 部署
 summary: 安卓版安装与首次启动、系统要求、本地数据、升级与卸载。
 updated_at: 2026-12-15
 ---

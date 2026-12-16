@@ -1,13 +1,12 @@
-//! Welcome avatar: the C6 angel-halo icon painted in greyscale half-blocks
+//! Welcome avatar: the C6 angel-halo icon painted as an ASCII density ramp
 //! under the brand header of a fresh thread. The wording keeps the terminal's
 //! left margin like any other CLI output; only the relief is centred on the
 //! terminal axis.
 //!
 //! The pixel data in `welcome_logo_art.rs` is a neutral grey ladder derived
-//! from the sprite's luminance, so the relief stays black-and-white in
-//! truecolour terminals and keeps its shape. Terminals with `NO_COLOR` set
-//! fall back to a luminance ramp of ASCII glyphs, which keeps the silhouette
-//! readable without any escape codes.
+//! from the sprite's luminance. Each sampled cell collapses onto the classic
+//! ASCII luminance ramp, so the relief reads as monochrome character art with
+//! no colour or background styling.
 //!
 //! The relief is sampled per *cell*, not per character: a cell is one pixel
 //! wide and two pixels tall, and how tall it is in real pixels depends on the
@@ -25,7 +24,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
 
-use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::terminal_geometry::{
@@ -81,17 +79,17 @@ fn reveal_elapsed() -> Option<Duration> {
 const MIN_COLUMNS: u16 = 24;
 /// The art is 2 source rows per terminal cell; six cells still read as a ship.
 const MIN_ROWS: u16 = 6;
-/// Luminance ramp used when the terminal refuses colour.
+/// Luminance ramp used for the ASCII relief.
 const SHADE_RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
 
-/// Half-block rows for the welcome avatar, sized to the terminal width and to
-/// the cell aspect the terminal reports.
+/// ASCII rows for the welcome avatar, sized to the terminal width and to the
+/// cell aspect the terminal reports.
 ///
 /// Returns an empty vector when the terminal is too narrow: the banner then
 /// degrades to the text header instead of painting a smeared blob.
 pub(crate) fn logo_lines_for_cell(columns: u16, cell_aspect: f32) -> Vec<Line<'static>> {
     match fit(columns, cell_aspect) {
-        Some((width, rows)) => render(width, rows, colours_enabled(), reveal_phase()),
+        Some((width, rows)) => render(width, rows, reveal_phase()),
         None => Vec::new(),
     }
 }
@@ -284,10 +282,6 @@ fn centre_lines(lines: &mut [Line<'static>], columns: u16) {
     }
 }
 
-fn colours_enabled() -> bool {
-    std::env::var_os("NO_COLOR").is_none()
-}
-
 /// Cells the relief occupies for a terminal of `columns` columns.
 ///
 /// One cell carries two source pixels vertically and one horizontally, so a
@@ -333,7 +327,7 @@ fn max(left: u16, right: u16) -> u16 {
 /// 整块高度从头到尾就是 `rows`，一帧里只画出已经升进画面的那一截，缺的行在
 /// 它上面留空。于是新行出现在最下面、已有的行被顶上去，头尖先露头，再逐渐
 /// 看全；块高不变，正文和输入框不会跟着上下跳。
-fn render(width: u16, rows: u16, colours: bool, phase: Option<f32>) -> Vec<Line<'static>> {
+fn render(width: u16, rows: u16, phase: Option<f32>) -> Vec<Line<'static>> {
     let row_count = usize::from(rows);
     let visible = match phase {
         Some(phase) => reveal_rows(row_count, phase),
@@ -349,7 +343,7 @@ fn render(width: u16, rows: u16, colours: bool, phase: Option<f32>) -> Vec<Line<
                 ((row + 1) * welcome_logo_art::SOURCE_HEIGHT / row_count).saturating_sub(1);
             let top = shade(source_x, source_y_top);
             let bottom = shade(source_x, source_y_bottom);
-            spans.push(cell(top, bottom, colours));
+            spans.push(cell(top, bottom));
         }
         lines.push(Line::from(spans));
     }
@@ -366,19 +360,7 @@ fn reveal_rows(rows: usize, phase: f32) -> usize {
     (grown + 1).min(rows)
 }
 
-fn cell(top: Option<[u8; 3]>, bottom: Option<[u8; 3]>, colours: bool) -> Span<'static> {
-    if colours {
-        return match (top, bottom) {
-            (None, None) => Span::raw(" "),
-            (Some(ink), None) => Span::styled("▀", Style::default().fg(rgb_colour(ink))),
-            (None, Some(ink)) => Span::styled("▄", Style::default().fg(rgb_colour(ink))),
-            (Some(upper), Some(lower)) => Span::styled(
-                "▀",
-                Style::default().fg(rgb_colour(upper)).bg(rgb_colour(lower)),
-            ),
-        };
-    }
-    // Without colour support one cell collapses to a single luminance glyph.
+fn cell(top: Option<[u8; 3]>, bottom: Option<[u8; 3]>) -> Span<'static> {
     let grey = match (top, bottom) {
         (None, None) => return Span::raw(" "),
         (Some(ink), None) | (None, Some(ink)) => luminance(ink),
@@ -394,12 +376,8 @@ fn ramp_glyph(grey: u8) -> char {
     SHADE_RAMP[index.min(SHADE_RAMP.len() - 1)]
 }
 
-fn rgb_colour(rgb: [u8; 3]) -> Color {
-    Color::Rgb(rgb[0], rgb[1], rgb[2])
-}
-
 /// Perceived brightness of a sprite colour, floored so the dark outline
-/// still shows as a glyph on a dark terminal in the `NO_COLOR` ramp.
+/// still shows as a glyph on a dark terminal.
 fn luminance(rgb: [u8; 3]) -> u8 {
     let value =
         f32::from(rgb[0]) * 0.2126 + f32::from(rgb[1]) * 0.7152 + f32::from(rgb[2]) * 0.0722;
@@ -432,7 +410,7 @@ mod tests {
     #[test]
     fn bright_ascii_highlights_do_not_wrap_when_averaged() {
         let white = Some([255, 255, 255]);
-        assert_eq!(cell(white, white, false).content, "@");
+        assert_eq!(cell(white, white).content, "@");
     }
 
     #[test]
@@ -538,22 +516,18 @@ mod tests {
     }
 
     #[test]
-    fn every_visible_cell_uses_only_neutral_grey() {
+    fn every_visible_cell_uses_the_ascii_ramp() {
         let mut painted = 0usize;
-        for line in render(40, 20, true, None) {
+        for line in render(40, 20, None) {
             for span in line.spans {
-                for colour in [span.style.fg, span.style.bg].into_iter().flatten() {
-                    match colour {
-                        Color::Rgb(red, green, blue) => {
-                            assert_eq!(
-                                (red, green, blue),
-                                (red, red, red),
-                                "the banner must stay black-and-white"
-                            );
-                            painted += 1;
-                        }
-                        other => panic!("unexpected colour {other:?}"),
-                    }
+                assert!(span.style.fg.is_none() && span.style.bg.is_none());
+                let glyph = span.content.chars().next().expect("one glyph");
+                assert!(
+                    SHADE_RAMP.contains(&glyph),
+                    "glyph outside the ASCII ramp: {glyph:?}"
+                );
+                if glyph != ' ' {
+                    painted += 1;
                 }
             }
         }
@@ -571,10 +545,22 @@ mod tests {
     }
 
     #[test]
+    fn the_halo_keeps_an_open_centre() {
+        let lines = render(40, 20, None);
+        // The middle of the halo stays hollow, while the top and bottom arcs
+        // still meet across the centre.
+        for column in 15..25 {
+            assert_eq!(lines[1].spans[column].content.as_ref(), " ");
+        }
+        assert_ne!(lines[0].spans[20].content.as_ref(), " ");
+        assert_ne!(lines[2].spans[20].content.as_ref(), " ");
+    }
+
+    #[test]
     fn a_tight_terminal_still_shows_the_halo() {
         // At the 24-column minimum the sprite is downsampled with the same
         // source mapping; the top row must still carry the halo.
-        let lines = render(24, 12, true, None);
+        let lines = render(24, 12, None);
         assert!(
             lines[0]
                 .spans
@@ -586,7 +572,7 @@ mod tests {
 
     #[test]
     fn transparent_cells_paint_nothing() {
-        let lines = render(40, 20, true, None);
+        let lines = render(40, 20, None);
         let painted = lines
             .iter()
             .flat_map(|line| line.spans.iter())
@@ -599,11 +585,11 @@ mod tests {
     #[test]
     fn the_head_rises_with_the_tip_leading() {
         let rows = 20u16;
-        let settled = render(40, rows, true, None);
+        let settled = render(40, rows, None);
         let mut previous = 0usize;
         for step in 0..=10 {
             let phase = step as f32 / 10.0;
-            let frame = render(40, rows, true, Some(phase));
+            let frame = render(40, rows, Some(phase));
             assert_eq!(frame.len(), usize::from(rows), "整块高度不变，正文不跟着跳");
             let visible = reveal_rows(usize::from(rows), phase);
             assert!(visible >= previous, "已经露出来的行不会再退回去");
@@ -623,8 +609,8 @@ mod tests {
     #[test]
     fn the_first_visible_row_is_the_tip_of_the_head() {
         let rows = 20u16;
-        let settled = render(40, rows, true, None);
-        let first = render(40, rows, true, Some(0.0));
+        let settled = render(40, rows, None);
+        let first = render(40, rows, Some(0.0));
         assert_eq!(first.len(), usize::from(rows));
         for line in &first[..usize::from(rows) - 1] {
             assert_eq!(line.width(), 0, "头尖上面全是空的");
@@ -639,8 +625,8 @@ mod tests {
     /// 动画停下来的那一帧必须就是静止画面，否则欢迎块会抖一下。
     #[test]
     fn the_settled_frame_is_the_still_picture() {
-        let settled = render(40, 20, true, None);
-        assert_same_rows(&render(40, 20, true, Some(1.0)), &settled);
+        let settled = render(40, 20, None);
+        assert_same_rows(&render(40, 20, Some(1.0)), &settled);
     }
 
     fn assert_same_rows(left: &[Line<'static>], right: &[Line<'static>]) {
@@ -656,8 +642,8 @@ mod tests {
     }
 
     #[test]
-    fn the_no_colour_ramp_never_emits_escape_styling() {
-        let lines = render(40, 20, false, None);
+    fn the_ascii_relief_never_emits_escape_styling() {
+        let lines = render(40, 20, None);
         for line in lines {
             for span in line.spans {
                 assert!(span.style.fg.is_none() && span.style.bg.is_none());

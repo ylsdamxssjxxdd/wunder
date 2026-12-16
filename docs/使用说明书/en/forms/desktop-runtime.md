@@ -1,6 +1,6 @@
 ---
 title: Desktop Runtime
-nav_title: Check components
+nav_title: Runtime
 summary: Desktop single-process structure, bundled components and versions, runtime settings, system dependencies, database and ports.
 updated_at: 2026-12-15
 ---

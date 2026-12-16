@@ -337,6 +337,12 @@ fn json_content_len(value: &Value) -> usize {
     }
 }
 
+fn fallback_llm_model(config: &Config) -> Option<(&String, &LlmModelConfig)> {
+    config.llm.models.iter().find(|(key, model)| {
+        is_llm_model(model) && !crate::services::agent_execution::is_cloud_model_entry(key, model)
+    })
+}
+
 impl Orchestrator {
     pub(super) fn resolve_llm_config(
         &self,
@@ -356,12 +362,7 @@ impl Orchestrator {
                 return Ok((name.to_string(), configured.clone()));
             }
         }
-        if let Some((fallback_name, fallback)) = config
-            .llm
-            .models
-            .iter()
-            .find(|(_, model)| is_llm_model(model))
-        {
+        if let Some((fallback_name, fallback)) = fallback_llm_model(config) {
             return Ok((fallback_name.clone(), fallback.clone()));
         }
         let detail = i18n::t("error.llm_config_required");
@@ -2446,5 +2447,48 @@ mod tests {
         assert!(!crate::llm::should_disable_streaming_for_native_tools(
             &config, false
         ));
+    }
+}
+
+#[cfg(test)]
+mod cloud_fallback_tests {
+    use super::fallback_llm_model;
+    use crate::config::{Config, LlmModelConfig};
+
+    fn model(provider: &str) -> LlmModelConfig {
+        LlmModelConfig {
+            provider: Some(provider.to_string()),
+            model: Some("m".to_string()),
+            model_type: Some("llm".to_string()),
+            enable: Some(true),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resolve_llm_config_fallback_skips_synthesized_cloud_models() {
+        let mut config = Config::default();
+        config
+            .llm
+            .models
+            .insert("cloud/a".to_string(), model("wunder_cloud"));
+        config
+            .llm
+            .models
+            .insert("local-b".to_string(), model("openai_compatible"));
+
+        let (name, _) = fallback_llm_model(&config).expect("local fallback");
+        assert_eq!(name, "local-b");
+    }
+
+    #[test]
+    fn resolve_llm_config_fallback_never_auto_selects_cloud_only() {
+        let mut config = Config::default();
+        config
+            .llm
+            .models
+            .insert("cloud/a".to_string(), model("wunder_cloud"));
+
+        assert!(fallback_llm_model(&config).is_none());
     }
 }

@@ -931,9 +931,63 @@ async fn chat_completions(
         .filter(|value| !value.is_empty())
         .map(str::to_string);
 
-    // Quota admission: one debit per model call, admins exempt (same as the
-    // web-side orchestrator quota path).
+    // Concurrency admission precedes quota debit: a call that only waits in the
+    // queue, or is rejected because the queue is full, never reaches the
+    // upstream model and must not consume account quota. The queue id doubles
+    // as the call id so a queued retry is admitted and debited at most once.
+    let max_active = config.cloud.max_concurrent_calls_per_user.max(1);
+    let max_queue = config.cloud.queue.max_queue_per_user;
+    let retry_after_ms = config.cloud.queue.retry_after_ms;
+    let queue_id = headers
+        .get(QUEUE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let decision = state
+        .cloud_admission
+        .admit(&identity.user_id, queue_id, max_active, max_queue);
+    let (call_id, queue_started, waited_ms) = match decision {
+        AdmissionDecision::Start {
+            call_id,
+            queue_started,
+            waited_ms,
+        } => (call_id, queue_started, waited_ms),
+        AdmissionDecision::Queued {
+            queue_id,
+            queue_ahead,
+            ..
+        } => {
+            return cloud_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                CODE_CLOUD_BUSY,
+                "cloud call concurrency limit reached",
+                Some(json!({
+                    "queue_id": queue_id.clone(),
+                    "queue_ahead": queue_ahead,
+                    "retry_after_ms": retry_after_ms,
+                })),
+            )
+            .with_queue_id_header(&queue_id);
+        }
+        AdmissionDecision::Busy => {
+            return cloud_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                CODE_CLOUD_BUSY,
+                "cloud call queue is full for this account",
+                Some(json!({
+                    "queue_full": true,
+                    "retry_after_ms": retry_after_ms,
+                })),
+            );
+        }
+    };
+
+    // Quota admission: one debit per dispatched model call, admins exempt
+    // (same as the web-side orchestrator quota path). The call already owns a
+    // concurrency slot here, so every refusal path must release it.
     let mut quota_status: Option<UserQuotaStatus> = None;
+    let mut quota_consumed = false;
     if !identity.is_admin {
         let storage = state.storage.clone();
         let user_id = identity.user_id.clone();
@@ -944,11 +998,17 @@ async fn chat_completions(
         })
         .await;
         match consumed {
-            Ok(status) => quota_status = status,
-            Err(err) => return internal_error(err),
+            Ok(status) => {
+                quota_consumed = status.as_ref().is_some_and(|status| status.allowed);
+                quota_status = status;
+            }
+            Err(err) => {
+                state.cloud_admission.release(&identity.user_id);
+                return internal_error(err);
+            }
         }
         if quota_status.as_ref().is_some_and(|status| !status.allowed) {
-            let call_id = Uuid::new_v4().to_string();
+            state.cloud_admission.release(&identity.user_id);
             // Persist synchronously on this error path so the record is durable
             // before the 429 reaches the client (no spawn race).
             let record_storage = state.storage.clone();
@@ -962,7 +1022,7 @@ async fn chat_completions(
                 provider: model_config.provider.clone(),
                 status: CALL_STATUS_QUOTA_BLOCKED.to_string(),
                 quota_consumed: false,
-                queue_waited_ms: 0,
+                queue_waited_ms: waited_ms as i64,
                 prompt_tokens: None,
                 completion_tokens: None,
                 started_at: now_unix_seconds(),
@@ -996,105 +1056,29 @@ async fn chat_completions(
         }
     }
 
-    // Concurrency admission.
-    let max_active = config.cloud.max_concurrent_calls_per_user.max(1);
-    let max_queue = config.cloud.queue.max_queue_per_user;
-    let retry_after_ms = config.cloud.queue.retry_after_ms;
-    let queue_id = headers
-        .get(QUEUE_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let decision = state
-        .cloud_admission
-        .admit(&identity.user_id, queue_id, max_active, max_queue);
-    let (call_id, queue_started, waited_ms) = match decision {
-        AdmissionDecision::Start {
-            call_id,
-            queue_started,
-            waited_ms,
-        } => (call_id, queue_started, waited_ms),
-        AdmissionDecision::Queued {
-            queue_id,
-            queue_ahead,
-            newly_enqueued,
-        } => {
-            if newly_enqueued {
-                // Admission-time accounting: one record per logical call (the
-                // queue id doubles as the call id so retries stay idempotent).
-                insert_call_record(
-                    &state,
-                    CloudCallRecord {
-                        call_id: queue_id.clone(),
-                        device_id: device.device_id.clone(),
-                        user_id: identity.user_id.clone(),
-                        client: device.client.clone(),
-                        local_session_id: local_session_id.clone(),
-                        model: model_key.to_string(),
-                        provider: model_config.provider.clone(),
-                        status: CALL_STATUS_ADMITTED.to_string(),
-                        quota_consumed: true,
-                        queue_waited_ms: 0,
-                        prompt_tokens: None,
-                        completion_tokens: None,
-                        started_at: now_unix_seconds(),
-                        finished_at: None,
-                        duration_ms: None,
-                        error_summary: None,
-                    },
-                );
-            }
-            return cloud_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                CODE_CLOUD_BUSY,
-                "cloud call concurrency limit reached",
-                Some(json!({
-                    "queue_id": queue_id.clone(),
-                    "queue_ahead": queue_ahead,
-                    "retry_after_ms": retry_after_ms,
-                })),
-            )
-            .with_queue_id_header(&queue_id);
-        }
-        AdmissionDecision::Busy => {
-            return cloud_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                CODE_CLOUD_BUSY,
-                "cloud call queue is full for this account",
-                Some(json!({
-                    "queue_full": true,
-                    "retry_after_ms": retry_after_ms,
-                })),
-            );
-        }
-    };
-
-    // Admission-time accounting for direct starts; queued calls already have
-    // their record (keyed by the queue id).
-    if !queue_started {
-        insert_call_record(
-            &state,
-            CloudCallRecord {
-                call_id: call_id.clone(),
-                device_id: device.device_id.clone(),
-                user_id: identity.user_id.clone(),
-                client: device.client.clone(),
-                local_session_id: local_session_id.clone(),
-                model: model_key.to_string(),
-                provider: model_config.provider.clone(),
-                status: CALL_STATUS_ADMITTED.to_string(),
-                quota_consumed: true,
-                queue_waited_ms: waited_ms as i64,
-                prompt_tokens: None,
-                completion_tokens: None,
-                started_at: now_unix_seconds(),
-                finished_at: None,
-                duration_ms: None,
-                error_summary: None,
-            },
-        );
-    }
+    // Admission-time accounting: one record per dispatched call (the record id
+    // is the queue id for queued calls, so retries update the same row).
+    insert_call_record(
+        &state,
+        CloudCallRecord {
+            call_id: call_id.clone(),
+            device_id: device.device_id.clone(),
+            user_id: identity.user_id.clone(),
+            client: device.client.clone(),
+            local_session_id: local_session_id.clone(),
+            model: model_key.to_string(),
+            provider: model_config.provider.clone(),
+            status: CALL_STATUS_ADMITTED.to_string(),
+            quota_consumed,
+            queue_waited_ms: waited_ms as i64,
+            prompt_tokens: None,
+            completion_tokens: None,
+            started_at: now_unix_seconds(),
+            finished_at: None,
+            duration_ms: None,
+            error_summary: None,
+        },
+    );
 
     // Build the upstream request from the server-side model config; the caller
     // never sees api_key/base_url.

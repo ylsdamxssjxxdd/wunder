@@ -1,6 +1,6 @@
 ---
 title: 命令行部署
-nav_title: 安装命令行
+nav_title: 部署
 summary: 安装、启动参数、目录位置与首次检查。
 updated_at: 2026-12-15
 ---

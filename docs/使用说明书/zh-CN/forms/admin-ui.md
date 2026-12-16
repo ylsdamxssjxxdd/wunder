@@ -1,6 +1,6 @@
 ---
 title: 管理端界面
-nav_title: 管理面板
+nav_title: 界面
 summary: 4 组 20 个治理与调试面板的用途与操作。
 updated_at: 2026-12-15
 ---

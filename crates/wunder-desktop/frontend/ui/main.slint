@@ -878,6 +878,14 @@ export component MainWindow inherits Window {
     // workspaces. The flag only chooses the data source.
     in-out property <bool> cloud-chat-active: false;
     in-out property <[ModelCard]> cloud-thread-models: [];
+    in-out property <string> cloud-model-key;
+    in-out property <string> cloud-current-agent;
+    in-out property <bool> thread-model-saving;
+    private property <string> effective-model: root.cloud-chat-active ? root.cloud-model-key
+        : root.selected-model-key != "" ? root.selected-model-key : root.selected-agent-model;
+    private property <string> model-label: root.cloud-chat-active
+        ? (root.cloud-model-key != "" ? I18n.cp_model_cloud + " · " + root.cloud-model-key : I18n.cp_model_cloud)
+        : root.effective-model;
     in-out property <[CloudThreadCard]> cloud-thread-rows;
     in-out property <int> cloud-thread-index: 0;
     in-out property <string> cloud-active-thread-id;
@@ -1523,13 +1531,11 @@ export component MainWindow inherits Window {
             width: parent.width;
             height: Theme.mobile-header-height;
             z: 6;
-            model-name: root.selected-model-key != ""
-                ? root.selected-model-key
-                : root.selected-agent-model;
+            model-name: root.model-label;
             model-count: root.cloud-chat-active
                 ? root.cloud-thread-models.length
                 : root.model-catalogue-count;
-            model-saving: root.saving;
+            model-saving: root.saving || root.thread-model-saving;
             context-usage: root.context-usage;
             context-known: root.context-known;
             context-compacted: root.context-compacted;
@@ -1565,9 +1571,6 @@ export component MainWindow inherits Window {
                     background: Theme.chat;
                     VerticalLayout {
                         spacing: 0px;
-                        // The transcript owns the full column height: the web form
-                        // dropped the top bar, so the workspace/thread identity it
-                        // carried lives only in the sidebar now.
                         // The transcript holder is a small wrapper so the timeline
                         // stays reachable from outside: a `public function` cannot
                         // name an element that an `if` may remove, so the two views
@@ -1714,9 +1717,10 @@ export component MainWindow inherits Window {
                                 preset-questions: root.cloud-chat-active ? [] : root.selected-agent-preset-questions;
                                 model-catalogue-count: root.cloud-chat-active ? root.cloud-thread-models.length : root.model-catalogue-count;
                                 cloud-ready: root.cloud-logged-in && !root.cloud-expired;
-                                model-name: root.selected-model-key != "" ? root.selected-model-key : root.selected-agent-model;
-                                model-key: root.selected-model-key;
-                                model-saving: root.saving;
+                                cloud-device: root.cloud-chat-active;
+                                model-name: root.model-label;
+                                model-key: root.effective-model;
+                                model-saving: root.saving || root.thread-model-saving;
                                 select-model(index, key) => { root.select-thread-model(key); }
                                 open-context => {
                                     root.context-window-open = true;
@@ -1798,8 +1802,8 @@ export component MainWindow inherits Window {
                     stream-revision: root.stream-updates;
                     models: root.cloud-chat-active ? root.cloud-thread-models : root.composer-models;
                     model-count: root.cloud-chat-active ? root.cloud-thread-models.length : root.model-catalogue-count;
-                    model-name: root.selected-model-key != "" ? root.selected-model-key : root.selected-agent-model;
-                    model-key: root.selected-model-key;
+                    model-name: root.model-label;
+                    model-key: root.effective-model;
                     model-names: root.split-model-names;
                     model-keys: root.split-model-keys;
                     contexts: root.split-contexts;
@@ -2108,9 +2112,8 @@ export component MainWindow inherits Window {
         height: max(0px, root.height - self.y);
         z: 230;
         models: root.cloud-chat-active ? root.cloud-thread-models : root.composer-models;
-        // 只传线程钉住的 key：空串表示「跟随默认模型」，面板据此把对勾落在
-        // 默认模型上；`selected-agent-model` 是展示名，不是 key，不能拿来做匹配。
-        current-key: root.selected-model-key;
+        cloud-device: root.cloud-chat-active;
+        current-key: root.effective-model;
         cloud-ready: root.cloud-logged-in && !root.cloud-expired;
         // 后台任务与子智能体：宽窗挂在输入区的悬停浮层上，窄窗收进这张面板。
         tasks: root.running-tasks;
@@ -2544,6 +2547,9 @@ export component MainWindow inherits Window {
         // panel writes the drafts the native save handler reads back, and the
         // panel's own `changed` hooks keep the dirty flag honest.
         selected-agent-name <=> root.selected-agent-name;
+        cloud-device: root.cloud-chat-active;
+        cloud-current-agent: root.cloud-current-agent;
+        cloud-model-key: root.cloud-model-key;
         selected-agent-description <=> root.selected-agent-description;
         selected-agent-system-prompt <=> root.selected-agent-system-prompt;
         selected-agent-approval-mode <=> root.selected-agent-approval-mode;

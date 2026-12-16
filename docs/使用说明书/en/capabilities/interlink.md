@@ -1,21 +1,21 @@
 ---
-title: Interlink
-summary: Device status after signing in to the Server, workspace shadow projection, capability grants for cross-device control, disconnect recovery, and permission boundaries.
-updated_at: 2026-12-15
+title: Interlink permissions and limits
+nav_title: Permissions and security
+summary: Administrators grant access per device. Users decide whether to share. Signing in, being connected and having permission to act are distinct states.
+updated_at: 2026-12-16
 ---
 
-# Interlink
+# Interlink permissions and limits
 
-Desktop and Android are offline-capable local workbenches first. After signing in to the Server, they reach Cloud agents and threads without opening a local port. Once the user explicitly enables local sharing, Cloud can view and operate that device's workspaces and threads through the Server relay, within the granted scope. The CLI offers the same capability for manual and scripted use.
+To [use Cloud threads locally](../interlink/local-device.md), just sign in. To [operate a local device from Cloud](../interlink/cloud-control.md), the device must share its workspace, the user must allow connections in Cloud and the administrator must grant the required permissions.
 
-Use these entry points when accessing a local workspace, thread, or file from Cloud or another device. To use Cloud threads on the local machine only, sign in to the same account; local sharing can stay off.
+## Check device grants as an administrator
 
-## First access from Cloud
+1. In Admin, open **User management → Devices**. Filter by user ID and check the device name and type. Review sign-in and connection status separately.
+2. For viewing, check **Device summary**, **Workspace and thread index** and **Read files and threads**. To start threads or send messages, also check **Control threads**. Direct binary reads and file changes require **Read binary files** and **Modify files** respectively.
+3. Click **Save grants** and confirm. If an administrator disabled interlink for the device, verify the request before choosing **Enable tunnel**. After reconnection, ask the user to refresh [My devices](../interlink/devices.md) and check access.
 
-1. On the target Desktop or Android device, open Settings → Account and sign in to the same Server with the same account. Stop here if you only need Cloud threads locally.
-2. Turn on "Allow remote access to this device" to share only the device summary. To let Cloud read files and threads, also turn on "Share workspaces and threads". Keep the target device running and online.
-3. In Cloud, select the device at the top of the sidebar, then choose a workspace. Open an existing thread to view it, or click "+" next to a workspace to create one. Interlink actions and remote thread turns no longer wait for per-item confirmation on the device; the target device can still stop a thread at any time.
-4. If access fails, refresh under Settings → My devices in Cloud and check the connection and interlink switches. If it says an administrator disabled interlink, contact the administrator; if the device is offline, check the two switches on the target device first.
+**Modify files** governs direct file operations. Before granting **Control threads**, also review which tools the agent can use on the device. Remote turns from Cloud do not wait for individual prompts on that device.
 
 After an upgrade, older sessions cannot distinguish automatic sharing from explicit user authorization; choose again on the local device. Turning local remote access off and on again starts from the summary. Interlink records disabled by an older Server are treated as administrator-disabled and must be restored by an administrator first.
 
@@ -49,7 +49,7 @@ Effective permission is the intersection of the local sharing scope, the Cloud u
 | Desktop | Settings → Account manages local sharing; switch between local and Cloud in the sidebar; view and stop local threads. |
 | Android | Settings → Account manages local sharing; the sidebar can switch to Cloud threads, while the file panel stays local. Other devices show status only; operate them from Cloud. |
 | Cloud | Switch devices at the top of the sidebar; workspaces, threads, and directories follow the selection. Settings → My devices manages connection, stops interlink, or clears the Cloud shadow. |
-| Admin | User Management → Device Interlink shows login and connection status, adjusts capability ceilings, or disables interlink. Remote file changes require "Modify files" to be allowed first. |
+| Admin | User management → Devices shows login and connection status, adjusts capability ceilings, or disables interlink. Remote file changes require "Modify files" to be allowed first. |
 | CLI | `cloud` subcommands: `devices`, `ws`, `threads`, `thread`, `send`, `watch`, `audit`, `approve`; `cloud status` summarizes tunnels, pending approvals, other devices, and usage. |
 
 ## Levels and approval
@@ -68,7 +68,7 @@ Full-auto approval and execution policy for a remote thread turn apply only to t
 
 - **No public entry point**: Reverse tunnel. The local device only opens an outbound long connection and listens on no port.
 - **Least capability**: Local sharing is off by default. Sharing only the summary prevents remote reads of file and thread contents.
-- **Stop sharing**: Disabling interlink does not sign out or delete uploaded directory summaries. To delete them, stop sharing first, then choose "Clear Cloud shadow" under My devices.
+- **Stop sharing**: Disabling interlink does not sign out or delete uploaded directory summaries. To delete them, stop sharing first, then choose "Clear snapshot" under My devices.
 
 ## Disconnects and recovery
 

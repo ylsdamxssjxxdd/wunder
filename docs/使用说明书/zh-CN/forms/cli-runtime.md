@@ -1,6 +1,6 @@
 ---
 title: 命令行运行环境
-nav_title: 环境与自检
+nav_title: 运行环境
 summary: 运行方式、配置层级、权限边界与故障排查。
 updated_at: 2026-12-15
 ---

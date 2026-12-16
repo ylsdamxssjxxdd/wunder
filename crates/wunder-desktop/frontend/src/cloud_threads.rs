@@ -71,6 +71,10 @@ pub(crate) fn reset_account(app: &MainWindow) {
 }
 
 #[cfg(test)]
+#[path = "cloud_thread_device_tests.rs"]
+mod device_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -305,6 +309,10 @@ fn active(generation: u64) -> bool {
 pub(crate) fn leave(app: &MainWindow) {
     save_draft(app);
     invalidate();
+    CATALOG_GENERATION.fetch_add(1, Ordering::AcqRel);
+    PENDING_SELECTION.with(|slot| *slot.borrow_mut() = None);
+    app.set_cloud_current_agent("".into());
+    app.set_cloud_model_key("".into());
     if app.get_cloud_chat_active() {
         app.set_busy(false);
         app.set_stopping(false);
@@ -348,15 +356,29 @@ pub(crate) fn final_message_id(root: &str) -> String {
     })
 }
 
-fn selected_agent() -> String {
+// Project the thread's existing owner without changing the local auto-save form.
+fn show_owner(app: &MainWindow, owner: &str, model: &str) {
+    use crate::navigation_ui::agent_key;
+    let owner = agent_key(Some(owner));
     CATALOG.with(|catalog| {
-        catalog
-            .borrow()
-            .0
-            .first()
-            .map(|agent| agent.id.clone())
-            .unwrap_or_default()
-    })
+        let catalog = catalog.borrow();
+        let agent = catalog.0.iter().find(|a| agent_key(Some(&a.id)) == owner);
+        let i18n = app.global::<crate::I18n>();
+        let label = match agent {
+            Some(a) if !a.name.trim().is_empty() => a.name.trim().into(),
+            _ if owner == "__default__" => i18n.get_cloud_agent_default(),
+            _ => i18n.get_cloud_agent_missing(),
+        };
+        app.set_cloud_current_agent(label);
+        app.set_cloud_greeting(
+            agent
+                .map(|a| a.description.trim())
+                .unwrap_or_default()
+                .into(),
+        );
+        let inherited = agent.map(|a| a.model_key.as_str()).unwrap_or_default();
+        app.set_cloud_model_key(if model.is_empty() { inherited } else { model }.into());
+    });
 }
 
 fn merge_messages(messages: &mut Vec<ChatViewRow>, incoming: &[ChatViewRow], replace: bool) {
@@ -769,8 +791,8 @@ fn load(app: &MainWindow, api: Arc<NativeDesktop>) {
                 .with(|slot| slot.borrow().get(&id).cloned().unwrap_or_default())
                 .into(),
         );
-        app.set_selected_model_key("".into());
-        app.set_selected_agent_model("".into());
+        app.set_cloud_model_key("".into());
+        app.set_cloud_current_agent("".into());
         app.set_reasoning_effort("default".into());
         app.set_context_known(false);
         app.set_cloud_greeting("".into());
@@ -834,23 +856,7 @@ fn load(app: &MainWindow, api: Arc<NativeDesktop>) {
                 return;
             }
             WATCH.with(|watch| *watch.borrow_mut() = Some(token));
-            app.set_cloud_greeting(
-                CATALOG
-                    .with(|catalog| {
-                        catalog
-                            .borrow()
-                            .0
-                            .iter()
-                            .find(|agent| {
-                                agent.id == view.agent_id
-                                    || (view.agent_id.is_empty() && agent.id == "__default__")
-                            })
-                            .map(|agent| agent.description.trim().to_string())
-                            .unwrap_or_default()
-                    })
-                    .into(),
-            );
-            app.set_selected_model_key(view.model_key.into());
+            show_owner(&app, &view.agent_id, &view.model_key);
             app.set_reasoning_effort(view.reasoning_effort.into());
             publish_page(&app, &view.page, changed);
             app.set_cloud_thread_busy(false);
@@ -972,9 +978,10 @@ fn refresh(app: &MainWindow, api: Arc<NativeDesktop>, preserve: Option<String>) 
     let selection_generation = GENERATION.load(Ordering::Acquire);
     let weak = app.as_weak();
     std::thread::spawn(move || {
-        let result = api
-            .cloud_agents()
-            .and_then(|agents| api.cloud_threads(0).map(|threads| (agents, threads)));
+        // The agent directory only enriches the greeting and settings. A
+        // missing directory must not prevent opening or creating a thread.
+        let result = api.cloud_threads(0);
+        let agents = api.cloud_agents().unwrap_or_default();
         let models = api.cloud_thread_models();
         let _ = weak.upgrade_in_event_loop(move |app| {
             if CATALOG_GENERATION.load(Ordering::Acquire) != request || !app.get_cloud_logged_in() {
@@ -982,7 +989,7 @@ fn refresh(app: &MainWindow, api: Arc<NativeDesktop>, preserve: Option<String>) 
             }
             app.set_cloud_thread_busy(false);
             match result {
-                Ok((agents, threads)) => {
+                Ok(threads) => {
                     if let Ok(models) = models {
                         app.set_cloud_thread_models(ModelRc::new(VecModel::from(
                             models
@@ -1105,9 +1112,14 @@ pub(crate) fn cancel(app: &MainWindow, api: Arc<NativeDesktop>) {
 }
 
 pub(crate) fn set_model(app: &MainWindow, api: Arc<NativeDesktop>, key: String) {
-    if !is_active(app) || app.get_cloud_thread_busy() {
+    if !is_active(app) {
+        app.set_status(app.global::<crate::I18n>().get_cloud_choose_thread());
         return;
     }
+    if app.get_cloud_thread_busy() || !app.get_cloud_thread_models().iter().any(|m| m.key == key) {
+        return;
+    }
+    app.set_cloud_thread_busy(true);
     let id = selected_id(app);
     let generation = GENERATION.load(Ordering::Acquire);
     let weak = app.as_weak();
@@ -1118,9 +1130,10 @@ pub(crate) fn set_model(app: &MainWindow, api: Arc<NativeDesktop>, key: String) 
                 return;
             }
             match result {
-                Ok(()) => app.set_selected_model_key(key.into()),
+                Ok(()) => app.set_cloud_model_key(key.into()),
                 Err(error) => app.set_status(format!("无法切换云端模型：{error}").into()),
             }
+            app.set_cloud_thread_busy(false);
         });
     });
 }
@@ -1272,15 +1285,17 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             crate::workspace_files::Target::Cloud,
         );
         app.set_selected_workspace(-1);
-        let agent = selected_agent();
         app.set_cloud_thread_busy(true);
         let account = ACCOUNT_GENERATION.load(Ordering::Acquire);
+        let selection = GENERATION.load(Ordering::Acquire);
         let weak = app.as_weak();
         let api = backend.clone();
         std::thread::spawn(move || {
-            let result = api.cloud_thread_create(&agent, "");
+            // Leave the agent unset: the account, not the local catalog
+            // or the order of its entries, owns the default.
+            let result = api.cloud_thread_create("", "");
             let _ = weak.upgrade_in_event_loop(move |app| {
-                if ACCOUNT_GENERATION.load(Ordering::Acquire) != account {
+                if ACCOUNT_GENERATION.load(Ordering::Acquire) != account || !active(selection) {
                     return;
                 }
                 app.set_cloud_thread_busy(false);

@@ -1,8 +1,8 @@
 ---
 title: Android Usage
-nav_title: Chat and export
+nav_title: Usage
 summary: Android usage: model setup, chat and approvals, attachments, threads and workspaces, files and export, online updates, troubleshooting and recovery.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # Android Usage
@@ -53,6 +53,8 @@ Tap + on the left of the composer to open the plus panel:
 - Screen capture is authorized per session and can take repeated screenshots; stop it from the system notification.
 
 ## Threads, workspaces and files
+
+After [signing in](../interlink/index.md), switch to [Cloud threads](../interlink/local-device.md) at the top of the drawer. To use files on the phone from a browser, follow [Cloud to local](../interlink/cloud-control.md).
 
 - **New thread**: tap the pencil button at the top of chat, or + on the workspace row in the drawer. The new thread belongs to the active workspace.
 - **Switch workspace**: tap the workspace row in the drawer to open the workspaces page. Switching opens that workspace's latest thread, or creates one if it has none; the working directory and later tasks use that workspace's folder. A new workspace can use an app-managed folder or an existing phone folder (choosing a phone folder needs All files access).

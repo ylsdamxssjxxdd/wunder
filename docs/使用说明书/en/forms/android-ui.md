@@ -1,6 +1,6 @@
 ---
 title: Android Interface
-nav_title: Drawer and files
+nav_title: Interface
 summary: Android interface: session drawer, chat page, plus panel, settings and workspaces.
 updated_at: 2026-12-15
 ---

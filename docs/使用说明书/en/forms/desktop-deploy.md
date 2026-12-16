@@ -1,6 +1,6 @@
 ---
 title: Desktop Deployment
-nav_title: Install and migrate
+nav_title: Deployment
 summary: Desktop system requirements, installers, first launch, data locations, migration and uninstall.
 updated_at: 2026-12-15
 ---

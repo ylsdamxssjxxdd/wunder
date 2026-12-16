@@ -1,6 +1,6 @@
 ---
 title: 安卓版界面
-nav_title: 抽屉与工作区
+nav_title: 界面
 summary: 安卓版界面：会话抽屉、对话页、加号面板、设置页与工作区。
 updated_at: 2026-12-15
 ---

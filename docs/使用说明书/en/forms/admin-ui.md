@@ -1,6 +1,6 @@
 ---
 title: Admin Interface
-nav_title: Console panels
+nav_title: Interface
 summary: Four groups and 20 governance and debugging panels.
 updated_at: 2026-12-15
 ---

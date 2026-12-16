@@ -140,7 +140,9 @@ async fn read(
     }
     let mut result=match blocking::run_db("api.chat.view.metadata",move || {
         let model_override=workspace.load_session_model_override(&user,&query_session);
-        let agent=record.agent_id.as_ref().map(|id|storage.get_user_agent(&user,id)).transpose()?.flatten();
+        let agent_key=record.agent_id.as_deref().map(str::trim).filter(|id|!id.is_empty())
+            .unwrap_or(crate::services::default_agent_protocol::DEFAULT_AGENT_ID_ALIAS);
+        let agent=crate::services::tools::load_agent_record(storage.as_ref(),&user,Some(agent_key),true)?;
         let mut metadata=super::sessions::session_model_view(&config,agent.as_ref(),model_override.as_deref());
         let context=workspace.load_session_context_tokens(&user,&query_session).max(0);
         metadata["context_tokens"]=json!(context);metadata["context_occupancy_tokens"]=json!(context);

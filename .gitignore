@@ -23,6 +23,8 @@ build2
 build32
 build_ninja
 workspaces
+# 说明书「能力」的入口是静态页面，不是运行时工作区。
+!/web/docs/*/concepts/workspaces
 data
 .office-claw
 wunder_patch

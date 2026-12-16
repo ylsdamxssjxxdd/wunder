@@ -1,8 +1,8 @@
 ---
 title: Admin Usage
-nav_title: Users and agents
+nav_title: Usage
 summary: Initialization, governance, releases, debugging and operating limits.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # Admin Usage
@@ -20,6 +20,8 @@ The console is for administrators and unit leaders: it configures global models,
 7. **Publish a system message** (optional): fill title and body, check Push to users on sign-in, then Save and push.
 
 ## Accounts and organizations
+
+To grant file or thread access to a signed-in device, open **User management → Devices** and follow [Interlink permissions](../capabilities/interlink.md).
 
 ### Create or import users
 

@@ -295,12 +295,13 @@ fn resolve_agent_model(stored: Option<&str>, llm: &wunder_server::config::LlmCon
     let mut candidates = llm
         .models
         .iter()
-        .filter(|(_, model)| {
-            model
-                .model_type
-                .as_deref()
-                .unwrap_or("llm")
-                .eq_ignore_ascii_case("llm")
+        .filter(|(key, model)| {
+            !key.starts_with("cloud/")
+                && model
+                    .model_type
+                    .as_deref()
+                    .unwrap_or("llm")
+                    .eq_ignore_ascii_case("llm")
                 && model.enable != Some(false)
         })
         .map(|(key, _)| key)
@@ -384,6 +385,7 @@ mod tests {
         let config = llm(serde_json::json!({
             "default": "missing-model",
             "models": {
+                "cloud/a": { "model": "a", "model_type": "llm", "provider": "wunder_cloud" },
                 "second": { "model": "b", "model_type": "llm" },
                 "first": { "model": "a", "model_type": "llm" },
                 "off": { "model": "c", "model_type": "llm", "enable": false },

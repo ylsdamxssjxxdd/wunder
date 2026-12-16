@@ -1,7 +1,7 @@
 ---
 title: Tools Overview
 summary: Find the right tool page by task, check canonical names and aliases, see availability on each surface, and learn how to confirm results.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # Tools Overview
@@ -18,7 +18,8 @@ Describe the goal, the file or URL, and the result you expect in plain language;
 | Read the body of a known public URL or JSON and summarize it | [Web Fetch](web-fetch.md) |
 | Open pages, log in, click, fill forms, wait for dynamic content, upload files, take screenshots | [Browser](browser.md) |
 | View screenshots, photos, GIFs or videos; extract frames, contact sheets, compare versions, read numeric stats | [Image Reader](read-image.md) |
-| Generate speech, transcribe recordings, listen to tone or music, generate or edit images, generate videos | [Multimodal Generation](multimodal-generation.md) |
+| Listen to tone, music or background sounds in recordings and videos, compare clips | [Audio Reader](read-audio.md) |
+| Generate speech, transcribe recordings, generate or edit images, generate videos | [Multimodal Generation](multimodal-generation.md) |
 | Operate the local desktop: click, type, scroll, drag, observe the screen | [Desktop Control](desktop-control.md) |
 | Split work across temporary subagents, send follow-ups, wait, stop, collect results | [Subagent Control](subagent-control.md) |
 | Have the agent create task threads, switch, go back to a parent, rename, archive or restore | [Thread Control](thread-control.md) |
@@ -48,7 +49,7 @@ You do not need these names day to day; describing the task is enough. Use them 
 | Web Fetch | `web_fetch` | [Web Fetch](web-fetch.md) |
 | Browser | `browser` (old `browser_*` names cannot be called) | [Browser](browser.md) |
 | Image Reader | `read_image` | [Image Reader](read-image.md) |
-| Listen to Audio | `read_audio` | [Audio Listening](multimodal-generation.md) |
+| Audio Reader | `read_audio` | [Audio Reader](read-audio.md) |
 | Speech Generation | `generate_speech` | [Multimodal Generation](multimodal-generation.md) |
 | Speech to Text | `transcribe_speech` | [Multimodal Generation](multimodal-generation.md) |
 | Image Generation | `generate_image` (legacy name `绘图生成` remains an alias) | [Multimodal Generation](multimodal-generation.md) |
@@ -67,7 +68,7 @@ Extensions register names from configuration: skills, MCP tools and knowledge ba
 - Tools must be selected in the agent's settings. Changes apply to newly created threads; existing threads keep their original tool set.
 - The browser needs both the browser tool and the browser runtime switches enabled. wunder Desktop and wunder CLI bundle the browser runtime; wunder Android uses the system WebView; wunder Server and wunder Cloud are configured by an administrator.
 - Image reading, desktop control, phone control and Android screen capture need a model with vision support. When the model explicitly declares no image support, these tools are filtered out.
-- The audio-listening tool is off by default and must be selected separately in agent settings. The active chat model must have "supports hearing" enabled, and on wunder Server an administrator must also enable the built-in tool.
+- [Audio Reader](read-audio.md) is off by default and must be enabled in agent settings. The active chat model must support audio input, and on wunder Server an administrator must also enable the built-in tool.
 - Speech generation, speech-to-text, image generation and video generation require a model of the matching type configured first, then selected for the agent. Without such a model the tool does not appear.
 - Desktop control is available only on local surfaces, wunder Desktop and wunder CLI, on Windows or Linux/X11. Pure Wayland sessions cannot capture frames. wunder Server and wunder Cloud have no access to this machine's screen; wunder Android uses phone control instead of desktop control.
 - The goal tool is injected automatically by the session runtime and does not appear in wunder Desktop's tool selector. Thread control is also an internal system tool on wunder Desktop; use the thread list directly. On wunder Cloud, wunder Server and wunder CLI, administrators decide whether to expose it.

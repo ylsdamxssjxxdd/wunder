@@ -6,7 +6,7 @@
 ENTRIES = [
     # Shared local access labels already rendered by settings_page.slint.
     ("il_allow_remote_local", "允许远程访问本地", "Allow remote local access"),
-    ("il_local_access_hint", "启用设备互通；写入和线程操作仍需本地审批", "Enable device interlink; writes and thread actions still require local approval"),
+    ("il_local_access_hint", "开启后只共享设备摘要，文件与线程需另行开启", "Share device status only. Enable file and thread access separately."),
     ("il_share_catalog", "共享工作区与线程目录", "Share workspace and thread catalog"),
     ("il_share_catalog_hint", "需同时获得管理端授权；关闭时只共享设备摘要", "Also requires server grants; otherwise only the device summary is shared"),
     # ---- settings shell ----
@@ -359,8 +359,8 @@ ENTRIES = [
     ("st_cl_share_local_note", "开启后只共享设备摘要，文件与线程需另行开启",
      "Share device status only. Enable file and thread access separately."),
     ("st_cl_share_full", "共享工作区与线程", "Share workspace and threads"),
-    ("st_cl_share_full_note", "允许读取文件和线程，写入和会话操作需本机审批",
-     "Allow file and thread reads. Writes and thread actions require local approval."),
+    ("st_cl_share_full_note", "云端可按授权操作本机文件和线程，无需本机逐项确认",
+     "Cloud can use permitted files and threads without individual prompts on this device."),
     ("st_cl_badge", "云", "Cloud"),
     ("st_cl_remove", "移除云模型", "Remove cloud model"),
     ("st_cl_locked_note", "云模型由引擎管理：登录后自动刷新，断开云端（登出）后自动移除。",

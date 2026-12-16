@@ -13,12 +13,18 @@ pub struct NativeCloudAgent {
     pub id: String,
     pub name: String,
     pub description: String,
+    /// Effective model key from `GET /wunder/agents` (`model_name`); empty
+    /// when the cloud account has no configured chat model.
+    pub model_key: String,
 }
 #[derive(Debug, Clone)]
 pub struct NativeCloudThread {
     pub id: String,
     pub title: String,
     pub status: String,
+    /// Cloud agent bound to the thread. Empty means the default cloud agent
+    /// (the catalog entry whose id is `__default__`).
+    pub agent_id: String,
 }
 
 /// Flattened cloud chat row for non-Slint clients. Keeps the transport types
@@ -64,6 +70,7 @@ impl NativeDesktop {
                 id: string(row, "id"),
                 name: string(row, "name"),
                 description: string(row, "description"),
+                model_key: first_string(row, &["model_name", "model_key", "configured_model_name"]),
             })
             .collect())
     }
@@ -81,6 +88,7 @@ impl NativeDesktop {
                 id: string(row, "local_thread_id"),
                 title: string(row, "title"),
                 status: string(row, "status"),
+                agent_id: public_agent_id(&first_string(row, &["agent_id", "agent"])),
             })
             .collect())
     }
@@ -88,9 +96,10 @@ impl NativeDesktop {
     /// an explicit operation makes the workspace tree immediately consistent
     /// with local workspaces and avoids turning a retry into a duplicate turn.
     pub fn cloud_thread_create(&self, agent: &str, title: &str) -> Result<NativeCloudThread> {
+        let agent = public_agent_id(agent);
         let mut args = json!({});
-        if !agent.trim().is_empty() {
-            args["agent"] = json!(agent.trim());
+        if !agent.is_empty() {
+            args["agent"] = json!(agent);
         }
         if !title.trim().is_empty() {
             args["title"] = json!(title.trim());
@@ -98,10 +107,16 @@ impl NativeDesktop {
         let result = self.cloud_thread_command("thread.create", args)?;
         let id = string(&result, "local_thread_id");
         anyhow::ensure!(!id.is_empty(), "cloud command returned no thread id");
+        let returned_agent = public_agent_id(&first_string(&result, &["agent_id", "agent"]));
         Ok(NativeCloudThread {
             id,
             title: string(&result, "title"),
             status: "active".to_string(),
+            agent_id: if returned_agent.is_empty() {
+                agent
+            } else {
+                returned_agent
+            },
         })
     }
     pub fn cloud_thread_fork(&self, thread: &str, user_round: i64) -> Result<NativeCloudThread> {
@@ -114,6 +129,7 @@ impl NativeDesktop {
             id,
             title: string(&result, "title"),
             status: "active".to_string(),
+            agent_id: public_agent_id(&first_string(&result, &["agent_id", "agent"])),
         })
     }
 
@@ -129,7 +145,7 @@ impl NativeDesktop {
             page: serde_json::from_value(data["page"].clone())?,
             model_key: string(&data["session"], "model_key"),
             reasoning_effort: string(&data["session"], "reasoning_effort"),
-            agent_id: string(&data["session"], "agent_id"),
+            agent_id: public_agent_id(&string(&data["session"], "agent_id")),
         })
     }
 
@@ -185,8 +201,14 @@ impl NativeDesktop {
             .into_iter()
             .flatten()
             .take(100)
-            .filter_map(|row| row["name"].as_str().or_else(|| row["key"].as_str()))
-            .map(str::to_string)
+            .filter_map(|row| {
+                ["id", "name", "key"]
+                    .iter()
+                    .find_map(|key| row.get(*key).and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            })
             .collect())
     }
 
@@ -372,9 +394,16 @@ impl NativeDesktop {
             !message.trim().is_empty() && message.len() <= 128 * 1024,
             "message is empty or too large"
         );
-        let mut args = json!({"message":message,"agent":agent});
-        if !thread.trim().is_empty() {
+        let thread = thread.trim();
+        let mut args = json!({"message":message});
+        if !thread.is_empty() {
+            // An existing thread keeps its own cloud agent binding.
             args["local_thread_id"] = json!(thread);
+        } else {
+            let agent = public_agent_id(agent);
+            if !agent.is_empty() {
+                args["agent"] = json!(agent);
+            }
         }
         let result = self.cloud_thread_command("thread.message", args)?;
         let id = string(&result, "local_thread_id");
@@ -429,4 +458,27 @@ impl NativeDesktop {
 }
 fn string(row: &Value, key: &str) -> String {
     row[key].as_str().unwrap_or("").to_string()
+}
+
+fn first_string(row: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .find_map(|key| row.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Canonical façade spelling for a cloud agent binding: `""` is the default
+/// cloud agent (catalog id `__default__`); other ids pass through trimmed.
+fn public_agent_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("__default__")
+        || trimmed.eq_ignore_ascii_case("default")
+    {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
 }

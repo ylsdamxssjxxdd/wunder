@@ -32,6 +32,8 @@ BLOCK_KEYS = {
     "Tools": "tools",
     "能力": "capabilities",
     "Capabilities": "capabilities",
+    "互通": "interlink",
+    "Interlink": "interlink",
 }
 LANGUAGES = (("zh-CN", "manual.zh.md"), ("en", "manual.en.md"))
 

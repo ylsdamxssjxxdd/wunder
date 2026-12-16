@@ -1384,3 +1384,237 @@ async fn chat_session_list_exposes_capacity_queue_rank_only_while_queued() {
     assert_eq!(inquiring["wait_ahead"], Value::Null, "{inquiring}");
     assert_eq!(inquiring["queue_ahead"], Value::Null, "{inquiring}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cloud_agent_and_session_model_contract_uses_agent_config() {
+    let context = build_context(|_, _| {}).await;
+    let token = create_user_token(&context, "cloud_model_user");
+
+    // Configure the default agent's model through the real user API.
+    let (status, updated) = send_json(
+        &context.app,
+        Some(&token),
+        Method::PUT,
+        "/wunder/user/agent",
+        Some(json!({ "model_name": "model-a" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["data"]["agent"]["model_name"], json!("model-a"));
+
+    // Real `/wunder/agents` shape: single item carrying the effective model key.
+    let (status, agents) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        "/wunder/agents",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{agents}");
+    assert_eq!(agents["data"]["total"], json!(1));
+    let default_agent = &agents["data"]["items"][0];
+    assert_eq!(default_agent["id"], json!("__default__"), "{agents}");
+    assert_eq!(default_agent["model_name"], json!("model-a"), "{agents}");
+    assert!(default_agent["name"].is_string(), "{agents}");
+    assert!(default_agent["description"].is_string(), "{agents}");
+
+    // Real `/wunder/agents/models` shape: `id`/`name` keys plus default pointers.
+    let (status, models) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        "/wunder/agents/models",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(
+        models["data"]["default_model_name"],
+        json!("model-default"),
+        "{models}"
+    );
+    assert_eq!(
+        models["data"]["user_default_model_name"],
+        json!("model-a"),
+        "{models}"
+    );
+    let items = models["data"]["items"].as_array().expect("model items");
+    let model_a = items
+        .iter()
+        .find(|item| item["id"] == json!("model-a"))
+        .expect("model-a is listed");
+    assert_eq!(model_a["name"], json!("model-a"));
+
+    // A default-agent thread follows the agent-configured model in view metadata.
+    let (status, created) = send_json(
+        &context.app,
+        Some(&token),
+        Method::POST,
+        "/wunder/chat/sessions",
+        Some(json!({ "title": "default model thread" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let default_session = created["data"]["id"].as_str().unwrap().to_string();
+    assert!(created["data"]["agent_id"].is_null(), "{created}");
+    assert_eq!(created["data"]["model_key"], json!("model-a"), "{created}");
+    let (status, view) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        &format!("/wunder/chat/sessions/{default_session}/view/bootstrap?kind=chat"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["data"]["session"]["model_key"],
+        json!("model-a"),
+        "default agent model must win over the system default: {view}"
+    );
+
+    // Thread model override wins, empties back to the agent model, and rejects typos.
+    let (status, set) = send_json(
+        &context.app,
+        Some(&token),
+        Method::POST,
+        &format!("/wunder/chat/sessions/{default_session}/model"),
+        Some(json!({ "model_name": "model-c" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{set}");
+    assert_eq!(set["data"]["model_name"], json!("model-c"));
+    let (status, view) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        &format!("/wunder/chat/sessions/{default_session}/view/bootstrap?kind=chat"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["data"]["session"]["model_key"], json!("model-c"));
+    let (status, cleared) = send_json(
+        &context.app,
+        Some(&token),
+        Method::POST,
+        &format!("/wunder/chat/sessions/{default_session}/model"),
+        Some(json!({ "model_name": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    let (status, view) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        &format!("/wunder/chat/sessions/{default_session}/view/bootstrap?kind=chat"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["data"]["session"]["model_key"], json!("model-a"));
+    let (status, _) = send_json(
+        &context.app,
+        Some(&token),
+        Method::POST,
+        &format!("/wunder/chat/sessions/{default_session}/model"),
+        Some(json!({ "model_name": "model-missing" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A concrete cloud agent binds the thread and supplies its own model.
+    let user_id = user_id_of(&context, "cloud_model_user");
+    context
+        .state
+        .user_store
+        .upsert_user_agent(&UserAgentRecord {
+            agent_id: "agent_cloud_b".to_string(),
+            user_id: user_id.clone(),
+            name: "Cloud B".to_string(),
+            description: String::new(),
+            system_prompt: String::new(),
+            preview_skill: false,
+            model_name: Some("model-b".to_string()),
+            ability_items: Vec::new(),
+            tool_names: Vec::new(),
+            declared_tool_names: Vec::new(),
+            declared_skill_names: Vec::new(),
+            visible_unit_ids: Vec::new(),
+            preset_questions: Vec::new(),
+            access_level: "A".to_string(),
+            approval_mode: "full_auto".to_string(),
+            is_shared: false,
+            status: "active".to_string(),
+            icon: None,
+            sandbox_container_id: 1,
+            created_at: 10.0,
+            updated_at: 10.0,
+            preset_binding: None,
+            silent: false,
+            prefer_mother: false,
+        })
+        .expect("seed concrete cloud agent");
+    let (status, agents) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        "/wunder/agents",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{agents}");
+    let agent = &agents["data"]["items"][0];
+    assert_eq!(agent["id"], json!("agent_cloud_b"), "{agents}");
+    assert_eq!(agent["model_name"], json!("model-b"), "{agents}");
+
+    let (status, created) = send_json(
+        &context.app,
+        Some(&token),
+        Method::POST,
+        "/wunder/chat/sessions",
+        Some(json!({ "agent_id": "agent_cloud_b", "title": "bound thread" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["data"]["agent_id"], json!("agent_cloud_b"));
+    assert_eq!(created["data"]["model_key"], json!("model-b"));
+    let bound_session = created["data"]["id"].as_str().unwrap().to_string();
+    let (status, view) = send_json(
+        &context.app,
+        Some(&token),
+        Method::GET,
+        &format!("/wunder/chat/sessions/{bound_session}/view/bootstrap?kind=chat"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["data"]["session"]["agent_id"], json!("agent_cloud_b"));
+    assert_eq!(view["data"]["session"]["model_key"], json!("model-b"));
+
+    let sessions_before = context
+        .state
+        .user_store
+        .list_chat_sessions(&user_id, None, None, 0, 100)
+        .expect("list sessions")
+        .0
+        .len();
+    let (status, missing) = send_json(
+        &context.app,
+        Some(&token),
+        Method::POST,
+        "/wunder/chat/sessions",
+        Some(json!({ "agent_id": "local_desktop_agent" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    let sessions_after = context
+        .state
+        .user_store
+        .list_chat_sessions(&user_id, None, None, 0, 100)
+        .expect("list sessions")
+        .0
+        .len();
+    assert_eq!(sessions_after, sessions_before);
+}

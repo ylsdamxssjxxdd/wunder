@@ -1,8 +1,8 @@
 ---
 title: Desktop Usage
-nav_title: Models and chat
+nav_title: Usage
 summary: Desktop usage: models, chat and approval, screenshots, cloud account, backup, restore and online updates.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # Desktop Usage
@@ -19,7 +19,7 @@ Desktop keeps configuration, files, tools and thread records on your computer. C
 1. Start wunder Desktop; it opens the Default workspace and a new session.
 2. Click Set up model above the composer. Desktop opens Settings → Models and immediately creates a new model config.
 3. You can also open Settings → Models later and click Add model above the config list.
-4. After saving, return to chat and send a message to test; a reply confirms the model is connected.
+4. After saving, return to chat, click + beside Default workspace to start a thread and send a message; a reply confirms the model is connected.
 
 ## Configure a model
 
@@ -110,8 +110,8 @@ When the card appears, check the action type, target file or command before choo
 
 - **Sign in**: enter the server address from your organization (for example `https://cloud.example.com`) and your cloud username and password; the password is never stored. After signing in you can use cloud models and shared quota; local models and files do not depend on signing in.
 - **Sync basic settings**: syncs theme, avatar and send-key preferences while signed in.
-- **Allow remote local access**: enables device interlink; writes and thread actions still require local approval.
-- **Share workspace and threads**: allows reading local files and threads; writes and session actions require local approval, and the server admin must also grant it. When off, only the device summary is shared.
+- **Allow remote local access**: shares only device status by itself. To [use Cloud from Desktop](../interlink/local-device.md), just sign in and leave this off.
+- **Share workspace and threads**: turn this on as well to [operate this device from Cloud](../interlink/cloud-control.md). Authorized remote operations do not prompt individually on this device.
 - **Usage**: shows runtime, tokens and quota for the last 14 days; quota is managed by the cloud server.
 
 ## Backup and restore
@@ -141,7 +141,7 @@ When the card appears, check the action type, target file or command before choo
 ## Workspaces and threads
 
 - **New workspace**: click + beside the device row in the left sidebar, choose a local folder and enter a name. The working directory then points at that folder.
-- **New thread**: click New session in the sidebar or + beside a workspace row. Threads belong to the current workspace.
+- **New thread**: click + beside the workspace name in the sidebar. The new thread appears under that workspace.
 - **Archive a thread**: choose Archive from a thread's context menu. Settings → Archived threads lets you review, restore or permanently delete archived threads; permanent deletion cannot be recovered locally.
 - **View trajectory**: choose Trajectory view from a thread's context menu to inspect per-turn duration, tokens, tool calls and failures, or export a `.jsonl` log. See [Desktop Interface](desktop-ui.md) for the interface.
 

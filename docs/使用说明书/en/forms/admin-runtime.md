@@ -1,6 +1,6 @@
 ---
 title: Admin Runtime
-nav_title: Troubleshooting
+nav_title: Runtime
 summary: Page delivery, roles, data refresh and troubleshooting.
 updated_at: 2026-12-15
 ---

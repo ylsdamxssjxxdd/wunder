@@ -1,6 +1,6 @@
 ---
 title: 云端版部署
-nav_title: 部署服务端
+nav_title: 部署
 summary: 云端版随服务端通过 Docker Compose 部署：启动命令、访问入口、端口与部署后的初始化顺序。
 updated_at: 2026-12-15
 ---

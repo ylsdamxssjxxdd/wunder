@@ -1860,7 +1860,7 @@ impl CloudService {
                 for (key, model) in &desired {
                     config.llm.models.insert(key.clone(), model.clone());
                 }
-                ensure_local_default(config);
+                repair_missing_cloud_default(config);
             })
             .await?;
         Ok(desired.into_keys().collect())
@@ -2280,8 +2280,7 @@ pub fn desired_cloud_models(
         .collect()
 }
 
-/// True when the config already holds exactly the desired cloud entries and a
-/// local default is in place — no rewrite needed.
+/// Discovery refreshes the catalog, not the user's choice of default.
 fn cloud_config_matches(
     config: &crate::config::Config,
     desired: &BTreeMap<String, LlmModelConfig>,
@@ -2297,7 +2296,8 @@ fn cloud_config_matches(
             _ => return false,
         }
     }
-    default_rule_satisfied(config)
+    !config.llm.default.starts_with(CLOUD_MODEL_PREFIX)
+        || desired.contains_key(&config.llm.default)
 }
 
 fn cloud_entry_matches(current: &LlmModelConfig, desired: &LlmModelConfig) -> bool {
@@ -2309,20 +2309,13 @@ fn cloud_entry_matches(current: &LlmModelConfig, desired: &LlmModelConfig) -> bo
         && current.enable == desired.enable
 }
 
-/// `llm.default` never points at a cloud key while any local llm model exists.
-fn default_rule_satisfied(config: &crate::config::Config) -> bool {
-    if !config.llm.default.starts_with(CLOUD_MODEL_PREFIX) {
-        return true;
-    }
-    first_local_llm_key(config).is_none()
-}
-
-fn ensure_local_default(config: &mut crate::config::Config) {
-    if !config.llm.default.starts_with(CLOUD_MODEL_PREFIX) {
-        return;
-    }
-    if let Some(key) = first_local_llm_key(config) {
-        config.llm.default = key;
+/// Never opt into spending quota on login. An explicit cloud choice survives
+/// refreshes while that model is offered; logout removes the projection.
+fn repair_missing_cloud_default(config: &mut crate::config::Config) {
+    if config.llm.default.starts_with(CLOUD_MODEL_PREFIX)
+        && !config.llm.models.contains_key(&config.llm.default)
+    {
+        config.llm.default = first_local_llm_key(config).unwrap_or_default();
     }
 }
 
@@ -2352,8 +2345,7 @@ pub async fn remove_cloud_models(config_store: &ConfigStore) -> Result<()> {
         .models
         .keys()
         .any(|key| key.starts_with(CLOUD_MODEL_PREFIX));
-    let default_is_cloud = current.llm.default.starts_with(CLOUD_MODEL_PREFIX)
-        && first_local_llm_key(&current).is_some();
+    let default_is_cloud = current.llm.default.starts_with(CLOUD_MODEL_PREFIX);
     if !has_cloud && !default_is_cloud {
         return Ok(());
     }
@@ -2369,7 +2361,7 @@ pub async fn remove_cloud_models(config_store: &ConfigStore) -> Result<()> {
             for key in stale {
                 config.llm.models.remove(&key);
             }
-            ensure_local_default(config);
+            repair_missing_cloud_default(config);
         })
         .await?;
     Ok(())

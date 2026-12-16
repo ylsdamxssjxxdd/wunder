@@ -2,16 +2,16 @@
 title: Failed messages, missing files and stalled tasks
 nav_title: Troubleshooting
 summary: Start at the last step that worked. After a disconnect, check the original thread before repeating an action.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # Failed messages, missing files and stalled tasks
 
 ## The first message fails
 
-- **On your device**: Check which model the current agent uses. Compare the endpoint, model ID and key with the provider's instructions. The ID may differ from the display name. Save and try a short text message. See [Desktop settings](desktop-usage.md) or [Android instructions](android-usage.md).
+- **On your device**: Check which model the thread uses. Compare the endpoint, model ID and key with the provider's instructions. The ID may differ from the display name. Save and try a short text message. See [Desktop settings](desktop-usage.md) or [Android instructions](android-usage.md).
 - **In a browser**: Open the address your team supplied and check that you can still sign in. If no models are available, access is denied or your quota is exhausted, ask an administrator to check [access and quota](../concepts/quota-and-token-usage.md). Never paste a private key in chat.
-- **Text works but media fails**: Try a small image or short recording. Text support doesn't imply [vision](../tools/read-image.md) or [audio input](../tools/multimodal-generation.md). If you just need a transcript, check whether speech-to-text is configured.
+- **Text works but media fails**: Try a small image or short recording. Text support doesn't imply [vision](../tools/read-image.md) or [audio input](../tools/read-audio.md). If you just need a transcript, check whether [Speech to Text](../tools/multimodal-generation.md) is configured.
 
 ## A message is queued or a task seems stuck
 

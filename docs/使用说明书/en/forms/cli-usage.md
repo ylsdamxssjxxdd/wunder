@@ -1,8 +1,8 @@
 ---
 title: CLI Usage
-nav_title: Commands and keys
+nav_title: Usage
 summary: Subcommands, slash commands, script output and common workflows.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # CLI Usage
@@ -177,7 +177,7 @@ wunder-cli cloud approve <COMMAND_ID> [--yes]
 wunder-cli cloud share off|summary|full
 ```
 
-`share` controls local inbound exposure as an interlink node: `off`, `summary` (status only) or `full`; writes still require approval.
+`share` sets local sharing: `off` disables access, `summary` shares status only and `full` allows workspace and thread access within the granted scope. Authorized operations from Cloud do not prompt individually on the device. See [Interlink permissions](../capabilities/interlink.md).
 
 ## Interactive session and slash commands
 

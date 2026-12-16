@@ -917,11 +917,18 @@ async fn threads_list(spec: &CommandSpec, ctx: &ExecContext) -> CommandReport {
         .await
     {
         Ok(page) => {
-            let rows: Vec<Value> = page.items.into_iter().map(|row| json!({
-                "local_thread_id": row.session_id, "title": row.title, "status": row.status,
-                "agent": row.agent_id, "workspace_id": row.workspace_id, "updated_at": row.updated_at,
-                "message_count": row.user_round, "duration_ms": 0,
-            })).collect();
+            let rows: Vec<Value> = page
+                .items
+                .into_iter()
+                .map(|row| {
+                    json!({
+                        "local_thread_id": row.session_id, "title": row.title, "status": row.status,
+                        "agent": row.agent_id.clone(), "agent_id": row.agent_id,
+                        "workspace_id": row.workspace_id, "updated_at": row.updated_at,
+                        "message_count": row.user_round, "duration_ms": 0,
+                    })
+                })
+                .collect();
             CommandReport::succeeded(
                 json!({"threads": rows, "offset": offset, "total": page.total, "truncated": offset + (rows.len() as i64) < page.total}),
             )
@@ -1100,6 +1107,8 @@ async fn drive_thread(
     if message.is_empty() && attachments.is_empty() {
         return CommandReport::failed("MESSAGE_REQUIRED", "message or attachments is required");
     }
+    // An existing thread keeps its own agent binding: `agent` only selects
+    // the binding when this command creates a new thread.
     let report = admit_turn(
         spec,
         ctx,
@@ -1133,11 +1142,18 @@ async fn create_remote_thread(
         }
         Err(err) => return CommandReport::failed("USER_UNAVAILABLE", sanitize(&err.to_string())),
     }
+    // An explicit agent must exist and be visible to this user. Never let an
+    // unknown (for example desktop-local) id fall through to the first agent
+    // or the default configuration later.
+    let agent_id = match resolve_thread_agent_id(&ctx.state, &ctx.local_user_id, agent) {
+        Ok(agent_id) => agent_id,
+        Err(report) => return report,
+    };
     let state = ctx.state.clone();
     let session_id = match state
         .kernel
         .thread_runtime
-        .create_task_session_id(&ctx.local_user_id, agent)
+        .create_task_session_id(&ctx.local_user_id, agent_id.as_deref().unwrap_or_default())
     {
         Ok(id) => id,
         Err(err) => {
@@ -1156,7 +1172,7 @@ async fn create_remote_thread(
         created_at: now,
         updated_at: now,
         last_message_at: now,
-        agent_id: (!agent.trim().is_empty()).then(|| agent.trim().to_string()),
+        agent_id: agent_id.clone(),
         // An omitted or empty id resolves to the same real default binding
         // as directory reads and threads.list.
         workspace_id: args
@@ -1184,8 +1200,58 @@ async fn create_remote_thread(
         "workspace_id": workspace_id,
         "title": title,
         "status": status,
+        "agent_id": agent_id.unwrap_or_default(),
         "created": true,
     }))
+}
+
+/// Resolve the agent a new thread binds to. Empty/`default`/`__default__`
+/// select the default agent and are stored as `None` (the canonical default
+/// binding); any concrete id must resolve through the same access-checked
+/// loader chat admission uses. The returned `None` therefore always means
+/// "default agent", never "bind whatever catalog item happens to be first".
+fn resolve_thread_agent_id(
+    state: &AppState,
+    user_id: &str,
+    raw: &str,
+) -> Result<Option<String>, CommandReport> {
+    let cleaned = raw.trim();
+    let is_default = cleaned.is_empty()
+        || cleaned.eq_ignore_ascii_case("default")
+        || cleaned
+            .eq_ignore_ascii_case(crate::services::default_agent_protocol::DEFAULT_AGENT_ID_ALIAS);
+    let requested = if is_default {
+        crate::services::default_agent_protocol::DEFAULT_AGENT_ID_ALIAS
+    } else {
+        cleaned
+    };
+    match crate::services::tools::load_agent_record(
+        state.storage.as_ref(),
+        user_id,
+        Some(requested),
+        false,
+    ) {
+        Ok(Some(_)) if is_default => Ok(None),
+        Ok(Some(record)) => {
+            let id = record.agent_id.trim();
+            if id.is_empty() {
+                Err(CommandReport::failed(
+                    "AGENT_NOT_FOUND",
+                    "agent record has no id",
+                ))
+            } else {
+                Ok(Some(id.to_string()))
+            }
+        }
+        Ok(None) => Err(CommandReport::failed(
+            "AGENT_NOT_FOUND",
+            "agent is not available to the current user",
+        )),
+        Err(err) => Err(CommandReport::failed(
+            "AGENT_NOT_FOUND",
+            sanitize(&err.to_string()),
+        )),
+    }
 }
 
 /// Admit one turn through the engine's own admission path: a remote turn enters
@@ -2425,6 +2491,293 @@ mod tests {
         )
         .await;
         assert_ne!(denied.status, COMMAND_STATUS_SUCCEEDED);
+    }
+
+    fn cloud_llm_model() -> crate::config::LlmModelConfig {
+        crate::config::LlmModelConfig {
+            enable: Some(true),
+            provider: Some("openai".to_string()),
+            base_url: Some("http://127.0.0.1:1/v1".to_string()),
+            api_key: Some("fixture-key".to_string()),
+            model: Some("provider-model".to_string()),
+            max_rounds: Some(2),
+            max_context: Some(16_384),
+            max_output: Some(256),
+            stream: Some(false),
+            model_type: Some("llm".to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn cloud_agent_record(
+        user_id: &str,
+        agent_id: &str,
+        model_name: Option<&str>,
+        tools: &[&str],
+    ) -> crate::storage::UserAgentRecord {
+        crate::storage::UserAgentRecord {
+            agent_id: agent_id.to_string(),
+            user_id: user_id.to_string(),
+            name: format!("Agent {agent_id}"),
+            description: String::new(),
+            system_prompt: format!("system {agent_id}"),
+            preview_skill: false,
+            model_name: model_name.map(str::to_string),
+            ability_items: Vec::new(),
+            tool_names: tools.iter().map(|name| (*name).to_string()).collect(),
+            declared_tool_names: tools.iter().map(|name| (*name).to_string()).collect(),
+            declared_skill_names: Vec::new(),
+            visible_unit_ids: Vec::new(),
+            preset_questions: Vec::new(),
+            access_level: "A".to_string(),
+            approval_mode: "full_auto".to_string(),
+            is_shared: false,
+            status: "active".to_string(),
+            icon: None,
+            sandbox_container_id: 1,
+            created_at: 1.0,
+            updated_at: 1.0,
+            preset_binding: None,
+            silent: false,
+            prefer_mother: false,
+        }
+    }
+
+    fn cloud_thread_test_state(dir: &tempfile::TempDir) -> Arc<AppState> {
+        let mut config = crate::config::Config::default();
+        config.server.mode = "desktop".into();
+        config.storage.backend = "sqlite".into();
+        config.storage.data_root = dir.path().join("data").to_string_lossy().into_owned();
+        config.workspace.root = dir.path().join("engine").to_string_lossy().into_owned();
+        config.llm.default = "model-default".into();
+        config.llm.models.clear();
+        for key in ["model-default", "model-agent", "model-other"] {
+            config.llm.models.insert(key.into(), cloud_llm_model());
+        }
+        Arc::new(
+            AppState::new_with_options(
+                crate::config_store::ConfigStore::from_config(
+                    dir.path().join("config.yaml"),
+                    config.clone(),
+                ),
+                config,
+                crate::state::AppStateInitOptions::cli_default(),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn cloud_thread_creation_binds_agent_and_rejects_unknown_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = cloud_thread_test_state(&dir);
+        let user = state
+            .user_store
+            .create_user(
+                "cloud_agent_user",
+                None,
+                "fixture_password",
+                None,
+                None,
+                vec!["user".into()],
+                "active",
+                false,
+            )
+            .unwrap()
+            .user_id;
+        for record in [
+            cloud_agent_record(&user, "agent_cloud_a", Some("model-agent"), &["read_file"]),
+            cloud_agent_record(&user, "agent_cloud_b", Some("model-other"), &["list_files"]),
+            cloud_agent_record(&user, "__default__", Some("model-agent"), &["read_file"]),
+        ] {
+            state.user_store.upsert_user_agent(&record).unwrap();
+        }
+        let ctx = ExecContext {
+            state: state.clone(),
+            local_user_id: user.clone(),
+            workspace_id: None,
+            max_file_pull_bytes: 1024,
+            chunk_bytes: 1024,
+            rate_bps: 1024,
+            source_tag: "remote:cloud:fixture".into(),
+        };
+        let (writer, _control, _data) = TunnelWriter::new();
+        let collector = Arc::new(shadow::ShadowCollector::new());
+        let wake = Arc::new(Notify::new());
+        let run = |kind: &str, args: Value| {
+            let writer = writer.clone();
+            let collector = collector.clone();
+            let wake = wake.clone();
+            let ctx = ctx.clone();
+            let kind = kind.to_string();
+            async move {
+                execute(
+                    &spec(&kind, args),
+                    &ctx,
+                    &writer,
+                    &collector,
+                    &wake,
+                    CancellationToken::new(),
+                )
+                .await
+            }
+        };
+
+        let created = run(
+            CMD_THREAD_CREATE,
+            json!({"agent": "agent_cloud_a", "title": "bound"}),
+        )
+        .await;
+        assert_eq!(
+            created.status,
+            COMMAND_STATUS_SUCCEEDED,
+            "{}",
+            created.payload()
+        );
+        assert_eq!(created.result["agent_id"], json!("agent_cloud_a"));
+        let bound_thread = created.result["local_thread_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let session = state
+            .user_store
+            .get_chat_session(&user, &bound_thread)
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.agent_id.as_deref(), Some("agent_cloud_a"));
+        let listed = run(CMD_THREADS_LIST, json!({"limit": 50})).await;
+        assert_eq!(listed.status, COMMAND_STATUS_SUCCEEDED);
+        let row = listed.result["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["local_thread_id"] == json!(bound_thread))
+            .unwrap();
+        assert_eq!(row["agent_id"], json!("agent_cloud_a"));
+        assert_eq!(row["agent"], json!("agent_cloud_a"));
+
+        let sessions_before = state
+            .user_store
+            .list_chat_sessions(&user, None, None, 0, 100)
+            .unwrap()
+            .0
+            .len();
+        let rejected = run(CMD_THREAD_CREATE, json!({"agent": "desktop_only_agent"})).await;
+        assert_eq!(rejected.status, COMMAND_STATUS_FAILED);
+        assert_eq!(
+            rejected.error.as_ref().map(|(code, _)| code.as_str()),
+            Some("AGENT_NOT_FOUND")
+        );
+        let sessions_after = state
+            .user_store
+            .list_chat_sessions(&user, None, None, 0, 100)
+            .unwrap()
+            .0
+            .len();
+        assert_eq!(
+            sessions_after, sessions_before,
+            "invalid agent creates no thread"
+        );
+
+        let mut default_threads = Vec::new();
+        for (args, expected_in_result) in [
+            (json!({}), ""),
+            (json!({"agent": "default"}), ""),
+            (json!({"agent": "__default__"}), ""),
+        ] {
+            let report = run(CMD_THREAD_CREATE, args).await;
+            assert_eq!(
+                report.status,
+                COMMAND_STATUS_SUCCEEDED,
+                "{}",
+                report.payload()
+            );
+            assert_eq!(report.result["agent_id"], json!(expected_in_result));
+            let id = report.result["local_thread_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let session = state
+                .user_store
+                .get_chat_session(&user, &id)
+                .unwrap()
+                .unwrap();
+            assert!(
+                session.agent_id.is_none(),
+                "default aliases store the default binding"
+            );
+            default_threads.push(id);
+        }
+
+        let request = crate::api::chat::build_native_chat_request(
+            &state,
+            &state.user_store.get_user_by_id(&user).unwrap().unwrap(),
+            &bound_thread,
+            "hello".into(),
+            None,
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(request.agent_id.as_deref(), Some("agent_cloud_a"));
+        assert_eq!(request.model_name.as_deref(), Some("model-agent"));
+        assert!(request.tool_names.contains(&"read_file".to_string()));
+        assert!(!request.tool_names.contains(&"list_files".to_string()));
+
+        state
+            .workspace
+            .save_session_model_override(&user, &bound_thread, Some("model-other"))
+            .unwrap();
+        let overridden = crate::api::chat::build_native_chat_request(
+            &state,
+            &state.user_store.get_user_by_id(&user).unwrap().unwrap(),
+            &bound_thread,
+            "hello again".into(),
+            None,
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(overridden.model_name.as_deref(), Some("model-other"));
+        state
+            .workspace
+            .save_session_model_override(&user, &bound_thread, None)
+            .unwrap();
+        let restored = crate::api::chat::build_native_chat_request(
+            &state,
+            &state.user_store.get_user_by_id(&user).unwrap().unwrap(),
+            &bound_thread,
+            "hello once more".into(),
+            None,
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored.model_name.as_deref(), Some("model-agent"));
+
+        let default_request = crate::api::chat::build_native_chat_request(
+            &state,
+            &state.user_store.get_user_by_id(&user).unwrap().unwrap(),
+            &default_threads[0],
+            "default hello".into(),
+            None,
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(default_request.agent_id.is_none());
+        assert_eq!(default_request.model_name.as_deref(), Some("model-agent"));
+        assert!(default_request
+            .tool_names
+            .contains(&"read_file".to_string()));
     }
 
     #[tokio::test]

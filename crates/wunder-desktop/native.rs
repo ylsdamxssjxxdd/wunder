@@ -1990,10 +1990,11 @@ impl NativeDesktop {
         if !model_key.is_empty() {
             let config = self.runtime.block_on(self.state().config_store.get());
             let valid = config.llm.models.get(model_key).is_some_and(|model| {
-                matches!(
-                    model.model_type.as_deref().unwrap_or("llm"),
-                    "llm" | "LLM" | "Llm"
-                )
+                model.enable != Some(false)
+                    && matches!(
+                        model.model_type.as_deref().unwrap_or("llm"),
+                        "llm" | "LLM" | "Llm"
+                    )
             });
             if !valid {
                 return Err(anyhow!("模型不存在或不可用"));

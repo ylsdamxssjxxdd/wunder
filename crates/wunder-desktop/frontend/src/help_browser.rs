@@ -20,14 +20,15 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
 // 左侧目录的分区
 // ---------------------------------------------------------------------------
 
-/// 手册左侧目录与使用说明书同构：使用入门 / 工具 / 能力三个分区。
-/// 主题用 `block="forms|tools|capabilities"` 归入其中一块；
+/// 手册左侧目录与使用说明书同构：使用入门 / 工具 / 能力 / 互通四个分区。
+/// 主题用 `block="forms|tools|capabilities|interlink"` 归入其中一块；
 /// `group` 仍是分区内的二级分组。手册正文由 `scripts/build_help_manual.py`
 /// 从 `docs/使用说明书` 生成，分区名与分组名随说明书同步。
-const BLOCKS: [(&str, &str, &str); 3] = [
+const BLOCKS: [(&str, &str, &str); 4] = [
     ("forms", "使用入门", "Get started"),
     ("tools", "工具", "Tools"),
     ("capabilities", "能力", "Capabilities"),
+    ("interlink", "互通", "Interlink"),
 ];
 
 /// 导航行类型：分区标题 / 二级分组标题 / 主题。
@@ -43,7 +44,7 @@ const ROW_TOPIC: i32 = 2;
 pub struct Topic {
     pub id: String,
     pub title: String,
-    /// 侧栏一级分区：forms / tools / capabilities。
+    /// 侧栏一级分区：forms / tools / capabilities / interlink。
     pub block: String,
     /// 侧栏二级分组名（概览 / 桌面版 / 核心能力 …）。
     pub group: String,

@@ -2419,7 +2419,7 @@ component AccountPage inherits Rectangle {
                         }
                         SettingRow {
                             label: "共享工作区与线程";
-                            note: "允许读取文件和线程，写入和会话操作需本机审批";
+                            note: "云端可按授权操作文件和线程，无需逐项确认";
                             last: true;
                             ThemeSwitch { checked: root.full-shadow; enabled: root.inbound-enabled; toggled => { root.set-sharing(root.inbound-enabled, !root.full-shadow); } }
                         }

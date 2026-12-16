@@ -1,6 +1,6 @@
 ---
 title: CLI Deployment
-nav_title: Install the CLI
+nav_title: Deployment
 summary: Installation, launch options, data locations and first checks.
 updated_at: 2026-12-15
 ---

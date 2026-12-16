@@ -1,6 +1,6 @@
 ---
 title: CLI Runtime
-nav_title: Check the runtime
+nav_title: Runtime
 summary: Launch modes, config layers, permissions and troubleshooting.
 updated_at: 2026-12-15
 ---

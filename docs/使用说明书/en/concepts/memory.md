@@ -2,14 +2,14 @@
 title: View and update an agent's long-term memory
 nav_title: Manage memory
 summary: Save lasting preferences as memory. Test changes in a new thread, since older threads keep their original instructions.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # View and update an agent's long-term memory
 
 ## Save a preference
 
-Choose an agent and say “Remember to use YYYY-MM-DD for dates in exported spreadsheets.” After the agent confirms, open **Settings → Memory Fragments** in Desktop, Android or Cloud and check what was saved. The agent needs permission to use [memory management](../tools/memory-manager.md).
+In a thread, say “Remember to use YYYY-MM-DD for dates in exported spreadsheets.” After the agent confirms, open **Settings → Memory Fragments** in Desktop, Android or Cloud and check what was saved. The agent needs permission to use [memory management](../tools/memory-manager.md).
 
 Keep one preference per memory. Put one-off instructions in the conversation. Keep original files and full reference material in a [workspace](workspaces.md) or knowledge base. Store only short reminders for future work in memory. Keep passwords and API keys in credential settings.
 

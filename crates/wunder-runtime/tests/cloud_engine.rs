@@ -257,6 +257,19 @@ async fn cloud_login_synthesizes_models_and_logout_cleans_up() {
     let store = ConfigStore::new(home.path().join("config/wunder.yaml"));
     let server = spawn_mock_server(cloud_login_handler()).await;
 
+    store
+        .update(|config| {
+            config.llm.models.insert(
+                "local-test".into(),
+                serde_json::from_value(json!({
+                    "model_type":"llm", "model":"fixture-model", "enable":true
+                }))
+                .unwrap(),
+            );
+            config.llm.default = "local-test".into();
+        })
+        .await
+        .unwrap();
     let status = cloud
         .login(&store, &server, "tester", "wund-test-pass", "desktop")
         .await
@@ -288,6 +301,15 @@ async fn cloud_login_synthesizes_models_and_logout_cleans_up() {
     assert_eq!(alpha.api_key.as_deref(), Some(TEST_TOKEN));
     assert_eq!(alpha.model_type.as_deref(), Some("llm"));
     assert!(config.llm.models.contains_key("cloud/m-beta"));
+    assert_eq!(config.llm.default, "local-test");
+    store
+        .update(|config| {
+            config.llm.default = "cloud/m-beta".into();
+            // Force a catalog rewrite, not just the idempotent fast path.
+            config.llm.models.remove("cloud/m-alpha");
+        })
+        .await
+        .unwrap();
 
     // Synthesis is idempotent: re-run leaves the same entries.
     let keys = cloud
@@ -296,6 +318,7 @@ async fn cloud_login_synthesizes_models_and_logout_cleans_up() {
         .expect("re-synthesize");
     assert_eq!(keys, vec!["cloud/m-alpha", "cloud/m-beta"]);
     let config_after = store.get().await;
+    assert_eq!(config_after.llm.default, "cloud/m-beta");
     assert_eq!(config.llm.models.len(), config_after.llm.models.len());
     assert_eq!(
         config_after
@@ -319,6 +342,7 @@ async fn cloud_login_synthesizes_models_and_logout_cleans_up() {
     assert!(!cloud.status().logged_in);
     assert!(!session_path.exists());
     let config_after_logout = store.get().await;
+    assert!(!config_after_logout.llm.default.starts_with("cloud/"));
     assert!(config_after_logout
         .llm
         .models
@@ -491,4 +515,52 @@ async fn cloud_quota_insufficient_maps_to_structured_error() {
     assert_eq!(quota.used_total, 10);
     assert_eq!(quota.daily_grant, 5);
     assert!(quota.to_string().contains("insufficient"));
+}
+
+#[tokio::test]
+async fn cloud_quota_insufficient_reads_flat_server_quota_account_shape() {
+    let _guard = CLOUD_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let cloud = cloud_shared();
+    let home = tempfile::tempdir().expect("temp home");
+    cloud.set_session_base_dir(home.path().to_path_buf());
+
+    let handler: MockHandler = Arc::new(|_request: MockRequest| {
+        MockResponse::json(
+            429,
+            json!({
+                "ok": false,
+                "error": {
+                    "code": "USER_QUOTA_INSUFFICIENT",
+                    "message": "quota insufficient",
+                    "quota_account": {
+                        "quota_balance": 0,
+                        "quota_granted_total": 10,
+                        "quota_used_total": 10,
+                        "daily_quota_grant": 5,
+                        "last_quota_grant_date": "2026-10-08"
+                    }
+                }
+            }),
+        )
+        .with_header("x-error-code", "USER_QUOTA_INSUFFICIENT")
+    });
+    let server = spawn_mock_server(handler).await;
+    let client = build_llm_client(
+        &cloud_llm_config(&format!("{server}/wunder/cloud/v1")),
+        reqwest::Client::new(),
+    );
+
+    let err = client
+        .complete(&[test_message()])
+        .await
+        .expect_err("quota rejection becomes an error");
+    let quota = err
+        .downcast_ref::<CloudQuotaInsufficient>()
+        .expect("structured CloudQuotaInsufficient error");
+    assert_eq!(quota.balance, 0);
+    assert_eq!(quota.granted_total, 10);
+    assert_eq!(quota.used_total, 10);
+    assert_eq!(quota.daily_grant, 5);
 }

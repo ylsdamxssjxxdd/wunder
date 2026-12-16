@@ -1425,7 +1425,7 @@ pub(crate) fn apply_settings(app: &MainWindow, settings: DesktopSettings) {
     let fallback = models
         .iter()
         .find(|model| model.is_default)
-        .or_else(|| models.iter().next());
+        .or_else(|| models.iter().find(|model| !model.is_cloud));
     if current.is_empty() {
         if !models.iter().any(|model| model.key == inherited) {
             app.set_selected_agent_model(fallback.map(|model| model.key).unwrap_or_default());
@@ -1442,7 +1442,7 @@ pub(crate) fn apply_settings(app: &MainWindow, settings: DesktopSettings) {
 }
 
 fn to_model_card(model: wunder_desktop::ModelRecord) -> crate::ModelCard {
-    let is_cloud = model.key.starts_with("cloud/");
+    let is_cloud = model.key.starts_with("cloud/") || model.provider == "wunder_cloud";
     // 子智能体能力块：旧配置没有这一块，投影时按「未启用 / 4」补齐，编辑器
     // 不会因为缺省值而显示空上限。
     let subagent = crate::model_subagent::SubagentCapability::from_record(

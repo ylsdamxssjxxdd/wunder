@@ -1,8 +1,8 @@
 ---
 title: Cloud Usage
-nav_title: Sign in and use files
+nav_title: Usage
 summary: Cloud usage: sign-in and password reset, messages and tool approvals, workspace files, quota and background runs.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # Cloud Usage
@@ -69,7 +69,7 @@ The Cloud runs in a browser, and each account maps to one Cloud workspace and on
 - Threads run on the Server. Switching or creating threads, refreshing the page or going briefly offline does not cancel a running thread. After reconnecting, state and pending approvals are restored from saved events without reopening the page.
 - Right-click a thread row or hover it to Rename, open Trajectory or Archive. The trajectory view lays out input, model and tool lanes by turn, supports search and exports the log.
 - Archived threads disappear from the left column; restore or permanently delete them in Settings → Archived threads.
-- My devices lists interlinked devices (Desktop, Android and CLI). For first-time setup, sign in to the same Server and account under Settings → Account on the target Desktop or Android device and turn on Allow remote local access (device summary only); turn on Share workspace and threads as well when files and threads should be readable. Then switch to that device from the device selector at the top of the Cloud sidebar, pick a workspace and open or create threads. Settings → My devices toggles Allow device connection, opens the remote workspace, clears the snapshot and removes the device. See [Device interlink](../capabilities/interlink.md) for grants and limits.
+- **Interlink**: [sign in to the same account](../interlink/index.md) on your computer or phone and enable sharing as needed. Click the device name at the top left in Cloud to [switch devices and send a task](../interlink/cloud-control.md). In [Settings → My devices](../interlink/devices.md), check the connection, disconnect or clear the snapshot.
 
 ## Boundaries
 

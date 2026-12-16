@@ -1,6 +1,6 @@
 ---
 title: Android Deployment
-nav_title: Install and start
+nav_title: Deployment
 summary: Android install and first launch, system requirements, local data, updates and uninstall.
 updated_at: 2026-12-15
 ---

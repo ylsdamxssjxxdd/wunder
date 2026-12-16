@@ -1,12 +1,12 @@
 ---
 title: Image Reader
 summary: Bring local images, screenshots, GIFs and videos into the current conversation; view frames, intervals or contact sheets, crop and scale, read numeric stats and compare versions, with troubleshooting.
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # Image Reader
 
-Image Reader reads local images, screenshots, design drafts, GIFs and videos by path and brings the picture into the current conversation for the model to understand. It is not a networked image fetcher: the path must point inside the current workspace or an allowed local location. To modify an image (replace a background, remove objects, inpaint, upscale), use Image Generation under [Multimodal Generation](multimodal-generation.md). For a text transcript use speech-to-text; to judge tone, music or ambient sound use the audio-listening tool.
+Image Reader reads local images, screenshots, design drafts, GIFs and videos by path and brings the picture into the current conversation for the model to understand. It is not a networked image fetcher: the path must point inside the current workspace or an allowed local location. To modify an image (replace a background, remove objects, inpaint, upscale), use Image Generation under [Multimodal Generation](multimodal-generation.md). For a text transcript use speech-to-text; to judge tone, music or ambient sound use [Audio Reader](read-audio.md).
 
 ## Typical requests
 

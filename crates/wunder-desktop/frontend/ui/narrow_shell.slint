@@ -349,6 +349,7 @@ component NarrowActivityBlock inherits VerticalLayout {
 export component NarrowModelSheet inherits Rectangle {
     in property <[ModelCard]> models: [];
     in property <string> current-key: "";
+    in property <bool> cloud-device: false;
     in property <bool> cloud-ready: true;
     // 后台任务与子智能体：桌面版在输入区有悬停浮层，窄窗没有可靠的悬停区，
     // 和安卓版一样收进这张面板，排在模型列表上面。
@@ -496,7 +497,7 @@ export component NarrowModelSheet inherits Rectangle {
                                 overflow: elide;
                             }
                             Text {
-                                text: model.provider + (model.model != "" ? " · " + model.model : "");
+                                text: model.is-cloud ? I18n.model_cloud_cost : I18n.model_local_cost;
                                 color: Theme.muted;
                                 font-size: Theme.font-2xs;
                                 overflow: elide;
@@ -516,7 +517,7 @@ export component NarrowModelSheet inherits Rectangle {
 
             Rectangle { height: 1px; background: Theme.border; }
 
-            Rectangle {
+            if !root.cloud-device : Rectangle {
                 height: 44px;
                 border-radius: Theme.radius-sm;
                 background: settings-touch.has-hover ? Theme.hover : transparent;

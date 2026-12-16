@@ -1,8 +1,8 @@
 ---
 title: 命令行使用
-nav_title: 命令与快捷键
+nav_title: 使用
 summary: 子命令、斜杠命令、脚本输出与常用操作步骤。
-updated_at: 2026-12-15
+updated_at: 2026-12-16
 ---
 
 # 命令行使用
@@ -179,7 +179,7 @@ wunder-cli cloud approve <COMMAND_ID> [--yes]
 wunder-cli cloud share off|summary|full
 ```
 
-`share` 控制本机作为互通节点的入站暴露范围：`off` 关闭，`summary` 只共享状态摘要，`full` 共享完整内容；任何写入操作仍然需要审批。
+`share` 设定本机的共享范围：`off` 关闭，`summary` 只共享状态摘要，`full` 允许按授权访问工作区与线程。来自云端的已授权操作不逐项等待本机确认，详见[互通权限](../capabilities/interlink.md)。
 
 ## 交互会话与斜杠命令
 

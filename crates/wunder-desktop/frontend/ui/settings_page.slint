@@ -709,6 +709,9 @@ export component SettingsPage inherits Rectangle {
     // Login state, quota snapshot and the drafts are wired two-way to the
     // shell; the native side owns every cloud call and pushes results back.
     in-out property <bool> cloud-logged-in: false;
+    in property <bool> cloud-device;
+    in property <string> cloud-current-agent;
+    in property <string> cloud-model-key;
     in-out property <bool> cloud-inbound-enabled: false;
     in-out property <bool> cloud-full-shadow: false;
     callback cloud-toggle-sharing(bool, bool);
@@ -1970,7 +1973,8 @@ export component SettingsPage inherits Rectangle {
                                     height: 32px; width: 76px; icon: @image-url("../assets/icons/fa-star.svg");
                                     label: I18n.common_default; show-label: true;
                                     icon-color: root.selected-is-default ? Theme.gold : Theme.muted;
-                                    enabled: !root.loading && !root.saving && !root.cloud-locked
+                                    enabled: !root.loading && !root.saving
+                                        && (!root.cloud-locked || (root.cloud-logged-in && !root.cloud-expired))
                                         && root.selected-key != "" && !root.selected-is-default;
                                     clicked => { root.set-default-model(root.selected-key); }
                                 }
@@ -2243,7 +2247,16 @@ export component SettingsPage inherits Rectangle {
                     copy-path(value) => { root.tool-manager-status = value; }
                 }
 
-                if root.settings-tab == 3 : ScrollView { vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
+                if root.settings-tab == 3 && root.cloud-device : VerticalLayout {
+                    padding: 20px; spacing: 14px; alignment: start; vertical-stretch: 1;
+                    Text { text: I18n.cloud_agent_label; font-size: Theme.font-lg; font-weight: 600; color: Theme.text; }
+                    if root.cloud-current-agent != "" : Text {
+                        text: root.cloud-current-agent + (root.cloud-model-key != "" ? " · " + root.cloud-model-key : "");
+                        color: Theme.text; overflow: elide;
+                    }
+                    Text { text: I18n.cloud_agent_hint; color: Theme.muted; wrap: word-wrap; }
+                }
+                if root.settings-tab == 3 && !root.cloud-device : ScrollView { vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
                     VerticalLayout { padding: root.compact ? 12px : 24px; spacing: 14px; alignment: start; vertical-stretch: 1;
                         // Agent fields save automatically after a short idle
                         // period; keeping the form itself full-height avoids

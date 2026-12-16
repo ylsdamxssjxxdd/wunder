@@ -3,10 +3,9 @@
 """Convert the C6 angel-halo icon into compact, terminal-ready Rust data.
 
 The output is deliberately colourless: every palette slot is a neutral grey
-derived from the sprite pixel's luminance, so the banner reads as white/grey
-relief and never fights the accent colours of the UI. Slot 255 marks a
-transparent source pixel; the terminal renderer falls back to a luminance ramp
-of ASCII glyphs when NO_COLOR is set.
+derived from the sprite pixel's luminance, so the banner reads as monochrome
+ASCII relief and never fights the accent colours of the UI. Slot 255 marks a
+transparent source pixel.
 """
 
 from __future__ import annotations
@@ -26,6 +25,11 @@ TRANSPARENT_INDEX = 255
 ALPHA_CUTOFF = 80
 GREY_FLOOR = 48
 GREY_CEIL = 255
+# The halo is an open ring, but each terminal glyph samples two source rows:
+# without clearing the middle of the lower rim the ASCII renderer fills the
+# opening. Keep the hole visible at terminal resolution.
+HALO_OPENING_ROW = 3
+HALO_OPENING_COLUMNS = (15, 25)
 
 
 def as_rgb(pixel: np.ndarray) -> tuple[int, int, int]:
@@ -97,6 +101,9 @@ def main() -> None:
     grey_indices[opaque_mask] = grey_map[indices[opaque_mask]]
     indices = grey_indices
     palette = grey_palette
+
+    start, end = HALO_OPENING_COLUMNS
+    indices[HALO_OPENING_ROW, start:end] = TRANSPARENT_INDEX
 
     rows = [
         "".join(f"{int(indices[y, x]):02x}" for x in range(WIDTH))

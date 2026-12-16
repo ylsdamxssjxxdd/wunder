@@ -1,6 +1,6 @@
 ---
 title: Cloud Interface
-nav_title: Chat and settings
+nav_title: Interface
 summary: Cloud interface: device, threads and working directory on the left, timeline and composer on the right, and 11 settings categories.
 updated_at: 2026-12-15
 ---

@@ -3004,6 +3004,15 @@ fn bind_thread_model(app: &MainWindow, state: Rc<RefCell<State>>) {
     let weak = app.as_weak();
     app.on_select_thread_model(move |key| {
         let Some(app) = weak.upgrade() else { return };
+        if app.get_thread_model_saving() || app.get_saving() {
+            return;
+        }
+        if (app.get_cloud_chat_active() || key.starts_with("cloud/"))
+            && (!app.get_cloud_logged_in() || app.get_cloud_expired())
+        {
+            app.set_status(app.global::<crate::I18n>().get_st_cl_login_needed());
+            return;
+        }
         if app.get_cloud_chat_active() {
             crate::cloud_threads::set_model(&app, state.borrow().desktop.clone(), key.to_string());
             return;
@@ -3013,6 +3022,7 @@ fn bind_thread_model(app: &MainWindow, state: Rc<RefCell<State>>) {
             return;
         }
         let session = app.get_active_session_id().to_string();
+        app.set_thread_model_saving(true);
         if session.is_empty() {
             // No thread owns the picker yet. The local built-in agent always
             // follows the global default, so the composer's choice means the
@@ -3027,9 +3037,7 @@ fn bind_thread_model(app: &MainWindow, state: Rc<RefCell<State>>) {
             std::thread::spawn(move || {
                 let result = desktop.set_default_model(&key);
                 let _ = weak.upgrade_in_event_loop(move |app| {
-                    if app.get_cloud_chat_active() {
-                        return;
-                    }
+                    app.set_thread_model_saving(false);
                     match result {
                         Ok(settings) => {
                             crate::native_pages::apply_settings(&app, settings);
@@ -3057,6 +3065,7 @@ fn bind_thread_model(app: &MainWindow, state: Rc<RefCell<State>>) {
         std::thread::spawn(move || {
             let result = desktop.set_session_model(&session, &key);
             let _ = weak.upgrade_in_event_loop(move |app| {
+                app.set_thread_model_saving(false);
                 if app.get_cloud_chat_active() || app.get_active_session_id() != session {
                     return;
                 }
@@ -3090,6 +3099,10 @@ fn bind_send(app: &MainWindow, state: Rc<RefCell<State>>) {
     let send_lock = Arc::new(std::sync::Mutex::new(()));
     app.on_send_message(move || {
         let Some(app) = weak.upgrade() else { return };
+        if !app.get_cloud_chat_active() && app.get_thread_model_saving() {
+            app.set_status("正在切换模型，请稍后发送".into());
+            return;
+        }
         if app.get_command_pending() {
             return;
         }

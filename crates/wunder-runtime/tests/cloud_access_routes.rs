@@ -552,6 +552,128 @@ async fn chat_concurrency_queue_semantics() {
     );
 }
 
+fn user_quota(context: &TestContext, user_id: &str) -> (i64, i64) {
+    let user = context
+        .state
+        .storage
+        .get_user_account(user_id)
+        .expect("get user account")
+        .expect("user account exists");
+    (user.quota_balance, user.quota_used_total)
+}
+
+#[tokio::test]
+async fn chat_queue_retries_debit_quota_only_when_admitted() {
+    let (addr, upstream_handle) = spawn_hanging_upstream().await;
+    let context = build_context(|config| {
+        config.cloud.max_concurrent_calls_per_user = 1;
+        config.llm.models.clear();
+        config.llm.models.insert(
+            "cloud-model".to_string(),
+            build_llm_model(Some(format!("http://{addr}/v1")), Some(true)),
+        );
+    })
+    .await;
+    let user_id = create_user_id(&context, "queue_quota_user");
+    let token = create_local_token(&context, &user_id);
+    let device_id = register_device(&context, &token, "desktop", "queue-quota-host").await;
+    context
+        .state
+        .storage
+        .set_user_quota_balance(
+            &user_id,
+            &wunder_server::user_store::UserStore::today_string(),
+            1000,
+            10,
+        )
+        .expect("set quota balance");
+
+    let payload = json!({
+        "model": "cloud-model",
+        "messages": [{"role": "user", "content": "hello"}],
+        "stream": false,
+    });
+    let first_app = context.app.clone();
+    let first_token = token.clone();
+    let first_device = device_id.clone();
+    let first_payload = payload.clone();
+    let first_task = tokio::spawn(async move {
+        send_request(
+            &first_app,
+            Method::POST,
+            "/wunder/cloud/v1/chat/completions",
+            Some(&first_token),
+            &[(DEVICE_HEADER, first_device.as_str())],
+            Some(first_payload),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(user_quota(&context, &user_id), (9, 1), "first call debits once");
+
+    // A fresh queued call waits without consuming quota.
+    let (status, body, _) = send_request(
+        &context.app,
+        Method::POST,
+        "/wunder/cloud/v1/chat/completions",
+        Some(&token),
+        &[(DEVICE_HEADER, device_id.as_str())],
+        Some(payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let queue_id = body["error"]["queue_id"].as_str().expect("queue id").to_string();
+    assert_eq!(user_quota(&context, &user_id), (9, 1), "queueing must not debit");
+
+    // Queue-front retries while still busy also must not debit.
+    for _ in 0..2 {
+        let (status, body, _) = send_request(
+            &context.app,
+            Method::POST,
+            "/wunder/cloud/v1/chat/completions",
+            Some(&token),
+            &[
+                (DEVICE_HEADER, device_id.as_str()),
+                (QUEUE_HEADER, queue_id.as_str()),
+            ],
+            Some(payload.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(
+            user_quota(&context, &user_id),
+            (9, 1),
+            "queue retry must not debit"
+        );
+    }
+
+    // Once admitted, the queued call reaches the upstream and debits exactly once.
+    upstream_handle.abort();
+    let (first_status, _, _) = tokio::time::timeout(Duration::from_secs(10), first_task)
+        .await
+        .expect("first call settles")
+        .expect("join first task");
+    assert_eq!(first_status, StatusCode::BAD_GATEWAY);
+    let (status, body, _) = send_request(
+        &context.app,
+        Method::POST,
+        "/wunder/cloud/v1/chat/completions",
+        Some(&token),
+        &[
+            (DEVICE_HEADER, device_id.as_str()),
+            (QUEUE_HEADER, queue_id.as_str()),
+        ],
+        Some(payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(
+        user_quota(&context, &user_id),
+        (8, 2),
+        "admitted queued call debits exactly once"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Device logs
 // ---------------------------------------------------------------------------

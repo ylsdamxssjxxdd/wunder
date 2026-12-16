@@ -1,6 +1,6 @@
 ---
 title: Desktop Interface
-nav_title: Find controls
+nav_title: Interface
 summary: Desktop interface: main window, workspaces and working directory, composer, settings and thread trajectory.
 updated_at: 2026-12-15
 ---

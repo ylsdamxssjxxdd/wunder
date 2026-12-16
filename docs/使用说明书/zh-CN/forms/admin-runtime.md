@@ -1,6 +1,6 @@
 ---
 title: 管理端运行环境
-nav_title: 运行与排障
+nav_title: 运行环境
 summary: 页面载体、账号权限、数据刷新与故障定位。
 updated_at: 2026-12-15
 ---

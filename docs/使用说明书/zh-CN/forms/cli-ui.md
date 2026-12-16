@@ -1,6 +1,6 @@
 ---
 title: 命令行界面
-nav_title: 终端与任务中心
+nav_title: 界面
 summary: 终端布局、快捷键、任务中心与轨迹视图。
 updated_at: 2026-12-15
 ---

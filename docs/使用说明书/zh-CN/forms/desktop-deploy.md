@@ -1,6 +1,6 @@
 ---
 title: 桌面版部署
-nav_title: 安装与迁移
+nav_title: 部署
 summary: 桌面版系统要求、安装包、首次启动、数据位置、迁移与卸载。
 updated_at: 2026-12-15
 ---

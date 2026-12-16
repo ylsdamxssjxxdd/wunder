@@ -1,6 +1,6 @@
 ---
 title: 安卓版运行环境
-nav_title: 手机运行环境
+nav_title: 运行环境
 summary: 安卓版内置的 Ubuntu 运行环境、工具清单、两套浏览器内核、权限要求与能力边界。
 updated_at: 2026-12-15
 ---

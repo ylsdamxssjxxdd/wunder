@@ -34,6 +34,7 @@ component DockSpinner inherits DotSpinner { }
 // through the existing select-model callback.
 component ModelPicker inherits Rectangle {
     in property <[ModelCard]> models: [];
+    in property <bool> cloud-device: false;
     // True while the catalogue itself is non-empty.
     in property <bool> has-catalogue: false;
     in property <string> current-name: "";
@@ -191,11 +192,11 @@ component ModelPicker inherits Rectangle {
                 VerticalLayout {
                     alignment: center; padding: 16px; spacing: 10px;
                     Text {
-                        text: I18n.cp_model_empty;
+                        text: root.cloud-device ? I18n.cloud_choose_thread : I18n.cp_model_empty;
                         color: Theme.muted; font-size: Theme.font-sm;
                         horizontal-alignment: center; wrap: word-wrap;
                     }
-                    Rectangle {
+                    if !root.cloud-device : Rectangle {
                         width: 132px; height: 28px; border-radius: Theme.radius-sm;
                         background: empty-touch.has-hover ? Theme.accent-soft : Theme.surface;
                         border-width: 1px; border-color: Theme.border;
@@ -210,7 +211,8 @@ component ModelPicker inherits Rectangle {
                     height: 40px;
                     width: list.visible-width;
                     border-radius: Theme.radius-sm;
-                    background: model.key == root.current-key
+                    property <bool> selected: root.current-key != "" ? model.key == root.current-key : model.is-default;
+                    background: selected
                         ? Theme.accent-soft
                         : row-touch.has-hover ? Theme.hover : transparent;
                     accessible-role: list-item;
@@ -233,7 +235,7 @@ component ModelPicker inherits Rectangle {
                     Text {
                         x: 34px; y: 4px; width: parent.width - 108px; height: 17px;
                         text: model.key;
-                        color: cloud-muted ? Theme.muted : (model.key == root.current-key ? Theme.accent-ink : Theme.text);
+                        color: cloud-muted ? Theme.muted : (parent.selected ? Theme.accent-ink : Theme.text);
                         font-size: Theme.font-md; font-weight: 600;
                         vertical-alignment: center; overflow: elide;
                     }
@@ -244,7 +246,7 @@ component ModelPicker inherits Rectangle {
                         // 近似（128000 → 128K），与厂商文案一致。「K」本身已是
                         // 上下文的通用单位，不再追加任何说明词。
                         property <float> max-ctx: model.max-context.to-float();
-                        property <string> provider-label: model.provider == "cloud" ? I18n.cp_model_cloud : model.provider;
+                        property <string> provider-label: model.is-cloud ? I18n.model_cloud_cost : I18n.model_local_cost;
                         text: cloud-muted ? I18n.st_cl_login_needed
                             : max-ctx <= 0 ? provider-label
                             : provider-label + " · "
@@ -258,10 +260,7 @@ component ModelPicker inherits Rectangle {
                         border-radius: 8px; background: Theme.accent-soft;
                         Text { width: parent.width; height: parent.height; text: I18n.cp_model_default_tag; color: Theme.accent-ink; font-size: Theme.font-2xs; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                     }
-                    // A cloud model is never the default (the engine keeps
-                    // the default pinned to a local entry), so the badge
-                    // reuses the default-tag slot.
-                    if model.is-cloud : Rectangle {
+                    if model.is-cloud && !model.is-default : Rectangle {
                         x: parent.width - 74px; y: 12px; width: 24px; height: 16px;
                         border-radius: 8px; background: Theme.accent-soft;
                         Text { width: parent.width; height: parent.height; text: I18n.st_cl_badge; color: Theme.accent-ink; font-size: Theme.font-2xs; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
@@ -276,7 +275,7 @@ component ModelPicker inherits Rectangle {
             }
             Rectangle { height: 1px; background: Theme.border; }
             // 模型配置入口：点击关闭浮层并直接切到设置页的模型配置。
-            Rectangle {
+            if !root.cloud-device : Rectangle {
                 height: 32px;
                 border-radius: Theme.radius-sm;
                 background: model-config-touch.has-hover ? Theme.hover : transparent;
@@ -1619,6 +1618,7 @@ export component Composer inherits Rectangle {
     // from "nothing configured".
     in property <int> model-catalogue-count: 0;
     in property <string> model-name: "";
+    in property <bool> cloud-device: false;
     // Key of the model the active thread uses; the popover marks the matching
     // row by key because indices shift as the catalogue changes.
     in property <string> model-key: "";
@@ -2303,6 +2303,7 @@ export component Composer inherits Rectangle {
             // edge past the trigger's.
             model-picker := ModelPicker {
                 horizontal-stretch: 0;
+                cloud-device: root.cloud-device;
                 models: root.models;
                 has-catalogue: root.model-catalogue-count > 0;
                 current-name: root.model-name;

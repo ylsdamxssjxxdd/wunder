@@ -1396,12 +1396,32 @@ impl LlmClient {
                     Some("USER_QUOTA_INSUFFICIENT") => {
                         let body = read_body_json(response).await;
                         let error = &body["error"];
-                        let quota = &error["quota_account"]["quota"];
+                        // The server emits a flat `quota_account` object
+                        // (`quota_balance`, `quota_granted_total`, ...); older
+                        // callers nested it under `quota_account.quota`. Read
+                        // both so the surfaced quota never collapses to zero.
+                        let account = &error["quota_account"];
+                        let quota = account
+                            .get("quota")
+                            .filter(|value| value.is_object())
+                            .unwrap_or(account);
                         let quota_error = CloudQuotaInsufficient {
-                            balance: quota["balance"].as_i64().unwrap_or(0),
-                            granted_total: quota["granted_total"].as_i64().unwrap_or(0),
-                            used_total: quota["used_total"].as_i64().unwrap_or(0),
-                            daily_grant: quota["daily_grant"].as_i64().unwrap_or(0),
+                            balance: quota["balance"]
+                                .as_i64()
+                                .or_else(|| quota["quota_balance"].as_i64())
+                                .unwrap_or(0),
+                            granted_total: quota["granted_total"]
+                                .as_i64()
+                                .or_else(|| quota["quota_granted_total"].as_i64())
+                                .unwrap_or(0),
+                            used_total: quota["used_total"]
+                                .as_i64()
+                                .or_else(|| quota["quota_used_total"].as_i64())
+                                .unwrap_or(0),
+                            daily_grant: quota["daily_grant"]
+                                .as_i64()
+                                .or_else(|| quota["daily_quota_grant"].as_i64())
+                                .unwrap_or(0),
                         };
                         cloud.report(
                             "warn",

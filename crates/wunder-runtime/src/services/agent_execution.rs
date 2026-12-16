@@ -55,8 +55,11 @@ fn resolve_default_model_key(config: &crate::config::Config) -> Option<String> {
     if !default_key.is_empty() && config.llm.models.get(default_key).is_some_and(is_llm_model) {
         return Some(default_key.to_string());
     }
+    // The fallback must never silently opt a thread into a synthesized cloud
+    // model: cloud entries are billed to the cloud account, so only an explicit
+    // thread/agent/default choice may select one.
     for (key, cfg) in config.llm.models.iter() {
-        if !is_llm_model(cfg) {
+        if !is_llm_model(cfg) || is_cloud_model_entry(key, cfg) {
             continue;
         }
         let trimmed = key.trim();
@@ -65,6 +68,14 @@ fn resolve_default_model_key(config: &crate::config::Config) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether a model entry belongs to the synthesized wunder cloud channel.
+pub(crate) fn is_cloud_model_entry(key: &str, model: &crate::config::LlmModelConfig) -> bool {
+    key.trim()
+        .starts_with(crate::services::cloud::CLOUD_MODEL_PREFIX)
+        || crate::llm::normalize_provider(model.provider.as_deref())
+            == crate::services::cloud::CLOUD_PROVIDER
 }
 
 pub(crate) fn normalize_optional_model_name(raw: Option<&str>) -> Option<String> {
@@ -191,4 +202,71 @@ pub(crate) fn resolve_override_name_with_allowed(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, LlmModelConfig};
+
+    fn model(provider: &str) -> LlmModelConfig {
+        LlmModelConfig {
+            provider: Some(provider.to_string()),
+            model: Some("m".to_string()),
+            model_type: Some("llm".to_string()),
+            enable: Some(true),
+            ..Default::default()
+        }
+    }
+
+    fn config_with(models: &[(&str, &str)], default: &str) -> Config {
+        let mut config = Config::default();
+        config.llm.default = default.to_string();
+        for (key, provider) in models {
+            config.llm.models.insert((*key).to_string(), model(provider));
+        }
+        config
+    }
+
+    #[test]
+    fn fallback_model_never_implicitly_selects_a_cloud_entry() {
+        let config = config_with(
+            &[("cloud/a", "wunder_cloud"), ("local-b", "openai_compatible")],
+            "",
+        );
+        assert_eq!(
+            resolve_default_model_key(&config).as_deref(),
+            Some("local-b")
+        );
+    }
+
+    #[test]
+    fn explicit_default_cloud_model_is_still_honored() {
+        let config = config_with(
+            &[("cloud/a", "wunder_cloud"), ("local-b", "openai_compatible")],
+            "cloud/a",
+        );
+        assert_eq!(
+            resolve_default_model_key(&config).as_deref(),
+            Some("cloud/a")
+        );
+    }
+
+    #[test]
+    fn cloud_only_config_has_no_implicit_default() {
+        let config = config_with(&[("cloud/a", "wunder_cloud")], "");
+        assert_eq!(resolve_default_model_key(&config), None);
+    }
+
+    #[test]
+    fn stale_override_falls_back_to_local_model_not_cloud() {
+        let config = config_with(
+            &[("cloud/a", "wunder_cloud"), ("local-b", "openai_compatible")],
+            "",
+        );
+        assert_eq!(
+            resolve_thread_model_name(&config, None, Some("cloud/removed")).as_deref(),
+            Some("local-b")
+        );
+    }
 }

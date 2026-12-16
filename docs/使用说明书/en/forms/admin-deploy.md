@@ -1,6 +1,6 @@
 ---
 title: Admin Deployment
-nav_title: Set up access
+nav_title: Deployment
 summary: Service-hosted entry, login, deployment checks and backups.
 updated_at: 2026-12-15
 ---
