@@ -172,9 +172,9 @@ pub fn set_always_on_top(window: &slint::Window, pinned: bool) -> bool {
 pub fn apply_app_icons(window: &slint::Window) {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, LoadImageW, SendMessageW, SetClassLongPtrW, GCLP_HICON, GCLP_HICONSM,
-        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SM_CYICON,
-        SM_CYSMICON, WM_SETICON,
+        GetSystemMetrics, LoadImageW, SendMessageW, GCLP_HICON, GCLP_HICONSM, ICON_BIG,
+        ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+        WM_SETICON,
     };
 
     let Some(hwnd) = native_hwnd(window) else {
@@ -191,13 +191,28 @@ pub fn apply_app_icons(window: &slint::Window) {
         let small = load(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
         if small != 0 {
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small);
-            SetClassLongPtrW(hwnd, GCLP_HICONSM, small);
+            set_class_icon(hwnd, GCLP_HICONSM, small);
         }
         let big = load(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
         if big != 0 {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big);
-            SetClassLongPtrW(hwnd, GCLP_HICON, big);
+            set_class_icon(hwnd, GCLP_HICON, big);
         }
+    }
+}
+
+/// `SetClassLongPtrW` is only exported on 64-bit Windows; the 32-bit Win32
+/// header aliases it to `SetClassLongW`. windows-sys mirrors that split, so
+/// select the symbol by pointer width to keep Win7 x86 builds compiling.
+#[cfg(windows)]
+unsafe fn set_class_icon(hwnd: HWND, index: i32, icon: isize) {
+    #[cfg(target_pointer_width = "64")]
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SetClassLongPtrW(hwnd, index, icon);
+    }
+    #[cfg(target_pointer_width = "32")]
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SetClassLongW(hwnd, index, icon as i32);
     }
 }
 
