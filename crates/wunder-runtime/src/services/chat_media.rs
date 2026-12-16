@@ -2592,10 +2592,39 @@ pub async fn restore_omitted_inline_images(
     previous: Option<&[SentInlineImage]>,
 ) -> ImageRestoreReport {
     use crate::services::chat_payload_sanitizer::{
-        image_path_marker_in_text, is_omitted_image_placeholder_text, omitted_image_path_in_text,
+        image_source_path_in_text, is_omitted_image_placeholder_text, omitted_image_path_in_text,
     };
 
-    let mut candidates: Vec<(usize, usize, String)> = Vec::new();
+    struct Candidate {
+        message_index: usize,
+        part_index: usize,
+        path: Option<String>,
+    }
+
+    // The marker is storage metadata. Leave it on partially restored rows only.
+    fn clear_restored_flags(messages: &mut [Value], report: &ImageRestoreReport) {
+        if report.restored == 0 {
+            return;
+        }
+        for message in messages {
+            if message.get("inline_image_omitted").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            if let Some(parts) = message.get("content").and_then(Value::as_array) {
+                if parts.iter().any(|p| {
+                    p["text"]
+                        .as_str()
+                        .is_some_and(is_omitted_image_placeholder_text)
+                }) {
+                    continue;
+                }
+                if let Some(obj) = message.as_object_mut() {
+                    obj.remove("inline_image_omitted");
+                }
+            }
+        }
+    }
+    let mut candidates: Vec<Candidate> = Vec::new();
     let mut report = ImageRestoreReport::default();
     for (message_index, message) in messages.iter().enumerate() {
         let Some(parts) = message.get("content").and_then(Value::as_array) else {
@@ -2606,7 +2635,7 @@ pub async fn restore_omitted_inline_images(
             let Some(text) = part.get("text").and_then(Value::as_str) else {
                 continue;
             };
-            if let Some(path) = image_path_marker_in_text(text) {
+            if let Some(path) = image_source_path_in_text(text) {
                 last_path = Some(path);
             }
             if is_omitted_image_placeholder_text(text) {
@@ -2614,89 +2643,188 @@ pub async fn restore_omitted_inline_images(
                 // 预算淘汰留下的占位自带 `[image_omitted_path:]`；它只用于
                 // 后续轮次重新内联，模型看到的就是这一行占位文本。
                 let path = omitted_image_path_in_text(text).or_else(|| last_path.clone());
-                match path {
-                    Some(path) => candidates.push((message_index, part_index, path)),
-                    None => {
-                        report.skipped_missing = report.skipped_missing.saturating_add(1);
-                    }
-                }
+                candidates.push(Candidate {
+                    message_index,
+                    part_index,
+                    path,
+                });
             }
         }
     }
 
-    let previous_by_slot = previous.map(|images| {
-        images
-            .iter()
-            .map(|image| {
-                (
-                    (image.message_index, image.part_index, image.path.as_str()),
-                    image,
-                )
-            })
-            .collect::<HashMap<_, _>>()
-    });
-    // Newest first only chooses within the previously inline set. When a prior
-    // projection exists, placeholders absent from it must stay placeholders.
+    let (mut inline_count, mut inline_bytes) =
+        crate::services::image_context::inline_image_stats(messages);
+
+    if let Some(previous) = previous {
+        // 上一轮投影就是已发送前缀的图片视图；逐字恢复其中的每个位置，
+        // 不再套用“每路径保留最新版本”或“最新优先”的重新选择，否则同一
+        // 路径的旧版本会在下一轮被改成占位符，前缀从那里断开。
+        let mut used = vec![false; candidates.len()];
+        let mut exact: HashMap<(usize, usize, &str), usize> = HashMap::new();
+        for (index, candidate) in candidates.iter().enumerate() {
+            exact
+                .entry((
+                    candidate.message_index,
+                    candidate.part_index,
+                    candidate.path.as_deref().unwrap_or(""),
+                ))
+                .or_insert(index);
+        }
+        let mut matched: Vec<(usize, usize, usize, &SentInlineImage)> = Vec::new();
+        let mut unmatched_previous: Vec<&SentInlineImage> = Vec::new();
+        for image in previous {
+            let key = (image.message_index, image.part_index, image.path.as_str());
+            if let Some(&candidate_index) = exact.get(&key) {
+                if !used[candidate_index] {
+                    used[candidate_index] = true;
+                    matched.push((
+                        image.message_index,
+                        image.part_index,
+                        candidate_index,
+                        image,
+                    ));
+                    continue;
+                }
+            }
+            unmatched_previous.push(image);
+        }
+        // 历史重建可能插入/重排工具结果，导致消息下标整体位移。退回到同源
+        // 路径且唯一的位置匹配，仍只恢复上一轮投影中的位置，绝不复活旧占位。
+        // A path is not a version identifier. Never guess which same-path
+        // frame a moved slot represents when there is more than one choice.
+        let mut unique = HashMap::new();
+        for (idx, slot) in candidates.iter().enumerate().filter(|(i, _)| !used[*i]) {
+            if let Some(path) = slot.path.as_deref() {
+                unique
+                    .entry(path)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(idx));
+            }
+        }
+        let mut counts = HashMap::new();
+        for img in &unmatched_previous {
+            *counts.entry(img.path.as_str()).or_insert(0usize) += 1;
+        }
+        for image in unmatched_previous {
+            if image.path.is_empty() || counts.get(image.path.as_str()) != Some(&1) {
+                continue;
+            }
+            let Some(Some(&candidate_index)) = unique.get(image.path.as_str()).map(Option::as_ref)
+            else {
+                continue;
+            };
+            used[candidate_index] = true;
+            matched.push((
+                image.message_index,
+                image.part_index,
+                candidate_index,
+                image,
+            ));
+        }
+        matched.sort_by_key(|(message_index, part_index, _, _)| (*message_index, *part_index));
+
+        for (_, _, candidate_index, previous_image) in matched {
+            let candidate = &candidates[candidate_index];
+            if inline_count >= policy.max_images {
+                report.skipped_by_budget = report.skipped_by_budget.saturating_add(1);
+                continue;
+            }
+            let original_path = if previous_image.path.is_empty() {
+                ""
+            } else {
+                previous_image.path.as_str()
+            };
+            let snapshot_path = previous_image.snapshot_path.as_deref();
+            let mut load_paths: Vec<&str> = Vec::new();
+            if let Some(path) = snapshot_path.filter(|path| !path.is_empty()) {
+                load_paths.push(path);
+            }
+            if !original_path.is_empty() && snapshot_path != Some(original_path) {
+                load_paths.push(original_path);
+            }
+            let mut data_url = None;
+            let mut loaded_any = false;
+            let mut content_changed = false;
+            for load_path in load_paths {
+                let Some(loaded) = load_image_data_url_for_path(load_path).await else {
+                    continue;
+                };
+                loaded_any = true;
+                if inline_image_content_sha256(&loaded) != previous_image.content_sha256 {
+                    content_changed = true;
+                    continue;
+                }
+                data_url = Some(loaded);
+                break;
+            }
+            let Some(data_url) = data_url else {
+                if content_changed {
+                    report.skipped_content_changed =
+                        report.skipped_content_changed.saturating_add(1);
+                } else if !loaded_any {
+                    report.skipped_missing = report.skipped_missing.saturating_add(1);
+                }
+                continue;
+            };
+            let data_url_len = data_url.len();
+            if inline_bytes.saturating_add(data_url_len) > policy.max_total_bytes {
+                report.skipped_by_budget = report.skipped_by_budget.saturating_add(1);
+                continue;
+            }
+            let replaced = messages
+                .get_mut(candidate.message_index)
+                .and_then(|message| message.get_mut("content"))
+                .and_then(Value::as_array_mut)
+                .and_then(|parts| parts.get_mut(candidate.part_index))
+                .map(|part| {
+                    *part = serde_json::json!({
+                        "type": "image_url",
+                        "image_url": { "url": data_url }
+                    });
+                })
+                .is_some();
+            if replaced {
+                inline_count = inline_count.saturating_add(1);
+                inline_bytes = inline_bytes.saturating_add(data_url_len);
+                report.restored = report.restored.saturating_add(1);
+                report.restored_bytes = report.restored_bytes.saturating_add(data_url_len);
+            }
+        }
+        clear_restored_flags(messages, &report);
+        return report;
+    }
+
+    // 旧会话兼容路径：没有上一轮投影时，才按“最新优先”恢复带路径的占位。
     let mut per_path: HashMap<String, usize> = HashMap::new();
     let keep_versions = policy.max_versions_per_path.max(1);
-    for (message_index, part_index, path) in candidates.into_iter().rev() {
-        let previous_image = previous_by_slot.as_ref().and_then(|images| {
-            images
-                .get(&(message_index, part_index, path.as_str()))
-                .copied()
-        });
-        if previous_by_slot.is_some() && previous_image.is_none() {
+    for candidate in candidates.into_iter().rev() {
+        let Some(path) = candidate.path else {
+            report.skipped_missing = report.skipped_missing.saturating_add(1);
             continue;
-        }
+        };
         let seen = per_path.entry(path.clone()).or_insert(0);
         if *seen >= keep_versions {
             report.skipped_by_path_limit = report.skipped_by_path_limit.saturating_add(1);
             continue;
         }
-        if report.restored >= policy.max_images {
+        if inline_count >= policy.max_images {
             report.skipped_by_budget = report.skipped_by_budget.saturating_add(1);
             continue;
         }
-        let snapshot_path = previous_image.and_then(|image| image.snapshot_path.as_deref());
-        let original_path = path.as_str();
-        let mut data_url = None;
-        let mut loaded_any = false;
-        let mut content_changed = false;
-        for load_path in [snapshot_path, Some(original_path)].into_iter().flatten() {
-            if load_path == original_path && snapshot_path == Some(original_path) {
-                continue;
-            }
-            let Some(candidate) = load_image_data_url_for_path(load_path).await else {
-                continue;
-            };
-            loaded_any = true;
-            if previous_image.is_some_and(|image| {
-                inline_image_content_sha256(&candidate) != image.content_sha256
-            }) {
-                content_changed = true;
-                continue;
-            }
-            data_url = Some(candidate);
-            break;
-        }
-        let Some(data_url) = data_url else {
-            if content_changed {
-                report.skipped_content_changed = report.skipped_content_changed.saturating_add(1);
-            } else if !loaded_any {
-                report.skipped_missing = report.skipped_missing.saturating_add(1);
-            }
+        let Some(data_url) = load_image_data_url_for_path(&path).await else {
+            report.skipped_missing = report.skipped_missing.saturating_add(1);
             continue;
         };
         let data_url_len = data_url.len();
-        if report.restored_bytes.saturating_add(data_url_len) > policy.max_total_bytes {
+        if inline_bytes.saturating_add(data_url_len) > policy.max_total_bytes {
             report.skipped_by_budget = report.skipped_by_budget.saturating_add(1);
             continue;
         }
         let replaced = messages
-            .get_mut(message_index)
+            .get_mut(candidate.message_index)
             .and_then(|message| message.get_mut("content"))
             .and_then(Value::as_array_mut)
-            .and_then(|parts| parts.get_mut(part_index))
+            .and_then(|parts| parts.get_mut(candidate.part_index))
             .map(|part| {
                 *part = serde_json::json!({
                     "type": "image_url",
@@ -2706,10 +2834,13 @@ pub async fn restore_omitted_inline_images(
             .is_some();
         if replaced {
             *seen += 1;
+            inline_count = inline_count.saturating_add(1);
+            inline_bytes = inline_bytes.saturating_add(data_url_len);
             report.restored = report.restored.saturating_add(1);
             report.restored_bytes = report.restored_bytes.saturating_add(data_url_len);
         }
     }
+    clear_restored_flags(messages, &report);
     report
 }
 
@@ -4668,6 +4799,132 @@ mod tests {
         super::restore_omitted_inline_images(&mut messages, &policy, Some(&previous)).await;
 
         assert_eq!(messages, previous_messages);
+    }
+
+    #[tokio::test]
+    async fn restore_omitted_images_replays_all_previous_versions_same_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let frame = dir.path().join("frame.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
+            .save(&frame)
+            .expect("write red");
+        let red_url = super::load_image_data_url_for_path(frame.to_str().expect("path"))
+            .await
+            .expect("red image");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]))
+            .save(&frame)
+            .expect("write blue");
+        let blue_url = super::load_image_data_url_for_path(frame.to_str().expect("path"))
+            .await
+            .expect("blue image");
+        let hint = format!("[image_path:{}]", frame.display());
+        let previous_messages = vec![
+            serde_json::json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": hint},
+                    {"type": "image_url", "image_url": {"url": red_url}},
+                ]
+            }),
+            serde_json::json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": hint},
+                    {"type": "image_url", "image_url": {"url": blue_url}},
+                ]
+            }),
+        ];
+        let mut previous =
+            crate::services::image_context::sent_inline_image_projection(&previous_messages);
+        assert_eq!(previous.len(), 2);
+        let workspace = crate::workspace::WorkspaceManager::new(
+            dir.path().to_string_lossy().as_ref(),
+            std::sync::Arc::new(crate::storage::SqliteStorage::new(
+                dir.path().join("state.db").to_string_lossy().to_string(),
+            )),
+            0,
+            &std::collections::HashMap::new(),
+        );
+        super::persist_sent_inline_image_snapshots(
+            &workspace,
+            "user",
+            &previous_messages,
+            &mut previous,
+        )
+        .await;
+        std::fs::remove_file(&frame).expect("delete source");
+        let mut messages: Vec<serde_json::Value> = previous_messages
+            .iter()
+            .cloned()
+            .map(crate::services::chat_payload_sanitizer::sanitize_persisted_model_context_message)
+            .collect();
+        assert_eq!(messages[0]["content"][1]["type"], "text");
+        assert_eq!(messages[1]["content"][1]["type"], "text");
+        let policy = crate::services::image_context::ImageContextPolicy {
+            max_images: 24,
+            max_total_bytes: 24 * 1024 * 1024,
+            max_versions_per_path: 1,
+            max_request_bytes: 32 * 1024 * 1024,
+            max_current_turn_images: 0,
+        };
+
+        let report =
+            super::restore_omitted_inline_images(&mut messages, &policy, Some(&previous)).await;
+
+        assert_eq!(report.restored, 2);
+        assert_eq!(report.skipped_by_path_limit, 0);
+        assert_eq!(messages, previous_messages);
+    }
+
+    #[tokio::test]
+    async fn restore_omitted_images_follows_previous_projection_after_index_shift() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let frame = dir.path().join("shifted.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255]))
+            .save(&frame)
+            .expect("write frame");
+        let hint = format!("[image_path:{}]", frame.display());
+        let previous_messages = vec![
+            serde_json::json!({"role": "system", "content": "system"}),
+            serde_json::json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": hint},
+                    {"type": "image_url", "image_url": {
+                        "url": super::load_image_data_url_for_path(frame.to_str().expect("path"))
+                            .await
+                            .expect("image")
+                    }},
+                ]
+            }),
+        ];
+        let previous =
+            crate::services::image_context::sent_inline_image_projection(&previous_messages);
+        assert_eq!(previous.len(), 1);
+        let mut shifted: Vec<serde_json::Value> = previous_messages
+            .iter()
+            .cloned()
+            .map(crate::services::chat_payload_sanitizer::sanitize_persisted_model_context_message)
+            .collect();
+        shifted.insert(0, serde_json::json!({"role": "user", "content": "rebuilt"}));
+        assert_eq!(shifted[2]["content"][1]["type"], "text");
+        let policy = crate::services::image_context::ImageContextPolicy {
+            max_images: 24,
+            max_total_bytes: 24 * 1024 * 1024,
+            max_versions_per_path: 1,
+            max_request_bytes: 32 * 1024 * 1024,
+            max_current_turn_images: 0,
+        };
+
+        let report =
+            super::restore_omitted_inline_images(&mut shifted, &policy, Some(&previous)).await;
+
+        assert_eq!(report.restored, 1);
+        assert_eq!(shifted[2]["content"][1]["type"], "image_url");
+        assert_eq!(
+            shifted[2]["content"][1]["image_url"]["url"],
+            previous_messages[1]["content"][1]["image_url"]["url"]
+        );
     }
 
     #[test]

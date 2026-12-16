@@ -3233,8 +3233,18 @@ fn compact_search_observation_data(map: &Map<String, Value>) -> Option<Value> {
         }
     }
     if let Some(summary) = map.get("summary").and_then(Value::as_object) {
+        let has_hits = map
+            .get("hits")
+            .and_then(Value::as_array)
+            .is_some_and(|hits| !hits.is_empty());
         let mut summary_compacted = Map::new();
+        // `focus_points` and `top_files` are derived from the first few hits;
+        // keeping both copies doubles the same path/line evidence. Keep them
+        // only when no structured hits accompany the summary.
         for key in ["focus_points", "matched_terms", "top_files", "next_hint"] {
+            if has_hits && matches!(key, "focus_points" | "top_files") {
+                continue;
+            }
             if let Some(value) = summary.get(key) {
                 summary_compacted.insert(key.to_string(), value.clone());
             }
@@ -3583,6 +3593,7 @@ fn fit_read_file_content_to_observation_budget(compacted: &mut Map<String, Value
         .count()
         .saturating_add(32);
     let content_budget = content_budget.max(minimum_marker_budget);
+    let full_content_chars = content.chars().count();
     let truncated = truncate_tool_result_string_to_budget(
         &content,
         content_budget,
@@ -3591,11 +3602,10 @@ fn fit_read_file_content_to_observation_budget(compacted: &mut Map<String, Value
     if truncated == content {
         return;
     }
-    let (content_head, omitted_chars) = truncate_text_head(&content, 1200);
+    let omitted_chars = full_content_chars.saturating_sub(truncated.chars().count());
+    // `content` already keeps its head; a separate `content_head` prefix would
+    // repeat the same leading bytes on every folded read.
     compacted.insert("content".to_string(), Value::String(truncated));
-    if !content_head.trim().is_empty() {
-        compacted.insert("content_head".to_string(), Value::String(content_head));
-    }
     // 观察预算把整份读取折叠时，先给一份 API 索引/结构大纲，模型可以按行号
     // 直接续读，而不是为了找入口再整份额外读一遍。
     let (entries, total) = crate::services::tools::read_outline::read_outline(&full_content, 16);

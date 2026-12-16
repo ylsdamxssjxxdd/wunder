@@ -73,7 +73,7 @@ pub(super) struct EventEmitter {
     /// change-cursor order == queue order == wire order for every emitter.
     emit_lock: Arc<tokio::sync::Mutex<()>>,
     committer: Option<Arc<super::thread_log_committer::ThreadLogCommitter>>,
-    usage: Arc<ParkingMutex<TokenUsage>>,
+    usage: Arc<ParkingMutex<(TokenUsage, crate::ops::model_cost::ModelCost)>>,
     model_requests: Arc<ParkingMutex<i64>>,
     responses_prefix: Arc<ParkingMutex<Option<crate::llm::ResponsesPrefix>>>,
     account_credits_consumed: Arc<ParkingMutex<i64>>,
@@ -154,10 +154,13 @@ impl EventEmitter {
             turn_context: Arc::new(ParkingMutex::new(json!({}))),
             emit_lock: Arc::new(tokio::sync::Mutex::new(())),
             committer: None,
-            usage: Arc::new(ParkingMutex::new(TokenUsage {
-                reasoning: Some(0),
-                ..Default::default()
-            })),
+            usage: Arc::new(ParkingMutex::new((
+                TokenUsage {
+                    reasoning: Some(0),
+                    ..Default::default()
+                },
+                Default::default(),
+            ))),
             model_requests: Arc::new(ParkingMutex::new(0)),
             responses_prefix: Arc::new(ParkingMutex::new(None)),
             account_credits_consumed: Arc::new(ParkingMutex::new(0)),
@@ -172,14 +175,22 @@ impl EventEmitter {
         inject_client_message_id(data, self.client_message_id.as_deref())
     }
 
-    pub(super) fn record_usage(&self, usage: &TokenUsage) -> TokenUsage {
+    pub(super) fn record_usage(
+        &self,
+        usage: &TokenUsage,
+        charge: Option<crate::ops::model_cost::Charge>,
+        purpose: &str,
+    ) -> TokenUsage {
         let mut total = self.usage.lock();
-        super::usage_accounting::accumulate_usage(&mut total, usage);
-        total.clone()
+        super::usage_accounting::accumulate_usage(&mut total.0, usage);
+        if let Some(charge) = charge {
+            total.1.add(charge, purpose);
+        }
+        total.0.clone()
     }
 
     pub(super) fn accumulated_usage(&self) -> TokenUsage {
-        self.usage.lock().clone()
+        self.usage.lock().0.clone()
     }
 
     pub(super) fn record_model_request(&self, count: i64) -> i64 {
@@ -483,6 +494,11 @@ impl EventEmitter {
             .unwrap_or_default();
         stats.insert("usage".into(), usage.clone());
         stats.insert("round_usage".into(), round_usage);
+        let cost = self.usage.lock().1;
+        let priced = cost.view();
+        if !priced.is_null() {
+            stats.insert("model_cost".into(), priced);
+        }
         let tool_calls = self.accumulated_tool_calls();
         stats.insert("toolCalls".into(), json!(tool_calls));
         stats.insert("tool_calls".into(), json!(tool_calls));

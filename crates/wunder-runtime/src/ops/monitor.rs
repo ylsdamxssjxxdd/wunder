@@ -202,6 +202,7 @@ struct SessionRecord {
     consumed_tokens: i64,
     tool_calls: i64,
     model_request_count: Option<i64>,
+    model_cost: crate::ops::model_cost::ModelCost,
     next_event_id: i64,
     events: VecDeque<MonitorEvent>,
     dirty: bool,
@@ -317,6 +318,7 @@ impl SessionRecord {
             consumed_tokens: 0,
             tool_calls: 0,
             model_request_count: Some(0),
+            model_cost: Default::default(),
             next_event_id: 1,
             events: VecDeque::new(),
             dirty: true,
@@ -489,6 +491,7 @@ impl SessionRecord {
             "tool_calls": self.tool_calls,
             "model_request_count": self.model_request_count,
             "quota_used": self.model_request_count,
+            "model_cost": self.model_cost.view(),
         });
         if let Value::Object(ref mut map) = summary {
             self.speed_summary_for_display().insert_into_map(map);
@@ -530,6 +533,7 @@ impl SessionRecord {
             .hash(&mut hasher);
         self.user_rounds.hash(&mut hasher);
         self.model_request_count.hash(&mut hasher);
+        self.model_cost.hash(&mut hasher);
         self.context_tokens.hash(&mut hasher);
         self.context_tokens_peak.hash(&mut hasher);
         self.consumed_tokens.hash(&mut hasher);
@@ -597,6 +601,8 @@ impl SessionRecord {
             "tool_calls": self.tool_calls,
             "model_request_count": self.model_request_count,
             "quota_used": self.model_request_count,
+            "model_cost_accumulator": self.model_cost,
+            "model_cost": self.model_cost.view(),
             "next_event_id": self.next_event_id,
         })
     }
@@ -849,6 +855,8 @@ impl SessionRecord {
             consumed_tokens,
             tool_calls,
             model_request_count,
+            model_cost: serde_json::from_value(payload["model_cost_accumulator"].clone())
+                .unwrap_or_default(),
             next_event_id,
             events,
             dirty: false,
@@ -2477,6 +2485,7 @@ impl MonitorState {
         );
         overview.insert("user_rounds".to_string(), json!(record.user_rounds.max(0)));
         overview.insert("tool_calls".to_string(), json!(record.tool_calls.max(0)));
+        overview.insert("model_cost".to_string(), record.model_cost.view());
         overview.insert(
             "model_request_count".to_string(),
             json!(record.model_request_count.unwrap_or(0).max(0)),
@@ -3453,6 +3462,7 @@ impl MonitorState {
                 && data.get("usage_accounted").and_then(Value::as_bool) != Some(true))
         {
             let tokens = if event_type == "model_usage" {
+                record.model_cost.record_event(data);
                 parse_usage_billing_tokens(&data["usage"])
             } else {
                 parse_usage_billing_tokens(data)
@@ -3550,6 +3560,7 @@ impl MonitorState {
             "tool_calls": record.tool_calls,
             "model_request_count": record.model_request_count,
             "quota_used": record.model_request_count,
+            "model_cost": record.model_cost.view(),
             "next_event_id": record.next_event_id,
         }))
     }

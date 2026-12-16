@@ -27,19 +27,21 @@ impl Orchestrator {
         &self,
         usage: &TokenUsage,
         emitter: &EventEmitter,
-        _user_id: &str,
-        _is_admin: bool,
         round: RoundInfo,
-        _emit_events: bool,
+        tariff: Option<crate::ops::model_cost::Tariff>,
         purpose: &str,
     ) -> Result<(), OrchestratorError> {
-        let cumulative = emitter.record_usage(usage);
+        let charge = tariff.and_then(|rate| rate.charge(usage));
+        let cumulative = emitter.record_usage(usage, charge, purpose);
         let mut payload = json!({
             "usage": usage,
             "round_usage": cumulative,
             "request_consumed_tokens": cumulative.total,
             "purpose": purpose,
         });
+        if let Some(charge) = charge {
+            payload["usage_charge"] = json!(charge);
+        }
         round.insert_into(payload.as_object_mut().expect("usage object"));
         // Cumulative snapshots are replay-safe, including partial failed turns.
         emitter.emit("model_usage", payload).await;

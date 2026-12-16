@@ -1324,7 +1324,11 @@ fn test_compact_observation_payload_read_file_uses_unified_budget_for_large_cont
     let maybe_preview = data.get("preview").and_then(Value::as_str);
     let visible = maybe_content.or(maybe_preview).unwrap_or("");
     assert!(visible.chars().count() > OBSERVATION_HEAD_CHARS);
-    assert!(data.get("content_head").and_then(Value::as_str).is_some());
+    // The folded `content` already keeps its leading bytes; no duplicate
+    // `content_head` preview may be emitted beside it.
+    assert!(data.get("content_head").is_none());
+    let content = data.get("content").and_then(Value::as_str).unwrap_or("");
+    assert!(content.starts_with(&"x".repeat(1_200)));
     assert!(
         data.get("content_omitted_chars")
             .and_then(Value::as_u64)
@@ -2852,4 +2856,130 @@ fn subagent_wait_and_history_preserve_answer_and_delivery_receipt() {
     assert_eq!(view["data"]["messages"][0]["content"], answer);
     assert_eq!(view["data"]["delivery"], "queued_current_turn");
     assert_eq!(view["data"]["message_id"], "m");
+}
+
+#[test]
+fn subagent_projection_dedupes_repeated_cards_without_losing_identity_or_answer() {
+    let answer = "报告".repeat(2_000);
+    let card = |index: usize| {
+        json!({
+            "session_id": format!("child-{index}"),
+            "run_id": format!("run-{index}"),
+            "dispatch_id": "dispatch-a",
+            "task_path": format!("task/{index}"),
+            "status": "success",
+            "summary": answer
+        })
+    };
+    let raw_data = json!({
+        "dispatch_id": "dispatch-a",
+        "status": "ok",
+        "items": [card(0), card(1), card(2)],
+        "selected_items": [card(0), card(1)],
+        "settled_items": [card(1)],
+        "winner_item": card(0),
+        "selected_item": card(0),
+        "messages": [{"role": "assistant", "content": answer}]
+    });
+    let raw_payload = json!({"tool": "子智能体控制", "ok": true, "data": raw_data.clone()});
+    let raw_tokens = observation_token_count(&raw_payload);
+    let result = ToolResultPayload::from_value(json!({"ok": true, "data": raw_data}));
+    let observation = result.to_compact_payload("子智能体控制");
+    let projected_tokens = observation_token_count(&observation);
+    eprintln!("tool_fixture_tokens {raw_tokens} -> {projected_tokens}");
+    assert!(
+        projected_tokens * 3 < raw_tokens * 2,
+        "expected >33% token reduction: raw={raw_tokens} projected={projected_tokens}"
+    );
+
+    let data = &observation["data"];
+    assert_eq!(data["items"][0]["summary"], answer);
+    assert_eq!(data["messages"][0]["content"], answer);
+    assert!(data.get("all_items_selected").is_none());
+    for (index, item) in data["selected_items"]
+        .as_array()
+        .expect("selected items")
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(item["session_id"], json!(format!("child-{index}")));
+        assert_eq!(item["status"], json!("success"));
+        assert!(item.get("summary").is_none());
+        assert_eq!(item["summary_ref"]["field"], json!("items"));
+        assert_eq!(item["summary_ref"]["index"], json!(index));
+    }
+    assert_eq!(data["settled_items"][0]["summary_ref"]["index"], json!(1));
+    assert_eq!(data["winner_item"]["summary_ref"]["index"], json!(0));
+    assert_eq!(data["selected_item"]["summary_ref"]["index"], json!(0));
+}
+
+#[test]
+fn subagent_projection_marks_all_selected_for_equivalent_compact_cards() {
+    let answer = "相同结果".repeat(500);
+    let result = ToolResultPayload::from_value(json!({
+        "ok": true,
+        "data": {
+            "items": [{"session_id": "c1", "run_id": "r1", "status": "success", "result": answer}],
+            "selected_items": [{"session_id": "c1", "run_id": "r1", "status": "success", "summary": answer}]
+        }
+    }));
+    let view = result.to_compact_payload("子智能体控制");
+    assert_eq!(view["data"]["all_items_selected"], json!(true));
+    assert!(view["data"].get("selected_items").is_none());
+    assert_eq!(view["data"]["items"][0]["summary"], json!(answer));
+}
+
+#[test]
+fn search_projection_omits_summary_fields_already_present_in_hits() {
+    let result = ToolResultPayload::from_value(json!({
+        "ok": true,
+        "data": {
+            "query": "alpha",
+            "query_mode": "literal",
+            "returned_match_count": 1,
+            "matched_file_count": 1,
+            "hits": [{"path": "docs/a.md", "line": 2, "matched_terms": ["alpha"], "content": "alpha"}],
+            "summary": {
+                "focus_points": ["docs/a.md:2 [alpha]"],
+                "top_files": ["docs/a.md"],
+                "matched_terms": ["alpha"],
+                "next_hint": "Narrow the path if you need fewer hits."
+            }
+        }
+    }));
+    let view = result.to_compact_payload("search_content");
+    let summary = &view["data"]["summary"];
+    assert!(summary.get("focus_points").is_none());
+    assert!(summary.get("top_files").is_none());
+    assert_eq!(summary["matched_terms"], json!(["alpha"]));
+    assert_eq!(
+        summary["next_hint"],
+        json!("Narrow the path if you need fewer hits.")
+    );
+    assert_eq!(view["data"]["hits"][0]["path"], json!("docs/a.md"));
+    assert_eq!(view["data"]["hits"][0]["line"], json!(2));
+}
+
+#[test]
+fn folded_read_keeps_head_in_content_without_duplicate_preview_field() {
+    let mut expected_head = "head-line\n".repeat(200);
+    let tail = "tail-line\n".repeat(400);
+    let content = format!("{expected_head}{}{tail}", "middle\n".repeat(10_000));
+    expected_head.truncate(120);
+    let mut payload = json!({
+        "tool": "读取文件",
+        "ok": true,
+        "data": {
+            "content": content,
+            "files": [{"path": "notes.md", "read_lines": 4600, "total_lines": 4600}]
+        }
+    });
+    compact_observation_payload(&mut payload, "读取文件");
+    let data = &payload["data"];
+    assert!(data.get("content_head").is_none());
+    let folded = data["content"].as_str().expect("folded content");
+    assert!(folded.starts_with(&expected_head));
+    assert!(folded.contains(TOOL_RESULT_TRUNCATION_MARKER));
+    assert_eq!(data["continuation_required"], json!(true));
+    assert!(data["content_omitted_chars"].as_u64().unwrap_or_default() > 0);
 }

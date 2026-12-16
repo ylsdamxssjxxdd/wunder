@@ -982,97 +982,55 @@ pub(super) fn build_compaction_summary_input(
     summary_input
 }
 
-/// Replay the exact request that is about to be sent and append the compaction
-/// instruction to its tail.
-///
-/// A provider prefix cache is keyed on the byte sequence from the first token.
-/// Flattening the transcript (`build_compaction_summary_input`) throws away
-/// `tool_calls`, `tool_call_id` and `reasoning_content`, so the auxiliary
-/// summary request diverges at the first assistant tool call and pays full
-/// price for the whole history — exactly when the history is largest. Replaying
-/// the live messages instead makes the summary a strict prefix extension: every
-/// token before the instruction is already warm.
-///
-/// A user tail is extended in place because it is normally the new, not yet
-/// cached question. Assistant/tool tails keep their complete value and receive
-/// a new user instruction, which is valid in both OpenAI and Anthropic message
-/// protocols. Inline images are already finalized by the executor before this
-/// function runs, so they no longer require a flattened fallback.
-pub(super) fn replay_compaction_prefix(
-    messages: &[Value],
-    instruction: &str,
-) -> Option<Vec<Value>> {
-    let instruction = instruction.trim();
-    if instruction.is_empty() || messages.is_empty() {
-        return None;
-    }
-    let mut replay = messages.to_vec();
-    let last = replay.last()?.as_object()?;
-    let merge_into_user = last.get("role").and_then(Value::as_str) == Some("user")
-        && !Orchestrator::is_observation_message(
-            "user",
-            last.get("content").unwrap_or(&Value::Null),
-        );
-    if !merge_into_user {
-        replay.push(json!({"role": "user", "content": instruction}));
-        return Some(replay);
-    }
-    let last = replay.last_mut()?.as_object_mut()?;
-    match last.get_mut("content") {
-        Some(Value::String(text)) => {
-            text.push_str("\n\n");
-            text.push_str(instruction);
-        }
-        Some(Value::Array(parts)) => {
-            parts.push(json!({ "type": "text", "text": instruction }));
-        }
-        _ => {
-            last.insert(
-                "content".to_string(),
-                Value::String(instruction.to_string()),
-            );
-        }
-    }
-    Some(replay)
-}
+mod compaction_replay;
+pub(super) use compaction_replay::*;
 
 /// Replace tool results with short stubs, newest first, until the request fits
 /// `budget`. Newest-first pruning preserves the longest provider-cache prefix.
 /// Each result is replaced at most once so even an impossible budget terminates.
 pub(super) fn prune_replayed_tool_results(messages: &mut [Value], budget: i64) -> usize {
-    let mut pruned = HashSet::new();
-    let mut remaining = estimate_messages_tokens(messages);
-    while remaining > budget {
-        let candidate = messages
-            .iter()
-            .enumerate()
-            .rev()
-            .skip(1)
-            .filter(|(index, _)| !pruned.contains(index))
-            .filter(|(_, message)| message.get("role").and_then(Value::as_str) == Some("tool"))
-            .find_map(|(index, message)| {
-                let chars = estimate_tool_content_chars(message.get("content"));
-                (chars > 0).then_some((index, chars))
-            });
-        let Some((index, chars)) = candidate else {
+    if messages.is_empty() {
+        return 0;
+    }
+    let mut costs: Vec<i64> = messages.iter().map(estimate_message_tokens).collect();
+    let mut total: i64 = costs.iter().sum();
+    if total <= budget {
+        return 0;
+    }
+    let mut pruned = 0;
+    let last_index = messages.len().saturating_sub(1);
+    for index in (0..last_index).rev() {
+        if total <= budget {
             break;
-        };
+        }
+        if message_role(&messages[index]) != Some("tool") {
+            continue;
+        }
+        let chars = estimate_tool_content_chars(messages[index].get("content"));
+        if chars == 0 {
+            continue;
+        }
         let tool_call_id = messages[index]
             .get("tool_call_id")
             .cloned()
             .unwrap_or(Value::Null);
-        messages[index] = json!({
-            "role": "tool",
-            "tool_call_id": tool_call_id,
-            "content": format!(
+        let mut stub = messages[index].as_object().cloned().unwrap_or_default();
+        stub.insert("role".to_string(), Value::String("tool".to_string()));
+        stub.insert("tool_call_id".to_string(), tool_call_id);
+        stub.insert(
+            "content".to_string(),
+            Value::String(format!(
                 "[tool result omitted from the compaction replay: {chars} chars. \
         The call and its result pairing are preserved; the full result is still in the thread record.]"
-            ),
-        });
-        pruned.insert(index);
-        remaining = estimate_messages_tokens(messages);
+            )),
+        );
+        messages[index] = Value::Object(stub);
+        let new_cost = estimate_message_tokens(&messages[index]);
+        total += new_cost - costs[index];
+        costs[index] = new_cost;
+        pruned += 1;
     }
-    pruned.len()
+    pruned
 }
 
 fn estimate_tool_content_chars(content: Option<&Value>) -> usize {
@@ -1981,3 +1939,6 @@ pub(super) fn resolve_force_compaction_limit(context_tokens: i64, configured_lim
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod validation;

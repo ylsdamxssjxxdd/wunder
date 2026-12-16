@@ -577,33 +577,32 @@ impl Orchestrator {
         let replay_limit = summary_limit
             .saturating_sub(summary_tools_tokens)
             .min(summary_request_budget.message_budget(summary_tools_tokens));
-        let replayed = (replay_limit > 0)
-            .then(|| replay_compaction_prefix(&messages, &compaction_instruction))
-            .flatten()
-            .and_then(|mut replay| {
-                prune_replayed_tool_results(&mut replay, replay_limit);
-                (estimate_messages_tokens(&replay) <= replay_limit).then_some(replay)
-            });
-        let (mut summary_input, summary_tools, summary_message_budget) = match replayed {
-            Some(replay) => (replay, tools, replay_limit),
-            // The flattened transcript contains no native tool calls. Use
-            // the room left by their definitions for more of the transcript.
-            None => (
-                self.prepare_flattened_compaction_input(
-                    system_message.as_ref(),
-                    &source_messages,
-                    compaction_message,
+        let (mut summary_input, summary_tools, summary_message_budget, mut summary_input_stats) =
+            match build_compaction_replay(&messages, &compaction_instruction, replay_limit) {
+                Some((replay, stats)) => (replay, tools, replay_limit, stats),
+                None => (
+                    self.prepare_flattened_compaction_input(
+                        system_message.as_ref(),
+                        &source_messages,
+                        compaction_message,
+                        flattened_limit,
+                    ),
+                    None,
                     flattened_limit,
+                    CompactionReplayStats::flattened(
+                        messages.len(),
+                        estimate_messages_tokens(&messages),
+                        flattened_limit,
+                    ),
                 ),
-                None,
-                flattened_limit,
-            ),
-        };
+            };
         ensure_frozen_system_message(
             &mut summary_input,
             system_message.as_ref(),
             summary_message_budget,
         )?;
+        summary_input_stats.final_messages = summary_input.len();
+        summary_input_stats.final_tokens = estimate_messages_tokens(&summary_input);
 
         // Compaction summary requests always log in the compact profile; the
         // full request body is never persisted into monitor events.
@@ -617,6 +616,7 @@ impl Orchestrator {
         if let Value::Object(ref mut map) = request_payload {
             insert_compaction_id(map, compaction_id_ref);
             insert_compaction_trigger_mode(map, trigger_mode);
+            summary_input_stats.insert_into(map);
             compaction_round.insert_into(map);
         }
         emitter.emit("llm_request", request_payload).await;
@@ -753,6 +753,7 @@ impl Orchestrator {
                     );
                 }
                 insert_compaction_trigger_mode(map, trigger_mode);
+                summary_input_stats.insert_into(map);
                 compaction_round.insert_into(map);
             }
             emitter.emit("compaction", compaction_payload).await;
@@ -1053,6 +1054,7 @@ impl Orchestrator {
             "source_interaction_tokens".to_string(),
             json!(source_interaction_tokens),
         );
+        summary_input_stats.insert_into(&mut compaction_payload_map);
         compaction_payload_map.insert(
             "source_interaction_messages_debug".to_string(),
             Value::Array(build_compaction_message_debug_entries(

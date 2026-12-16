@@ -36,6 +36,32 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn model_cost_survives_reload_without_repricing_or_counting_tool_echoes() {
+        let root = tempfile::tempdir().unwrap();
+        let storage: Arc<dyn StorageBackend> = Arc::new(SqliteStorage::new(
+            root.path().join("cost.db").to_string_lossy().into_owned(),
+        ));
+        storage.ensure_initialized().unwrap();
+        let monitor = MonitorState::new(
+            storage,
+            ObservabilityConfig::default(),
+            root.path().to_string_lossy().into_owned(),
+        );
+        monitor.register("cost", "test", "", "", false);
+        let response = json!({"usage":{"total_tokens":252109},"usage_charge":{"peak":true,"hit_e8":3072,"miss_e8":50013400,"output_e8":1019200,"total_e8":51035672},"purpose":"compaction"});
+        for kind in ["model_usage", "llm_output", "tool_result", "round_usage"] {
+            monitor.record_event("cost", kind, &response);
+        }
+        let mut stored = monitor.sessions.lock()["cost"].to_storage();
+        stored["events"] = json!([]);
+        let restored = super::super::SessionRecord::from_storage(&stored).unwrap();
+        let total = MonitorState::build_log_overview(&restored);
+        assert_eq!(total["model_cost"]["priced_requests"], 1);
+        assert_eq!(total["model_cost"]["total_cny"], json!(0.51035672));
+        assert_eq!(total["model_cost"], restored.to_summary()["model_cost"]);
+    }
+
+    #[test]
     fn thread_quota_survives_event_eviction_storage_reload_and_new_turns() {
         let root = tempfile::tempdir().unwrap();
         let storage: Arc<dyn StorageBackend> = Arc::new(SqliteStorage::new(

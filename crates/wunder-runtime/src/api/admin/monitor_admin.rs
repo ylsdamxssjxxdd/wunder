@@ -200,10 +200,9 @@ async fn admin_monitor(
     let query_window_ms = stage_started_at.elapsed().as_millis();
 
     stage_started_at = Instant::now();
-    let mut sessions =
-        state
-            .monitor
-            .list_admin_sessions(active_only, since_time, until_time);
+    let mut sessions = state
+        .monitor
+        .list_admin_sessions(active_only, since_time, until_time);
     let sessions_ms = stage_started_at.elapsed().as_millis();
     // 线程管理页展示「线程名称」：线程名称即用户在云端版中的会话标题，监控摘要
     // 本身只带首条问题，这里按所属用户和线程身份批量读取标题回填 thread_name。
@@ -780,6 +779,7 @@ async fn admin_monitor_detail(
                 "user_rounds",
                 "tool_calls",
                 "model_request_count",
+                "model_cost",
                 "quota_used",
                 "consumed_tokens",
                 "ttft_ms",

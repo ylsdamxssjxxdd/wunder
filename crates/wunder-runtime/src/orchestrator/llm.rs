@@ -587,7 +587,7 @@ impl Orchestrator {
         stream: bool,
         round_info: RoundInfo,
         emit_events: bool,
-        emit_quota_events: bool,
+        _emit_quota_events: bool,
         tools: Option<&[Value]>,
         llm_config_override: Option<LlmModelConfig>,
         // 本轮次权威的人类输入。虚拟模型的测试约定（数字决定模型轮次、`subagent`
@@ -648,7 +648,7 @@ impl Orchestrator {
                     }
                     emitter.emit("token_usage", usage_payload).await;
                 }
-                self.account_model_usage(&usage, emitter, user_id, true, round_info, false, "mock")
+                self.account_model_usage(&usage, emitter, round_info, None, "mock")
                     .await?;
                 let output = OutputDiagnostics::new(&effective_config, None, &usage);
                 return Ok((content, String::new(), usage, None, round_speed, output));
@@ -1242,10 +1242,8 @@ impl Orchestrator {
                     }
                     emitter.emit("token_usage", usage_payload).await;
                 }
-                self.account_model_usage(
-                    &usage, emitter, user_id, true, round_info, false, "replay",
-                )
-                .await?;
+                self.account_model_usage(&usage, emitter, round_info, None, "replay")
+                    .await?;
                 // Recorded/estimated usage is diagnostic only; replay never spends user quota.
                 return Ok((content, reasoning, usage, tool_calls, round_speed, output));
             }
@@ -1256,6 +1254,8 @@ impl Orchestrator {
         loop {
             self.ensure_not_cancelled(session_id)?;
             attempt += 1;
+            let tariff =
+                crate::ops::model_cost::Tariff::for_request(&effective_config, chrono::Utc::now());
             let request_started_at = Instant::now();
             let output_timing = Arc::new(parking_lot::Mutex::new(OutputTiming::default()));
             let will_stream = initial_will_stream;
@@ -1377,10 +1377,8 @@ impl Orchestrator {
                         self.account_model_usage(
                             interrupted,
                             emitter,
-                            user_id,
-                            is_admin,
                             round_info,
-                            emit_quota_events,
+                            tariff,
                             "interrupted_thinking",
                         )
                         .await?;
@@ -1388,10 +1386,8 @@ impl Orchestrator {
                     self.account_model_usage(
                         &usage,
                         emitter,
-                        user_id,
-                        is_admin,
                         round_info,
-                        emit_quota_events,
+                        tariff,
                         if emit_events {
                             "response"
                         } else {

@@ -1521,5 +1521,137 @@ fn prune_replayed_tool_results_leaves_small_requests_untouched() {
     assert_eq!(messages, before);
 }
 
+#[test]
+fn compaction_replay_preserves_long_prefix_for_large_over_budget_request() {
+    let mut messages = vec![json!({
+        "role": "system",
+        "content": "frozen-system ".repeat(1200),
+    })];
+    for index in 0..54 {
+        messages.push(json!({
+            "role": "assistant",
+            "content": format!("assistant-{index} ") + &"a".repeat(8_000),
+            "reasoning_content": "r".repeat(4_000),
+            "tool_calls": [{
+                "id": format!("call-{index}"),
+                "type": "function",
+                "function": { "name": "read_file", "arguments": "{}" }
+            }],
+        }));
+        messages.push(json!({
+            "role": "tool",
+            "tool_call_id": format!("call-{index}"),
+            "content": "t".repeat(12_000),
+        }));
+    }
+    messages.push(json!({
+        "role": "user",
+        "content": "LATEST USER REQUIREMENT: keep this request and summarize.",
+    }));
+    let original_tokens = estimate_messages_tokens(&messages);
+    assert!(original_tokens > 328_000, "input tokens: {original_tokens}");
+    let budget = 268_705;
+    let (replay, stats) =
+        build_compaction_replay(&messages, "COMPACT NOW", budget).expect("budgeted prefix replay");
+    eprintln!(
+        "summary_fixture_tokens {original_tokens} -> {} unchanged {}",
+        stats.final_tokens, stats.preserved_prefix_tokens
+    );
+    assert!(stats.final_tokens <= budget);
+    for msg in &replay {
+        if msg.get("tool_calls").is_some() {
+            assert_eq!(msg["reasoning_content"].as_str().unwrap().len(), 4000);
+        }
+    }
+    eprintln!("budgeted replay: {stats:?}");
+    assert_eq!(replay[0], messages[0], "frozen system is byte-identical");
+    assert!(
+        stats.preserved_prefix_messages >= 60,
+        "frozen system and earlier prefix stay byte-identical: {}",
+        stats.preserved_prefix_messages
+    );
+    assert!(stats.preserved_prefix_tokens > 200_000);
+    assert!(stats.trimmed_messages > 0 || stats.removed_reasoning_messages > 0);
+    assert!(replay_tool_pairing_valid(&replay));
+    assert_eq!(replay.last().unwrap()["role"], json!("user"));
+    let tail = replay.last().unwrap()["content"].as_str().unwrap();
+    assert!(tail.ends_with("COMPACT NOW"));
+    assert!(tail.contains("LATEST USER REQUIREMENT"));
+}
+
+#[test]
+fn compaction_replay_drops_trailing_tool_groups_without_breaking_pairing() {
+    let messages = vec![
+        json!({"role":"system","content":"frozen"}),
+        json!({"role":"user","content":"old question"}),
+        json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"c1","content":"x".repeat(4000)}),
+        json!({"role":"assistant","content":"","tool_calls":[{"id":"c2","type":"function","function":{"name":"read","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"c2","content":"y".repeat(4000)}),
+        json!({"role":"user","content":"LATEST REQUIREMENT"}),
+    ];
+    let budget = 120;
+    let (replay, stats) =
+        build_compaction_replay(&messages, "COMPACT NOW", budget).expect("pairing-safe replay");
+    assert!(stats.final_tokens <= budget);
+    assert!(replay_tool_pairing_valid(&replay));
+    assert_eq!(replay[0]["content"], json!("frozen"));
+    assert!(replay.iter().any(|message| {
+        message["role"] == json!("user")
+            && message["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("LATEST REQUIREMENT"))
+    }));
+}
+
+#[test]
+fn compaction_replay_keeps_exact_prefix_when_request_fits() {
+    let messages = vec![
+        json!({"role":"system","content":"frozen"}),
+        json!({"role":"user","content":"question"}),
+        json!({"role":"assistant","content":"", "reasoning_content":"think","tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"c1","content":"result"}),
+    ];
+    let budget = estimate_messages_tokens(&messages) + 128;
+    let (replay, stats) =
+        build_compaction_replay(&messages, "COMPACT NOW", budget).expect("exact replay");
+    assert_eq!(stats.mode, "replay_exact");
+    assert_eq!(stats.preserved_prefix_messages, messages.len());
+    assert_eq!(&replay[..messages.len()], messages.as_slice());
+    assert!(estimate_messages_tokens(&replay) <= budget);
+}
+
+#[test]
+fn compaction_replay_returns_none_when_frozen_system_cannot_fit() {
+    let messages = vec![
+        json!({"role":"system","content":"s".repeat(4000)}),
+        json!({"role":"user","content":"question"}),
+    ];
+    assert!(build_compaction_replay(&messages, "COMPACT NOW", 64).is_none());
+}
+
+#[test]
+fn compaction_replay_trims_latest_messages_before_earlier_prefix() {
+    let messages = vec![
+        json!({"role":"system","content":"frozen"}),
+        json!({"role":"assistant","content":"older ".repeat(2000)}),
+        json!({"role":"assistant","content":"newer ".repeat(2000)}),
+        json!({"role":"user","content":"latest question"}),
+    ];
+    let budget = 4_000;
+    let (replay, stats) =
+        build_compaction_replay(&messages, "COMPACT NOW", budget).expect("trimmed replay");
+    assert!(stats.final_tokens <= budget);
+    assert_eq!(
+        replay[1], messages[1],
+        "earlier prefix stays byte-identical"
+    );
+    assert_ne!(
+        replay[2], messages[2],
+        "newer message absorbs the cut first"
+    );
+    assert!(stats.preserved_prefix_messages >= 2);
+}
+
 #[path = "replay_tests.rs"]
 mod replay;

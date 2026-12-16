@@ -3427,6 +3427,26 @@ fn project_token_bars(app: &MainWindow, model: &SnapshotModel, texts: &Texts, to
             ));
         }
         lines.push(parts.join(" · "));
+        // Per-user-turn snapshot as of this reply, not the cost of the cell.
+        if let Some(cost) = cell
+            .raw
+            .pointer("/message_stats/model_cost")
+            .or_else(|| cell.raw.pointer("/meta/message_stats/model_cost"))
+        {
+            if let (Some(amount), Some(mean), Some(n)) = (
+                cost["total_cny"].as_f64(),
+                cost["per_100_cny"].as_f64(),
+                cost["priced_requests"].as_u64(),
+            ) {
+                if n > 0 {
+                    lines.push(format!(
+                        "{} ¥{amount:.5} ({n}) · {} ¥{mean:.4}",
+                        label(zh, "本轮累计估费", "Turn estimate"),
+                        label(zh, "每百次", "per 100")
+                    ));
+                }
+            }
+        }
         if let Some(duration) = cell
             .metrics
             .as_ref()

@@ -20,8 +20,8 @@ use std::io::{self, Write};
 
 use crate::config::LlmModelConfig;
 use crate::services::chat_payload_sanitizer::{
-    image_path_marker_in_text, is_omitted_image_placeholder_text, omitted_image_path_in_text,
-    omitted_image_placeholder_with_path,
+    image_path_marker_in_text, image_source_path_in_text, is_omitted_image_placeholder_text,
+    omitted_image_path_in_text, omitted_image_placeholder_with_path,
 };
 
 pub const DEFAULT_MAX_CONTEXT_IMAGES: usize = 600;
@@ -342,25 +342,34 @@ fn enforce_image_budget_with_limits(
         return report;
     }
 
+    let in_budget = parts.len() <= max_images
+        && parts.iter().map(|part| part.url_len).sum::<usize>() <= max_bytes;
+
     let mut reasons: HashMap<usize, DemoteReason> = HashMap::new();
 
-    // An exact repeated read adds no pixels. Keep the **earliest** inline copy
-    // and demote later ones: the earliest copy is already part of the prompt
-    // prefix that previous requests were cached on, so folding the later
-    // duplicates keeps the prefix byte-identical instead of rewriting history.
-    let mut by_digest: HashMap<(u64, usize), Vec<usize>> = HashMap::new();
-    for (index, part) in parts.iter().enumerate() {
-        by_digest
-            .entry((part.digest, part.url_len))
-            .or_default()
-            .push(index);
-    }
-    for indexes in by_digest.values() {
-        if indexes.len() <= 1 {
-            continue;
+    // 重复读取只在超预算时折叠（保留最早一份），预算内保持纯追加。
+    // 当前轮次/最新用户消息里的新图绝不因去重被替换成占位，避免隐藏新图。
+    if !in_budget {
+        let mut by_digest: HashMap<(u64, usize), Vec<usize>> = HashMap::new();
+        for (index, part) in parts.iter().enumerate() {
+            by_digest
+                .entry((part.digest, part.url_len))
+                .or_default()
+                .push(index);
         }
-        for &index in &indexes[1..] {
-            reasons.entry(index).or_insert(DemoteReason::Duplicate);
+        for indexes in by_digest.values() {
+            if indexes.len() <= 1 {
+                continue;
+            }
+            for &index in &indexes[1..] {
+                if parts[index].protected
+                    || (parts[index].in_current_turn
+                        && parts[index].message_index == parts.last().unwrap().message_index)
+                {
+                    continue;
+                }
+                reasons.entry(index).or_insert(DemoteReason::Duplicate);
+            }
         }
     }
 
@@ -370,8 +379,6 @@ fn enforce_image_budget_with_limits(
     // hit the provider cache at ~100%. Only when the count/byte budget is
     // exceeded do we fold older versions of the same path (never the current
     // turn, those bytes were already sent) to buy back room in one batch.
-    let in_budget = parts.len() <= max_images
-        && parts.iter().map(|part| part.url_len).sum::<usize>() <= max_bytes;
     if !in_budget {
         let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
         for (index, part) in parts.iter().enumerate() {
@@ -456,17 +463,23 @@ fn enforce_image_budget_with_limits(
             let Some(turn) = oldest_evictable_turn(&remaining, &parts, &newest_keep) else {
                 break;
             };
-            // Prefer evicting the whole turn; if that would drop more than needed
-            // and the turn is large, drop its oldest images one by one so the
-            // request still fits the ceiling.
+            // Drop the whole oldest turn when possible. Never drop protected
+            // images or the newest always-kept images that share the turn; if
+            // the turn cannot be dropped whole, trim its oldest evictable image
+            // so the hard request ceiling still holds.
             let turn_indexes: Vec<usize> = remaining
                 .iter()
                 .copied()
-                .filter(|index| parts[*index].turn == turn)
+                .filter(|index| {
+                    parts[*index].turn == turn
+                        && !parts[*index].protected
+                        && !newest_keep.contains(index)
+                })
                 .collect();
-            let turn_bytes: usize = turn_indexes.iter().map(|index| parts[*index].url_len).sum();
-            let can_drop_turn = image_count - turn_indexes.len() >= min_keep_images
-                && image_bytes.saturating_sub(turn_bytes) <= bytes_low_watermark;
+            if turn_indexes.is_empty() {
+                break;
+            }
+            let can_drop_turn = image_count >= turn_indexes.len() + min_keep_images;
             let drop_indexes: Vec<usize> = if can_drop_turn {
                 turn_indexes
             } else {
@@ -709,7 +722,9 @@ pub(crate) fn sent_inline_image_projection(messages: &[Value]) -> Vec<SentInline
             Some(SentInlineImage {
                 message_index: part.message_index,
                 part_index: part.part_index,
-                path: part.path?,
+                // Pathless synthetic images can still be replayed by slot and
+                // snapshot; never drop them from the projection.
+                path: part.path.unwrap_or_default(),
                 content_sha256: inline_image_content_sha256(url),
                 snapshot_path: None,
             })
@@ -725,7 +740,7 @@ fn image_path_before(content: &[Value], part_index: usize) -> Option<String> {
     content.iter().take(part_index).rev().find_map(|part| {
         part.get("text")
             .and_then(Value::as_str)
-            .and_then(image_path_marker_in_text)
+            .and_then(image_source_path_in_text)
     })
 }
 
@@ -845,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn identical_images_keep_earliest_copy() {
+    fn duplicate_images_stay_inline_under_budget() {
         let url = "data:image/png;base64,AAAA";
         let mut messages = vec![
             followup("/tmp/a.png", url),
@@ -855,13 +870,33 @@ mod tests {
 
         let report = enforce_image_budget(&mut messages, &policy(24, 24 * 1024 * 1024, 2));
 
-        // 保留最早一份：它已经在之前请求的前缀里，折叠更晚的重复不会改写历史。
-        assert_eq!(report.duplicate_images_removed, 2);
-        assert_eq!(report.images_after, 1);
-        assert_eq!(inline_image_stats(&messages).0, 1);
+        // 预算内纯追加：重复读取也不改写已经发送的前缀，也不隐藏新读到的图。
+        assert_eq!(report.duplicate_images_removed, 0);
+        assert_eq!(report.images_after, 3);
+        for entry in &messages {
+            assert_eq!(entry["content"][1]["type"], "image_url");
+        }
+    }
+
+    #[test]
+    fn duplicate_history_folds_later_copy_but_never_hides_new_image() {
+        let url = "data:image/png;base64,AAAA";
+        let mut messages = vec![
+            followup("/tmp/a.png", url),
+            followup("/tmp/a.png", url),
+            message(vec![
+                serde_json::json!({ "type": "text", "text": "下一轮" }),
+            ]),
+            message(vec![image(url)]),
+        ];
+
+        // 历史重复只折叠较晚的历史副本；最新用户消息里的新图即使内容相同也保留。
+        let report = enforce_image_budget(&mut messages, &policy(2, 24 * 1024 * 1024, 2));
+
+        assert_eq!(report.duplicate_images_removed, 1);
         assert_eq!(messages[0]["content"][1]["type"], "image_url");
         assert_eq!(messages[1]["content"][1]["type"], "text");
-        assert_eq!(messages[2]["content"][1]["type"], "text");
+        assert_eq!(messages[3]["content"][0]["type"], "image_url");
     }
 
     #[test]

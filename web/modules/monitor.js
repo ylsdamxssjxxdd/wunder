@@ -1890,6 +1890,19 @@ const buildMonitorDetailMeta = (session, events, { userRoundTotal, itemTotal }) 
     formatHeatmapCount(resolveMonitorDetailQuota(session, events))
   );
 
+  // Priced responses exclude mock runs and attempts without reported usage.
+  const cost = session?.model_cost;
+  if (cost?.source === "deepseek_usage_estimate" && cost.priced_requests > 0 &&
+      Number.isFinite(cost.total_cny) && Number.isFinite(cost.per_100_cny)) {
+    const money = (amount) => `¥${amount.toFixed(amount < 0.001 ? 8 : 4)}`;
+    add("fa-solid fa-yen-sign", t("monitor.detail.meta.modelCost"),
+      `${money(cost.total_cny)} · ${t("monitor.detail.meta.priced", { count: cost.priced_requests })}`);
+    add("fa-solid fa-calculator", t("monitor.detail.meta.cost100"), money(cost.per_100_cny));
+    if (Number.isFinite(cost.compaction_cny) && cost.compaction_cny > 0) {
+      add("fa-solid fa-compress", t("monitor.detail.meta.summaryCost"), money(cost.compaction_cny));
+    }
+  }
+
   const consumedTokens = resolveSessionConsumedTokens(session);
   add(
     "fa-solid fa-bolt",

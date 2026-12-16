@@ -136,22 +136,28 @@ pub fn omitted_image_path_in_text(text: &str) -> Option<String> {
     (!path.is_empty()).then(|| path.to_string())
 }
 
+/// 只解析 `[image_path:...]` 源路径提示，不把省略占位的
+/// `[image_omitted_path:...]` 当成后续图片的源路径。
+pub fn image_source_path_in_text(text: &str) -> Option<String> {
+    parse_marker_path(text, IMAGE_PATH_MARKER_PREFIX)
+}
+
+fn parse_marker_path(text: &str, prefix: &str) -> Option<String> {
+    let start = text.find(prefix)? + prefix.len();
+    let end = text[start..].find(']')? + start;
+    let path = text[start..end].trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
 /// 从一段文本里解析 `[image_path:...]` 提示中的原始路径。占位与路径提示
 /// 都是纯文本 part，恢复时按出现顺序把每个占位配给它前面最近的路径提示。
 pub fn image_path_marker_in_text(text: &str) -> Option<String> {
     // 预算淘汰的占位把路径写在 `[image_omitted_path:]` 里；它同样表达“这张图
     // 来自这个文件”，但恢复时只按占位本体识别，不会因为看到它就重新内联。
-    let (start, prefix_len) = match text.find(IMAGE_PATH_MARKER_PREFIX) {
-        Some(position) => (position, IMAGE_PATH_MARKER_PREFIX.len()),
-        None => (
-            text.find(IMAGE_OMITTED_PATH_PREFIX)?,
-            IMAGE_OMITTED_PATH_PREFIX.len(),
-        ),
-    };
-    let start = start + prefix_len;
-    let end = text[start..].find(']')? + start;
-    let path = text[start..end].trim();
-    (!path.is_empty()).then(|| path.to_string())
+    if let Some(path) = image_source_path_in_text(text) {
+        return Some(path);
+    }
+    parse_marker_path(text, IMAGE_OMITTED_PATH_PREFIX)
 }
 
 fn sanitize_inline_images_in_value(value: &mut Value) -> bool {
@@ -171,7 +177,7 @@ fn sanitize_inline_images_in_array(items: &mut Vec<Value>) -> bool {
     let mut last_path: Option<String> = None;
     for item in items.iter_mut() {
         if let Some(text) = item.get("text").and_then(Value::as_str) {
-            if let Some(path) = image_path_marker_in_text(text) {
+            if let Some(path) = image_source_path_in_text(text) {
                 last_path = Some(path);
             }
         }
@@ -427,6 +433,27 @@ mod tests {
             Some("/tmp/a.png")
         );
         assert!(!message.to_string().contains("data:image/png;base64"));
+    }
+
+    #[test]
+    fn omitted_placeholder_path_is_not_a_source_path_hint() {
+        let omitted = omitted_image_placeholder_with_path(Some("/tmp/old.png"));
+        assert_eq!(
+            image_path_marker_in_text(&omitted).as_deref(),
+            Some("/tmp/old.png")
+        );
+        assert!(image_source_path_in_text(&omitted).is_none());
+
+        let mut message = json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": omitted},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}}
+            ]
+        });
+        sanitize_inline_images_in_value(&mut message);
+        let parts = message["content"].as_array().expect("content array");
+        assert_eq!(parts[1]["text"], INLINE_IMAGE_OMITTED_TEXT);
     }
 
     #[test]
