@@ -2,7 +2,8 @@
 """Build the C6 halo icon family. Keep existing eva01 filenames for distributors.
 
 Run from a checkout with Pillow: python scripts/generate_eva01_icons.py
-The four authoritative small grids (16, 20, 24, 32) are checked in; no proposal files are required.
+The four authoritative small grids (16, 20, 24, 32) are checked in; 24/32 are
+exact nearest-neighbour upscales of 20 so every small size shares one silhouette.
 """
 
 from __future__ import annotations
@@ -40,8 +41,12 @@ def render(size: int) -> Image.Image:
 
 
 def write_svg() -> None:
-    # Coalesce adjacent pixels of one colour into a single horizontal run.
-    image = render(64)
+    # Browser tabs draw favicons at 16 logical pixels: build the SVG from the
+    # same 16px grid as the desktop title bar instead of the 64px master, or
+    # the tab shows a different picture from the app icon.
+    image = render(16)
+    with Image.open(SOURCE / "64.png") as master:
+        description = master.info.get("Description", "wunder · 心舰")
     paths: dict[str, list[str]] = {}
     for y in range(image.height):
         x = 0
@@ -56,9 +61,9 @@ def write_svg() -> None:
             x = end
     lines = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" '
-        'viewBox="0 0 64 64" shape-rendering="crispEdges">',
+        'viewBox="0 0 16 16" shape-rendering="crispEdges">',
         '<title>wunder · 心舰</title>',
-        f'<desc>{escape(image.info["Description"])}</desc>',
+        f'<desc>{escape(description)}</desc>',
     ]
     for colour, spans in paths.items():
         lines.append(f'<path fill="{colour}" d="{"".join(spans)}"/>')
