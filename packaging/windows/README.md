@@ -16,7 +16,7 @@
 
 当前约定：
 
-- `build.bat pack -a win7-x86` / `-a win10-x64` 分别生成单文件 `wunder-desktop-<版本>-win7-x86-setup.exe` 与 `wunder-desktop-<版本>-win10-x64-setup.exe`；安装向导把程序本体也作为可勾选项：wunder 桌面版与 wunder 命令行默认勾选，不勾则不安装对应的 `wunder-desktop.exe`/`wunder-cli.exe`，因此可以只装补充组件。补充组件（Python/Node/Git/Bash/ripgrep/FFmpeg/7-Zip/PowerShell，Win7 另含内置浏览器）默认勾选，一次安装即得完整运行环境；不需要的项可逐条取消。勾选桌面版即自动创建开始菜单与桌面快捷方式（不再单列“桌面快捷方式”任务）。组件页只显示勾选项，不显示安装类型或右侧描述；默认全部勾选，顶部提供“全选 / 取消全选”复选框，可一键全选或全部取消，也可按需逐项取消。
+- `build.bat pack -a win7-x86` / `-a win10-x64` 分别生成单文件 `wunder-desktop-<版本>-win7-x86-setup.exe` 与 `wunder-desktop-<版本>-win10-x64-setup.exe`；安装向导把程序本体也作为可勾选项：wunder 桌面版与 wunder 命令行默认勾选，不勾则不安装对应的 `wunder-desktop.exe`/`wunder-cli.exe`，因此可以只装补充组件。补充组件（Python/Node/Git/Bash/ripgrep/FFmpeg/7-Zip/PowerShell，Win7 另含内置浏览器）默认勾选，一次安装即得完整运行环境；不需要的项可逐条取消。勾选桌面版即自动创建开始菜单与桌面快捷方式（不再单列“桌面快捷方式”任务）。组件页分为 wunder 程序和运行环境两组，桌面版、命令行与各工具用两列呈现；单项大小与所选总大小清晰对齐，“全选组件”与“修复已选组件”分别放置，便于扫读与操作。
 - 安装向导允许改安装目录，默认 `%USERPROFILE%\.wunder`。安装根会写入 `.wunder-home`，桌面版和命令行启动时以该根作为 `WUNDER_HOME`；显式设置的非空 `WUNDER_HOME` 优先。
 - 安装目录同时保存配置、会话、工作区、日志和 `opt/` 补充组件；迁移时复制整个安装根。
 - 同架构升级默认跳过未变化的桌面版、命令行和补充组件。旧版没有指纹时，首次升级会重装所选项。只有需要重装的补充组件才会清空对应的 `opt/<component>`。未勾选的组件保留，卸载清单合并新旧记录。Win7 x86 和 Win10 x64 互相覆盖时仍清理旧架构程序和托管组件，保留 `config`、`data`、`workspace`、`logs` 等用户数据。

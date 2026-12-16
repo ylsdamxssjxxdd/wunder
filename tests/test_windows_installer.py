@@ -35,7 +35,7 @@ class WindowsInstallerTest(unittest.TestCase):
 
     def test_identity_tracks_paths_and_bytes_not_mtime_or_creation_order(self):
         original = INSTALLER.component_identity(self.component, "rg")
-        self.assertEqual(original[1:], ("rg.exe", 5))
+        self.assertEqual(original[1:], ("rg.exe", 5, 8))
         other = self.work / "other"
         other.mkdir()
         (other / "extra.txt").write_bytes(b"abc")

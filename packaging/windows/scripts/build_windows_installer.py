@@ -60,15 +60,18 @@ def component_identity(root, name):
     if not paths:
         fail("empty component: " + name)
     digest = hashlib.sha256()
+    total_size = 0
     for relative in paths:
         if relative.lower() == ".wunder-install.sha256":
             fail("reserved installer marker in " + name)
         digest.update(relative.encode("utf-8") + b"\0")
-        digest.update(bytes.fromhex(sha256_file(root / relative)))
+        path = root / relative
+        digest.update(bytes.fromhex(sha256_file(path)))
+        total_size += path.stat().st_size
     entry = COMPONENT_ENTRIES[name]
     if entry not in paths:
         entry = paths[0]
-    return digest.hexdigest(), entry, (root / entry).stat().st_size
+    return digest.hexdigest(), entry, (root / entry).stat().st_size, total_size
 
 
 def read_app_version(path):
@@ -331,33 +334,70 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
             labels, name, component_version(metadata, name), sizes[name])
 
     page_items = [name for name in names]
+    page_names = {
+        "desktop": "桌面版", "cli": "命令行", "python": "Python", "node": "Node.js",
+        "git": "Git", "bash": "Bash", "rg": "ripgrep", "ffmpeg": "FFmpeg",
+        "7zip": "7-Zip", "powershell": "PowerShell", "browser": "Chromium",
+    }
+    page_sizes = dict(
+        (name, int(math.ceil(identities[name][3] / 1048576.0))) for name in names)
     page_lines = [
         'Function ComponentsPageCreate',
-        '  !insertmacro MUI_HEADER_TEXT "选择组件" "默认跳过未变化的组件。如需恢复丢失或损坏的文件，请勾选修复安装。"',
+        '  !insertmacro MUI_HEADER_TEXT "选择要安装的内容" "升级会跳过未变化的组件；修复时请选中需要恢复的内容。"',
         '  nsDialogs::Create 1018',
         '  Pop $0',
         '  ${If} $0 == error',
         '    Abort',
         '  ${EndIf}',
-        '  ${NSD_CreateCheckbox} 0 0 40% 9% "全选 / 取消全选"',
+        '  ${NSD_CreateCheckbox} 2% 0 43% 9% "全选组件"',
         '  Pop $UiChkAll',
         '  ${NSD_OnClick} $UiChkAll ComponentsPageSelectAllClick',
-        '  ${NSD_CreateCheckbox} 41% 0 59% 9% "修复安装（重装所选组件）"',
+        '  ${NSD_CreateCheckbox} 53% 0 45% 9% "修复已选组件"',
         '  Pop $UiRepair',
         '  ${NSD_SetState} $UiRepair $Repair',
+        '  ${NSD_CreateGroupBox} 2%% 11%% 96%% 20%% "wunder %s · 程序"' % version,
     ]
-    for index, name in enumerate(page_items):
+    for index, name in enumerate(page_items[:2]):
+        x = 5 if index == 0 else 52
+        size_x = x + 29
         page_lines.extend([
-            '  ${NSD_CreateCheckbox} 0 %d%% 100%% 9%% %s' % (10 + 9 * index, nsis_quote(component_labels[name])),
+            '  ${NSD_CreateCheckbox} %d%% %d%% 25%% 8%% %s' % (
+                x, 19, nsis_quote(page_names[name])),
             '  Pop $UiChk%d' % index,
             '  ${NSD_OnClick} $UiChk%d ComponentsPageItemClick' % index,
+            '  ${NSD_CreateLabel} %d%% %d%% 17%% 8%% "约 %d MB"' % (
+                size_x, 19, page_sizes[name]),
+            '  Pop $UiSize%d' % index,
             '  SectionGetFlags ${%s} $0' % section_name(name),
             '  IntOp $0 $0 & ${SF_SELECTED}',
             '  ${If} $0 != 0',
             '    ${NSD_Check} $UiChk%d' % index,
             '  ${EndIf}',
         ])
+    page_lines.append('  ${NSD_CreateGroupBox} 2% 33% 96% 49% "运行环境 · 按需选择"')
+    for row, start in enumerate(range(0, len(available), 2)):
+        for column, name in enumerate(available[start:start + 2]):
+            index = 2 + start + column
+            x = 5 if column == 0 else 52
+            y = 38 + row * 9
+            page_lines.extend([
+                '  ${NSD_CreateCheckbox} %d%% %d%% 25%% 8%% %s' % (
+                    x, y, nsis_quote(page_names[name])),
+                '  Pop $UiChk%d' % index,
+                '  ${NSD_OnClick} $UiChk%d ComponentsPageItemClick' % index,
+                '  ${NSD_CreateLabel} %d%% %d%% 17%% 8%% "%d MB"' % (
+                    x + 29, y, page_sizes[name]),
+                '  Pop $UiSize%d' % index,
+                '  SectionGetFlags ${%s} $0' % section_name(name),
+                '  IntOp $0 $0 & ${SF_SELECTED}',
+                '  ${If} $0 != 0',
+                '    ${NSD_Check} $UiChk%d' % index,
+                '  ${EndIf}',
+            ])
     page_lines.extend([
+        '  ${NSD_CreateLabel} 5% 84% 90% 7% ""',
+        '  Pop $UiSummary',
+        '  Call ComponentsPageUpdateSummary',
         '  Call ComponentsPageSyncSelectAll',
         '  nsDialogs::Show',
         'FunctionEnd',
@@ -393,12 +433,14 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
     page_lines.extend([
         '  ${EndIf}',
         '  Call ComponentsPageApplySelection',
+        '  Call ComponentsPageUpdateSummary',
         'FunctionEnd',
         '',
         'Function ComponentsPageItemClick',
         '  Pop $0',
         '  Call ComponentsPageSyncSelectAll',
         '  Call ComponentsPageApplySelection',
+        '  Call ComponentsPageUpdateSummary',
         'FunctionEnd',
         '',
         'Function ComponentsPageApplySelection',
@@ -419,12 +461,34 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
         'Function ComponentsPageLeave',
         '  ${NSD_GetState} $UiRepair $Repair',
         '  Call ComponentsPageApplySelection',
+        '  Call ComponentsPageUpdateSummary',
         'FunctionEnd',
     ])
+    summary_lines = [
+        'Function ComponentsPageUpdateSummary',
+        '  StrCpy $UiSelectedCount 0',
+        '  StrCpy $UiSelectedBytes 0',
+    ]
+    for index, name in enumerate(page_items):
+        summary_lines.extend([
+            '  ${NSD_GetState} $UiChk%d $0' % index,
+            '  ${If} $0 == ${BST_CHECKED}',
+            '    IntOp $UiSelectedCount $UiSelectedCount + 1',
+            '    IntOp $UiSelectedBytes $UiSelectedBytes + %d' % identities[name][3],
+            '  ${EndIf}',
+        ])
+    summary_lines.extend([
+        '  IntOp $1 $UiSelectedBytes + 1048575',
+        '  IntOp $1 $1 / 1048576',
+        '  ${NSD_SetText} $UiSummary "已选 $UiSelectedCount 项 · 解压后约 $1 MB"',
+        'FunctionEnd',
+    ])
+    page_lines.extend(["", *summary_lines])
+    vars_lines = ['Var UiChkAll', 'Var UiSummary', 'Var UiSelectedCount', 'Var UiSelectedBytes']
+    vars_lines.extend('Var UiSize%d' % index for index in range(len(page_items)))
+    vars_lines.extend('Var UiChk%d' % index for index in range(len(page_items)))
     (stage_root / "components-page.generated.nsh").write_text(
         "\r\n".join(page_lines) + "\r\n", encoding="utf-8-sig")
-    vars_lines = ['Var UiChkAll']
-    vars_lines.extend('Var UiChk%d' % index for index in range(len(page_items)))
     (stage_root / "components-page-vars.generated.nsh").write_text(
         "\r\n".join(vars_lines) + "\r\n", encoding="utf-8-sig")
 
@@ -460,7 +524,7 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
     ])
     for name in names:
         label = nsis_quote(component_labels[name])
-        digest, entry, size = identities[name]
+        digest, entry, size, _ = identities[name]
         supplement = name in available
         base = "opt\\" + name if supplement else "bin"
         marker = ".wunder-install.sha256" if supplement else entry + ".sha256"
@@ -623,7 +687,8 @@ def main():
     identities = {}
     for name in ("desktop", "cli"):
         path = core / ("wunder-%s.exe" % name)
-        identities[name] = sha256_file(path), path.name, path.stat().st_size
+        size = path.stat().st_size
+        identities[name] = sha256_file(path), path.name, size, size
     for name in available:
         identities[name] = component_identity(supplement_root / "opt" / name, name)
 
