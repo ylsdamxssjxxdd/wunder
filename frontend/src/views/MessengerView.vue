@@ -20,6 +20,7 @@
         @select-workspace="selectWorkspace"
         @open-thread="openThread"
         @open-local-thread="openLocalThread"
+        @local-thread-access="localThreadAccessError = $event"
         @thread-trajectory="openSessionTrajectory"
         @rename-thread="renameTimelineSession"
         @archive-thread="archiveTimelineSession"
@@ -182,6 +183,7 @@
               :target="localThreadTarget"
               :workspace-id="localThreadWorkspaceId"
               :open-thread-id="localThreadId"
+              :access-error="localThreadAccessError"
             />
             <div v-else-if="remoteSelected" class="messenger-chat-empty-state">
               <span class="messenger-chat-empty-title">{{ t('interlink.workspace.chooseThread') }}</span>
@@ -458,6 +460,7 @@ const handleSingleSplitDrop = (event: DragEvent) => {
 const localThreadTarget = vueRef('');
 const localThreadWorkspaceId = vueRef('');
 const localThreadId = vueRef('');
+const localThreadAccessError = vueRef('');
 const { target: deviceTarget, workspaceId: deviceWorkspace, isRemote: remoteSelected, backToCloud: backToCloudWorkspace } = useInterlinkNodeTarget();
 const localThreadActive = vueComputed(() =>
   remoteSelected.value && localThreadTarget.value === deviceTarget.value && Boolean(localThreadId.value)

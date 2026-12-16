@@ -1745,7 +1745,7 @@ pub(crate) fn drag_left_window(app: &MainWindow) {
                     Ok(_) => {
                         DRAG_OUT.set(false);
                         app.set_status(
-                            format!("{name} 已拉取到本地工作区，按住再拖一次即可移出").into(),
+                            format!("{name} 已拉取到本地临时缓存，按住再拖一次即可移出").into(),
                         );
                     }
                     Err(error) => {
@@ -1758,9 +1758,11 @@ pub(crate) fn drag_left_window(app: &MainWindow) {
     }
 }
 
-/// Batch download: local entries are copied out to one user-picked folder;
-/// cloud files are staged into the local workspace and cloud directories are
-/// archived there — the same targets as the per-row menu, fanned out.
+/// Batch download: every selected entry lands in one user-picked folder.
+/// Local entries are copied out; cloud files stream down with non-colliding
+/// names and cloud directories stream as zip archives. The cloud branch keeps
+/// its target snapshot so the worker never falls back to a thread-local
+/// default (which previously misread a local export as a cloud one).
 fn batch_download(app: &MainWindow, api: Arc<NativeDesktop>) {
     let selected: std::collections::HashSet<String> =
         SELECTED.with(|slot| slot.borrow().iter().cloned().collect());
@@ -1773,19 +1775,25 @@ fn batch_download(app: &MainWindow, api: Arc<NativeDesktop>) {
     if targets.is_empty() {
         return;
     }
-    if is_cloud_target() {
-        run_batch_download(app, api, targets, String::new());
-        return;
-    }
     if DOWNLOAD_PICKING.swap(true, Ordering::AcqRel) {
         return;
     }
+    let cloud = is_cloud_target();
+    let root = match current_target() {
+        Target::Local(root) => root,
+        Target::Cloud => String::new(),
+    };
+    let title = if cloud {
+        "选择保存位置"
+    } else {
+        "选择导出位置"
+    };
     let weak = app.as_weak();
-    crate::file_dialog::pick_directory_async(&app.window(), "选择导出位置", move |picked| {
+    crate::file_dialog::pick_directory_async(&app.window(), title, move |picked| {
         DOWNLOAD_PICKING.store(false, Ordering::Release);
         let Some(app) = weak.upgrade() else { return };
         if let Some(destination) = picked {
-            run_batch_download(&app, api, targets, destination);
+            run_batch_download(&app, api, targets, root, cloud, destination);
         }
     });
 }
@@ -1794,15 +1802,13 @@ fn run_batch_download(
     app: &MainWindow,
     api: Arc<NativeDesktop>,
     targets: Vec<(String, i32)>,
+    root: String,
+    cloud: bool,
     destination: String,
 ) {
     let Some(request) = begin_busy(app) else {
         app.set_status("操作正在处理中，请稍后重试".into());
         return;
-    };
-    let root = match current_target() {
-        Target::Local(root) => root,
-        Target::Cloud => String::new(),
     };
     app.set_status(format!("正在下载 {} 项…", targets.len()).into());
     let weak = app.as_weak();
@@ -1810,12 +1816,12 @@ fn run_batch_download(
         let mut done = 0usize;
         let mut failed: Vec<String> = Vec::new();
         for (path, kind) in &targets {
-            let outcome = if is_cloud_target() {
+            let outcome = if cloud {
                 match kind {
                     1 => api
-                        .interlink_cloud_archive(path, &file_tail_name(path))
+                        .interlink_cloud_archive_to(path, &file_tail_name(path), &destination)
                         .map(|_| ()),
-                    _ => api.interlink_cloud_stage(path).map(|_| ()),
+                    _ => api.interlink_cloud_download(path, &destination).map(|_| ()),
                 }
             } else {
                 api.workspace_local_export(&root, path, &destination)
@@ -1826,15 +1832,24 @@ fn run_batch_download(
                 Err(error) => failed.push(format!("{path}（{error}）")),
             }
         }
+        let reveal = if cloud && done > 0 {
+            api.open_workspace_resource(&destination, "")
+                .map_err(|error| error.to_string())
+        } else {
+            Ok(())
+        };
         let total = targets.len();
         let _ = weak.upgrade_in_event_loop(move |app| {
             end_busy(&app, api.clone(), request);
             if !is_current(request) {
                 return;
             }
-            let mut message = format!("已下载 {done}/{total} 项");
+            let mut message = format!("已下载 {done}/{total} 项到 {destination}");
             if !failed.is_empty() {
                 message.push_str(&format!("；失败：{}", failed.join("；")));
+            }
+            if let Err(error) = reveal {
+                message.push_str(&format!("；无法打开保存位置：{error}"));
             }
             app.set_status(message.into());
         });
@@ -2227,9 +2242,9 @@ pub fn tunnel_tick(app: &MainWindow, api: &Arc<NativeDesktop>, connected: bool) 
     }
 }
 
-/// Open one cloud file: pull it into the local workspace (an existing copy is
-/// refreshed) and hand it to the OS. Feedback rides the status bar, matching
-/// the other shell actions.
+/// Open one cloud file: stream it into the app-owned temp cache (refreshing
+/// that copy, never a local workspace file) and hand it to the OS. Feedback
+/// rides the status bar, matching the other shell actions.
 fn open_file(app: &MainWindow, api: Arc<NativeDesktop>, path: String, name: String) {
     let target = current_target();
     let Some(request) = begin_busy(app) else {
@@ -2255,47 +2270,131 @@ fn open_file(app: &MainWindow, api: Arc<NativeDesktop>, path: String, name: Stri
     });
 }
 
-/// Download one cloud file: the same staged local pull as drag-out, without
-/// handing it to the OS. The local workspace copy is the download target.
+/// Best-effort reveal of one saved file in its folder (Windows selects the
+/// item; Linux/macOS open the parent folder). Never opens the file itself.
+fn reveal_saved_path(api: &NativeDesktop, saved_path: &str) -> std::result::Result<(), String> {
+    let path = std::path::Path::new(saved_path);
+    let parent = path
+        .parent()
+        .ok_or_else(|| "无法定位保存位置".to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "无法定位保存位置".to_string())?;
+    api.reveal_workspace_resource(&parent.to_string_lossy(), name)
+        .map_err(|error| error.to_string())
+}
+
+/// Download one cloud file: pick a visible destination folder, stream the
+/// file there without overwriting an existing name, show the saved path and
+/// reveal it in the system file manager (never auto-open the file).
 fn download_file(app: &MainWindow, api: Arc<NativeDesktop>, path: String, name: String) {
+    if DOWNLOAD_PICKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let weak = app.as_weak();
+    crate::file_dialog::pick_directory_async(&app.window(), "选择保存位置", move |picked| {
+        DOWNLOAD_PICKING.store(false, Ordering::Release);
+        let Some(app) = weak.upgrade() else { return };
+        let Some(destination) = picked else { return };
+        run_cloud_download(&app, api, path, name, destination);
+    });
+}
+
+fn run_cloud_download(
+    app: &MainWindow,
+    api: Arc<NativeDesktop>,
+    path: String,
+    name: String,
+    destination: String,
+) {
     let Some(request) = begin_busy(app) else {
+        app.set_status("操作正在处理中，请稍后重试".into());
         return;
     };
     app.set_status(format!("正在下载 {name}…").into());
     let weak = app.as_weak();
     std::thread::spawn(move || {
-        let result = api.interlink_cloud_stage(&path);
+        let result = api.interlink_cloud_download(&path, &destination);
+        let reveal = match &result {
+            Ok(pulled) => reveal_saved_path(&api, &pulled.local_path),
+            Err(_) => Ok(()),
+        };
         let _ = weak.upgrade_in_event_loop(move |app| {
             end_busy(&app, api, request);
             if !is_current(request) {
                 return;
             }
             match result {
-                Ok(_) => app.set_status(format!("已下载 {name} 到本地工作区").into()),
+                Ok(pulled) => {
+                    let mut message = format!("已下载 {name} 到 {}", pulled.local_path);
+                    if let Err(error) = reveal {
+                        message.push_str(&format!("（无法打开所在文件夹：{error}）"));
+                    }
+                    app.set_status(message.into());
+                }
                 Err(error) => app.set_status(format!("下载失败：{error}").into()),
             }
         });
     });
 }
 
-/// 打包下载：请求云端把目录（空白区为当前根）打成 zip，落到本地工作区并交给系统打开。
+/// 打包下载：先把云端目录（空白区为当前根）zip 流式保存到用户选择的文件夹，
+/// 不覆盖已有文件、不自动打开压缩包，完成后定位到所在文件夹。
 fn archive_dir(app: &MainWindow, api: Arc<NativeDesktop>, path: String, name: String) {
+    if DOWNLOAD_PICKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let weak = app.as_weak();
+    crate::file_dialog::pick_directory_async(
+        &app.window(),
+        "选择打包保存位置",
+        move |picked| {
+            DOWNLOAD_PICKING.store(false, Ordering::Release);
+            let Some(app) = weak.upgrade() else { return };
+            let Some(destination) = picked else { return };
+            run_cloud_archive(&app, api, path, name, destination);
+        },
+    );
+}
+
+fn run_cloud_archive(
+    app: &MainWindow,
+    api: Arc<NativeDesktop>,
+    path: String,
+    name: String,
+    destination: String,
+) {
     let Some(request) = begin_busy(app) else {
+        app.set_status("操作正在处理中，请稍后重试".into());
         return;
     };
     app.set_status(format!("正在打包 {name}…").into());
     let weak = app.as_weak();
     std::thread::spawn(move || {
-        let result = api.interlink_cloud_archive(&path, &name);
+        let result = api.interlink_cloud_archive_to(&path, &name, &destination);
+        let reveal = match &result {
+            Ok(pulled) => reveal_saved_path(&api, &pulled.local_path),
+            Err(_) => Ok(()),
+        };
         let _ = weak.upgrade_in_event_loop(move |app| {
             end_busy(&app, api, request);
             if !is_current(request) {
                 return;
             }
             match result {
-                Ok(pulled) => app.set_status(
-                    format!("已打包下载 {}（{}）", name, format_size(pulled.bytes)).into(),
-                ),
+                Ok(pulled) => {
+                    let mut message = format!(
+                        "已打包下载 {}（{}）到 {}",
+                        name,
+                        format_size(pulled.bytes),
+                        pulled.local_path
+                    );
+                    if let Err(error) = reveal {
+                        message.push_str(&format!("（无法打开所在文件夹：{error}）"));
+                    }
+                    app.set_status(message.into());
+                }
                 Err(error) => app.set_status(format!("打包失败：{error}").into()),
             }
         });

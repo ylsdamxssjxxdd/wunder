@@ -15,7 +15,7 @@ use super::CloudSessionExpired;
 use crate::config::LlmModelConfig;
 use crate::config_store::ConfigStore;
 use crate::core::process_file_lock::ProcessFileLock;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -45,6 +45,10 @@ pub const TOKEN_RENEW_CHECK_INTERVAL_SECS: u64 = 300;
 const CONNECT_TIMEOUT_SECS: u64 = 5;
 const REQUEST_TIMEOUT_SECS: u64 = 20;
 const SESSION_LOCK_WAIT_SECS: u64 = 8;
+/// Idle watchdog between chunks of a workspace download/archive stream. There
+/// is no total deadline: a large file must be allowed to finish, but a stalled
+/// connection surfaces as an error instead of hanging forever.
+const WORKSPACE_TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 static SHARED: OnceLock<Arc<CloudService>> = OnceLock::new();
 
@@ -1711,31 +1715,58 @@ impl CloudService {
         .await
     }
 
-    /// Download the cloud workspace (or one subtree) as a zip blob
-    /// (`GET /wunder/workspace/archive`). The interlink tunnel cannot carry a
-    /// zip, so the desktop asks the cloud REST plane directly.
-    pub async fn cloud_workspace_archive(&self, path: &str) -> Result<Vec<u8>> {
-        let path = urlencode_component(path.trim());
-        let response = self
-            .authed_send(|session| {
+    /// Stream one cloud workspace file into `dest`
+    /// (`GET /wunder/workspace/download`). The authenticated REST route is
+    /// written chunk-by-chunk straight to disk, so the body never rides the
+    /// interlink command ledger and is never buffered whole in memory. The
+    /// destination must not exist yet; a failed or stalled stream removes the
+    /// partial file.
+    pub async fn cloud_workspace_download_to_file(&self, path: &str, dest: &Path) -> Result<u64> {
+        let path = validate_cloud_transfer_path(path, false)?;
+        self.stream_workspace_route("download", &path, dest).await
+    }
+
+    /// Stream the cloud workspace (or one subtree) as a zip into `dest`
+    /// (`GET /wunder/workspace/archive`). The server builds the zip in a temp
+    /// file and streams it; the client writes chunk-by-chunk with the same
+    /// auth and no-overwrite contract as
+    /// [`Self::cloud_workspace_download_to_file`]. An empty path archives the
+    /// workspace root.
+    pub async fn cloud_workspace_archive_to_file(&self, path: &str, dest: &Path) -> Result<u64> {
+        let path = validate_cloud_transfer_path(path, true)?;
+        self.stream_workspace_route("archive", &path, dest).await
+    }
+
+    async fn stream_workspace_route(&self, route: &str, path: &str, dest: &Path) -> Result<u64> {
+        let encoded = urlencode_component(path.trim());
+        let route_url = format!("/wunder/workspace/{route}?path={encoded}");
+        let request = self.authed_send_with_timeout(
+            |session| {
                 self.http
-                    .get(format!(
-                        "{}/wunder/workspace/archive?path={}",
-                        session.server, path
-                    ))
+                    .get(format!("{}{route_url}", session.server))
                     .bearer_auth(&session.token)
-                    .header("x-wunder-device-id", &session.device_id)
-            })
-            .await?;
+            },
+            None,
+        );
+        // Archives are prepared before the first byte. Bound the wait for
+        // headers independently of the duration of the actual download.
+        let wait = if route == "archive" {
+            Duration::from_secs(600)
+        } else {
+            WORKSPACE_TRANSFER_IDLE_TIMEOUT
+        };
+        let response = tokio::time::timeout(wait, request)
+            .await
+            .map_err(|_| anyhow!("等待云端下载响应超时"))??;
         let status = response.status();
         if !status.is_success() {
             let body = read_json(response).await;
             return Err(anyhow!(
-                "cloud workspace archive failed: {status} {}",
+                "cloud workspace {route} failed: {status} {}",
                 error_message(&body)
             ));
         }
-        Ok(response.bytes().await?.to_vec())
+        stream_workspace_response(response, dest).await
     }
 
     /// Clear every entry under the cloud workspace root
@@ -2038,6 +2069,98 @@ fn apply_request_timeout(
     }
 }
 
+/// Validate one workspace-relative path before it reaches the authenticated
+/// HTTP transfer routes. Leading/trailing slashes are normalized the same way
+/// as the server route; parent traversal and root/prefix components are
+/// refused, and the server still resolves the path inside the caller's
+/// workspace on its side. `allow_root` is for archive requests, where an empty
+/// path means the workspace root.
+pub fn validate_cloud_transfer_path(raw: &str, allow_root: bool) -> Result<String> {
+    use std::path::{Component, Path};
+    let normalized = raw.trim().replace('\\', "/");
+    let trimmed = normalized.trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        if allow_root {
+            return Ok(String::new());
+        }
+        bail!("云端文件路径为空");
+    }
+    let mut parts = Vec::new();
+    for component in Path::new(trimmed).components() {
+        match component {
+            Component::Normal(segment) => {
+                let segment = segment.to_string_lossy();
+                if segment.contains('\0') {
+                    bail!("云端路径含非法字符：{raw}");
+                }
+                parts.push(segment.into_owned());
+            }
+            Component::CurDir => {}
+            _ => bail!("云端路径必须在工作区内：{raw}"),
+        }
+    }
+    if parts.is_empty() {
+        if allow_root {
+            return Ok(String::new());
+        }
+        bail!("云端文件路径为空");
+    }
+    Ok(parts.join("/"))
+}
+
+/// Write one workspace transfer response to `dest` chunk-by-chunk. `dest` is
+/// created exclusively (existing files are never overwritten) and a failed or
+/// stalled stream removes the partial file before returning the error.
+async fn stream_workspace_response(response: reqwest::Response, dest: &Path) -> Result<u64> {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .await
+        .map_err(|error| anyhow!("无法创建本地文件 {}：{error}", dest.display()))?;
+    let mut stream = response.bytes_stream();
+    let mut written = 0u64;
+    loop {
+        let next = match tokio::time::timeout(WORKSPACE_TRANSFER_IDLE_TIMEOUT, stream.next()).await
+        {
+            Ok(next) => next,
+            Err(_) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(dest).await;
+                bail!(
+                    "云端传输超时（{} 秒未收到数据）",
+                    WORKSPACE_TRANSFER_IDLE_TIMEOUT.as_secs()
+                )
+            }
+        };
+        let Some(chunk) = next else {
+            break;
+        };
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(dest).await;
+                bail!("云端传输中断：{error}")
+            }
+        };
+        if let Err(error) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(dest).await;
+            bail!("写入本地文件失败：{error}");
+        }
+        written = written.saturating_add(chunk.len() as u64);
+    }
+    if let Err(error) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(dest).await;
+        bail!("写入本地文件失败：{error}");
+    }
+    Ok(written)
+}
+
 async fn read_json(response: reqwest::Response) -> Value {
     match response.text().await {
         Ok(text) => serde_json::from_str(&text).unwrap_or(Value::Null),
@@ -2216,6 +2339,10 @@ fn first_local_llm_key(config: &crate::config::Config) -> Option<String> {
         .map(|(key, _)| key.clone())
         .min()
 }
+
+#[cfg(test)]
+#[path = "service_workspace_transfer_tests.rs"]
+mod workspace_transfer_tests;
 
 /// Remove every synthesized cloud entry and restore a local default.
 pub async fn remove_cloud_models(config_store: &ConfigStore) -> Result<()> {

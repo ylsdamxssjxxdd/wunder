@@ -1,7 +1,12 @@
 <template>
   <!-- The interlink layer owns data only; MessengerView supplies the normal chat shell. -->
   <section class="messenger-message-panel remote-thread-panel" aria-live="polite">
-    <div v-if="historyLoading && !messages.length" class="messenger-chat-empty">{{ text('正在加载线程…', 'Loading thread…') }}</div>
+    <div v-if="props.accessError" class="messenger-chat-empty" role="alert">{{ props.accessError }}</div>
+    <div v-else-if="historyLoading && !messages.length" class="messenger-chat-empty">{{ text('正在加载线程…', 'Loading thread…') }}</div>
+    <div v-else-if="historyError" class="remote-thread-status" role="alert">
+      {{ historyError }}
+      <button type="button" :disabled="historyLoading" @click="loadHistory">{{ text('重试', 'Retry') }}</button>
+    </div>
     <div v-else-if="!messages.length && !slots.length" class="messenger-chat-empty-state remote-thread-empty">
       <div class="messenger-chat-empty-icon"><i class="fa-regular fa-comments" aria-hidden="true"></i></div>
       <div class="messenger-chat-empty-title">{{ text('还没有消息，发送第一条消息开始工作。', 'No messages yet. Send the first message to start.') }}</div>
@@ -41,11 +46,12 @@ type RemoteThreadAttachment = {
   public_path?: unknown;
 };
 
-const props = withDefaults(defineProps<{ target: string; workspaceId: string; openThreadId?: string; controller: MessengerControllerContext }>(), { openThreadId: '' });
+const props = withDefaults(defineProps<{ target: string; workspaceId: string; openThreadId?: string; accessError?: string; controller: MessengerControllerContext }>(), { openThreadId: '', accessError: '' });
 const { language: locale, t } = useI18n();
 const text = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en;
 const selected = ref('');
 const historyLoading = ref(false);
+const historyError = ref('');
 const sending = ref(false);
 const waitingApproval = ref(false);
 const busy = computed(() => historyLoading.value || sending.value);
@@ -155,7 +161,10 @@ async function command(kind: string, args: Record<string, unknown>) {
   }
 }
 async function loadHistory() {
-  if (!selected.value) return;
+  if (!selected.value || props.accessError) return;
+  closeWatch();
+  historyError.value = '';
+  status.value = '';
   historyAbort?.abort();
   const controller = new AbortController();
   historyAbort = controller;
@@ -184,7 +193,7 @@ async function loadHistory() {
     await nextTick();
     if (current === generation && request === historyRequest) watchThread();
   } catch (error) {
-    if (current === generation && request === historyRequest && !controller.signal.aborted) status.value = error instanceof Error ? error.message : String(error);
+    if (current === generation && request === historyRequest && !controller.signal.aborted) historyError.value = error instanceof Error ? error.message : String(error);
   } finally {
     if (current === generation && request === historyRequest) historyLoading.value = false;
   }
@@ -200,12 +209,13 @@ function watchThread() {
   url.searchParams.set('thread', selected.value);
   const connection = new WebSocket(url, ['wunder-interlink-remote', `wunder-auth.${resolveAccessToken()}`]);
   socket = connection;
-  connection.onopen = () => { if (socket === connection) { status.value = ''; retries = 0; } };
+  connection.onopen = () => { if (socket === connection) status.value = ''; };
   connection.onmessage = event => {
     if (socket !== connection) return;
     try {
       const frame = JSON.parse(String(event.data));
       if (frame.type === 'close' || frame.type === 'error') { status.value = String(frame.reason || frame.code || ''); connection.close(); return; }
+      retries = 0;
       if (!model.apply(frame)) return;
       if (model.needsSnapshot()) {
         closeWatch();
@@ -225,8 +235,16 @@ function watchThread() {
   };
   connection.onclose = () => {
     if (socket !== connection) return;
+    if (retries >= 4) {
+      status.value = '';
+      historyError.value = text('实时连接已中断，请检查设备连接后重试。', 'Live connection lost. Check the device and retry.');
+      return;
+    }
     status.value = text('连接中断，正在恢复…', 'Connection interrupted; reconnecting…');
-    reconnect = setTimeout(() => { reconnect = null; if (socket === connection && selected.value) void loadHistory(); }, Math.min(30_000, 1000 * 2 ** Math.min(retries++, 5)));
+    reconnect = setTimeout(() => {
+      reconnect = null;
+      if (socket === connection && selected.value && !props.accessError) watchThread();
+    }, 1000 * 2 ** retries++);
   };
 }
 function remoteAttachments(value: unknown): Array<{ name?: string; content?: string; mime_type?: string; public_path?: string }> {
@@ -249,7 +267,7 @@ function remoteAttachments(value: unknown): Array<{ name?: string; content?: str
 async function sendMessage(content: string, attachments: unknown[] = []): Promise<boolean> {
   const normalized = String(content || '').trim();
   const remote = remoteAttachments(attachments);
-  if (busy.value || !selected.value || (!normalized && !remote.length)) return false;
+  if (props.accessError || busy.value || !selected.value || (!normalized && !remote.length)) return false;
   sending.value = true;
   const current = generation;
   try {
@@ -267,7 +285,7 @@ async function sendMessage(content: string, attachments: unknown[] = []): Promis
 }
 async function stopMessage(): Promise<void> {
   const thread = selected.value;
-  if (!thread) return;
+  if (!thread || props.accessError) return;
   if (commandAbort || historyLoading.value) {
     stop();
     await loadHistory();
@@ -286,9 +304,10 @@ async function stopMessage(): Promise<void> {
   }
 }
 defineExpose({ messages, busy, sendMessage, stopMessage, reload: loadHistory });
-watch(() => [props.target, props.workspaceId, props.openThreadId], ([target, workspaceId, id], previous) => {
-  if (target === previous?.[0] && workspaceId === previous?.[1] && id === previous?.[2]) return;
+watch([() => props.target, () => props.workspaceId, () => props.openThreadId, () => props.accessError], ([, , id]) => {
   stop();
+  retries = 0;
+  historyError.value = '';
   selected.value = String(id || '').trim();
   activeModel = selected.value ? remoteThreadModel(selected.value) : null;
   renderVersion.value += 1;

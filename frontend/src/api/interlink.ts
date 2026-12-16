@@ -197,6 +197,7 @@ export type InterlinkCommandRequest = {
   kind: InterlinkCommandKind | string;
   args?: ApiPayload;
   command_id?: string;
+  require_online?: boolean;
 };
 
 export type InterlinkEnabledResult = {
@@ -385,7 +386,8 @@ export const submitInterlinkCommand = async (
     to: String(payload.to || '').trim(),
     kind: String(payload.kind || '').trim(),
     args: payload.args || {},
-    command_id: commandId
+    command_id: commandId,
+    ...(payload.require_online ? { require_online: true } : {})
   };
   const response = await api.post('/interlink/commands', body, { timeout: 20_000 });
   const data = unwrap(response?.data);
@@ -394,17 +396,17 @@ export const submitInterlinkCommand = async (
     status: asText(data.status) || 'issued',
     approval_state: asText(data.approval_state) || 'none',
     approval_id: asText(data.approval_id),
-    queued: data.queued === true
+    queued: data.queued === true || data.dispatch === 'queued' || data.status === 'queued'
   };
 };
 
 export const fetchInterlinkCommand = async (
   commandId: string,
-  options: RequestOptions = {}
+  options: RequestOptions & { timeout?: number } = {}
 ): Promise<InterlinkCommandRecord> => {
   const response = await api.get(
     `/interlink/commands/${encodeURIComponent(String(commandId || '').trim())}`,
-    { signal: options.signal }
+    { signal: options.signal, timeout: options.timeout ?? 30_000 }
   );
   const data = unwrap(response?.data);
   return {

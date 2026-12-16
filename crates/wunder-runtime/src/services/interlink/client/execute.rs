@@ -632,6 +632,12 @@ pub async fn execute(
                 }
             }
         }
+    }
+    if ["path", "source", "destination"]
+        .iter()
+        .any(|key| spec.args.get(key).is_some())
+        && (spec.kind.starts_with("workspace.") || spec.args.get("workspace_id").is_some())
+    {
         let root = ctx.state.workspace.user_root(&ctx.scope_user(&spec.args));
         let args = spec.args.clone();
         let kind = spec.kind.clone();
@@ -1016,16 +1022,41 @@ async fn threads_get(spec: &CommandSpec, ctx: &ExecContext) -> CommandReport {
                 .load_history_async(&owner, &lookup, limit)
                 .await
                 .unwrap_or_default();
-            let rows = items.len();
-            let report = CommandReport::succeeded(
-                json!({ "local_thread_id": thread_id, "items": items, "snapshot": snapshot, "limit": limit }),
-            );
-            CommandReport {
-                usage: json!({"rows": rows}),
-                ..report
-            }
+            history_report(&thread_id, limit, snapshot, items)
         }
         Err(err) => CommandReport::failed("THREAD_ERROR", sanitize(&err.to_string())),
+    }
+}
+
+// Keep the same baseline as the live feed. The legacy transcript duplicates
+// message bodies; retain only its newest rows that fit alongside that baseline.
+fn history_report(
+    thread_id: &str,
+    limit: i64,
+    snapshot: Value,
+    mut items: Vec<Value>,
+) -> CommandReport {
+    let snapshot = super::bound_remote_snapshot(snapshot);
+    let mut budget =
+        (464 * 1024usize).saturating_sub(serde_json::to_vec(&snapshot).unwrap_or_default().len());
+    let mut start = items.len();
+    for item in items.iter().rev() {
+        let cost = serde_json::to_vec(item).unwrap_or_default().len() + 1;
+        if cost > budget {
+            break;
+        }
+        budget -= cost;
+        start -= 1;
+    }
+    items.drain(..start);
+    let rows = items.len();
+    let mut result =
+        json!({"local_thread_id":thread_id, "limit":limit, "items_truncated":start > 0});
+    result["items"] = Value::Array(items);
+    result["snapshot"] = snapshot;
+    CommandReport {
+        usage: json!({"rows": rows}),
+        ..CommandReport::succeeded(result)
     }
 }
 
@@ -2745,6 +2776,23 @@ mod tests {
         std::fs::write(&big, vec![0u8; (BACKUP_DIGEST_MAX_BYTES + 1) as usize]).expect("write big");
         assert_eq!(digest_of(&big), None);
         assert_eq!(digest_of(&dir.path().join("missing.txt")), None);
+    }
+
+    #[test]
+    fn history_report_preserves_large_baseline_and_recent_rows() {
+        let message = json!({"role":"user", "content":"x".repeat(300 * 1024)});
+        let snapshot = json!({"cursor":9, "items":[message]});
+        let recent = json!({"role":"assistant", "content":"done"});
+        let report = history_report(
+            "thread",
+            100,
+            snapshot.clone(),
+            vec![message, recent.clone()],
+        );
+        assert_eq!(report.result["snapshot"], snapshot);
+        assert_eq!(report.result["items"], json!([recent]));
+        assert_eq!(report.result["items_truncated"], true);
+        assert!(serde_json::to_vec(&report.payload()).unwrap().len() < 480 * 1024);
     }
 
     #[test]

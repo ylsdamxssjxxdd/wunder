@@ -829,6 +829,8 @@ struct CommandRequest {
     command_id: Option<String>,
     #[serde(default)]
     timeout_s: Option<f64>,
+    #[serde(default)]
+    require_online: bool,
 }
 
 async fn issue_command(
@@ -939,6 +941,7 @@ async fn issue_command(
         kind,
         args: &args,
         timeout_s: request.timeout_s,
+        require_online: request.require_online,
     };
     let now = now_unix_seconds();
     let outcome =

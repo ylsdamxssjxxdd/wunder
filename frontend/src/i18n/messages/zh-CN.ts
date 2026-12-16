@@ -2912,7 +2912,8 @@ export default {
   'interlink.nodeType.unknown': '未知设备',
 
   'interlink.reason.disabled': '该设备已禁止云端互联',
-  'interlink.reason.offline': '设备当前离线，操作不可用',
+  'interlink.reason.offline': '设备未连接，请检查设备是否运行并已开启远程访问',
+  'interlink.reason.summaryOnly': '仅共享设备摘要。请在目标设备的设置 → 账号中开启“共享工作区与线程”，并确认管理端已授权。',
   'interlink.reason.capability': '设备未授予该操作的能力',
   'interlink.reason.noNode': '未找到该设备节点',
 

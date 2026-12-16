@@ -1628,6 +1628,7 @@ mod tests {
                 kind: "node.summary",
                 args: &args,
                 timeout_s: None,
+                require_online: true,
             },
             &commands::Limits::default(),
             commands::NodeContext {

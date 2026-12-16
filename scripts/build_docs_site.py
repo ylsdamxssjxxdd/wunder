@@ -37,7 +37,8 @@ DOCS_ASSET_SOURCE_DIR = DOCS_SOURCE_DIR / "assets"
 DOCS_ASSET_TARGET_PATH = Path("assets") / "manual"
 PREVIEW_SOURCE_DIR = REPO_ROOT / "docs" / "images"
 PREVIEW_TARGET_PATH = Path("images")
-PREVIEW_IMAGE = re.compile(r'<img\s+[^>]*src="/docs/images/([a-z0-9_-]+\.png)"')
+PREVIEW_IMAGE = re.compile(r'<img\s+[^>]*src="/docs/images/([a-z0-9_-]+\.png)(?:\?[^"]*)?"')
+PREVIEW_IMAGE_SRC = re.compile(r'src="(/docs/images/([a-z0-9_-]+\.png))"')
 RELATIVE_LINK = re.compile(r"\]\(([.\w/-]+)\.md(#[^)\s]+)?\)")
 FENCE_PATTERN = re.compile(r"^(```|~~~)")
 HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
@@ -63,6 +64,12 @@ def inline_json(data: Any) -> str:
 
 def pretty_json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def content_version(path: Path) -> str:
+    if not path.is_file():
+        return "dev"
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:12] or "dev"
 
 
 def compute_asset_version(*paths: Path) -> str:
@@ -292,6 +299,14 @@ def load_pages(site_config: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], 
             return f"]({url}{match[2] or ''})"
 
         markdown = RELATIVE_LINK.sub(page_link, markdown)
+
+        # 图片按内容哈希加版本参数，避免浏览器继续使用旧截图或旧图标缓存。
+        def preview_src(match: re.Match[str]) -> str:
+            name = match.group(2)
+            version = content_version(PREVIEW_SOURCE_DIR / name)
+            return f'src="{match.group(1)}?v={version}"'
+
+        markdown = PREVIEW_IMAGE_SRC.sub(preview_src, markdown)
         headings = extract_headings(markdown)
         title = str(metadata.get("title") or extract_first_heading(markdown) or slug.split("/")[-1]).strip()
         nav_title = str(metadata.get("nav_title") or "").strip() or title
@@ -520,6 +535,12 @@ def copy_preview_images(pages: dict[str, dict[str, Any]]) -> None:
         shutil.copy2(PREVIEW_SOURCE_DIR / name, target / name)
 
 
+def _decorate_logo_url(logo_url: str) -> str:
+    if logo_url.startswith("/docs/"):
+        return f"{logo_url}?v={content_version(LOGO_SOURCE_PATH)}"
+    return logo_url
+
+
 def build() -> None:
     site_config = load_json(SITE_CONFIG_PATH)
     pages, page_order, resolved_languages = load_pages(site_config)
@@ -530,7 +551,9 @@ def build() -> None:
         "default_language": str(site_config["site"].get("default_language") or "zh-CN"),
         "home_page": home_slug,
         "home_url": pages[home_slug]["url"],
-        "logo_url": str(site_config["site"].get("logo") or f"/docs/{LOGO_TARGET_PATH.as_posix()}"),
+        "logo_url": _decorate_logo_url(
+            str(site_config["site"].get("logo") or f"/docs/{LOGO_TARGET_PATH.as_posix()}")
+        ),
         "header_links": ensure_header_links(site_config["site"].get("header_links")),
     }
 

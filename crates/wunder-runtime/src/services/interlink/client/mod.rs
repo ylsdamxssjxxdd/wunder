@@ -1247,14 +1247,12 @@ async fn connect_once(
     // bindings are registered; do it before the first command can land.
     shadow::register_workspace_roots(&inner.state, &inner.options.local_user_id);
 
-    // First projection right after the ack (docs §6.2 1).
-    send_full_shadow(&inner, &writer, session, revision).await;
-
     let heartbeat_s = ack.heartbeat_s.clamp(1, 300);
-    let full_interval_s = session
-        .interlink
-        .shadow_interval_s()
-        .max(shadow::DELTA_MERGE_WINDOW.as_secs() * 2);
+    // One connection-scoped future keeps full/delta revisions serialized.
+    // Never await a workspace scan in a read-loop arm: even during the first
+    // projection we must service commands, pings and session changes.
+    let projection = project_shadows(&inner, &writer, session, revision);
+    tokio::pin!(projection);
 
     let idle_timeout =
         Duration::from_secs(heartbeat_s.saturating_mul(u64::from(HEARTBEAT_MISSED_BEATS.max(1))));
@@ -1263,12 +1261,8 @@ async fn connect_once(
     let mut presence = tokio::time::interval(PRESENCE_INTERVAL);
     presence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     presence.tick().await;
-    let mut delta_window = tokio::time::interval(shadow::DELTA_MERGE_WINDOW);
-    delta_window.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    delta_window.tick().await;
-    let mut full_timer = tokio::time::interval(Duration::from_secs(full_interval_s));
-    full_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    full_timer.tick().await;
+    let mut check_session = tokio::time::interval(shadow::DELTA_MERGE_WINDOW);
+    check_session.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let reason = loop {
         tokio::select! {
@@ -1296,18 +1290,16 @@ async fn connect_once(
                 let payload = inner.presence_payload(now_ts());
                 writer.try_send_frame(FRAME_EVENT, None, payload);
             }
-            _ = delta_window.tick() => {
-                if !inner.session().is_some_and(|current| current.interlink.enabled && current.token == session.token && current.device_id == session.device_id && current.server == session.server && current.logged_in_at == session.logged_in_at) { break CloseReason::ClosedByPeer; }
-                pump_shadow_signals(&inner, &writer, session).await;
+            _ = check_session.tick() => {
+                if !inner.session().is_some_and(|current| current.interlink.enabled
+                    && current.interlink.full_shadow == session.interlink.full_shadow
+                    && current.token == session.token && current.device_id == session.device_id
+                    && current.server == session.server && current.logged_in_at == session.logged_in_at) {
+                    break CloseReason::ClosedByPeer;
+                }
             }
-            _ = full_timer.tick() => {
-                let revision = inner.collector.next_revision();
-                send_full_shadow(&inner, &writer, session, revision).await;
-            }
-            _ = inner.shadow_wake.notified() => {
-                let revision = inner.collector.next_revision();
-                send_full_shadow(&inner, &writer, session, revision).await;
-            }
+            _ = &mut projection => break CloseReason::Transport,
+            _ = writer.cancel.cancelled() => break CloseReason::Transport,
             _ = &mut watchdog => {
                 // Nothing at all from the server for three heartbeat periods.
                 break CloseReason::Timeout;
@@ -1848,6 +1840,36 @@ fn with_channel(writer: &Arc<TunnelWriter>, text: String) -> String {
 // ---------------------------------------------------------------------------
 // Shadow upload
 // ---------------------------------------------------------------------------
+
+async fn project_shadows(
+    inner: &Arc<ClientInner>,
+    writer: &Arc<TunnelWriter>,
+    session: &CloudSessionFile,
+    revision: i64,
+) {
+    send_full_shadow(inner, writer, session, revision).await;
+    let interval = session
+        .interlink
+        .shadow_interval_s()
+        .max(shadow::DELTA_MERGE_WINDOW.as_secs() * 2);
+    let mut full = tokio::time::interval(Duration::from_secs(interval));
+    let mut delta = tokio::time::interval(shadow::DELTA_MERGE_WINDOW);
+    full.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    delta.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    full.tick().await;
+    delta.tick().await;
+    loop {
+        tokio::select! {
+            _ = full.tick() => {}
+            _ = inner.shadow_wake.notified() => {}
+            _ = delta.tick() => {
+                pump_shadow_signals(inner, writer, session).await;
+                continue;
+            }
+        }
+        send_full_shadow(inner, writer, session, inner.collector.next_revision()).await;
+    }
+}
 
 async fn send_full_shadow(
     inner: &Arc<ClientInner>,

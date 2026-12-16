@@ -97,6 +97,8 @@ pub struct Spec<'a> {
     pub kind: &'a str,
     pub args: &'a Value,
     pub timeout_s: Option<f64>,
+    /// Interactive requests must not start on a later connection.
+    pub require_online: bool,
 }
 
 /// What happened to a freshly issued command.
@@ -478,13 +480,27 @@ pub async fn issue(
     // are defined against a node with a human approver, and a ticket the issuer
     // approves themself on the server's own host is not one (docs §9.2, §13.5 17).
     let cloud_over_set = spec.to_node == "cloud" && command_level(kind) == "L3";
-    if cloud_over_set
+    // The HTTP handler's earlier lookup can race a reconnect. Authorize and
+    // dispatch against the same generation under the device gate.
+    let live = target_device_id
+        .as_deref()
+        .and_then(|id| registry().by_device(id));
+    let capabilities = live
+        .as_ref()
+        .map_or(&node.capabilities, |channel| &channel.capabilities);
+    let denied = cloud_over_set
         || (spec.direction == DIRECTION_C2L
-            && (node.policy.disables(kind)
-                || (!node.capabilities.is_empty()
-                    && !node.capabilities.iter().any(|cap| cap == required_cap))))
-    {
-        let summary = if cloud_over_set {
+            && (node.policy.disables(kind) || !capabilities.iter().any(|cap| cap == required_cap)));
+    let offline = spec.direction == DIRECTION_C2L && spec.require_online && live.is_none();
+    if denied || offline {
+        let code = if denied {
+            ERR_CAP_DENIED
+        } else {
+            ERR_NODE_OFFLINE
+        };
+        let summary = if !denied {
+            code.to_string()
+        } else if cloud_over_set {
             "cloud_target_has_no_l3_capability".to_string()
         } else if node.policy.disables(kind) {
             "admin_disabled_kind".to_string()
@@ -508,7 +524,7 @@ pub async fn issue(
             created_at: now,
             acked_at: None,
             finished_at: Some(now),
-            error_code: Some(ERR_CAP_DENIED.to_string()),
+            error_code: Some(code.to_string()),
             error_summary: Some(summary),
         };
         match insert_ledger(storage.clone(), &record, None).await? {
@@ -520,13 +536,13 @@ pub async fn issue(
             AUDIT_COMMAND_ISSUE,
             &record,
             None,
-            vec![("result", Value::String(ERR_CAP_DENIED.to_string()))],
+            vec![("result", Value::String(code.to_string()))],
         )
         .await;
         return Ok(Outcome {
             record,
             approval: None,
-            dispatch: Dispatch::Rejected(ERR_CAP_DENIED),
+            dispatch: Dispatch::Rejected(code),
         });
     }
 
@@ -628,7 +644,7 @@ pub async fn issue(
     let target = format!("device:{device_id}");
     hub().track_frame(&record.command_id, &frame_text);
 
-    let dispatch = match registry().by_device(&device_id) {
+    let dispatch = match live {
         Some(live) => {
             match if hub().queued_depth_for_target(&target) > 0
                 || !hub().try_reserve(&device_id, &record.command_id, limits.inflight_per_node)

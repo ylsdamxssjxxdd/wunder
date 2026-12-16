@@ -7,25 +7,24 @@
 
 use super::NativeDesktop;
 use anyhow::{anyhow, bail, Result};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     path::{Component, Path, PathBuf},
     time::Duration,
 };
+use wunder_server::cloud::service::validate_cloud_transfer_path as validate_cloud_rel;
 use wunder_server::interlink::client::{self as interlink_client, Decision, TunnelState};
 
 /// Poll cadence while waiting for one cloud command to finish.
 const CLOUD_POLL_INTERVAL: Duration = Duration::from_millis(300);
 /// Bounded wait for one cloud command (the cloud executor is in-process fast).
 const CLOUD_POLL_TIMEOUT: Duration = Duration::from_secs(15);
-/// Longer bounded wait for one file pull: the read itself transfers bytes.
-const CLOUD_PULL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Statuses of a command that can still move.
 const OPEN_STATUSES: [&str; 4] = ["issued", "queued", "acked", "running"];
-/// Pull ceiling of a cloud target: with no tunnel data plane the executor pins
-/// one read to the inline cap (`interlink::client::stream::INLINE_MAX_BYTES`).
+/// Inline ceiling of one cloud write command (`workspace.write`), which only
+/// carries text creation/upload; file transfers stream over the workspace HTTP
+/// routes instead.
 const CLOUD_INLINE_LIMIT: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -118,9 +117,9 @@ pub struct NativeInterlinkListing {
     pub command_id: Option<String>,
 }
 
-/// Outcome of one cloud → local pull: where the bytes landed and how many.
-/// `local_path` is always relative to the local workspace root, so the panel
-/// never shows a host path.
+/// Outcome of one cloud → local transfer: where the bytes landed and how many.
+/// Explicit download/archive/open calls return the absolute saved path so the
+/// panel can show and reveal it; the workspace pull keeps its relative path.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NativeInterlinkPull {
     pub local_path: String,
@@ -279,100 +278,87 @@ impl NativeDesktop {
         }
     }
 
-    /// Pull one cloud workspace file into the local workspace: a single
-    /// `workspace.read` on the cloud target, the inline base64 result and one
-    /// bounded write under the engine's workspace root. Runs on the caller's
-    /// background thread; blocks up to [`CLOUD_PULL_TIMEOUT`].
+    /// Pull one cloud workspace file into the local workspace through the
+    /// authenticated streaming workspace route. The body streams straight to
+    /// disk with no inline size cap, and an existing local file is never
+    /// overwritten. Runs on the caller's background thread.
     pub fn interlink_cloud_pull(
         &self,
         cloud_path: &str,
         local_path: &str,
     ) -> Result<NativeInterlinkPull> {
-        let cloud_path = cloud_path.trim();
-        if cloud_path.is_empty() {
-            bail!("未选择云端文件");
-        }
+        let cloud_path = validate_cloud_rel(cloud_path, false)?;
         let local_rel = match local_path.trim() {
-            "" => file_tail(cloud_path),
-            given => given.to_string(),
+            "" => validate_local_rel(&file_tail(&cloud_path))?,
+            given => validate_local_rel(given)?,
         };
-        self.pull_cloud(cloud_path, &local_rel, false)
-    }
-
-    /// Open one cloud file with the OS default application: pull it into the
-    /// local workspace first, then shell out. The local copy is a pull cache,
-    /// so an existing file is refreshed instead of rejected — opening the same
-    /// cloud file twice must not read as an error.
-    pub fn interlink_cloud_open(&self, cloud_path: &str) -> Result<NativeInterlinkPull> {
-        let cloud_path = cloud_path.trim();
-        if cloud_path.is_empty() {
-            bail!("未选择云端文件");
-        }
-        let local_rel = validate_local_rel(&file_tail(cloud_path))?;
-        let pulled = self.pull_cloud(cloud_path, &local_rel, true)?;
-        let state = self.state();
-        let root = state.workspace.ensure_user_root(self.user_id())?;
-        let root = root.canonicalize().unwrap_or(root);
-        self.open_workspace_resource(&root.to_string_lossy(), &pulled.local_path)?;
-        Ok(pulled)
-    }
-
-    /// Shared pull body: resolve the fenced local target, read the cloud file
-    /// and write the bytes. `overwrite` distinguishes an explicit pull (never
-    /// clobbers) from the open flow (the local file is a cache of the cloud
-    /// one).
-    fn pull_cloud(
-        &self,
-        cloud_path: &str,
-        local_rel: &str,
-        overwrite: bool,
-    ) -> Result<NativeInterlinkPull> {
-        let local_rel = validate_local_rel(local_rel)?;
         let state = self.state();
         let root = state.workspace.ensure_user_root(self.user_id())?;
         let target =
             resolve_local_target(state.workspace.as_ref(), self.user_id(), &root, &local_rel)?;
-        if target.exists() && !overwrite {
+        if target.exists() {
             bail!("本地工作区已有同名文件：{local_rel}");
-        }
-
-        let cloud = state.cloud.clone();
-        let issue = self.runtime.block_on(cloud.interlink_issue_command(
-            "cloud",
-            "workspace.read",
-            serde_json::json!({ "path": cloud_path }),
-        ))?;
-        let command_id = clean(issue.get("command_id"));
-        if command_id.is_empty() {
-            bail!("云端未返回命令 id");
-        }
-        if clean(issue.get("approval_state")) == "pending" {
-            bail!("云端要求先批准该次读取（命令 {command_id}），批准后重试");
-        }
-        let deadline = std::time::Instant::now() + CLOUD_PULL_TIMEOUT;
-        let record = self.wait_cloud_command(&cloud, &command_id, deadline)?;
-        let encoded = read_payload(&record).map_err(|failure| anyhow!(pull_reason(&failure)))?;
-        if encoded.len() as u64 > (CLOUD_INLINE_LIMIT + CLOUD_INLINE_LIMIT / 3) as u64 {
-            bail!(pull_reason(&PullFailure {
-                code: "PAYLOAD_TOO_LARGE".to_string(),
-                summary: format!("云端回传 {} 字节", encoded.len()),
-            }));
-        }
-        let bytes = decode_inline(&encoded)?;
-        if bytes.len() as u64 > CLOUD_INLINE_LIMIT {
-            bail!(pull_reason(&PullFailure {
-                code: "PAYLOAD_TOO_LARGE".to_string(),
-                summary: format!("实际 {} 字节", bytes.len()),
-            }));
         }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&target, &bytes)?;
+        let bytes = self.runtime.block_on(
+            state
+                .cloud
+                .cloud_workspace_download_to_file(&cloud_path, &target),
+        )?;
         Ok(NativeInterlinkPull {
-            local_path: local_rel.to_string(),
-            bytes: bytes.len() as u64,
+            local_path: local_rel,
+            bytes,
         })
+    }
+
+    /// Open one cloud file with the OS default application. The file is
+    /// streamed into an app-owned temporary cache (refreshed on every open)
+    /// instead of overwriting a same-named file in the local workspace.
+    pub fn interlink_cloud_open(&self, cloud_path: &str) -> Result<NativeInterlinkPull> {
+        let (local, bytes) = self.pull_cloud_cache(cloud_path)?;
+        let dir = local
+            .parent()
+            .ok_or_else(|| anyhow!("云端文件缓存路径无效"))?
+            .to_string_lossy()
+            .into_owned();
+        let name = local
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .ok_or_else(|| anyhow!("云端文件缓存名称无效"))?;
+        self.open_workspace_resource(&dir, &name)?;
+        Ok(NativeInterlinkPull {
+            local_path: local.to_string_lossy().into_owned(),
+            bytes,
+        })
+    }
+
+    /// Stream one cloud file into the app-owned cache directory. The path is
+    /// keyed by the cloud path (two folders may hold the same file name) and
+    /// lives under the runtime temp root, so refreshing the cache can never
+    /// clobber a user file in a workspace.
+    fn pull_cloud_cache(&self, cloud_path: &str) -> Result<(PathBuf, u64)> {
+        let cloud_path = validate_cloud_rel(cloud_path, false)?;
+        let cache_root = cloud_cache_root().join(&self.instance_id);
+        let target = cloud_cache_target_under(&cache_root, &cloud_path)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if target.exists() {
+            let metadata = std::fs::metadata(&target)?;
+            if !metadata.is_file() {
+                bail!("本地缓存路径已被占用：{}", target.display());
+            }
+            std::fs::remove_file(&target)?;
+        }
+        let state = self.state();
+        let bytes = self.runtime.block_on(
+            state
+                .cloud
+                .cloud_workspace_download_to_file(&cloud_path, &target),
+        )?;
+        Ok((target, bytes))
     }
 
     /// Filename search over the cloud workspace: one `workspace.search` on the
@@ -520,49 +506,93 @@ impl NativeDesktop {
         ))
     }
 
-    /// Stage one cloud file for a drag-out: pull it into the local workspace
-    /// (refreshing the cached copy) and return the absolute local path the
-    /// OS drag carries. Blocks up to [`CLOUD_PULL_TIMEOUT`].
-    pub fn interlink_cloud_stage(&self, cloud_path: &str) -> Result<std::path::PathBuf> {
-        let cloud_path = cloud_path.trim();
-        if cloud_path.is_empty() {
-            bail!("未选择云端文件");
-        }
-        let local_rel = validate_local_rel(&file_tail(cloud_path))?;
-        let pulled = self.pull_cloud(cloud_path, &local_rel, true)?;
+    /// Stage one cloud file for a drag-out: stream it into the app-owned cache
+    /// (refreshing the cached copy) and return the absolute local path the OS
+    /// drag carries. Blocks until the stream finishes.
+    pub fn interlink_cloud_stage(&self, cloud_path: &str) -> Result<PathBuf> {
+        let (local, _) = self.pull_cloud_cache(cloud_path)?;
+        Ok(local)
+    }
+
+    /// Download one cloud file to a user-picked local folder. The landing name
+    /// never overwrites an existing entry (a ` (n)` suffix is added instead),
+    /// and returns the absolute saved path so the panel can show and reveal it.
+    pub fn interlink_cloud_download(
+        &self,
+        cloud_path: &str,
+        destination_dir: &str,
+    ) -> Result<NativeInterlinkPull> {
+        let cloud_path = validate_cloud_rel(cloud_path, false)?;
+        let dir = validate_download_dir(destination_dir)?;
+        let name = validate_local_rel(&file_tail(&cloud_path))?;
+        let target = unique_download_path(&dir, &name);
         let state = self.state();
-        let root = state.workspace.ensure_user_root(self.user_id())?;
-        let root = root.canonicalize().unwrap_or(root);
-        Ok(root.join(&pulled.local_path))
+        let bytes = self.runtime.block_on(
+            state
+                .cloud
+                .cloud_workspace_download_to_file(&cloud_path, &target),
+        )?;
+        Ok(NativeInterlinkPull {
+            local_path: target.to_string_lossy().into_owned(),
+            bytes,
+        })
     }
 
     /// Archive one cloud directory (or the whole root when `cloud_path` is
-    /// empty) into a local zip through the cloud REST plane, then hand it to
-    /// the OS. The interlink tunnel cannot carry a zip blob, so this path
-    /// mirrors what the web's 打包下载 does instead of issuing a command.
+    /// empty) into a user-picked local folder through the streaming archive
+    /// route. The zip name never overwrites an existing entry; the downloaded
+    /// archive is not opened automatically.
+    pub fn interlink_cloud_archive_to(
+        &self,
+        cloud_path: &str,
+        name: &str,
+        destination_dir: &str,
+    ) -> Result<NativeInterlinkPull> {
+        let cloud_path = validate_cloud_rel(cloud_path, true)?;
+        let dir = validate_download_dir(destination_dir)?;
+        let file_name = validate_local_rel(&archive_file_name(name))?;
+        let target = unique_download_path(&dir, &file_name);
+        let state = self.state();
+        let bytes = self.runtime.block_on(
+            state
+                .cloud
+                .cloud_workspace_archive_to_file(&cloud_path, &target),
+        )?;
+        Ok(NativeInterlinkPull {
+            local_path: target.to_string_lossy().into_owned(),
+            bytes,
+        })
+    }
+
+    /// Archive one cloud directory into the local workspace root with a
+    /// non-colliding zip name. The panel uses [`Self::interlink_cloud_archive_to`]
+    /// so the user can pick and see the destination; this entry keeps the
+    /// existing workspace-root behavior for other callers without opening the
+    /// downloaded archive.
     pub fn interlink_cloud_archive(
         &self,
         cloud_path: &str,
         name: &str,
     ) -> Result<NativeInterlinkPull> {
-        let local_rel = validate_local_rel(&archive_file_name(name))?;
+        let cloud_path = validate_cloud_rel(cloud_path, true)?;
         let state = self.state();
         let root = state.workspace.ensure_user_root(self.user_id())?;
-        let target =
-            resolve_local_target(state.workspace.as_ref(), self.user_id(), &root, &local_rel)?;
-        let cloud = state.cloud.clone();
-        let bytes = self
-            .runtime
-            .block_on(cloud.cloud_workspace_archive(cloud_path))?;
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&target, &bytes)?;
-        let root = root.canonicalize().unwrap_or(root);
-        let _ = self.open_workspace_resource(&root.to_string_lossy(), &local_rel);
+        let file_name = validate_local_rel(&archive_file_name(name))?;
+        let unique_name = unique_file_name(&root, &file_name);
+        let target = resolve_local_target(
+            state.workspace.as_ref(),
+            self.user_id(),
+            &root,
+            &unique_name,
+        )?;
+        let bytes = self.runtime.block_on(
+            state
+                .cloud
+                .cloud_workspace_archive_to_file(&cloud_path, &target),
+        )?;
         Ok(NativeInterlinkPull {
-            local_path: local_rel,
-            bytes: bytes.len() as u64,
+            local_path: unique_name,
+            bytes,
         })
     }
 
@@ -616,28 +646,6 @@ impl NativeDesktop {
             std::thread::sleep(CLOUD_POLL_INTERVAL);
         }
     }
-}
-
-/// Ledger record → the inline base64 payload of a succeeded `workspace.read`.
-fn read_payload(record: &Value) -> Result<String, PullFailure> {
-    if clean(record.get("status")) != "succeeded" {
-        return Err(PullFailure {
-            code: clean(record.get("error_code")),
-            summary: clean(record.get("error_summary")),
-        });
-    }
-    let encoded = payload_with(record, "inline")
-        .get("inline")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    if encoded.is_empty() {
-        return Err(PullFailure {
-            code: "RESULT_EXPIRED".to_string(),
-            summary: "云端未回传文件内容".to_string(),
-        });
-    }
-    Ok(encoded)
 }
 
 /// The cloud executor's payload can sit at `data.result` or, because the hub
@@ -766,38 +774,76 @@ fn cloud_op_outcome(record: &Value) -> CloudOpOutcome {
     }
 }
 
-/// Structured failure of one pull, mapped from the ledger error pair.
-#[derive(Debug, Clone, PartialEq)]
-struct PullFailure {
-    code: String,
-    summary: String,
+/// A download destination must be an existing folder the user picked.
+fn validate_download_dir(raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("未选择保存位置");
+    }
+    let dir = PathBuf::from(trimmed);
+    if !dir.is_dir() {
+        bail!("保存位置不存在或不是文件夹：{trimmed}");
+    }
+    Ok(dir)
 }
 
-/// Human sentence for one pull failure; the panel shows it verbatim.
-fn pull_reason(failure: &PullFailure) -> String {
-    let limit = CLOUD_INLINE_LIMIT / 1024;
-    match failure.code.as_str() {
-        "PAYLOAD_TOO_LARGE" => format!(
-            "云端单次拉取上限 {limit} KiB，该文件超出上限（{}）。大文件请改用互通设备通道",
-            failure.summary
-        ),
-        "PATH_NOT_FOUND" => "云端没有这个文件".to_string(),
-        "PATH_REJECTED" => "云端拒绝该路径（超出云端工作区范围）".to_string(),
-        "PATH_REQUIRED" => "云端路径无效".to_string(),
-        "NOT_A_FILE" => "云端路径不是文件".to_string(),
-        "READ_FAILED" => "云端读取失败".to_string(),
-        "RESULT_EXPIRED" => "云端结果已过期，请重新拉取".to_string(),
-        "" if !failure.summary.is_empty() => failure.summary.clone(),
-        "" => "云端未返回失败原因".to_string(),
-        other => format!("云端返回失败 {other} {}", failure.summary),
+/// Pick a non-colliding name in `dir`: the original name, then `name (1)`,
+/// `name (2)`, ... while keeping the extension for the OS association. Never
+/// returns a path that already exists.
+fn unique_file_name(dir: &Path, name: &str) -> String {
+    if !dir.join(name).exists() {
+        return name.to_string();
+    }
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or(name);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty());
+    for index in 1u32.. {
+        let candidate = match extension {
+            Some(extension) => format!("{stem} ({index}).{extension}"),
+            None => format!("{stem} ({index})"),
+        };
+        if !dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    unreachable!("unbounded suffix search always finds a free name")
+}
+
+fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(unique_file_name(dir, name))
+}
+
+/// App-owned cache root for cloud opens and drag-outs. Keeping it under the
+/// runtime temp root separates refreshed cache copies from the user's local
+/// workspace files.
+fn cloud_cache_root() -> PathBuf {
+    match std::env::var_os("WUNDER_TEMP_DIR_ROOT") {
+        Some(root) if !root.is_empty() => PathBuf::from(root).join("cloud-workspace-cache"),
+        _ => std::env::temp_dir().join("wunder-cloud-workspace-cache"),
     }
 }
 
-/// Inline base64 → bytes; one decode, one buffer.
-fn decode_inline(encoded: &str) -> Result<Vec<u8>> {
-    BASE64
-        .decode(encoded.as_bytes())
-        .map_err(|error| anyhow!("云端回传内容无法解码：{error}"))
+/// Stable 64-bit FNV-1a key so two cloud folders holding the same file name do
+/// not share one cache file.
+fn cloud_cache_key(cloud_path: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in cloud_path.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn cloud_cache_target_under(root: &Path, cloud_path: &str) -> Result<PathBuf> {
+    let tail = validate_local_rel(&file_tail(cloud_path))?;
+    Ok(root.join(cloud_cache_key(cloud_path)).join(tail))
 }
 
 /// Ledger record → listing rows. Free function so tests pin the projection
@@ -930,60 +976,6 @@ mod tests {
     }
 
     #[test]
-    fn inline_payload_is_read_from_either_nesting() {
-        let nested = json!({
-            "status": "succeeded",
-            "result": { "result": { "inline": BASE64.encode(b"ship").to_string() } }
-        });
-        let flat = json!({
-            "status": "succeeded",
-            "result": { "inline": BASE64.encode(b"ship").to_string() }
-        });
-        for record in [nested, flat] {
-            let encoded = read_payload(&record).expect("inline payload");
-            assert_eq!(decode_inline(&encoded).expect("decode"), b"ship");
-        }
-    }
-
-    #[test]
-    fn structured_read_failures_get_a_readable_reason() {
-        let record = json!({
-            "status": "failed",
-            "error_code": "PAYLOAD_TOO_LARGE",
-            "error_summary": "file is 4096 bytes, the local ceiling is 1048576"
-        });
-        let reason = pull_reason(&read_payload(&record).unwrap_err());
-        assert!(reason.contains("上限"), "{reason}");
-        assert!(reason.contains("4096"), "{reason}");
-        assert!(pull_reason(&PullFailure {
-            code: "PATH_NOT_FOUND".to_string(),
-            summary: String::new(),
-        })
-        .contains("云端没有这个文件"));
-        assert!(pull_reason(&PullFailure {
-            code: "RESULT_EXPIRED".to_string(),
-            summary: String::new(),
-        })
-        .contains("过期"));
-        assert!(pull_reason(&PullFailure {
-            code: String::new(),
-            summary: String::new(),
-        })
-        .contains("未返回失败原因"));
-        assert!(pull_reason(&PullFailure {
-            code: "EXEC_UNAVAILABLE".to_string(),
-            summary: "cloud node is offline".to_string(),
-        })
-        .contains("EXEC_UNAVAILABLE"));
-    }
-
-    #[test]
-    fn missing_inline_on_a_succeeded_record_is_expired_result() {
-        let failure = read_payload(&json!({"status": "succeeded", "result": {}})).unwrap_err();
-        assert_eq!(failure.code, "RESULT_EXPIRED");
-    }
-
-    #[test]
     fn local_target_rejects_escape_absolute_and_reserved_shapes() {
         for raw in [
             "",
@@ -1029,15 +1021,80 @@ mod tests {
     }
 
     #[test]
-    fn oversized_inline_fails_before_writing() {
-        let bytes = vec![b'x'; (CLOUD_INLINE_LIMIT + 1) as usize];
-        let encoded = BASE64.encode(&bytes);
-        assert!(encoded.len() as u64 > (CLOUD_INLINE_LIMIT + CLOUD_INLINE_LIMIT / 3) as u64);
-        let reason = pull_reason(&PullFailure {
-            code: "PAYLOAD_TOO_LARGE".to_string(),
-            summary: format!("云端回传 {} 字节", encoded.len()),
-        });
-        assert!(reason.contains("上限"), "{reason}");
+    fn cloud_transfer_paths_reject_traversal_and_absolute_shapes() {
+        for raw in [
+            "",
+            "..",
+            "../secret",
+            "notes/../../secret",
+            r"notes\..\secret",
+        ] {
+            assert!(validate_cloud_rel(raw, false).is_err(), "{raw} rejected");
+        }
+        assert!(validate_cloud_rel("notes/报告.txt", false).is_ok());
+        assert_eq!(
+            validate_cloud_rel("/notes/a.md/", false).unwrap(),
+            "notes/a.md"
+        );
+        assert_eq!(
+            validate_cloud_rel("notes\\a.md", false).unwrap(),
+            "notes/a.md"
+        );
+        assert_eq!(validate_cloud_rel("", true).unwrap(), "");
+        assert_eq!(validate_cloud_rel(".", true).unwrap(), "");
+        assert!(validate_cloud_rel("../root", true).is_err());
+    }
+
+    #[test]
+    fn download_names_never_overwrite_existing_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(unique_file_name(dir.path(), "report.txt"), "report.txt");
+        std::fs::write(dir.path().join("report.txt"), b"one").expect("seed file");
+        assert_eq!(unique_file_name(dir.path(), "report.txt"), "report (1).txt");
+        std::fs::write(dir.path().join("report (1).txt"), b"two").expect("seed file");
+        assert_eq!(unique_file_name(dir.path(), "report.txt"), "report (2).txt");
+        assert_eq!(
+            unique_download_path(dir.path(), "report.txt"),
+            dir.path().join("report (2).txt")
+        );
+        assert_eq!(unique_file_name(dir.path(), "README"), "README");
+        std::fs::write(dir.path().join("README"), b"x").expect("seed file");
+        assert_eq!(unique_file_name(dir.path(), "README"), "README (1)");
+        assert_eq!(archive_file_name("notes"), "notes.zip");
+        assert_eq!(archive_file_name("already.zip"), "already.zip");
+        assert_eq!(archive_file_name(""), "workspace.zip");
+    }
+
+    #[test]
+    fn cache_targets_isolate_same_names_and_stay_under_their_root() {
+        let root = Path::new("/tmp/wunder-cloud-cache-test");
+        let left = cloud_cache_target_under(root, "left/report.txt").expect("left target");
+        let right = cloud_cache_target_under(root, "right/report.txt").expect("right target");
+        assert_ne!(left, right);
+        assert_eq!(
+            left.file_name().and_then(|name| name.to_str()),
+            Some("report.txt")
+        );
+        assert_eq!(
+            right.file_name().and_then(|name| name.to_str()),
+            Some("report.txt")
+        );
+        assert!(left.starts_with(root));
+        assert!(right.starts_with(root));
+    }
+
+    #[test]
+    fn download_destination_must_be_an_existing_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            validate_download_dir(&dir.path().to_string_lossy()).expect("dir"),
+            dir.path()
+        );
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, b"x").expect("seed file");
+        assert!(validate_download_dir(&file.to_string_lossy()).is_err());
+        assert!(validate_download_dir("").is_err());
+        assert!(validate_download_dir(&dir.path().join("missing").to_string_lossy()).is_err());
     }
 
     #[test]

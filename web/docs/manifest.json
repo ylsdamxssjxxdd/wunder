@@ -1,13 +1,13 @@
 {
   "generator": "wunder-static-docs-v1",
-  "generated_at": "2026-12-15T12:21:48.671690+00:00",
+  "generated_at": "2026-12-16T03:51:49.100206+00:00",
   "site": {
     "name": "使用说明书",
     "description": "wunder 使用说明书：从安装、连接模型到交付文件，按设备查操作步骤和常见问题。 / Help for wunder Desktop, Android, Cloud, CLI and Admin.",
     "default_language": "zh-CN",
     "home_page": "zh-CN/forms/index",
     "home_url": "/docs/",
-    "logo_url": "/docs/assets/eva01-head.svg",
+    "logo_url": "/docs/assets/eva01-head.svg?v=67d85b918463",
     "header_links": [
       {
         "label": "Console / 控制台",

@@ -102,8 +102,8 @@
             <button
               class="messenger-sidebar-workspace-menu"
               type="button"
-              :disabled="Boolean(newRemoteThreadKey || resolveDisabledReason(entry.node, 'thread.create'))"
-              :title="t('chat.newSession')"
+              :disabled="Boolean(newRemoteThreadKey || createBlocked)"
+              :title="createBlocked || t('chat.newSession')"
               :aria-label="t('chat.newSession')"
               @click.stop="createRemoteThread(entry)"
             >
@@ -119,12 +119,12 @@
             v-if="isSelectedLocalEntry(entry) && expandedWorkspaceKey === entry.key"
             :items="selectedRemoteThreads"
             :loading="remoteThreadsLoading"
-            :error="remoteThreadsError"
+            :error="readBlocked || remoteThreadsError || createBlocked"
             :has-more="remoteThreadsHasMore"
             :truncated="remoteThreadsTruncated"
             :active-id="remoteThreadToOpen"
             @open="openRemoteThread"
-            @refresh="loadSelectedRemoteShadow"
+            @refresh="refreshRemoteThreads"
             @load-more="loadSelectedRemoteShadow(true)"
           />
         </template>
@@ -270,6 +270,7 @@ const emit = defineEmits<{
   'select-workspace': [];
   'open-thread': [id: string];
   'open-local-thread': [payload: { target: string; workspaceId: string; threadId: string }];
+  'local-thread-access': [reason: string];
   'thread-trajectory': [id: string];
   'rename-thread': [id: string];
   'archive-thread': [id: string];
@@ -576,6 +577,16 @@ const remoteInterlinkNode = computed(() => {
   const deviceId = interlinkDeviceId.value;
   return deviceId ? interlink.nodes.value.find((item) => item.node_id === deviceId) || null : null;
 });
+const blockedMessage = (kind: string) => {
+  const node = remoteInterlinkNode.value;
+  const reason = resolveDisabledReason(node, kind);
+  if (!reason || !interlinkRemoteSelected.value) return '';
+  return t(reason === 'capability' && node?.meta?.sharing === 'minimal'
+    ? 'interlink.reason.summaryOnly' : DISABLED_REASON_KEY[reason]);
+};
+const readBlocked = computed(() => blockedMessage('threads.get'));
+const createBlocked = computed(() => readBlocked.value || blockedMessage('thread.create'));
+watch(readBlocked, reason => emit('local-thread-access', reason), { immediate: true });
 const shadowApi = useInterlinkShadow();
 const remoteShadow = shadowApi.shadow;
 const remoteThreadsLoading = ref(false);
@@ -670,6 +681,11 @@ const loadSelectedRemoteShadow = async (append = false): Promise<void> => {
   const workspaceId = interlinkWorkspaceId.value || selectedRemoteWorkspaceId.value;
   const controller = new AbortController();
   remoteThreadsAbort = controller;
+  if (readBlocked.value) {
+    shadowApi.reset();
+    remoteThreadsAbort = null;
+    return;
+  }
   remoteThreadsLoading.value = true;
   if (!append) {
     await shadowApi.load(deviceId);
@@ -715,6 +731,11 @@ const loadSelectedRemoteShadow = async (append = false): Promise<void> => {
   }
 };
 
+const refreshRemoteThreads = async () => {
+  const serial = remoteShadowSerial;
+  await interlink.load('manual');
+  if (serial === remoteShadowSerial) await loadSelectedRemoteShadow();
+};
 const openRemoteThread = async (threadId: string): Promise<void> => {
   if (!interlinkRemoteSelected.value || !interlinkTarget.value) return;
   remoteThreadToOpen.value = threadId;
@@ -772,6 +793,11 @@ const createRemoteThread = async (entry: InterlinkWorkspaceRow): Promise<void> =
       workspace_id: record.workspace_id || workspaceId
     });
     if (thread) {
+      // A directory read started before creation can no longer replace this list.
+      remoteShadowSerial++;
+      remoteThreadsAbort?.abort();
+      remoteThreadsAbort = null;
+      remoteThreadsLoading.value = false;
       const current = remoteLiveThreads.value || remoteShadow.value?.threads || [];
       remoteLiveThreads.value = [thread, ...current.filter((item) => item.local_thread_id !== thread.local_thread_id)].slice(0, 200);
       remoteThreadsTotal.value = Math.max(remoteThreadsTotal.value, remoteLiveThreads.value.length);
@@ -793,7 +819,7 @@ watch([interlinkTarget, interlinkWorkspaceId], () => {
 });
 
 watch(
-  () => `${interlinkTarget.value}\n${interlinkWorkspaceId.value || selectedRemoteWorkspaceId.value}\n${resolveDisabledReason(remoteInterlinkNode.value, 'threads.list') || 'ready'}`,
+  () => `${interlinkTarget.value}\n${interlinkWorkspaceId.value || selectedRemoteWorkspaceId.value}\n${readBlocked.value || resolveDisabledReason(remoteInterlinkNode.value, 'threads.list') || 'ready'}`,
   () => {
     void loadSelectedRemoteShadow();
   },

@@ -46,6 +46,8 @@ export type InterlinkCommandRunResult = {
 };
 
 export const interlinkCommandError = (outcome: InterlinkCommandRunResult): string => {
+  if (outcome.errorCode === 'NODE_OFFLINE') return t('interlink.reason.offline');
+  if (outcome.errorCode === 'CAP_DENIED') return t('interlink.reason.capability');
   if (outcome.approvalState === 'rejected') return t('interlink.operation.rejected');
   if (outcome.approvalState === 'expired' || outcome.errorCode === 'APPROVAL_EXPIRED') {
     return t('interlink.operation.expired');
@@ -102,16 +104,21 @@ export const runInterlinkCommand = async (options: {
   onState?: (state: { submit: InterlinkCommandSubmitResult; record: InterlinkCommandRecord | null }) => void;
 }): Promise<InterlinkCommandRunResult> => {
   let submit: InterlinkCommandSubmitResult | null = null;
+  const interactive = options.to.startsWith('device:') &&
+    (isSessionKind(options.kind) || options.kind === 'threads.list' || options.kind === 'threads.get');
+  const started = Date.now();
   if (options.signal?.aborted) return { ...failedOutcome(null, null, ''), status: 'canceled' };
   try {
     submit = await submitInterlinkCommand({
       to: options.to,
       kind: options.kind,
       args: options.args || {},
-      command_id: options.commandId
+      command_id: options.commandId,
+      require_online: interactive
     });
   } catch (error) {
-    return failedOutcome(null, null, resolveApiError(error, '').message || '');
+    const refusal = (error as { response?: { data?: { data?: InterlinkCommandRecord } } })?.response?.data?.data;
+    return failedOutcome(null, refusal?.status === 'failed' ? refusal : null, resolveApiError(error, '').message || '');
   }
   // POST may finish after a workspace switch. Preserve its command id long
   // enough to cancel the accepted operation instead of abandoning it remotely.
@@ -120,19 +127,22 @@ export const runInterlinkCommand = async (options: {
     return { ...failedOutcome(submit, null, ''), status: 'canceled' };
   }
 
-  // 会话类命令默认要人在回路审批（§7.1），审批超时是 120s，前端等待窗口跟着放宽。
+  // Interactive device threads do not wait for an approval ticket.
   const timeoutMs =
     Number(options.timeoutMs) ||
-    (isSessionKind(options.kind) || ['workspace.write', 'workspace.mkdir', 'workspace.move', 'workspace.copy', 'workspace.delete'].includes(options.kind)
+    (interactive ? 20_000 : isSessionKind(options.kind) || ['workspace.write', 'workspace.mkdir', 'workspace.move', 'workspace.copy', 'workspace.delete'].includes(options.kind)
       ? REMOTE_COMMAND_APPROVAL_TIMEOUT_MS
       : REMOTE_COMMAND_TIMEOUT_MS);
-  const deadline = Date.now() + timeoutMs;
+  const deadline = (interactive ? started : Date.now()) + timeoutMs;
   let lastRecord: InterlinkCommandRecord | null = null;
   let delay = 100;
 
   try {
     while (Date.now() < deadline) {
-      const record = await fetchInterlinkCommand(submit.command_id, { signal: options.signal });
+      const record = await fetchInterlinkCommand(submit.command_id, {
+        signal: options.signal,
+        timeout: Math.max(1, Math.min(30_000, deadline - Date.now()))
+      });
       if (options.signal?.aborted) throw new DOMException('aborted', 'AbortError');
       lastRecord = record;
       options.onState?.({ submit, record });
@@ -149,18 +159,22 @@ export const runInterlinkCommand = async (options: {
         };
       }
       if (record.approval_state === 'pending') delay = REMOTE_COMMAND_POLL_INTERVAL_MS;
-      await sleep(delay, options.signal);
+      await sleep(Math.min(delay, deadline - Date.now()), options.signal);
       delay = Math.min(delay * 2, REMOTE_COMMAND_POLL_INTERVAL_MS);
     }
   } catch (error) {
     if (options.signal?.aborted || (error as { name?: string })?.name === 'AbortError') {
-      await cancelInterlinkCommandRun(submit.command_id);
+      void cancelInterlinkCommandRun(submit.command_id);
       return { ...failedOutcome(submit, lastRecord, '', false), status: 'canceled' };
+    }
+    if (interactive) {
+      void cancelInterlinkCommandRun(submit.command_id);
+      if (Date.now() >= deadline) return failedOutcome(submit, lastRecord, '', true);
     }
     return failedOutcome(submit, lastRecord, resolveApiError(error, '').message || '');
   }
 
-  await cancelInterlinkCommandRun(submit.command_id);
+  void cancelInterlinkCommandRun(submit.command_id);
   return failedOutcome(submit, lastRecord, '', true);
 };
 

@@ -130,7 +130,9 @@ async fn spawn_mock_llm() -> String {
             let chunks = futures::stream::unfold(0, move |index| async move {
                 tokio::time::sleep(Duration::from_millis(350)).await;
                 let delta = match index {
-                    0 => json!({"role": "assistant", "content": if sample { "fixture part " } else { "ok" }}),
+                    0 => {
+                        json!({"role": "assistant", "content": if sample { "fixture part " } else { "ok" }})
+                    }
                     1 if sample => json!({"content": "complete"}),
                     1 => json!({}),
                     2 => json!({}),
@@ -706,8 +708,11 @@ fn session_count(state: &AppState) -> usize {
 /// One real model round builds a deep future chain (orchestrator, tools, durable
 /// writers) whose debug frames do not fit tokio's 2 MiB worker default — the
 /// same reason 命令行 sizes its runtime workers (main.rs, CLI_WORKER_STACK_BYTES).
+static TUNNEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn loopback_tunnel_shadow_commands_and_approvals_end_to_end() {
+    let _serial = TUNNEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
     // SQLite's own log reports the extended error code behind every failed
     // API call. The variants of "readonly" alone decide the fix: 8 (file),
     // 264 (hot rollback journal), 656/1286 (wal-index / directory). Install
@@ -726,6 +731,156 @@ fn loopback_tunnel_shadow_commands_and_approvals_end_to_end() {
         .build()
         .expect("loopback runtime");
     runtime.block_on(loopback_run());
+}
+
+#[test]
+fn interactive_workspace_thread() {
+    let _serial = TUNNEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let server = spawn_server().await;
+            let node = spawn_local_node(&server).await;
+            wait_connected(&node.client).await;
+            check_workspace_thread(&server, &node).await;
+        });
+}
+
+async fn check_workspace_thread(server: &Server, node: &LocalNode) {
+    let workspace = "ws_loopback";
+    let root = node._dir.path().join(workspace);
+    std::fs::create_dir_all(&root).unwrap();
+    node.state
+        .storage
+        .upsert_workspace(&wunder_server::storage::WorkspaceRecord {
+            workspace_id: workspace.into(),
+            user_id: LOCAL_USER.into(),
+            name: "Loopback".into(),
+            root_path: root.to_string_lossy().into(),
+            icon: String::new(),
+            color: String::new(),
+            sort_index: 0,
+            created_at: 1.0,
+            updated_at: 1.0,
+        })
+        .unwrap();
+    let target = format!("device:{DEVICE_ID}");
+    let run = |kind: &'static str, args: Value| {
+        let target = &target;
+        async move {
+            let request = issue(server, target, kind, args, None).await;
+            let record = wait_terminal(
+                server,
+                request["command_id"].as_str().unwrap(),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert_eq!(record["status"], "succeeded", "{kind}: {record}");
+            record
+        }
+    };
+    let created = run("thread.create", json!({"workspace_id":workspace})).await;
+    let id = created["result"]["local_thread_id"]
+        .as_str()
+        .expect("created id");
+    assert_eq!(created["result"]["workspace_id"], workspace);
+    let page = run(
+        "threads.list",
+        json!({"workspace_id":workspace,"limit":100}),
+    )
+    .await;
+    assert!(
+        page["result"]["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["local_thread_id"] == id && row["workspace_id"] == workspace),
+        "{page}"
+    );
+    let history = run(
+        "threads.get",
+        json!({"workspace_id":workspace,"local_thread_id":id,"limit":100}),
+    )
+    .await;
+    assert_eq!(history["result"]["local_thread_id"], id);
+    assert!(history["result"]["snapshot"].is_object());
+    let mut watcher = RemoteView::open(server, DEVICE_ID, id).await;
+    let frame = watcher.next(Duration::from_secs(5)).await;
+    assert_eq!(frame["type"], "snapshot", "{frame}");
+    drop(watcher);
+    node.client.stop();
+    wait_channel_gone(DEVICE_ID, Duration::from_secs(10)).await;
+    check_offline_threads(server).await;
+    cloud_shared().set_local_sharing(true, false).await.unwrap();
+    respawn_tunnel(node).await;
+    wait_connected(&node.client).await;
+    let (status, body) = http_json(
+        "POST",
+        &format!("{}/wunder/interlink/commands", server.base_url),
+        &server.token,
+        Some(json!({"to":target,"kind":"thread.create","require_online":true})),
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(data_of(&body)["error_code"], "CAP_DENIED");
+    cloud_shared().set_local_sharing(true, true).await.unwrap();
+    // Saturate the FS lane during the first full shadow. Thread commands
+    // must complete before the five-second FS admission timeout.
+    let mut gates = Vec::new();
+    for _ in 0..12 {
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        gates.push(release);
+        tokio::spawn(wunder_server::blocking::run_fs("test.busy_fs", move || {
+            let _ = started.send(());
+            let _ = held.recv_timeout(Duration::from_secs(15));
+            Ok(())
+        }));
+        waiting.await.unwrap();
+    }
+    respawn_tunnel(node).await;
+    wait_connected(&node.client).await;
+    let page = tokio::time::timeout(
+        Duration::from_secs(3),
+        run("threads.list", json!({"workspace_id":workspace})),
+    )
+    .await
+    .expect("thread directory waited for a workspace scan");
+    drop(gates);
+    assert_eq!(page["result"]["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(page["result"]["threads"][0]["local_thread_id"], id);
+    let root = server
+        .state
+        .workspace
+        .ensure_user_root(&server.user_id)
+        .unwrap();
+    let bytes = pattern_bytes(2 * 1024 * 1024 + 17);
+    std::fs::write(root.join("transfer.bin"), &bytes).unwrap();
+    let saved = node._dir.path().join("saved.bin");
+    cloud_shared()
+        .cloud_workspace_download_to_file("transfer.bin", &saved)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(saved).unwrap(), bytes);
+    node.client.stop();
+    wait_channel_gone(DEVICE_ID, Duration::from_secs(10)).await;
+}
+
+async fn check_offline_threads(server: &Server) {
+    for kind in ["threads.list", "threads.get", "thread.create"] {
+        let (status, body) = http_json(
+            "POST",
+            &format!("{}/wunder/interlink/commands", server.base_url),
+            &server.token,
+            Some(json!({"to": format!("device:{DEVICE_ID}"), "kind": kind, "args": {}, "require_online":true})),
+        ).await;
+        assert_eq!(status, 503, "{body}");
+        assert_eq!(data_of(&body)["error_code"], "NODE_OFFLINE");
+    }
 }
 
 async fn loopback_run() {
@@ -786,6 +941,8 @@ async fn loopback_run() {
         );
         assert_eq!(node.client.status().channel_id, current);
     }
+
+    // The Cloud sidebar creates a durable empty thread before sending any message.
 
     // -- unified presence: the live tunnel flips the device online ---------
     let (status, nodes) = get_json(
