@@ -1,20 +1,21 @@
-//! Colourless welcome avatar: a white/grey half-block relief painted under the
-//! brand header of a fresh thread. The wording keeps the terminal's left margin
-//! like any other CLI output; only the relief is centred on the terminal axis.
+//! Welcome avatar: the C6 angel-halo icon painted in truecolour half-blocks
+//! under the brand header of a fresh thread. The wording keeps the terminal's
+//! left margin like any other CLI output; only the relief is centred on the
+//! terminal axis.
 //!
-//! The pixel data in `welcome_logo_art.rs` is a neutral grey ladder (slot 15 is
-//! transparent), so the head never introduces hue into the frame; the volume is
-//! carried by luminance only. Terminals with `NO_COLOR` set fall back to a
-//! luminance ramp of ASCII glyphs, which keeps the relief readable without any
-//! escape codes.
+//! The pixel data in `welcome_logo_art.rs` keeps the sprite palette (dark
+//! outline, purple wings and towers, gold halo, orange/gold core, crimson
+//! accents), so the icon keeps its identity in truecolour terminals. Terminals
+//! with `NO_COLOR` set fall back to a luminance ramp of ASCII glyphs, which
+//! keeps the silhouette readable without any escape codes.
 //!
-//! The relief is sampled per *cell*, not per character: a cell is two pixels
+//! The relief is sampled per *cell*, not per character: a cell is one pixel
 //! wide and two pixels tall, and how tall it is in real pixels depends on the
 //! terminal font. A cell is never square, so the art is fitted to the cell
 //! aspect the terminal reports; `terminal_geometry` owns that measurement and
 //! the fallbacks (an explicit override, the last real measurement, then the
-//! font's usual ratio). Painting 1:1 pixels into cells stretches the head
-//! vertically by that same factor, which reads as a head squeezed horizontally.
+//! font's usual ratio). Painting 1:1 pixels into cells stretches the ship
+//! vertically by that same factor, which reads as a ship squeezed horizontally.
 
 #[path = "welcome_logo_art.rs"]
 mod welcome_logo_art;
@@ -33,7 +34,7 @@ use crate::terminal_geometry::{
 };
 
 /// 启动时欢迎头像从块底升进画面：新行在底部出现，已有的行被顶上去，
-/// 整块高度不变，最先露出来的是头尖。
+/// 整块高度不变，最先露出来的是光环。
 ///
 /// 约 0.7 s 升到位，之后渲染结果与静止画面逐字节一致，不再排任何帧。
 const REVEAL_DURATION: Duration = Duration::from_millis(680);
@@ -78,7 +79,7 @@ fn reveal_elapsed() -> Option<Duration> {
 
 /// Below this many columns the art is dropped instead of being squeezed.
 const MIN_COLUMNS: u16 = 24;
-/// The art is 2 source rows per terminal cell; six cells still read as a head.
+/// The art is 2 source rows per terminal cell; six cells still read as a ship.
 const MIN_ROWS: u16 = 6;
 /// Luminance ramp used when the terminal refuses colour.
 const SHADE_RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
@@ -95,14 +96,14 @@ pub(crate) fn logo_lines_for_cell(columns: u16, cell_aspect: f32) -> Vec<Line<'s
     }
 }
 
-/// The cell shape the welcome head is painted for.
+/// The cell shape the welcome emblem is painted for.
 ///
 /// Precedence, and why: an explicit `WUNDER_CLI_CELL_ASPECT` always wins; then
 /// a measurement from the terminal in front of the user; then the last real
 /// measurement remembered from an earlier run, which is the only honest answer
 /// behind a multiplexer; and only then the font family's usual ratio. Every
-/// step after the first is about *not* silently painting the head for a cell
-/// shape nobody measured: that fallback is what a user reads as the head being
+/// step after the first is about *not* silently painting the ship for a cell
+/// shape nobody measured: that fallback is what a user reads as the ship being
 /// squeezed.
 fn cell_aspect(home: &Path) -> f32 {
     static RESOLVED: OnceLock<f32> = OnceLock::new();
@@ -129,11 +130,11 @@ fn cell_aspect(home: &Path) -> f32 {
     })
 }
 
-/// The geometry the welcome head is drawn at for a terminal of `columns`
-/// columns: the cell aspect actually used, the head's width in cells and its
-/// height in cells. `None` when the terminal is too narrow for the head.
+/// The geometry the welcome emblem is drawn at for a terminal of `columns`
+/// columns: the cell aspect actually used, the ship's width in cells and its
+/// height in cells. `None` when the terminal is too narrow for the ship.
 ///
-/// `doctor` reports this so a head that looks wrong can be traced to the
+/// `doctor` reports this so a ship that looks wrong can be traced to the
 /// geometry instead of guessed at.
 pub(crate) fn avatar_geometry(columns: u16, home: &Path) -> Option<(f32, u16, u16)> {
     let aspect = cell_aspect(home);
@@ -186,7 +187,7 @@ fn remember_cell_aspect(home: &Path, aspect: f32) {
 
 /// The welcome banner a fresh thread opens with, kept as a description rather
 /// than as painted rows: the transcript paints it at whatever width it has, so
-/// the head is re-fitted and re-centred on every resize instead of staying at
+/// the ship is re-fitted and re-centred on every resize instead of staying at
 /// the column count of the first frame.
 #[derive(Debug, Clone)]
 pub(crate) struct Banner {
@@ -210,8 +211,8 @@ impl Banner {
         }
     }
 
-    /// The product text at the left margin, one breathing row, then the grey
-    /// avatar centred in `columns`. `session_header` stays the single owner of
+    /// The product text at the left margin, one breathing row, then the halo
+    /// emblem centred in `columns`. `session_header` stays the single owner of
     /// the wording.
     pub(crate) fn lines(&self, columns: u16) -> Vec<Line<'static>> {
         banner_lines_for_cell(
@@ -227,9 +228,9 @@ impl Banner {
 /// The banner for an explicit cell aspect, so the geometry can be pinned in
 /// tests without a terminal.
 ///
-/// The wording leads and the head closes the block: the first lines a reader
+/// The wording leads and the ship closes the block: the first lines a reader
 /// lands on are the brand, the directory and the hint, and the relief reads as
-/// the logo of the empty state rather than as a header pushing the text down.
+/// the logo of the empty state rather than as a shiper pushing the text down.
 ///
 /// The two parts are placed differently on purpose. The text is ordinary CLI
 /// output and stays at the left margin; the relief is a picture and sits on the
@@ -289,9 +290,9 @@ fn colours_enabled() -> bool {
 
 /// Cells the relief occupies for a terminal of `columns` columns.
 ///
-/// One cell carries two source pixels vertically and two horizontally, so a
+/// One cell carries two source pixels vertically and one horizontally, so a
 /// source pixel lands on screen as `cell_width × (cell_height / 2)` — square
-/// only when the cell happens to be twice as tall as it is wide. The head keeps
+/// only when the cell happens to be twice as tall as it is wide. The icon keeps
 /// the source proportions when
 ///
 /// ```text
@@ -301,9 +302,9 @@ fn colours_enabled() -> bool {
 /// ```
 ///
 /// i.e. `rows = columns · source_height / (source_width · cell_aspect)`.
-/// Assuming a cell aspect of exactly 2 is the same as the old fixed 17 rows;
+/// A square-pixel half-block cell has an aspect of 2;
 /// a taller cell (HiDPI, larger line height) needs fewer rows, which is what
-/// stops the head from being stretched vertically and read as squeezed
+/// stops the ship from being stretched vertically and read as squeezed
 /// horizontally. Rows never exceed `SOURCE_HEIGHT / 2`: that is all the
 /// resolution a half-block cell can show.
 fn fit(columns: u16, cell_aspect: f32) -> Option<(u16, u16)> {
@@ -314,7 +315,7 @@ fn fit(columns: u16, cell_aspect: f32) -> Option<(u16, u16)> {
     let exact_rows = f32::from(max_width) * welcome_logo_art::SOURCE_HEIGHT as f32
         / (welcome_logo_art::SOURCE_WIDTH as f32 * aspect);
     // Nearest row: one row is a 5% error at this size, so rounding keeps the
-    // head closer to the source proportions than always rounding up.
+    // icon closer to the source proportions than always rounding up.
     let rows = (exact_rows.round() as u16).min((welcome_logo_art::SOURCE_HEIGHT / 2) as u16);
     (max_width >= MIN_COLUMNS && rows >= MIN_ROWS).then_some((max_width, max(rows, MIN_ROWS)))
 }
@@ -365,25 +366,25 @@ fn reveal_rows(rows: usize, phase: f32) -> usize {
     (grown + 1).min(rows)
 }
 
-fn cell(top: Option<u8>, bottom: Option<u8>, colours: bool) -> Span<'static> {
+fn cell(top: Option<[u8; 3]>, bottom: Option<[u8; 3]>, colours: bool) -> Span<'static> {
     if colours {
         return match (top, bottom) {
             (None, None) => Span::raw(" "),
-            (Some(grey), None) => Span::styled("▀", Style::default().fg(grey_colour(grey))),
-            (None, Some(grey)) => Span::styled("▄", Style::default().fg(grey_colour(grey))),
+            (Some(ink), None) => Span::styled("▀", Style::default().fg(rgb_colour(ink))),
+            (None, Some(ink)) => Span::styled("▄", Style::default().fg(rgb_colour(ink))),
             (Some(upper), Some(lower)) => Span::styled(
                 "▀",
-                Style::default()
-                    .fg(grey_colour(upper))
-                    .bg(grey_colour(lower)),
+                Style::default().fg(rgb_colour(upper)).bg(rgb_colour(lower)),
             ),
         };
     }
     // Without colour support one cell collapses to a single luminance glyph.
     let grey = match (top, bottom) {
         (None, None) => return Span::raw(" "),
-        (Some(grey), None) | (None, Some(grey)) => grey,
-        (Some(upper), Some(lower)) => (u16::from(upper) + u16::from(lower)) as u8 / 2,
+        (Some(ink), None) | (None, Some(ink)) => luminance(ink),
+        (Some(upper), Some(lower)) => {
+            ((u16::from(luminance(upper)) + u16::from(luminance(lower))) / 2) as u8
+        }
     };
     Span::raw(ramp_glyph(grey).to_string())
 }
@@ -393,20 +394,23 @@ fn ramp_glyph(grey: u8) -> char {
     SHADE_RAMP[index.min(SHADE_RAMP.len() - 1)]
 }
 
-fn grey_colour(grey: u8) -> Color {
-    Color::Rgb(grey, grey, grey)
+fn rgb_colour(rgb: [u8; 3]) -> Color {
+    Color::Rgb(rgb[0], rgb[1], rgb[2])
 }
 
-/// Grey value of one source pixel; `None` is the transparent slot.
-fn shade(x: usize, y: usize) -> Option<u8> {
-    let row = welcome_logo_art::ROWS[y / 2].as_bytes();
-    let packed = (hex_nibble(row[x * 2]) << 4) | hex_nibble(row[x * 2 + 1]);
-    let index = if y % 2 == 0 {
-        packed >> 4
-    } else {
-        packed & 0x0f
-    };
-    (index != 15).then(|| welcome_logo_art::PALETTE[usize::from(index)][0])
+/// Perceived brightness of a sprite colour, floored so the dark purple outline
+/// still shows as a glyph on a dark terminal in the `NO_COLOR` ramp.
+fn luminance(rgb: [u8; 3]) -> u8 {
+    let value =
+        f32::from(rgb[0]) * 0.2126 + f32::from(rgb[1]) * 0.7152 + f32::from(rgb[2]) * 0.0722;
+    value.round().clamp(48.0, 255.0) as u8
+}
+
+/// Truecolour value of one source pixel; `None` is the transparent slot.
+fn shade(x: usize, y: usize) -> Option<[u8; 3]> {
+    let row = welcome_logo_art::ROWS[y].as_bytes();
+    let index = (hex_nibble(row[x * 2]) << 4) | hex_nibble(row[x * 2 + 1]);
+    (index != welcome_logo_art::TRANSPARENT).then(|| welcome_logo_art::PALETTE[usize::from(index)])
 }
 
 fn hex_nibble(value: u8) -> u8 {
@@ -424,6 +428,12 @@ mod tests {
     /// A cell exactly twice as tall as it is wide: the pixel data was generated
     /// for this shape (two source rows per cell, square-ish on screen).
     const SQUARE_PIXEL_CELL: f32 = 2.0;
+
+    #[test]
+    fn bright_ascii_highlights_do_not_wrap_when_averaged() {
+        let white = Some([255, 255, 255]);
+        assert_eq!(cell(white, white, false).content, "@");
+    }
 
     #[test]
     fn a_wide_terminal_gets_a_full_bleed_relief() {
@@ -451,28 +461,28 @@ mod tests {
 
     #[test]
     fn a_taller_cell_needs_fewer_rows_so_the_head_stays_round() {
-        // A 2:1 cell is the 17-row reference; a HiDPI or large-line-height
-        // terminal pushes the cell taller, and keeping 17 rows there stretched
-        // the head vertically, which reads as squeezed horizontally.
-        // 38 columns (the width cap keeps a 2-column margin) × 34 / (40 × 2.0).
-        assert_eq!(fit(40, SQUARE_PIXEL_CELL).expect("wide"), (38, 16));
-        // 38 × 34 / (40 × 2.2) = 14.7 → 15 rows.
-        assert_eq!(fit(40, 2.2).expect("wide"), (38, 15));
-        // 38 × 34 / (40 × 2.6) = 12.4 → 12 rows.
-        assert_eq!(fit(40, 2.6).expect("wide"), (38, 12));
+        // A 2:1 cell is the 20-row reference; a HiDPI or large-line-height
+        // terminal pushes the cell taller, and keeping 20 rows there stretched
+        // the ship vertically, which reads as squeezed horizontally.
+        // 38 columns (the width cap keeps a 2-column margin) × 40 / (40 × 2.0).
+        assert_eq!(fit(40, SQUARE_PIXEL_CELL).expect("wide"), (38, 19));
+        // 38 / 2.2 = 17.3 → 17 rows.
+        assert_eq!(fit(40, 2.2).expect("wide"), (38, 17));
+        // 38 / 2.6 = 14.6 → 15 rows.
+        assert_eq!(fit(40, 2.6).expect("wide"), (38, 15));
         // A squatter cell cannot gain resolution: a half-block cell never shows
         // more than two source rows.
-        assert_eq!(fit(40, 1.6).expect("wide").1, 17);
+        assert_eq!(fit(40, 1.6).expect("wide").1, 20);
     }
 
     #[test]
     fn a_tighter_terminal_keeps_the_head_round_by_rows_alone() {
         // The row count is the only vertical lever: the width stays at the cap,
-        // so a taller cell has to give up rows or the head grows a long chin.
+        // so a taller cell has to give up rows or the tail stretches vertically.
         let reference = logo_lines_for_cell(100, SQUARE_PIXEL_CELL);
         let tall = logo_lines_for_cell(100, 2.4);
-        assert_eq!(reference.len(), 17);
-        assert_eq!(tall.len(), 14);
+        assert_eq!(reference.len(), 20);
+        assert_eq!(tall.len(), 17);
         for line in &tall {
             assert_eq!(line.spans.len(), welcome_logo_art::SOURCE_WIDTH);
         }
@@ -508,11 +518,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_vte_cell_keeps_the_head_round_at_the_same_width() {
-        // 40 × 34 / (40 × 2.6) = 13.1 → 13 rows: 400 px wide by 338 px tall on
-        // screen, the 1.18 of the source. The 2.1 fallback drew 16 rows, i.e.
-        // 416 px tall, and the head read as squeezed sideways.
+        // 40 / 2.6 = 15.4 → 15 rows at the 40-column cap.
         let art = logo_lines_for_cell(80, 2.6);
-        assert_eq!(art.len(), 13);
+        assert_eq!(art.len(), 15);
         assert!(art
             .iter()
             .all(|line| line.spans.len() == welcome_logo_art::SOURCE_WIDTH));
@@ -524,58 +532,87 @@ mod tests {
         // ships: 2.0 for Windows raster cells, 2.1 for the Ubuntu/GNOME mono.
         assert!(FALLBACK_CELL_ASPECT >= 2.0 && FALLBACK_CELL_ASPECT <= 2.1);
         let rows = fit(40, FALLBACK_CELL_ASPECT).expect("wide").1;
-        assert!((15..=17).contains(&rows), "fallback rows: {rows}");
-        // A 100-column terminal reaches the 40-column cap; 40 × 34 / (40 × 2.0).
-        assert_eq!(fit(100, 2.0).expect("wide"), (40, 17));
+        assert!((18..=20).contains(&rows), "fallback rows: {rows}");
+        // A 100-column terminal reaches the 40-column cap; 40 / 2.0 = 20 rows.
+        assert_eq!(fit(100, 2.0).expect("wide"), (40, 20));
     }
 
     #[test]
-    fn every_visible_cell_is_neutral_grey() {
-        for line in logo_lines_for_cell(80, FALLBACK_CELL_ASPECT) {
+    fn every_visible_cell_uses_the_c6_palette() {
+        let palette: Vec<[u8; 3]> = welcome_logo_art::PALETTE.to_vec();
+        let mut has_purple = false;
+        let mut has_gold = false;
+        let mut has_warm_core = false;
+        for line in render(40, 20, true, None) {
             for span in line.spans {
-                match span.style.fg {
-                    Some(Color::Rgb(red, green, blue)) => {
-                        assert_eq!(red, green);
-                        assert_eq!(green, blue);
+                for colour in [span.style.fg, span.style.bg].into_iter().flatten() {
+                    match colour {
+                        Color::Rgb(red, green, blue) => {
+                            assert!(
+                                palette.contains(&[red, green, blue]),
+                                "colour outside the generated palette"
+                            );
+                            has_purple |= i32::from(blue) > i32::from(red) + 20 && red < 200;
+                            has_gold |= red > 240 && green > 180 && blue < 180;
+                            has_warm_core |= red > 180 && green < 130 && blue < 100;
+                        }
+                        other => panic!("unexpected colour {other:?}"),
                     }
-                    Some(other) => panic!("unexpected colour {other:?}"),
-                    None => {}
-                }
-                if let Some(Color::Rgb(red, green, blue)) = span.style.bg {
-                    assert_eq!(red, green);
-                    assert_eq!(green, blue);
                 }
             }
         }
+        assert!(has_purple, "purple wings/towers must be painted");
+        assert!(has_gold, "gold halo/core must be painted");
+        assert!(has_warm_core, "warm core accents must be painted");
     }
 
     #[test]
-    fn the_palette_ladder_is_grey_and_spans_shadow_to_white() {
-        for entry in welcome_logo_art::PALETTE {
-            assert!(
-                entry[0] == entry[1] && entry[1] == entry[2],
-                "coloured slot"
-            );
+    fn the_palette_keeps_c6_purple_gold_and_core_colours() {
+        let mut has_purple = false;
+        let mut has_gold = false;
+        let mut has_warm_core = false;
+        for [red, green, blue] in welcome_logo_art::PALETTE {
+            has_purple |= i32::from(blue) > i32::from(red) + 20 && red < 200;
+            has_gold |= red > 240 && green > 180 && blue < 180;
+            has_warm_core |= red > 180 && green < 130 && blue < 100;
         }
-        assert_eq!(welcome_logo_art::PALETTE[0][0], 48);
-        assert_eq!(welcome_logo_art::PALETTE[14][0], 255);
+        assert!(has_purple, "purple slot missing");
+        assert!(has_gold, "gold slot missing");
+        assert!(has_warm_core, "warm core slot missing");
+        for row in welcome_logo_art::ROWS {
+            assert_eq!(row.len(), welcome_logo_art::SOURCE_WIDTH * 2);
+        }
+    }
+
+    #[test]
+    fn a_tight_terminal_still_shows_the_halo() {
+        // At the 24-column minimum the sprite is downsampled with the same
+        // source mapping; the top row must still carry the gold halo.
+        let lines = render(24, 12, true, None);
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .any(|span| span.content.as_ref() != " "),
+            "the halo must not be clipped off at the top"
+        );
     }
 
     #[test]
     fn transparent_cells_paint_nothing() {
-        let lines = render(40, 17, true, None);
+        let lines = render(40, 20, true, None);
         let painted = lines
             .iter()
             .flat_map(|line| line.spans.iter())
             .filter(|span| span.content.as_ref() != " ")
             .count();
-        assert!(painted > 100, "the head should cover a real area");
+        assert!(painted > 100, "the ship should cover a real area");
     }
 
     /// 从块底升起来：整块高度不变，新行在底部出现，旧行被顶上去。
     #[test]
     fn the_head_rises_with_the_tip_leading() {
-        let rows = 17u16;
+        let rows = 20u16;
         let settled = render(40, rows, true, None);
         let mut previous = 0usize;
         for step in 0..=10 {
@@ -599,7 +636,7 @@ mod tests {
     /// 起点只有头尖一行，它贴在块底；之后整幅往上浮，头尖先露头再看全。
     #[test]
     fn the_first_visible_row_is_the_tip_of_the_head() {
-        let rows = 17u16;
+        let rows = 20u16;
         let settled = render(40, rows, true, None);
         let first = render(40, rows, true, Some(0.0));
         assert_eq!(first.len(), usize::from(rows));
@@ -616,8 +653,8 @@ mod tests {
     /// 动画停下来的那一帧必须就是静止画面，否则欢迎块会抖一下。
     #[test]
     fn the_settled_frame_is_the_still_picture() {
-        let settled = render(40, 17, true, None);
-        assert_same_rows(&render(40, 17, true, Some(1.0)), &settled);
+        let settled = render(40, 20, true, None);
+        assert_same_rows(&render(40, 20, true, Some(1.0)), &settled);
     }
 
     fn assert_same_rows(left: &[Line<'static>], right: &[Line<'static>]) {
@@ -634,7 +671,7 @@ mod tests {
 
     #[test]
     fn the_no_colour_ramp_never_emits_escape_styling() {
-        let lines = render(40, 17, false, None);
+        let lines = render(40, 20, false, None);
         for line in lines {
             for span in line.spans {
                 assert!(span.style.fg.is_none() && span.style.bg.is_none());
@@ -646,7 +683,7 @@ mod tests {
     fn the_banner_stacks_the_brand_text_above_the_head() {
         let header = crate::session_header::header_lines("0.4.0", "/tmp/work", true);
         let art_rows = logo_lines_for_cell(80, FALLBACK_CELL_ASPECT).len();
-        assert!(art_rows > 0, "an 80 column terminal fits the head");
+        assert!(art_rows > 0, "an 80 column terminal fits the ship");
         let lines = banner_lines_for_cell(80, FALLBACK_CELL_ASPECT, "0.4.0", "/tmp/work", true);
         // The wording leads, one breathing row follows, then the relief.
         assert_eq!(lines.len(), header.len() + 1 + art_rows);
@@ -678,7 +715,7 @@ mod tests {
 
     #[test]
     fn the_banner_sits_in_the_middle_of_a_wide_terminal() {
-        // 100 columns: the head caps at 40, so the block is 40 wide and 30
+        // 100 columns: the ship caps at 40, so the block is 40 wide and 30
         // columns of air go either side. Pinned to the left it read as a stray
         // corner glyph rather than as a welcome.
         let art_rows = usize::from(fit(100, SQUARE_PIXEL_CELL).expect("wide").1);

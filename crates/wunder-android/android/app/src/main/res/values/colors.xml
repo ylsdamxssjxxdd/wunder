@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Launcher (adaptive icon) background: warm paper behind the coconut. -->
+    <!-- Launcher (adaptive icon) background: warm paper behind the halo mark. -->
     <color name="ic_launcher_background">#FFF6E6</color>
     <!--
       The window surface the shell paints its first frame on. Theme.panel in

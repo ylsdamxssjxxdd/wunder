@@ -1,11 +1,11 @@
 # AI生成
 #!/usr/bin/env python3
-"""Convert the transparent EVA head image into compact, terminal-ready Rust data.
+"""Convert the C6 angel-halo icon into compact, terminal-ready Rust data.
 
-The output is deliberately colourless: every palette slot is a neutral grey, so the
-banner reads as white/grey relief and never fights the accent colours of the UI.
-Slot 15 encodes transparent pixels; the other 15 slots form a grey ladder that keeps
-the volume of the head (white specular, deep grey shadows).
+The palette is the original sprite palette (dark outline, purple wings/towers,
+gold halo, orange/gold core and crimson accents), so the CLI banner keeps the
+real colours in truecolour terminals. Slot 255 marks a transparent source pixel;
+the terminal renderer falls back to a luminance ramp when NO_COLOR is set.
 """
 
 from __future__ import annotations
@@ -17,75 +17,89 @@ from PIL import Image
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "images" / "eva01-head.png"
 OUTPUT = ROOT / "crates" / "wunder-cli" / "welcome_logo_art.rs"
+SOURCE = ROOT / "images" / "brand" / "128.png"
 WIDTH = 40
-PIXEL_HEIGHT = 34
-PALETTE_SIZE = 15  # Palette slot 15 encodes transparent pixels.
+PIXEL_HEIGHT = 40
+TRANSPARENT_INDEX = 255
 ALPHA_CUTOFF = 80
-GREY_FLOOR = 48  # Deepest shadow still readable on a dark terminal.
-GREY_CEIL = 255  # Specular highlight is pure white.
-CONTRAST = 1.18  # Mild S-curve so the relief does not flatten out.
 
 
-def grey_ladder() -> list[int]:
-    span = GREY_CEIL - GREY_FLOOR
-    return [round(GREY_FLOOR + index * span / (PALETTE_SIZE - 1)) for index in range(PALETTE_SIZE)]
-
-
-def luminance(canvas: Image.Image) -> np.ndarray:
-    pixels = np.asarray(canvas.convert("RGB"), dtype=np.float64)
-    return pixels[:, :, 0] * 0.2126 + pixels[:, :, 1] * 0.7152 + pixels[:, :, 2] * 0.0722
-
-
-def stretch(values: np.ndarray, opaque: np.ndarray) -> np.ndarray:
-    low, high = np.percentile(values[opaque], (2.0, 98.0))
-    scale = max(high - low, 1.0)
-    normalised = np.clip((values - low) / scale, 0.0, 1.0)
-    curved = np.clip(0.5 + (normalised - 0.5) * CONTRAST, 0.0, 1.0)
-    return GREY_FLOOR + curved * (GREY_CEIL - GREY_FLOOR)
+def as_rgb(pixel: np.ndarray) -> tuple[int, int, int]:
+    return (int(pixel[0]), int(pixel[1]), int(pixel[2]))
 
 
 def main() -> None:
-    image = Image.open(SOURCE).convert("RGBA")
+    source = SOURCE
+    image = Image.open(source).convert("RGBA")
+    raw_pixels = np.asarray(image, dtype=np.uint8)
     alpha = image.getchannel("A")
     image = image.crop(alpha.getbbox())
     image.thumbnail((WIDTH, PIXEL_HEIGHT), Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", (WIDTH, PIXEL_HEIGHT), (0, 0, 0, 0))
-    canvas.alpha_composite(image, ((WIDTH - image.width) // 2, (PIXEL_HEIGHT - image.height) // 2))
+    canvas.alpha_composite(
+        image, ((WIDTH - image.width) // 2, (PIXEL_HEIGHT - image.height) // 2)
+    )
 
-    alpha_values = np.asarray(canvas.getchannel("A"), dtype=np.uint8)
-    opaque = alpha_values >= ALPHA_CUTOFF
-    grey = stretch(luminance(canvas), opaque)
+    # The sprite is flat pixel art, so every opaque source pixel is already a
+    # palette entry. Keep that exact set and quantise the resampled pixels back
+    # to it instead of inventing blended colours on the edge.
+    raw_alpha = raw_pixels[:, :, 3]
+    source_counts: dict[tuple[int, int, int], int] = {}
+    for pixel in raw_pixels[raw_alpha >= ALPHA_CUTOFF][:, :3]:
+        colour = as_rgb(pixel)
+        source_counts[colour] = source_counts.get(colour, 0) + 1
+    if not source_counts:
+        raise SystemExit(f"{source.relative_to(ROOT)} has no opaque pixels")
 
-    ladder = np.asarray(grey_ladder(), dtype=np.float64)
-    indices = np.abs(grey[:, :, None] - ladder[None, None, :]).argmin(axis=2).astype(np.uint8)
-    indices[~opaque] = PALETTE_SIZE  # Slot 15 / transparent.
+    if len(source_counts) > TRANSPARENT_INDEX:
+        raise SystemExit("the icon must use at most 255 opaque colours")
+    source_palette = sorted(source_counts, key=lambda colour: (-source_counts[colour], colour))
+    palette_array = np.asarray(source_palette, dtype=np.int32)
 
-    rows = []
-    for y in range(0, PIXEL_HEIGHT, 2):
-        encoded = "".join(
-            f"{(int(indices[y, x]) << 4) | int(indices[y + 1, x]):02x}" for x in range(WIDTH)
-        )
-        rows.append(encoded)
+    pixels = np.asarray(canvas, dtype=np.uint8)
+    opaque = pixels[:, :, 3] >= ALPHA_CUTOFF
+    rgb = pixels[:, :, :3].astype(np.int32)
+    distances = ((rgb[:, :, None, :] - palette_array[None, None, :, :]) ** 2).sum(axis=3)
+    nearest = distances.argmin(axis=2).astype(np.uint8)
+    nearest[~opaque] = TRANSPARENT_INDEX
 
-    palette = grey_ladder()
+    # Keep only the colours the final 40px art actually uses, ordered by area
+    # then RGB so the generated file is stable across runs.
+    used_indices, used_counts = np.unique(nearest[opaque], return_counts=True)
+    used_order = sorted(
+        zip(used_indices.tolist(), used_counts.tolist()),
+        key=lambda item: (-item[1], source_palette[item[0]]),
+    )
+    remap = {old: new for new, (old, _) in enumerate(used_order)}
+    palette = [source_palette[old] for old, _ in used_order]
+    indices = np.full(nearest.shape, TRANSPARENT_INDEX, dtype=np.uint8)
+    for old, new in remap.items():
+        indices[nearest == old] = new
+
+    rows = [
+        "".join(f"{int(indices[y, x]):02x}" for x in range(WIDTH))
+        for y in range(PIXEL_HEIGHT)
+    ]
+
     lines = [
         "// Generated by scripts/generate_cli_logo.py; do not edit by hand.",
-        "// Colourless by design: the palette is a neutral grey ladder, slot 15 = transparent.",
+        "// C6 angel-halo icon: truecolour palette, slot 255 (ff) = transparent.",
         f"pub(super) const SOURCE_WIDTH: usize = {WIDTH};",
         f"pub(super) const SOURCE_HEIGHT: usize = {PIXEL_HEIGHT};",
-        "pub(super) const PALETTE: [[u8; 3]; 15] = [",
+        f"pub(super) const TRANSPARENT: u8 = {TRANSPARENT_INDEX};",
+        f"pub(super) const PALETTE: [[u8; 3]; {len(palette)}] = [",
     ]
-    lines.extend(f"    [{value}, {value}, {value}]," for value in palette)
+    lines.extend(f"    [{red}, {green}, {blue}]," for red, green, blue in palette)
     lines.extend(["];"])
     lines.append(f"pub(super) const ROWS: [&str; {len(rows)}] = [")
     lines.extend(f'    "{row}",' for row in rows)
     lines.extend(["];"])
+
     OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(
-        f"wrote {OUTPUT.relative_to(ROOT)} ({WIDTH} x {PIXEL_HEIGHT} pixels, "
-        f"grey {GREY_FLOOR}-{GREY_CEIL})"
+        f"wrote {OUTPUT.relative_to(ROOT)} from {source.relative_to(ROOT)} "
+        f"({WIDTH}x{PIXEL_HEIGHT} pixels, {len(palette)} colours)"
     )
 
 

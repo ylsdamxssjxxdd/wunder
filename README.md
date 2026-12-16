@@ -1,4 +1,4 @@
-# <img src="images/eva01-head.png" alt="eva01 头像" width="44" align="absmiddle"> wunder 心舰
+# <img src="images/eva01-head.png" alt="心舰天使光环" width="44" align="absmiddle"> wunder 心舰
 
 wunder 是一个泛用型人工智能操作系统：**wunder = 拘束器 + 运行环境**，即模型之外的一切。
 

@@ -191,7 +191,9 @@ pub struct ImeContext {
     pub(crate) ic: ffi::XIC,
     pub(crate) ic_spot: ffi::XPoint,
     pub(crate) style: Style,
-    allowed: bool,
+    // A temporary @im=local context cannot preedit. Keep the editor's request
+    // independently of the capabilities negotiated with the current server.
+    requested: bool,
     // Since the data is passed shared between X11 XIM callbacks, but couldn't be directly free
     // from there we keep the pointer to automatically deallocate it.
     _client_data: Box<ImeContextClientData>,
@@ -237,7 +239,7 @@ impl ImeContext {
             ic,
             ic_spot: ffi::XPoint { x: 0, y: 0 },
             style,
-            allowed: allowed && !matches!(style, Style::None(_)),
+            requested: allowed,
             _client_data: unsafe { Box::from_raw(client_data) },
         };
 
@@ -344,11 +346,15 @@ impl ImeContext {
     }
 
     pub fn is_allowed(&self) -> bool {
-        self.allowed
+        self.requested && !matches!(self.style, Style::None(_))
+    }
+
+    pub(super) fn requested(&self) -> bool {
+        self.requested
     }
 
     pub fn set_allowed(&mut self, allowed: bool) {
-        self.allowed = allowed && !matches!(self.style, Style::None(_));
+        self.requested = allowed;
     }
 
     // Set the spot for preedit text. Setting spot isn't working with libX11 when preedit callbacks
@@ -357,11 +363,14 @@ impl ImeContext {
     //
     // For me see: https://bugs.freedesktop.org/show_bug.cgi?id=1580.
     pub(crate) fn set_spot(&mut self, xconn: &Arc<XConnection>, x: c_short, y: c_short) {
-        if !self.is_allowed() || self.ic_spot.x == x && self.ic_spot.y == y {
+        if self.ic_spot.x == x && self.ic_spot.y == y {
             return;
         }
 
         self.ic_spot = ffi::XPoint { x, y };
+        if !self.is_allowed() {
+            return;
+        }
 
         unsafe {
             let preedit_attr = util::memory::XSmartPointer::new(

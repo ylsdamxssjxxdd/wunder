@@ -3,7 +3,7 @@ use std::os::raw::c_char;
 use std::ptr;
 use std::sync::Arc;
 
-use super::{ffi, XConnection, XError};
+use super::{ffi, ImeEvent, XConnection, XError};
 
 use super::context::{ImeContext, ImeContextCreationError};
 use super::inner::{close_im, ImeInner};
@@ -118,8 +118,7 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
     let mut new_contexts = HashMap::new();
     for (window, old_context) in unsafe { (*inner).contexts.iter() } {
         let spot = old_context.as_ref().map(|old_context| old_context.ic_spot);
-        let is_allowed =
-            old_context.as_ref().map(|old_context| old_context.is_allowed()).unwrap_or_default();
+        let requested = old_context.as_ref().is_some_and(ImeContext::requested);
 
         let new_context = {
             let result = unsafe {
@@ -128,7 +127,7 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
                     new_im.im,
                     new_im.preedit_style,
                     *window,
-                    is_allowed,
+                    requested,
                     spot,
                     (*inner).event_sender.clone(),
                 )
@@ -149,6 +148,12 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
         (*inner).contexts = new_contexts;
         (*inner).is_destroyed = false;
         (*inner).is_fallback = is_fallback;
+        for (&window, context) in &(*inner).contexts {
+            if context.as_ref().is_some_and(ImeContext::is_allowed) {
+                let _ = (*inner).event_sender.send((window, ImeEvent::Enabled));
+            }
+        }
+        let _ = (*inner).focus_current_context();
     }
     Ok(())
 }
@@ -162,17 +167,10 @@ pub unsafe extern "C" fn xim_instantiate_callback(
     let inner: *mut ImeInner = client_data as _;
     if !inner.is_null() {
         let xconn = unsafe { &(*inner).xconn };
-        match unsafe { replace_im(inner) } {
-            Ok(()) => unsafe {
-                let _ = unset_instantiate_callback(xconn, client_data);
-                (*inner).is_fallback = false;
-            },
-            Err(err) => unsafe {
-                if (*inner).is_destroyed {
-                    // We have no usable input methods!
-                    panic!("Failed to reopen input method: {err:?}");
-                }
-            },
+        // Another XIM server may announce itself first. Local compose is not
+        // a successful reconnection and must not disarm the listener.
+        if unsafe { replace_im(inner).is_ok() && !(*inner).is_fallback } {
+            let _ = unsafe { unset_instantiate_callback(xconn, client_data) };
         }
     }
 }
@@ -188,17 +186,21 @@ pub unsafe extern "C" fn xim_destroy_callback(
 ) {
     let inner: *mut ImeInner = client_data as _;
     if !inner.is_null() {
-        unsafe { (*inner).is_destroyed = true };
+        unsafe {
+            (*inner).is_destroyed = true;
+            for (&window, context) in &(*inner).contexts {
+                if context.as_ref().is_some_and(ImeContext::is_allowed) {
+                    let _ = (*inner).event_sender.send((window, ImeEvent::End));
+                    let _ = (*inner).event_sender.send((window, ImeEvent::Disabled));
+                }
+            }
+        }
         let xconn = unsafe { &(*inner).xconn };
         if unsafe { !(*inner).is_fallback } {
             let _ = unsafe { set_instantiate_callback(xconn, client_data) };
-            // Attempt to open fallback input method.
-            match unsafe { replace_im(inner) } {
-                Ok(()) => unsafe { (*inner).is_fallback = true },
-                Err(err) => {
-                    // We have no usable input methods!
-                    panic!("Failed to open fallback input method: {err:?}");
-                },
+            // Xlib may call the instantiate callback synchronously.
+            if unsafe { (*inner).is_destroyed && replace_im(inner).is_ok() && !(*inner).is_fallback } {
+                let _ = unsafe { unset_instantiate_callback(xconn, client_data) };
             }
         }
     }

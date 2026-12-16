@@ -143,8 +143,9 @@ packs/browser.tar.xz
   /opt/browser/chrome-linux/LICENSE inside the installed rootfs.
 
 Launcher icon
-  openmoji:coconut from OpenMoji (https://openmoji.org), CC BY-SA 4.0,
-  used unmodified apart from scaling.
+  Redrawn and recoloured after AAA Wunder (Remake!!) by Moon ji woo,
+  https://sketchfab.com/3d-models/aaa-wunder-remake-ea08cb9c7e9a4dbeb7cd07449159b1c7
+  CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
 
 The binaries are executed locally on the device inside the app sandbox; no
 network service is started by the runtime itself.

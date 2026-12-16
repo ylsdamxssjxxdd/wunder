@@ -23,6 +23,8 @@ pub(crate) struct ImeInner {
     pub im: Option<InputMethod>,
     pub potential_input_methods: PotentialInputMethods,
     pub contexts: HashMap<ffi::Window, Option<ImeContext>>,
+    // XIM callbacks replace the XIC without another X11 FocusIn event.
+    pub focused_window: Option<ffi::Window>,
     // WARNING: this is initially zeroed!
     pub destroy_callback: ffi::XIMCallback,
     pub event_sender: ImeEventSender,
@@ -43,11 +45,24 @@ impl ImeInner {
             im: None,
             potential_input_methods,
             contexts: HashMap::new(),
+            focused_window: None,
             destroy_callback: unsafe { mem::zeroed() },
             event_sender,
             is_destroyed: false,
             is_fallback: false,
         }
+    }
+
+    pub(super) fn focus_current_context(&self) -> Result<bool, XError> {
+        if !self.is_destroyed {
+            if let Some(Some(context)) = self.focused_window.and_then(|w| self.contexts.get(&w)) {
+                if context.is_allowed() {
+                    context.focus(&self.xconn)?;
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub unsafe fn close_im_if_necessary(&self) -> Result<bool, XError> {

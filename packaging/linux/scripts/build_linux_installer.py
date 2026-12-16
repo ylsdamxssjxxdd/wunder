@@ -561,9 +561,9 @@ def read_logo_art(root):
 
     The installer ships no second copy of the art: it is read from
     crates/wunder-cli/welcome_logo_art.rs, which is generated from
-    images/eva01-head.png. A new CLI logo therefore reaches the installer on the
+    images/brand/. A new CLI logo therefore reaches the installer on the
     next pack run without touching any packaging script.
-    Returns (hex rows, grey ladder, pixel width).
+    Rows use one byte per pixel (ff = transparent); colours follow the CLI palette.
     """
     source_path = root / "crates" / "wunder-cli" / "welcome_logo_art.rs"
     if not source_path.is_file():
@@ -580,10 +580,12 @@ def read_logo_art(root):
     width = int(width_match.group(1))
     if any(len(row) != width * 2 for row in rows):
         fail("CLI logo art row length does not match SOURCE_WIDTH")
-    greys = [int(match[0]) for match in re.findall(r"\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]", palette_match.group(2))]
-    if len(greys) != int(palette_match.group(1)):
+    colours = re.findall(r"\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]", palette_match.group(2))
+    if len(colours) != int(palette_match.group(1)) or not 1 <= len(colours) <= 255:
         fail("CLI logo art palette does not match its declared size")
-    return rows, greys, width
+    if any(slot != 255 and slot >= len(colours) for row in rows for slot in bytes.fromhex(row)):
+        fail("CLI logo contains an unknown colour")
+    return rows, [";".join(rgb) for rgb in colours], width
 
 
 def inject_banner(header, installer_dir, version, arch, root):
@@ -591,10 +593,10 @@ def inject_banner(header, installer_dir, version, arch, root):
     if BANNER_MARK not in header:
         fail("run-header.sh does not contain the banner marker")
     banner = (installer_dir / "banner.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
-    rows, greys, width = read_logo_art(root)
+    rows, colours, width = read_logo_art(root)
     replacements = (
         ("__WUNDER_LOGO_ROWS__", " ".join(rows)),
-        ("__WUNDER_LOGO_GREYS__", " ".join(str(grey) for grey in greys)),
+        ("__WUNDER_LOGO_PALETTE__", " ".join(colours)),
         ("__WUNDER_LOGO_COLUMNS__", str(width)),
         ("__WUNDER_LOGO_LINES__", str(len(rows))),
         ("__WUNDER_VERSION__", version),

@@ -1061,10 +1061,11 @@ impl TuiApp {
             crate::session_header::BRAND_MARK,
             env!("CARGO_PKG_VERSION")
         );
-        // The welcome avatar is colourless relief: the grey head sits under the
-        // brand header, centred and re-fitted to whatever width the transcript
-        // is painted at, while the text keeps the left margin. `session_header`
-        // stays the single owner of the text so the two never drift apart.
+        // The welcome avatar is the C6 angel-halo sprite: its sprite palette
+        // sits under the brand header, centred and re-fitted to whatever width
+        // the transcript is painted at, while the text keeps the left margin.
+        // `session_header` stays the single owner of the text so the two never
+        // drift apart.
         let banner = crate::empty_state_animation::Banner::new(
             env!("CARGO_PKG_VERSION"),
             app.runtime.launch_dir.to_string_lossy().as_ref(),

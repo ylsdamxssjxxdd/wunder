@@ -1,74 +1,96 @@
 #!/usr/bin/env python3
-"""Regenerate the eva01 icon set with a small-size-safe green antenna.
+"""Build the C6 halo icon family. Keep existing eva01 filenames for distributors.
 
-At 16-32 px the antenna's green core averages below one pixel and the dark
-outline takes over, so plain downscales render it black. The small frames
-repaint the antenna as a solid green column before encoding.
-
-The 256 px app-icon.png is the shared master: ICO frames keep its padding so
-the Windows icon matches the desktop window icon and the existing tray asset.
-
-Usage: python3 scripts/generate_eva01_icons.py
+Run from a checkout with Pillow: python scripts/generate_eva01_icons.py
+The four hand-tuned grids are authoritative; no proposal files are required.
 """
 
 from __future__ import annotations
 
 import struct
 from pathlib import Path
+from xml.sax.saxutils import escape
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "crates" / "wunder-desktop" / "frontend" / "assets"
-SOURCE = ASSETS / "app-icon.png"
-ICO = ROOT / "images" / "eva01-head.ico"
-
+IMAGES = ROOT / "images"
+SOURCE = IMAGES / "brand"
+ICO = IMAGES / "eva01-head.ico"
+ANDROID = ROOT / "crates/wunder-android/android/app/src/main/res"
+DESIGN = ROOT / "docs/wunder美术设计稿/desktop/assets"
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
-REPAIRED_SIZES = (16, 24, 32)
-ANTENNA_X = range(118, 138)
-ANTENNA_BOTTOM = 110
-
-source = Image.open(SOURCE).convert("RGBA")
 
 
-def antenna_color(top: int, bottom: int) -> tuple[int, int, int]:
-    red = green = blue = count = 0
-    for y in range(top, bottom):
-        for x in ANTENNA_X:
-            r, g, b, a = source.getpixel((x, y))
-            if a > 200 and g > 120 and g > r + 40 and g > b + 40:
-                red += r
-                green += g
-                blue += b
-                count += 1
-    if count == 0:
-        return (120, 192, 72)
-    return (red // count, green // count, blue // count)
+def render(size: int) -> Image.Image:
+    # Use the nearest hand-drawn grid above the target. Integer multiples stay
+    # pixel-exact; fractional scales use Lanczos filtering to keep the halo intact.
+    grid = next((n for n in (16, 32, 64, 128) if n >= size), 128)
+    with Image.open(SOURCE / f"{grid}.png") as source:
+        if source.size != (grid, grid) or source.mode != "RGBA":
+            raise ValueError(f"invalid {grid}px icon master")
+        if size == grid:
+            return source.copy()
+        if size % grid == 0:
+            return source.resize((size, size), Image.Resampling.NEAREST)
+        return source.resize((size, size), Image.Resampling.LANCZOS)
 
 
-def render(size: int, repair: bool) -> Image.Image:
-    frame = source.resize((size, size), Image.Resampling.LANCZOS)
-    pixels = frame.load()
-    # LANCZOS ringing leaves a few near-transparent specks outside the shape;
-    # drop them so the 16-32 px frames stay clean.
-    for y in range(size):
-        for x in range(size):
-            if pixels[x, y][3] < 8:
-                pixels[x, y] = (0, 0, 0, 0)
-    if not repair:
-        return frame
-    scale = size / source.width
-    end = max(1, round(ANTENNA_BOTTOM * scale))
-    width = 1 if size < 32 else 2
-    left = size // 2 - width // 2
-    for y in range(end):
-        top = int(y / scale)
-        bottom = max(top + 1, int((y + 1) / scale))
-        color = antenna_color(top, bottom)
-        for x in range(left, left + width):
-            pixels[x, y] = (*color, 255)
-    return frame
+def write_svg() -> None:
+    # Coalesce adjacent pixels of one colour into a single horizontal run.
+    image = render(64)
+    paths: dict[str, list[str]] = {}
+    for y in range(image.height):
+        x = 0
+        while x < image.width:
+            pixel = image.getpixel((x, y))
+            end = x + 1
+            while end < image.width and image.getpixel((end, y)) == pixel:
+                end += 1
+            if pixel[3]:
+                colour = "#%02x%02x%02x" % pixel[:3]
+                paths.setdefault(colour, []).append(f"M{x} {y}H{end}v1H{x}Z")
+            x = end
+    lines = [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" '
+        'viewBox="0 0 64 64" shape-rendering="crispEdges">',
+        '<title>wunder · 心舰</title>',
+        f'<desc>{escape(image.info["Description"])}</desc>',
+    ]
+    for colour, spans in paths.items():
+        lines.append(f'<path fill="{colour}" d="{"".join(spans)}"/>')
+    svg = ('\n'.join([*lines, '</svg>', ''])).encode('utf-8')
+    for target in (IMAGES, ROOT / 'frontend/public', ROOT / 'web/images', ROOT / 'web/docs/assets'):
+        (target / 'eva01-head.svg').write_bytes(svg)
+    (ROOT / 'frontend/public/favicon.svg').write_bytes(svg)
+
+
+def android_icons() -> None:
+    # Launchers apply their own adaptive mask to 108dp. Keep the entire
+    # silhouette inside the central 66dp circle, including both wingtips.
+    for density, dp in [('mdpi', 1), ('hdpi', 1.5), ('xhdpi', 2), ('xxhdpi', 3), ('xxxhdpi', 4)]:
+        folder = ANDROID / f'mipmap-{density}'
+        side = int(108 * dp)
+        foreground = Image.new('RGBA', (side, side))
+        pad = int(22 * dp)
+        foreground.alpha_composite(render(int(64 * dp)), (pad, pad))
+        foreground.save(folder / 'ic_launcher_foreground.png', optimize=True)
+
+        # Pre-Android 8 launchers need baked masks. Match ic_launcher_background.
+        side = int(48 * dp)
+        art = render(int(40 * dp))
+        inset = (side - art.width) // 2
+        for suffix, radius in [('', side // 4), ('_round', side // 2)]:
+            mask = Image.new('L', (4 * side, 4 * side))
+            ImageDraw.Draw(mask).rounded_rectangle(
+                (0, 0, mask.width - 1, mask.height - 1), 4 * radius, fill=255
+            )
+            icon = Image.new('RGBA', (side, side), '#FFF6E6')
+            icon.alpha_composite(art, (inset, inset))
+            icon.putalpha(mask.resize(icon.size, Image.Resampling.LANCZOS))
+            icon.save(folder / f'ic_launcher{suffix}.png', optimize=True)
 
 
 def dib(image: Image.Image) -> bytes:
@@ -115,7 +137,12 @@ def write_ico(frames: dict[int, Image.Image]) -> None:
 
 
 def main() -> None:
-    frames = {size: render(size, size in REPAIRED_SIZES) for size in ICO_SIZES}
+    render(512).save(IMAGES / "eva01-head.png", optimize=True)
+    write_svg()
+    android_icons()
+    frames = {size: render(size) for size in ICO_SIZES}
+    for target in (ASSETS, DESIGN):
+        frames[256].save(target / "app-icon.png", optimize=True)
     write_ico(frames)
 
     tray = frames[32]

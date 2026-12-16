@@ -2,7 +2,7 @@
   <div class="auth-page auth-page--user">
     <div class="auth-card auth-card--user">
       <div class="auth-brand">
-        <img class="auth-brand-mark" src="/eva01-head.svg" alt="" />
+        <img class="auth-brand-mark" src="/eva01-head.svg?v=c6" alt="" />
         <div class="auth-brand-copy">
           <span class="auth-brand-name">wunder</span>
           <span class="auth-brand-kind">{{ t('messenger.sidebar.deviceHostCloud') }}</span>

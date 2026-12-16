@@ -1,4 +1,4 @@
-# <img src="images/eva01-head.png" alt="eva01 head" width="44" align="absmiddle"> wunder
+# <img src="images/eva01-head.png" alt="wunder halo icon" width="44" align="absmiddle"> wunder
 
 wunder is a **general-purpose AI operating system**: **wunder = harness + runtime**, i.e. everything except the model.
 

@@ -1,17 +1,8 @@
 #!/usr/bin/env python3
 """Regenerate the greeting marks at the exact pixel grids they are drawn on.
 
-The desktop UI is painted by Slint's software rasteriser: it samples bitmaps
-bilinearly (and ignores `image-rendering`), so a texture larger than its slot
-is point-sampled — one texel out of N survives and the thin outline, the eyes
-and the green antenna break into uneven stair steps. The greeting slot is a
-fixed 40 logical px, so each asset below is rendered straight from the 512 px
-source at the physical size of one device-pixel ratio; the UI picks the one
-that lands 1:1 and the mark is then copied texel for texel.
-
-Lanczos + a small unsharp pass keeps the source shading and the thin
-silhouette; every size is rendered directly from the source so no resize
-passes accumulate.
+The 40 logical px greeting is drawn at each device pixel ratio so the halo
+and wingtips are not point-sampled by the Slint software renderer.
 
 Outputs:
 - web: 40 / 80 / 120 px for DPR 1 / 2 / 3 (the browser picks via srcset);
@@ -23,10 +14,11 @@ Usage: python3 scripts/generate_eva01_mark.py
 
 from pathlib import Path
 
-from PIL import Image, ImageFilter
+from PIL import Image
+
+from generate_eva01_icons import DESIGN, render
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "images" / "eva01-head.png"
 WEB = ROOT / "frontend" / "public"
 DESKTOP = ROOT / "crates" / "wunder-desktop" / "frontend" / "assets"
 
@@ -40,17 +32,11 @@ FILL = 0.92
 
 
 def build(size: int) -> Image.Image:
-    with Image.open(SOURCE) as source:
-        art = source.convert("RGBA")
-    art = art.crop(art.getchannel("A").getbbox())
-
-    width = round(size * FILL)
-    height = round(art.height * width / art.width)
-    art = art.resize((width, height), Image.Resampling.LANCZOS)
-    art = art.filter(ImageFilter.UnsharpMask(radius=0.65, percent=45, threshold=2))
-
+    # Even margins keep bilateral pixel art centred in the greeting slot.
+    side = round(size * FILL / 2) * 2
+    inset = (size - side) // 2
     canvas = Image.new("RGBA", (size, size))
-    canvas.alpha_composite(art, ((size - width) // 2, (size - height) // 2))
+    canvas.alpha_composite(render(side), (inset, inset))
     return canvas
 
 
@@ -63,6 +49,7 @@ def main() -> None:
     save(40, WEB / "eva01-mark.png")
     save(80, WEB / "eva01-mark@2x.png")
     save(120, WEB / "eva01-mark@3x.png")
+    save(80, DESIGN / "eva01-mark.png")
     for ratio in DEVICE_RATIOS:
         pixels = round(SLOT * ratio)
         name = "eva01-mark.png" if ratio == 1.0 else f"eva01-mark-{pixels}.png"

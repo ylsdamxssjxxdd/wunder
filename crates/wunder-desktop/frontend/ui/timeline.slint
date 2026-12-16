@@ -15,10 +15,10 @@ import { ScrollView, Spinner } from "std-widgets.slint";
 
 // Presentation only: greetings never enter the transcript or its row indices.
 
-// The eva01 mark is delivered one asset per device-pixel ratio. The software
+// The halo mark is delivered one asset per device-pixel ratio. The software
 // rasteriser samples bitmaps bilinearly and ignores `image-rendering`, so a
 // 4x texture in a 40px slot collapses to one surviving texel out of N: the
-// antenna, the eyes and the chest slits break into uneven steps. Handing it a
+// halo, wingtips and tail break into uneven steps. Handing it a
 // texture whose pixel grid already equals the physical grid makes it a plain
 // texel copy instead (see scripts/generate_eva01_mark.py).
 export global GreetingMark {
@@ -40,8 +40,7 @@ export component ChatGreeting inherits Rectangle {
     in property <string> text: I18n.chat_greeting;
     in property <bool> loading: false;
     callback preview();
-    // The eva01 head opens the greeting without a plate; the prepared asset
-    // carries its own transparent margin and complete V-shaped chest.
+    // The halo mark carries its own transparent margin.
     private property <length> mark: 40px;
     private property <length> mark-gap: 10px;
     private property <length> top: 6px;

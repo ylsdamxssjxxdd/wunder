@@ -1,6 +1,6 @@
 # Wunder Linux 安装器开场画面：先把命令行版的心舰像素 logo 从块底升起来。
 #
-# 像素数据、灰度梯与尺寸由 build_linux_installer.py 从
+# 像素数据、调色板与尺寸由 build_linux_installer.py 从
 # crates/wunder-cli/welcome_logo_art.rs 注入，命令行版换 logo 后安装包自动
 # 跟随，不再维护第二份像素；注入前占位符原样保留，此时只打印文字标题。
 #
@@ -8,7 +8,7 @@
 # 退化为一次性静态画面，日志里依然能看到品牌行。
 
 WUNDER_LOGO_ROWS='__WUNDER_LOGO_ROWS__'
-WUNDER_LOGO_GREYS='__WUNDER_LOGO_GREYS__'
+WUNDER_LOGO_PALETTE='__WUNDER_LOGO_PALETTE__'
 WUNDER_LOGO_COLUMNS='__WUNDER_LOGO_COLUMNS__'
 WUNDER_LOGO_LINES='__WUNDER_LOGO_LINES__'
 WUNDER_BANNER_VERSION='__WUNDER_VERSION__'
@@ -31,9 +31,7 @@ wunder_banner_title() {
   fi
 }
 
-# 只用中性灰：与命令行欢迎画面的灰度阶梯同源，没有彩色。
-# 真彩终端直接写 38;2，和命令行版输出的灰阶完全一样；只有 256 色时退到
-# 232-255 灰阶（最亮约 238，比真彩略暗一档）；都没有就直接用块字符表达明暗。
+# 真彩直接使用命令行的心舰色板；256 色终端映射至色立方，纯文本使用亮度。
 wunder_banner_palette() {
   if [ -n "${NO_COLOR:-}" ]; then
     printf 'plain'
@@ -191,59 +189,45 @@ wunder_banner_cell_aspect() {
   return 0
 }
 
-# 画多少列、多少行：与命令行版 fit() 同一公式。
-# 一格装两个源像素行，源图 40×34 保持方正需要
-#   rows = width · 34 / (40 · cell_aspect)
-# 行数上限是 17（半块一格能表达的分辨率上限），宽度上限 40（源图宽度）。
+# 从注入的源图尺寸推导显示比例，每个终端单元格最多容纳两行像素。
 # 输出 "<列数> <行数>"，终端太窄时输出 "0 0"。
 wunder_banner_geometry() {
-  awk -v columns="$1" -v aspect="$2" 'BEGIN {
+  awk -v columns="$1" -v aspect="$2" -v w="$WUNDER_LOGO_COLUMNS" -v h="$WUNDER_LOGO_LINES" 'BEGIN {
     width = columns - 2
-    if (width > 40) width = 40
+    if (w < 1 || h < 1) { printf "0 0"; exit 0 }
+    if (width > w + 0) width = w + 0
     if (width < 0) width = 0
     ratio = aspect + 0
     if (ratio < 1.0) ratio = 1.0
-    rows = int(width * 34 / (40 * ratio) + 0.5)
-    if (rows > 17) rows = 17
+    rows = int(width * h / (w * ratio) + 0.5)
+    if (rows > h / 2) rows = int(h / 2)
     if (rows < 1) rows = 1
     if (width < 24 || rows < 6) { printf "0 0"; exit 0 }
     printf "%d %d", width, rows
   }'
 }
 
-# 画一帧：`visible` 是已经升进画面的行数，1 行时只露头尖。
-#
-# 采样与命令行版 render() 完全一致：第 row 行取源图的
-#   [row·34/rows, (row+1)·34/rows) 这一段的首尾两个像素行，
-# 列按 width 等比映射。上下半块各拿一个像素，不做跨行平均——平均会把五官
-# 糊成横条，也是早先"发扁"的来由。
+# 第 visible 帧：先露光环；按显示行在源图里取上下两个像素。
 wunder_banner_frame() {
   awk -v visible="$1" -v width="$2" -v rows="$3" -v mode="$4" \
-    -v art_rows="$WUNDER_LOGO_ROWS" -v art_greys="$WUNDER_LOGO_GREYS" \
+    -v art_rows="$WUNDER_LOGO_ROWS" -v art_palette="$WUNDER_LOGO_PALETTE" \
     -v art_columns="$WUNDER_LOGO_COLUMNS" -v art_lines="$WUNDER_LOGO_LINES" '
-  # 灰度值只走中性灰：真彩写 38;2;v;v;v，256 色终端走 232-255 灰阶。
-  # 同色相邻格不重复发 SGR，慢终端（ssh、串口）也能流畅刷帧。
-  function paint_fg(value) {
-    if (value == last_fg) return ""
-    last_fg = value
-    if (mode == "rgb") return sprintf("%s[38;2;%d;%d;%dm", ESC, value, value, value)
-    return sprintf("%s[38;5;%dm", ESC, 232 + int(value * 23 / 255 + 0.5))
+  # 同色相邻格不重复发 SGR。-1 是透明哨兵，其余用 awk 的 1 起始下标。
+  function paint_fg(slot) {
+    if (slot == last_fg) return ""
+    last_fg = slot
+    return ESC "[38;" colour[slot] "m"
   }
-  function paint_bg(value) {
-    if (value == last_bg) return ""
-    last_bg = value
-    if (mode == "rgb") return sprintf("%s[48;2;%d;%d;%dm", ESC, value, value, value)
-    return sprintf("%s[48;5;%dm", ESC, 232 + int(value * 23 / 255 + 0.5))
+  function paint_bg(slot) {
+    if (slot == last_bg) return ""
+    last_bg = slot
+    return ESC "[48;" colour[slot] "m"
   }
-  # 源像素亮度；-1 表示透明。一行 hex 里每两个字符装上下两个像素。
-  function shade(x, y,   row, pair, hi, lo, slot) {
-    row = source[int(y / 2) + 1]
-    pair = substr(row, int(x) * 2 + 1, 2)
-    hi = index(HEX, substr(pair, 1, 1)) - 1
-    lo = index(HEX, substr(pair, 2, 1)) - 1
-    slot = (y % 2 == 0) ? hi : lo
-    if (slot < 0 || slot >= levels) return -1
-    return ladder[slot + 1] + 0
+  function shade(x, y,    pair, slot) {
+    pair = substr(source[y + 1], x * 2 + 1, 2)
+    slot = 16 * (index(HEX, substr(pair, 1, 1)) - 1) + index(HEX, substr(pair, 2, 1))
+    if (slot < 1 || slot > levels) return -1
+    return ansi_now ? slot : luminance[slot]
   }
   # 透明格必须回到默认背景：终端里空格也带着当前背景色，残留的背景会
   # 在轮廓右侧铺出一块灰底。
@@ -260,7 +244,7 @@ wunder_banner_frame() {
       if (top < 0) value = bottom
       else if (bottom < 0) value = top
       else value = int((top + bottom) / 2)
-      glyph = int(value * 9 / 255 + 0.5)
+      glyph = int(value * 9 / 255)
       return substr(RAMP, glyph + 1, 1)
     }
     if (mode == "plain") {
@@ -298,13 +282,20 @@ wunder_banner_frame() {
     HEX = "0123456789abcdef"
     RAMP = " .:-=+*#%@"
     ansi_now = (mode == "ascii" || mode == "plain") ? 0 : 1
-    levels = split(art_greys, ladder, " ")
+    levels = split(art_palette, palette, " ")
+    for (i = 1; i <= levels; i++) {
+      split(palette[i], rgb, ";")
+      luminance[i] = int(0.2126 * rgb[1] + 0.7152 * rgb[2] + 0.0722 * rgb[3] + 0.5)
+      if (luminance[i] < 48) luminance[i] = 48
+      cube = 16 + 36 * int(rgb[1]/51 + 0.5) + 6 * int(rgb[2]/51 + 0.5) + int(rgb[3]/51 + 0.5)
+      colour[i] = mode == "rgb" ? "2;" palette[i] : "5;" cube
+    }
     source_count = split(art_rows, source, " ")
     # 数据与声明对不上就别画：宁可只留标题，也不画一张错位的图。
     if (source_count < 2 || source_count != art_lines + 0 || levels < 2) exit 0
     if (art_columns + 0 < 4 || width + 0 < 1 || rows + 0 < 1) exit 0
     source_width = art_columns + 0
-    source_height = source_count * 2
+    source_height = source_count
     if (visible < 0) visible = 0
     if (visible > rows) visible = rows
     blank = rows - visible
@@ -355,7 +346,7 @@ wunder_banner() {
   if [ ! -t 1 ]; then
     mode=plain
   fi
-  if [ "$(wunder_banner_unicode)" -eq 0 ]; then
+  if [ -n "${NO_COLOR:-}" ] || [ "$(wunder_banner_unicode)" -eq 0 ]; then
     mode=ascii
   fi
 

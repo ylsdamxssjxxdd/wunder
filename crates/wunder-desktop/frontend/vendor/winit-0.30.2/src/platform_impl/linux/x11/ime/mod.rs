@@ -56,11 +56,6 @@ pub(crate) struct Ime {
     // The actual meat of this struct is boxed away, since it needs to have a fixed location in
     // memory so we can pass a pointer to it around.
     inner: Box<ImeInner>,
-    // The window that currently holds X focus. A context (re)created while its window is
-    // already focused must take IC focus immediately: the FocusIn that would normally call
-    // XSetICFocus may have arrived before the context existed, leaving IMEs (fcitx/sogou)
-    // detached after a blur/refocus cycle.
-    focused_window: Option<ffi::Window>,
 }
 
 impl Ime {
@@ -102,7 +97,7 @@ impl Ime {
                 result?;
             }
             inner.im = Some(input_method);
-            Ok(Ime { xconn, inner, focused_window: None })
+            Ok(Ime { xconn, inner })
         } else {
             Err(ImeCreationError::OpenFailure(Box::new(inner.potential_input_methods)))
         }
@@ -152,12 +147,8 @@ impl Ime {
         self.inner.contexts.insert(window, context);
         // If the window already holds X focus, the FocusIn that would set IC focus has
         // already passed; focus the fresh context now so the IME attaches immediately.
-        if self.focused_window == Some(window) {
-            if let Some(Some(context)) = self.inner.contexts.get_mut(&window) {
-                if context.is_allowed() {
-                    let _ = context.focus(&self.xconn);
-                }
-            }
+        if self.inner.focused_window == Some(window) {
+            let _ = self.inner.focus_current_context();
         }
         Ok(!self.is_destroyed())
     }
@@ -174,6 +165,9 @@ impl Ime {
     }
 
     pub fn remove_context(&mut self, window: ffi::Window) -> Result<bool, XError> {
+        if self.inner.focused_window == Some(window) {
+            self.inner.focused_window = None;
+        }
         if let Some(Some(context)) = self.inner.contexts.remove(&window) {
             unsafe {
                 self.inner.destroy_ic_if_necessary(context.ic)?;
@@ -185,24 +179,13 @@ impl Ime {
     }
 
     pub fn focus(&mut self, window: ffi::Window) -> Result<bool, XError> {
-        self.focused_window = Some(window);
-        if self.is_destroyed() {
-            return Ok(false);
-        }
-        if let Some(&mut Some(ref mut context)) = self.inner.contexts.get_mut(&window) {
-            if context.is_allowed() {
-                context.focus(&self.xconn).map(|_| true)
-            } else {
-                Ok(false)
-            }
-        } else {
-            Ok(false)
-        }
+        self.inner.focused_window = Some(window);
+        self.inner.focus_current_context()
     }
 
     pub fn unfocus(&mut self, window: ffi::Window) -> Result<bool, XError> {
-        if self.focused_window == Some(window) {
-            self.focused_window = None;
+        if self.inner.focused_window == Some(window) {
+            self.inner.focused_window = None;
         }
         if self.is_destroyed() {
             return Ok(false);
@@ -238,10 +221,10 @@ impl Ime {
             return;
         }
 
-        let window_focused = self.focused_window == Some(window);
+        let window_focused = self.inner.focused_window == Some(window);
         if let Some(&mut Some(ref mut context)) = self.inner.contexts.get_mut(&window) {
-            if allowed == context.is_allowed() {
-                if allowed && window_focused {
+            if allowed == context.requested() {
+                if context.is_allowed() && window_focused {
                     let _ = context.focus(&self.xconn);
                 }
                 return;

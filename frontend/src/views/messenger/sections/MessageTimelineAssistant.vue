@@ -86,7 +86,7 @@
     >
       <template v-if="isGreeting">
           <div class="timeline-greeting">
-            <!-- 与桌面版、安卓版同一枚 eva01 徽标：无底板，保留透明留白与完整轮廓。 -->
+            <!-- 与桌面版、安卓版同一枚心舰徽标：无底板，保留透明留白与完整轮廓。 -->
             <img
               class="timeline-greeting-mark"
               :src="greetingMarkUrl"
@@ -300,11 +300,10 @@ const props = defineProps<{
 const controller = props.controller;
 const translate = controller.t;
 const t = (key: string, params?: Record<string, unknown>): string => String(translate(key, params) ?? key);
-// 问候语左侧的 eva01 头部图标与桌面版、安卓版同源。按设备像素密度直接从
-// 512px 原图生成平滑素材，避免低分辨率网格和二次缩放损失细节。
+// 心舰徽标与桌面版、安卓版同源，按设备像素密度提供独立尺寸。
 const greetingMarkBase = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '/');
-const greetingMarkUrl = `${greetingMarkBase}eva01-mark.png`;
-const greetingMarkSrcset = `${greetingMarkUrl} 1x, ${greetingMarkBase}eva01-mark@2x.png 2x, ${greetingMarkBase}eva01-mark@3x.png 3x`;
+const greetingMarkUrl = `${greetingMarkBase}eva01-mark.png?v=c6`;
+const greetingMarkSrcset = `${greetingMarkUrl} 1x, ${greetingMarkBase}eva01-mark@2x.png?v=c6 2x, ${greetingMarkBase}eva01-mark@3x.png?v=c6 3x`;
 const chatStore = controller.chatStore;
 const message = computed<Record<string, any>>(() => props.item.message);
 
