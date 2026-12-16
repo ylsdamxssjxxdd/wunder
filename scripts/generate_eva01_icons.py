@@ -2,7 +2,7 @@
 """Build the C6 halo icon family. Keep existing eva01 filenames for distributors.
 
 Run from a checkout with Pillow: python scripts/generate_eva01_icons.py
-The four hand-tuned grids are authoritative; no proposal files are required.
+The four authoritative small grids (16, 20, 24, 32) are checked in; no proposal files are required.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ TRAY_SIZES = (16, 20, 24, 32)
 
 
 def render(size: int) -> Image.Image:
-    # Use the nearest hand-drawn grid above the target. Integer multiples stay
+    # Use the nearest authoritative grid above the target. Integer multiples stay
     # pixel-exact; fractional scales use Lanczos filtering to keep the halo intact.
     grid = next((n for n in (16, 20, 24, 32, 64, 128) if n >= size), 128)
     with Image.open(SOURCE / f"{grid}.png") as source:

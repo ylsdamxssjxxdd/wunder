@@ -38,7 +38,14 @@ BrandingText "Wunder Desktop Installer"
 ShowInstDetails show
 ShowUninstDetails show
 SetOverwrite on
-SetCompressor /SOLID ${PackCompression}
+AllowSkipFiles off
+; WriteUninstaller reads from the end of the data block. A solid stream
+; would decode even unselected/cached components just to reach it.
+!if "${PackCompression}" == "none"
+  SetCompress off
+!else
+  SetCompressor ${PackCompression}
+!endif
 !if "${PackCompression}" == "lzma"
   SetCompressorDictSize 8
 !endif
@@ -68,6 +75,7 @@ Var TaskSpec
 Var SelectedComponents
 Var UninstallComponents
 
+!include "install-steps.nsh"
 !include "components-page-vars.generated.nsh"
 
 Function NormalizePathEntry
@@ -89,15 +97,17 @@ Function NormalizePathEntry
   Exch $0
 FunctionEnd
 
-Function RefreshUserEnvironment
-  DetailPrint "正在刷新用户环境变量…"
-  System::Call 'user32::SendMessageTimeoutW(p ${HWND_BROADCAST}, i ${WM_WININICHANGE}, p 0, w "Environment", i 0x0002, i 500, p 0) p .r0'
-FunctionEnd
-
-Function un.RefreshUserEnvironment
-  DetailPrint "正在刷新用户环境变量…"
-  System::Call 'user32::SendMessageTimeoutW(p ${HWND_BROADCAST}, i ${WM_WININICHANGE}, p 0, w "Environment", i 0x0002, i 500, p 0) p .r0'
-FunctionEnd
+; HWND_BROADCAST applies the timeout per window. Notify only Explorer,
+; which supplies the environment to newly launched programs.
+!macro RefreshUserEnvironment
+  FindWindow $0 "Shell_TrayWnd"
+  ${If} $0 == 0
+    System::Call 'user32::GetShellWindow() p .r0'
+  ${EndIf}
+  ${If} $0 != 0
+    System::Call 'user32::SendMessageTimeoutW(p r0, i ${WM_WININICHANGE}, p 0, w "Environment", i 0x0002, i 300, p 0) p .r0'
+  ${EndIf}
+!macroend
 
 Function AddAppToUserPath
   Push "$INSTDIR\bin"
@@ -106,7 +116,9 @@ Function AddAppToUserPath
   ReadRegStr $R1 HKCU "Environment" "Path"
   StrLen $R2 $R1
   ${If} $R2 >= 1000
+    SetDetailsPrint both
     DetailPrint "用户 PATH 过长，未自动修改；请手动添加 $R0"
+    SetDetailsPrint none
     Return
   ${EndIf}
   StrCpy $R2 ";$R1;"
@@ -126,7 +138,7 @@ Function AddAppToUserPath
     ${EndIf}
   ${EndIf}
   WriteRegExpandStr HKCU "Environment" "Path" "$R1$R0"
-  Call RefreshUserEnvironment
+  !insertmacro RefreshUserEnvironment
 FunctionEnd
 
 Function un.RemoveAppFromUserPath
@@ -148,7 +160,7 @@ Function un.RemoveAppFromUserPath
   StrCpy $R4 $R4 "" 1
   StrCpy $R4 $R4 -1
   WriteRegExpandStr HKCU "Environment" "Path" "$R4"
-  Call un.RefreshUserEnvironment
+  !insertmacro RefreshUserEnvironment
 FunctionEnd
 
 !include "payload.generated.nsi"
@@ -208,6 +220,12 @@ Function .onInit
 !endif
 
   ${GetParameters} $R0
+  StrCpy $Repair ${BST_UNCHECKED}
+  ClearErrors
+  ${GetOptions} $R0 "/REPAIR" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Repair ${BST_CHECKED}
+  ${EndIf}
   ClearErrors
   ${GetOptions} $R0 "/DIR=" $R1
   ${IfNot} ${Errors}
@@ -229,6 +247,7 @@ Function .onInit
 FunctionEnd
 
 Section "-Finalize"
+  !insertmacro BeginStep inventory "保存组件记录和启动脚本"
   CreateDirectory "$INSTDIR\bin"
   StrCpy $SelectedComponents ""
   Call AppendSelectedComponents
@@ -242,24 +261,35 @@ Section "-Finalize"
   ClearErrors
   Call MergeInstalledComponents
   FileOpen $0 "$INSTDIR\bin\wunder-install-components.txt" w
+  IfErrors metadata_error
   FileWrite $0 "$SelectedComponents"
   FileClose $0
+  IfErrors metadata_error
 
   SectionGetFlags ${SEC_DESKTOP} $0
   IntOp $0 $0 & ${SF_SELECTED}
   ${If} $0 != 0
     FileOpen $0 "$INSTDIR\bin\desktop.cmd" w
+    IfErrors metadata_error
     FileWrite $0 '@echo off$\r$\nstart "" "%~dp0wunder-desktop.exe" %*$\r$\n'
     FileClose $0
+    IfErrors metadata_error
   ${EndIf}
+  Call FinishStep
 
   SectionGetFlags ${SEC_CLI} $0
   IntOp $0 $0 & ${SF_SELECTED}
   ${If} $0 != 0
+    !insertmacro BeginStep path "更新用户 PATH"
     Call AddAppToUserPath
+    Call FinishStep
   ${EndIf}
 
+  !insertmacro BeginStep uninstaller "写入卸载程序"
   WriteUninstaller "$INSTDIR\unins000.exe"
+  IfErrors metadata_error
+  Call FinishStep
+  !insertmacro BeginStep registry "登记卸载信息"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Wunder" "DisplayName" "心舰 Wunder ${AppVersion}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Wunder" "DisplayVersion" "${AppVersion}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Wunder" "Publisher" "wunder"
@@ -269,8 +299,27 @@ Section "-Finalize"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Wunder" "QuietUninstallString" '"$INSTDIR\unins000.exe" /S'
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Wunder" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Wunder" "NoRepair" 1
+  IfErrors metadata_error
+  Call FinishStep
+  !insertmacro BeginStep shortcuts "更新快捷方式"
   CreateDirectory "$SMPROGRAMS\心舰"
+  SetOutPath "$INSTDIR"
   CreateShortCut "$SMPROGRAMS\心舰\卸载心舰.lnk" "$INSTDIR\unins000.exe"
+  ${If} ${SectionIsSelected} ${SEC_DESKTOP}
+    CreateShortCut "$DESKTOP\wunder 桌面版.lnk" "$INSTDIR\bin\wunder-desktop.exe"
+    CreateShortCut "$SMPROGRAMS\心舰\wunder 桌面版.lnk" "$INSTDIR\bin\wunder-desktop.exe"
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SEC_CLI}
+    SetOutPath "$INSTDIR\workspace"
+    CreateShortCut "$SMPROGRAMS\心舰\wunder 命令行.lnk" "$INSTDIR\bin\wunder-cli.exe"
+  ${EndIf}
+  Call FinishStep
+  Call FinishInstall
+  Goto finalize_done
+metadata_error:
+  MessageBox MB_ICONSTOP|MB_OK "$StepLabel 失败，请检查目录权限和磁盘空间后重试。" /SD IDOK
+  Abort
+finalize_done:
 SectionEnd
 
 Function un.onInit

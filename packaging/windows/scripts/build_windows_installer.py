@@ -17,6 +17,11 @@ from pathlib import Path
 
 COMPONENT_ORDER = ("python", "node", "git", "bash", "rg", "ffmpeg", "7zip", "powershell", "browser")
 TASK_NAMES = {"7zip": "sevenzip"}
+COMPONENT_ENTRIES = {
+    "python": "python.exe", "node": "node.exe", "git": "cmd/git.exe",
+    "bash": "bin/bash.exe", "rg": "rg.exe", "ffmpeg": "bin/ffmpeg.exe",
+    "7zip": "7z.exe", "powershell": "pwsh.exe", "browser": "chrome-win/chrome.exe",
+}
 ARCH_SETTINGS = {
     "win7-x86": {
         "machine": 0x014C,
@@ -47,6 +52,23 @@ def sha256_file(path):
         for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def component_identity(root, name):
+    """Hash installed names and bytes, not ZIP order, timestamps or version labels."""
+    paths = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+    if not paths:
+        fail("empty component: " + name)
+    digest = hashlib.sha256()
+    for relative in paths:
+        if relative.lower() == ".wunder-install.sha256":
+            fail("reserved installer marker in " + name)
+        digest.update(relative.encode("utf-8") + b"\0")
+        digest.update(bytes.fromhex(sha256_file(root / relative)))
+    entry = COMPONENT_ENTRIES[name]
+    if entry not in paths:
+        entry = paths[0]
+    return digest.hexdigest(), entry, (root / entry).stat().st_size
 
 
 def read_app_version(path):
@@ -209,7 +231,8 @@ def windows_switch_cleanup():
         ])
     lines.extend(['  Goto keep_windows_runtime', 'switch_windows_runtime:'])
     binaries = (r"bin\wunder-desktop.exe", r"bin\wunder-cli.exe")
-    for relative in (*binaries, r"opt\supplement.json", r"bin\wunder-install-components.txt"):
+    for relative in (*binaries, *(path + ".sha256" for path in binaries),
+                     r"opt\supplement.json", r"bin\wunder-install-components.txt"):
         lines.append(r'  Delete "$INSTDIR\%s"' % relative)
     for component in COMPONENT_ORDER:
         lines.append(r'  RMDir /r "$INSTDIR\opt\%s"' % component)
@@ -227,7 +250,8 @@ def windows_switch_cleanup():
     return lines
 
 
-def write_generated_files(stage_root, labels, core, supplement_root, version, available, sizes, metadata):
+def write_generated_files(stage_root, labels, core, supplement_root, version, available, sizes, metadata,
+                          identities):
     names = ("desktop", "cli") + tuple(available)
     task_lines = []
     for name in names:
@@ -309,20 +333,22 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
     page_items = [name for name in names]
     page_lines = [
         'Function ComponentsPageCreate',
-        '  !insertmacro MUI_HEADER_TEXT "选择组件" "默认全部勾选，可用“全选 / 取消全选”一键切换，也可逐项调整。"',
+        '  !insertmacro MUI_HEADER_TEXT "选择组件" "默认跳过未变化的组件。如需恢复丢失或损坏的文件，请勾选修复安装。"',
         '  nsDialogs::Create 1018',
         '  Pop $0',
         '  ${If} $0 == error',
         '    Abort',
         '  ${EndIf}',
-        '  ${NSD_CreateCheckbox} 0u 0u 100% 12u "全选 / 取消全选"',
+        '  ${NSD_CreateCheckbox} 0 0 40% 9% "全选 / 取消全选"',
         '  Pop $UiChkAll',
         '  ${NSD_OnClick} $UiChkAll ComponentsPageSelectAllClick',
+        '  ${NSD_CreateCheckbox} 41% 0 59% 9% "修复安装（重装所选组件）"',
+        '  Pop $UiRepair',
+        '  ${NSD_SetState} $UiRepair $Repair',
     ]
-    offset = 13
     for index, name in enumerate(page_items):
         page_lines.extend([
-            '  ${NSD_CreateCheckbox} 0u %du 100%% 11u %s' % (offset, nsis_quote(component_labels[name])),
+            '  ${NSD_CreateCheckbox} 0 %d%% 100%% 9%% %s' % (10 + 9 * index, nsis_quote(component_labels[name])),
             '  Pop $UiChk%d' % index,
             '  ${NSD_OnClick} $UiChk%d ComponentsPageItemClick' % index,
             '  SectionGetFlags ${%s} $0' % section_name(name),
@@ -331,7 +357,6 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
             '    ${NSD_Check} $UiChk%d' % index,
             '  ${EndIf}',
         ])
-        offset += 11
     page_lines.extend([
         '  Call ComponentsPageSyncSelectAll',
         '  nsDialogs::Show',
@@ -392,6 +417,7 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
         'FunctionEnd',
         '',
         'Function ComponentsPageLeave',
+        '  ${NSD_GetState} $UiRepair $Repair',
         '  Call ComponentsPageApplySelection',
         'FunctionEnd',
     ])
@@ -415,7 +441,8 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
 
     lines = [
         'Section "-Prepare"',
-        '  SetOutPath "$INSTDIR"',
+        '  Call StartInstall',
+        '  !insertmacro BeginStep prepare "准备安装目录"',
         *windows_switch_cleanup(),
         '  Delete "$INSTDIR\\bin\\wunder.exe"',
         '  RMDir /r "$INSTDIR\\bin\\resources"',
@@ -427,47 +454,46 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
     lines.extend([
         '  SetOutPath "$INSTDIR"',
         "  File %s" % nsis_quote(core / ".wunder-home"),
+        '  Call FinishStep',
         "SectionEnd",
         "",
     ])
-    for name in ("desktop", "cli"):
-        executable = "wunder-%s.exe" % name
-        label = component_labels[name]
+    for name in names:
+        label = nsis_quote(component_labels[name])
+        digest, entry, size = identities[name]
+        supplement = name in available
+        base = "opt\\" + name if supplement else "bin"
+        marker = ".wunder-install.sha256" if supplement else entry + ".sha256"
+        probe = nsis_quote(entry.replace("/", "\\"))
         lines.extend([
-            "Section %s %s" % (nsis_quote(label), section_name(name)),
-            '  SetOutPath "$INSTDIR\\bin"',
-            "  File %s" % nsis_quote(core / executable),
-            '  CreateDirectory "$SMPROGRAMS\\心舰"',
+            "Section %s %s" % (label, section_name(name)),
+            "  !insertmacro BeginStep %s %s" % (name, label),
+            '  StrCpy $Marker "$INSTDIR\\%s\\%s"' % (base, marker),
+            '  StrCpy $Probe %s' % probe,
+            '  StrCpy $Probe "$INSTDIR\\%s\\$Probe"' % base,
+            '  StrCpy $ProbeBytes %d' % size,
+            '  StrCpy $Digest "%s"' % digest,
+            '  Call CheckComponent',
+            '  ${If} $StepAction != "skipped"',
         ])
-        if name == "desktop":
+        if supplement:
             lines.extend([
-                '  SetOutPath "$INSTDIR"',
-                '  CreateShortCut "$DESKTOP\\wunder 桌面版.lnk" "$INSTDIR\\bin\\wunder-desktop.exe"',
-                '  CreateShortCut "$SMPROGRAMS\\心舰\\wunder 桌面版.lnk" "$INSTDIR\\bin\\wunder-desktop.exe"',
+                '    RMDir /r "$INSTDIR\\%s"' % base,
+                '    ${If} ${Errors}',
+                '      Call ComponentFailed',
+                '    ${EndIf}',
+                '    SetOutPath "$INSTDIR\\%s"' % base,
+                '    File /r %s' % nsis_quote(supplement_root / "opt" / name / "*"),
             ])
         else:
             lines.extend([
-                '  CreateDirectory "$INSTDIR\\workspace"',
-                '  SetOutPath "$INSTDIR\\workspace"',
-                '  CreateShortCut "$SMPROGRAMS\\心舰\\wunder 命令行.lnk" "$INSTDIR\\bin\\wunder-cli.exe"',
+                '    SetOutPath "$INSTDIR\\bin"',
+                '    File %s' % nsis_quote(core / entry),
             ])
-        lines.extend(["SectionEnd", ""])
-    for name in available:
-        task = task_name(name)
-        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", task):
-            fail("NSIS 任务名必须以字母或下划线开头，请为组件 %s 配置 TASK_NAMES" % name)
-        label = component_labels[name]
-        root = supplement_root / "opt" / name
         lines.extend([
-            "Section %s %s" % (nsis_quote(label), section_name(name)),
-            "  ClearErrors",
-            '  RMDir /r "$INSTDIR\\opt\\%s"' % name,
-            "  IfErrors 0 component_%s_files" % task,
-            '    MessageBox MB_ICONSTOP|MB_OK "无法清空目录：$INSTDIR\\opt\\%s。请关闭正在使用该组件的程序后重试。" /SD IDOK' % name,
-            "    Abort",
-            "component_%s_files:" % task,
-            '  SetOutPath "$INSTDIR\\opt\\%s"' % name,
-            "  File /r %s" % nsis_quote(root / "*"),
+            '    Call CommitComponent',
+            '  ${EndIf}',
+            '  Call FinishStep',
             "SectionEnd",
             "",
         ])
@@ -594,9 +620,17 @@ def main():
         if ((metadata or {}).get("7zip") or {}).get("bundled") and files["7zip"] == 0:
             fail("补充包元数据声明 7-Zip 已打包，但归档里缺少 opt/7zip/7z.exe: " + str(args.supplement))
 
+    identities = {}
+    for name in ("desktop", "cli"):
+        path = core / ("wunder-%s.exe" % name)
+        identities[name] = sha256_file(path), path.name, path.stat().st_size
+    for name in available:
+        identities[name] = component_identity(supplement_root / "opt" / name, name)
+
     labels = json.loads((installer_root / "component-labels.json").read_text(encoding="utf-8"))
-    write_generated_files(stage_root, labels, core, supplement_root, version, available, sizes, metadata)
-    for name in ("wunder.nsi",):
+    write_generated_files(stage_root, labels, core, supplement_root, version, available, sizes, metadata,
+                          identities)
+    for name in ("wunder.nsi", "install-steps.nsh"):
         shutil.copy2(str(installer_root / name), str(stage_root / name))
     for name in ("eva01-head.ico", "wizard-banner.bmp"):
         shutil.copy2(str(repo_root / "images" / name), str(stage_root / name))
@@ -629,6 +663,7 @@ def main():
         components.append({
             "name": name,
             "version": component_version(metadata, name),
+            "sha256": identities[name][0],
             "bytes": sizes[name],
             "files": files[name],
             "defaultSelected": True,
@@ -642,7 +677,8 @@ def main():
             "file": path.name,
             "directory": path.is_dir(),
             "bytes": None if path.is_dir() else path.stat().st_size,
-            "sha256": None if path.is_dir() else sha256_file(path),
+            "sha256": identities[role][0] if role in identities else (
+                None if path.is_dir() else sha256_file(path)),
         }
         inputs.append(item)
     manifest = {

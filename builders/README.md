@@ -141,7 +141,7 @@ bash build.sh pack -a win7
 
 Linux 两条 `pack` 和 Win7 的 Python 入口都会自动读取离线缓存补充包；产物分别位于 `target/installer/dist/linux-x64/`、`linux-arm64/`、`win7-x86/`。Win7 不需要 Wine/QEMU，Linux `.run` 不需要 NSIS。
 
-安装器默认目录为 `%USERPROFILE%\.wunder`（Windows）或 `~/.wunder`（Linux）；Windows 安装向导可改到任意可写目录，Linux 用 `--home=PATH` 指定（交互模式只有一屏组件选择，回车即开始安装）。安装根会写入 `.wunder-home` 标记，桌面版和命令行在启动最早期把 `WUNDER_HOME` 指向该根，因此配置、会话、工作区、日志、数据库和 `opt/` 补充组件都会跟着迁移；显式设置的非空 `WUNDER_HOME` 仍然优先。补充组件默认全选；Windows 组件页只显示勾选项，不显示安装类型或右侧描述。选中已存在的组件会直接清空并覆盖对应 `opt/<component>`，不询问是否覆盖，用户数据不会删除。
+安装器默认目录为 `%USERPROFILE%\.wunder`（Windows）或 `~/.wunder`（Linux）；Windows 安装向导可改到任意可写目录，Linux 用 `--home=PATH` 指定（交互模式只有一屏组件选择，回车即开始安装）。安装根会写入 `.wunder-home` 标记，桌面版和命令行在启动最早期把 `WUNDER_HOME` 指向该根，因此配置、会话、工作区、日志、数据库和 `opt/` 补充组件都会跟着迁移；显式设置的非空 `WUNDER_HOME` 仍然优先。补充组件默认全选；Windows 组件页只显示勾选项，不显示安装类型或右侧描述。Windows 同架构升级默认按内容指纹跳过未变化的组件；勾选“修复安装”或加 `/REPAIR` 可强制重装所选组件。需要重装的补充组件会清空并替换 `opt/<component>`。安装阶段耗时见安装根的 `logs/installer-timing.log`。
 
 ## CI 发布
 

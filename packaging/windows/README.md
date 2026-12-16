@@ -19,7 +19,8 @@
 - `build.bat pack -a win7-x86` / `-a win10-x64` 分别生成单文件 `wunder-desktop-<版本>-win7-x86-setup.exe` 与 `wunder-desktop-<版本>-win10-x64-setup.exe`；安装向导把程序本体也作为可勾选项：wunder 桌面版与 wunder 命令行默认勾选，不勾则不安装对应的 `wunder-desktop.exe`/`wunder-cli.exe`，因此可以只装补充组件。补充组件（Python/Node/Git/Bash/ripgrep/FFmpeg/7-Zip/PowerShell，Win7 另含内置浏览器）默认勾选，一次安装即得完整运行环境；不需要的项可逐条取消。勾选桌面版即自动创建开始菜单与桌面快捷方式（不再单列“桌面快捷方式”任务）。组件页只显示勾选项，不显示安装类型或右侧描述；默认全部勾选，顶部提供“全选 / 取消全选”复选框，可一键全选或全部取消，也可按需逐项取消。
 - 安装向导允许改安装目录，默认 `%USERPROFILE%\.wunder`。安装根会写入 `.wunder-home`，桌面版和命令行启动时以该根作为 `WUNDER_HOME`；显式设置的非空 `WUNDER_HOME` 优先。
 - 安装目录同时保存配置、会话、工作区、日志和 `opt/` 补充组件；迁移时复制整个安装根。
-- 选中已存在的组件时，安装器先清空对应 `opt/<component>`，再写入新版本；本次未勾选的组件不会被删除或覆盖，组件记录会与已安装记录合并，卸载时仍会一并清理。Win7 x86 和 Win10 x64 在同一目录互相覆盖时，切换架构会清理旧版程序和托管组件，保留 `config`、`data`、`workspace`、`logs` 等用户数据。
+- 同架构升级默认跳过未变化的桌面版、命令行和补充组件。旧版没有指纹时，首次升级会重装所选项。只有需要重装的补充组件才会清空对应的 `opt/<component>`。未勾选的组件保留，卸载清单合并新旧记录。Win7 x86 和 Win10 x64 互相覆盖时仍清理旧架构程序和托管组件，保留 `config`、`data`、`workspace`、`logs` 等用户数据。
+- **修复安装**默认关闭，独立于“全选”。恢复缺失或损坏的文件时，只勾选受影响的组件并开启修复。修复会整目录替换所选补充组件，其中自行加入的文件也会清除。
 - 勾选命令行时，安装完成后 `{安装根}\bin` 会加入当前用户 `PATH`（重复安装不重复追加，卸载时只移除这一项）。新开终端可直接运行 `wunder-cli`；`desktop` 启动桌面版，`wunder-desktop` 也可直接运行。
 - 开始菜单使用统一名称：wunder 桌面版与 wunder 命令行；桌面快捷方式随勾选“桌面版”自动创建；卸载入口仍为“卸载心舰”。
 - 卸载器移除 `bin`、`.wunder-home`、安装时选择的组件目录和安装器写入的用户 `PATH` 项，保留用户数据。
@@ -48,8 +49,14 @@ wunder-desktop-<版本>-win10-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORES
 - `/SILENT` 与 `/VERYSILENT` 都执行完全无界面安装；也支持 NSIS 原生的 `/S`。`/SUPPRESSMSGBOXES`、`/NORESTART` 可继续保留在既有部署命令中。
 - 安装目录用 `/DIR=` 指定；NSIS 原生形式为 `/D=D:\wunder`（按 NSIS 约定必须放在所有参数最后，且不加引号）。
 - 组件用 `/TASKS=` 指定，任务名与向导勾选项一致（`desktop`、`cli`、`python`、`node`、`git`、`bash`、`rg`、`ffmpeg`、`sevenzip`、`powershell`、`browser`），例如 `/TASKS="desktop,cli,powershell,sevenzip"`；不传时按向导默认勾选（桌面版、命令行与全部补充组件）。为兼容既有部署脚本，`7zip` 的任务名仍为 `sevenzip`，安装目录仍是 `opt/7zip`。
-- 已安装的补充组件按本次勾选结果直接清空并覆盖，不显示覆盖确认；未勾选的组件不会写入。组件目录被占用等致命错误会中止安装并返回非零退出码。
+- `/REPAIR` 强制重装本次选中的组件，例如 `/S /REPAIR /TASKS=python` 只修复 Python。不传 `/TASKS` 则修复全部默认组件。组件目录被占用等致命错误会中止安装并返回非零退出码。
 - 卸载器同样支持静默：`unins000.exe /S`（也兼容 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`）。卸载只移除安装内容与安装器写入的 PATH，保留配置、会话、工作区等用户数据。
+
+## 增量安装与耗时定位
+
+- 打包时对桌面版、命令行分别取文件 SHA-256；补充组件按相对路径排序，对每个路径（UTF-8、`/` 分隔、NUL 结尾）和文件 SHA-256 原始字节连续哈希。结果见产物清单的 `inputs[].sha256` 和 `components[].sha256`。
+- 安装器核对上次成功安装的记录（`bin/*.exe.sha256` 或 `opt/<component>/.wunder-install.sha256`）、架构和入口文件的大小、修改时间。记录缺失或不符时重新安装。为避免重读上万个文件，不逐个验证本地内容；非入口文件损坏时请使用修复安装。
+- 界面按阶段显示结果和耗时。普通、静默安装都在安装根 `logs/installer-timing.log` 记录最近一次安装。`begin` 后是阶段名，结束行给出结果和毫秒数；卡住时看最后一条 `begin`。`inventory`、`path`、`uninstaller`、`registry`、`shortcuts` 分别表示组件记录和启动脚本、用户 PATH、卸载程序、注册表和快捷方式。`total` 从准备安装目录开始，不含启动校验和向导选择。
 
 ## 安装器打包
 
@@ -70,7 +77,7 @@ bash build.sh pack -a win7-x86
 
 输入默认从 `target/frontend-slint/dist/<target>`（或 `target/slint/dist/<target>`）、`target/cli/dist/<target>`、`dist/<target>`、`target/installer/payload/<target>` 和补充包构建目录查找；也可以用 `-Desktop`、`-Cli`、`-Supplement` 显式指定。产物在 `target/installer/dist/<target>/`，同时生成 `.sha256` 和 `.manifest.json`。`-CoreOnly` 用于快速验证核心安装器。
 
-打包需要 Python 3 与 NSIS 3。可用 `-Makensis` 或 `WUNDER_MAKENSIS` 指定编译器；未指定时依次查找 `$WUNDER_OFFLINE_ROOT/tools/nsis/makensis`、PATH 和 Windows 标准安装目录。`-Compression` 支持 `lzma`（默认，8 MB 字典）、`zlib`、`bzip2`、`none`。默认完整 Win7 包实测约 339 MB；`zlib` 组包和解压更快，但包体更大。
+打包需要 Python 3 与 NSIS 3。可用 `-Makensis` 或 `WUNDER_MAKENSIS` 指定编译器；未指定时依次查找 `$WUNDER_OFFLINE_ROOT/tools/nsis/makensis`、PATH 和 Windows 标准安装目录。`-Compression` 支持 `lzma`（默认，8 MB 字典）、`zlib`、`bzip2`、`none`。使用非固实压缩，包体通常略大，但读取后续组件和卸载器时无需解压已跳过的文件。
 
 Linux x86_64 与 ARM64 直接运行原生 `makensis`，不需要 Wine 或 QEMU。Windows 的 `build_windows_installer.ps1` 与 Linux 共用 `packaging/windows/scripts/build_windows_installer.py`，保证组件清单、产物名、清单和校验和逻辑一致。未传 `--supplement` 时会读取 `$WUNDER_OFFLINE_ROOT/supplement-prebuilt/win7-ia32/` 或 `win10-x64/` 下的缓存包。NSIS 的 `File /r` 会递归收集点目录与点文件，`numpy/.libs`、`scipy/.libs`、`_rels/.rels` 等均随所属组件安装，不再需要额外的通配符补丁。
 
