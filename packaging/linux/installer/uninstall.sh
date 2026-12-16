@@ -100,7 +100,7 @@ rm -rf -- "$HOME_DIR/bin"
 rm -rf -- "$HOME_DIR/app/desktop"
 rmdir "$HOME_DIR/app" 2>/dev/null || true
 rm -f -- "$HOME_DIR/.wunder-home"
-rm -f -- "$HOME_DIR/images/eva01-head.png" "$HOME_DIR/images/pupa.png" "$HOME_DIR/images/wunder.png"
+rm -f -- "$HOME_DIR/images/eva01-head.png" "$HOME_DIR"/images/eva01-head-*.png "$HOME_DIR/images/pupa.png" "$HOME_DIR/images/wunder.png"
 rmdir "$HOME_DIR/images" 2>/dev/null || true
 
 echo "已卸载心舰的桌面版、命令行和安装时选择的补充组件。"

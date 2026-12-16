@@ -6,7 +6,7 @@
 - 唯一外层框架：转写区 / 弹层带 / 欢迎横幅带 / 活动行 / 输入区
 - 语义由命名色 + 字重修饰承载：Cyan/Green/Red/Yellow/Magenta + BOLD/DIM/REVERSED/UNDERLINED/CROSSED_OUT/ITALIC
 - 双语界面（zh/en）；NO_COLOR 时保留修饰与布局，具体降级以实际函数为准
-- 欢迎画使用心舰天使光环的像素色板；真彩终端采用彩色半块字符，`NO_COLOR` 下用 ASCII 明暗字符。
+- 欢迎画使用心舰天使光环的灰度像素色板；真彩终端采用灰阶半块字符，`NO_COLOR` 下用 ASCII 明暗字符。
 - 更新日期：2026-11-15
 
 ## 文件

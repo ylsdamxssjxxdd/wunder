@@ -459,11 +459,22 @@ if [ -n "$SYSTEM_BIN" ]; then
   fi
 fi
 
+icon_hash=""
 if [ -f "$PAYLOAD_DIR/eva01-head.png" ]; then
   mkdir -p "$HOME_DIR/images"
   cp -f -- "$PAYLOAD_DIR/eva01-head.png" "$HOME_DIR/images/eva01-head.png"
   # Older installers wrote the pupa image under this name; drop it on upgrade.
   rm -f -- "$HOME_DIR/images/pupa.png"
+  # GNOME Shell caches app icons by file path. Keep a content-addressed copy so
+  # a redesigned logo gets a new path and refreshes the dock/menu icon instead
+  # of reusing the stale texture stored for the old eva01-head.png.
+  if command -v sha256sum >/dev/null 2>&1; then
+    icon_hash=$(sha256sum "$HOME_DIR/images/eva01-head.png" | awk '{print substr($1, 1, 12)}')
+  fi
+  if [ -n "$icon_hash" ]; then
+    rm -f -- "$HOME_DIR"/images/eva01-head-*.png
+    cp -f -- "$HOME_DIR/images/eva01-head.png" "$HOME_DIR/images/eva01-head-$icon_hash.png"
+  fi
 fi
 progress_stage 45 "配置命令与桌面入口"
 
@@ -531,6 +542,9 @@ data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 if [ "$DESKTOP_ENTRY" -eq 1 ] || [ "$DESKTOP_ICON" -eq 1 ]; then
   escaped_exec=$(printf '%s' "$HOME_DIR/bin/wunder-desktop" | sed 's/\\/\\\\/g; s/"/\\"/g')
   icon="$HOME_DIR/images/eva01-head.png"
+  if [ -n "${icon_hash:-}" ] && [ -f "$HOME_DIR/images/eva01-head-$icon_hash.png" ]; then
+    icon="$HOME_DIR/images/eva01-head-$icon_hash.png"
+  fi
   [ -f "$icon" ] || icon="$HOME_DIR/images/wunder.png"
   [ -f "$icon" ] || icon="wunder"
 

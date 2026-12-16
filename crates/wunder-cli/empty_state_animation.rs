@@ -1,13 +1,13 @@
-//! Welcome avatar: the C6 angel-halo icon painted in truecolour half-blocks
+//! Welcome avatar: the C6 angel-halo icon painted in greyscale half-blocks
 //! under the brand header of a fresh thread. The wording keeps the terminal's
 //! left margin like any other CLI output; only the relief is centred on the
 //! terminal axis.
 //!
-//! The pixel data in `welcome_logo_art.rs` keeps the sprite palette (dark
-//! outline, purple wings and towers, gold halo, orange/gold core, crimson
-//! accents), so the icon keeps its identity in truecolour terminals. Terminals
-//! with `NO_COLOR` set fall back to a luminance ramp of ASCII glyphs, which
-//! keeps the silhouette readable without any escape codes.
+//! The pixel data in `welcome_logo_art.rs` is a neutral grey ladder derived
+//! from the sprite's luminance, so the relief stays black-and-white in
+//! truecolour terminals and keeps its shape. Terminals with `NO_COLOR` set
+//! fall back to a luminance ramp of ASCII glyphs, which keeps the silhouette
+//! readable without any escape codes.
 //!
 //! The relief is sampled per *cell*, not per character: a cell is one pixel
 //! wide and two pixels tall, and how tall it is in real pixels depends on the
@@ -398,7 +398,7 @@ fn rgb_colour(rgb: [u8; 3]) -> Color {
     Color::Rgb(rgb[0], rgb[1], rgb[2])
 }
 
-/// Perceived brightness of a sprite colour, floored so the dark purple outline
+/// Perceived brightness of a sprite colour, floored so the dark outline
 /// still shows as a glyph on a dark terminal in the `NO_COLOR` ramp.
 fn luminance(rgb: [u8; 3]) -> u8 {
     let value =
@@ -406,7 +406,7 @@ fn luminance(rgb: [u8; 3]) -> u8 {
     value.round().clamp(48.0, 255.0) as u8
 }
 
-/// Truecolour value of one source pixel; `None` is the transparent slot.
+/// Grey value of one source pixel; `None` is the transparent slot.
 fn shade(x: usize, y: usize) -> Option<[u8; 3]> {
     let row = welcome_logo_art::ROWS[y].as_bytes();
     let index = (hex_nibble(row[x * 2]) << 4) | hex_nibble(row[x * 2 + 1]);
@@ -538,47 +538,33 @@ mod tests {
     }
 
     #[test]
-    fn every_visible_cell_uses_the_c6_palette() {
-        let palette: Vec<[u8; 3]> = welcome_logo_art::PALETTE.to_vec();
-        let mut has_purple = false;
-        let mut has_gold = false;
-        let mut has_warm_core = false;
+    fn every_visible_cell_uses_only_neutral_grey() {
+        let mut painted = 0usize;
         for line in render(40, 20, true, None) {
             for span in line.spans {
                 for colour in [span.style.fg, span.style.bg].into_iter().flatten() {
                     match colour {
                         Color::Rgb(red, green, blue) => {
-                            assert!(
-                                palette.contains(&[red, green, blue]),
-                                "colour outside the generated palette"
+                            assert_eq!(
+                                (red, green, blue),
+                                (red, red, red),
+                                "the banner must stay black-and-white"
                             );
-                            has_purple |= i32::from(blue) > i32::from(red) + 20 && red < 200;
-                            has_gold |= red > 240 && green > 180 && blue < 180;
-                            has_warm_core |= red > 180 && green < 130 && blue < 100;
+                            painted += 1;
                         }
                         other => panic!("unexpected colour {other:?}"),
                     }
                 }
             }
         }
-        assert!(has_purple, "purple wings/towers must be painted");
-        assert!(has_gold, "gold halo/core must be painted");
-        assert!(has_warm_core, "warm core accents must be painted");
+        assert!(painted > 100, "the relief should paint real cells");
     }
 
     #[test]
-    fn the_palette_keeps_c6_purple_gold_and_core_colours() {
-        let mut has_purple = false;
-        let mut has_gold = false;
-        let mut has_warm_core = false;
+    fn the_palette_is_a_neutral_grey_ladder() {
         for [red, green, blue] in welcome_logo_art::PALETTE {
-            has_purple |= i32::from(blue) > i32::from(red) + 20 && red < 200;
-            has_gold |= red > 240 && green > 180 && blue < 180;
-            has_warm_core |= red > 180 && green < 130 && blue < 100;
+            assert_eq!((red, green, blue), (red, red, red));
         }
-        assert!(has_purple, "purple slot missing");
-        assert!(has_gold, "gold slot missing");
-        assert!(has_warm_core, "warm core slot missing");
         for row in welcome_logo_art::ROWS {
             assert_eq!(row.len(), welcome_logo_art::SOURCE_WIDTH * 2);
         }
@@ -587,7 +573,7 @@ mod tests {
     #[test]
     fn a_tight_terminal_still_shows_the_halo() {
         // At the 24-column minimum the sprite is downsampled with the same
-        // source mapping; the top row must still carry the gold halo.
+        // source mapping; the top row must still carry the halo.
         let lines = render(24, 12, true, None);
         assert!(
             lines[0]
