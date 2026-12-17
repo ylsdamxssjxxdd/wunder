@@ -14,10 +14,12 @@ ARCH=$(cat "$PAYLOAD_DIR/arch" 2>/dev/null || echo "unknown")
 HOME_DIR="${WUNDER_HOME:-$HOME/.wunder}"
 COMPONENTS_FILE="$PAYLOAD_DIR/components.txt"
 SELECTED_FILE="$PAYLOAD_DIR/../.selected"
+PENDING_FILE="$PAYLOAD_DIR/../.pending"
 COMPONENTS_GIVEN=0
 COMPONENTS_ARG=""
 DESKTOP_ENTRY=1
 DESKTOP_ICON=1
+REPAIR=0
 
 die() {
   # 进度行还开着时先把光标移到行首下一行，免得错误信息粘在进度条后面。
@@ -45,6 +47,7 @@ usage() {
 
   --home=PATH          改安装目录（配置、会话、工作区也放在这里），默认 ~/.wunder
       --components=LIST 高级用法：只安装列出的补充组件，逗号分隔，例如 python,git
+      --repair             强制重装选中的补充组件，忽略“未变化跳过”
       --no-desktop-entry   不创建应用菜单项
       --no-desktop-icon    不在桌面创建启动图标
       --no-progress        不显示进度条（设置 NO_COLOR 或重定向到文件时自动关闭）
@@ -100,6 +103,41 @@ component_path() {
 
 component_bytes() {
   awk -F'|' -v key="$1" '$1 == key { print $5; exit }' "$COMPONENTS_FILE"
+}
+
+component_sha256() {
+  awk -F'|' -v key="$1" '$1 == key { print $7; exit }' "$COMPONENTS_FILE"
+}
+
+component_entry() {
+  awk -F'|' -v key="$1" '$1 == key { print $8; exit }' "$COMPONENTS_FILE"
+}
+
+component_entry_bytes() {
+  awk -F'|' -v key="$1" '$1 == key { print $9; exit }' "$COMPONENTS_FILE"
+}
+
+# A component is unchanged when the marker written after its last install
+# matches the packed identity and its entry file still has the same size and
+# mtime. Like the Windows installer, this avoids rereading thousands of files;
+# use --repair when a non-entry file may be damaged.
+component_skippable() {
+  [ "$REPAIR" -eq 0 ] || return 1
+  skip_key=$1
+  skip_path=$(component_path "$skip_key")
+  skip_entry=$(component_entry "$skip_key")
+  skip_digest=$(component_sha256 "$skip_key")
+  skip_bytes=$(component_entry_bytes "$skip_key")
+  [ -n "$skip_path" ] && [ -n "$skip_entry" ] && [ -n "$skip_digest" ] && [ -n "$skip_bytes" ] || return 1
+  skip_dir="$HOME_DIR/$skip_path"
+  skip_marker="$skip_dir/.wunder-install.sha256"
+  skip_probe="$skip_dir/$skip_entry"
+  [ -f "$skip_marker" ] && [ -e "$skip_probe" ] || return 1
+  skip_size=$(stat -L -c '%s' -- "$skip_probe" 2>/dev/null) || return 1
+  skip_mtime=$(stat -L -c '%Y' -- "$skip_probe" 2>/dev/null) || return 1
+  [ "$skip_size" = "$skip_bytes" ] || return 1
+  skip_saved=$(cat -- "$skip_marker" 2>/dev/null) || return 1
+  [ "$skip_saved" = "v1:$ARCH:$skip_digest:$skip_size:$skip_mtime" ]
 }
 
 human_size() {
@@ -224,6 +262,7 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -gt 0 ] || die "--home 需要一个值"
       HOME_DIR=$1
       ;;
+    --repair) REPAIR=1 ;;
     --no-desktop-entry) DESKTOP_ENTRY=0 ;;
     --no-desktop-icon) DESKTOP_ICON=0 ;;
     # 进度条由 .run 头部控制，这里只负责让参数不报错。
@@ -276,7 +315,20 @@ fi
 
 count=$(selected_count)
 
-# 补充组件总量：用于进度百分比与“清理旧文件”的提示。
+# 已安装且指纹未变化的组件不重复解压（--repair 强制全部重装）。
+: > "$PENDING_FILE"
+pending_count=0
+while IFS= read -r key; do
+  [ -n "$key" ] || continue
+  if component_skippable "$key"; then
+    continue
+  fi
+  printf '%s\n' "$key" >> "$PENDING_FILE"
+  pending_count=$((pending_count + 1))
+done < "$SELECTED_FILE"
+skipped_count=$((count - pending_count))
+
+# 待安装补充组件总量：用于进度百分比与“清理旧文件”的提示。
 total_components=0
 while IFS= read -r key; do
   [ -n "$key" ] || continue
@@ -285,7 +337,7 @@ while IFS= read -r key; do
     ''|*[!0-9]*) bytes=0 ;;
   esac
   total_components=$((total_components + bytes))
-done < "$SELECTED_FILE"
+done < "$PENDING_FILE"
 total_cleanup=$total_components
 for existing in "$HOME_DIR/app/desktop" "$HOME_DIR/bin/wunder-cli"; do
   [ -e "$existing" ] || continue
@@ -313,7 +365,7 @@ while IFS= read -r key; do
   if [ -d "$HOME_DIR/$path" ]; then
     rm -rf -- "$HOME_DIR/$path"
   fi
-done < "$SELECTED_FILE"
+done < "$PENDING_FILE"
 progress_stage 3 "清理旧文件（$(human_size "$total_cleanup")）"
 
 cp -f -- "$PAYLOAD_DIR/wunder-cli" "$HOME_DIR/bin/wunder-cli"
@@ -478,14 +530,14 @@ if [ -f "$PAYLOAD_DIR/eva01-head.png" ]; then
 fi
 progress_stage 45 "配置命令与桌面入口"
 
-if [ "$count" -gt 0 ]; then
+if [ "$pending_count" -gt 0 ]; then
   members=""
   while IFS= read -r key; do
     [ -n "$key" ] || continue
     path=$(component_path "$key")
     [ -n "$path" ] || die "组件清单缺少路径：$key"
     members="$members $path"
-  done < "$SELECTED_FILE"
+  done < "$PENDING_FILE"
   progress_stage 45 "安装补充组件（$(human_size "$total_components")）"
   if [ "$PROGRESS_ON" -eq 1 ]; then
     progress_watch 45 98 "安装补充组件（$(human_size "$total_components")）" "$total_components" \
@@ -505,9 +557,19 @@ if [ "$count" -gt 0 ]; then
     SUPPLEMENT_WATCH_PID=""
   fi
   while IFS= read -r key; do
+    [ -n "$key" ] || continue
     path=$(component_path "$key")
     [ -d "$HOME_DIR/$path" ] || die "组件未正确解压：$key"
-  done < "$SELECTED_FILE"
+    entry=$(component_entry "$key")
+    digest=$(component_sha256 "$key")
+    probe="$HOME_DIR/$path/$entry"
+    [ -n "$entry" ] && [ -n "$digest" ] || die "组件清单缺少安装指纹：$key"
+    size=$(stat -L -c '%s' -- "$probe" 2>/dev/null) || die "组件入口文件缺失：$key（$entry）"
+    mtime=$(stat -L -c '%Y' -- "$probe" 2>/dev/null) || die "无法读取组件入口文件：$key（$entry）"
+    printf 'v1:%s:%s:%s:%s\n' "$ARCH" "$digest" "$size" "$mtime" \
+      > "$HOME_DIR/$path/.wunder-install.sha256" \
+      || die "无法写入组件安装标记：$key"
+  done < "$PENDING_FILE"
 fi
 
 previous_manifest="$HOME_DIR/bin/install-manifest.txt"
@@ -600,7 +662,11 @@ elif [ "$LINKS_READY" -eq 1 ]; then
   printf '  命令   已链接到 %s，重新打开终端后可直接运行\n' "$LOCAL_BIN"
 fi
 if [ "$count" -gt 0 ]; then
-  printf '  组件   %s\n' "$components_csv"
+  if [ "$skipped_count" -gt 0 ]; then
+    printf '  组件   %s（%s 个未变化已跳过）\n' "$components_csv" "$skipped_count"
+  else
+    printf '  组件   %s\n' "$components_csv"
+  fi
 else
   printf '  组件   未安装（--components 为空）\n'
 fi

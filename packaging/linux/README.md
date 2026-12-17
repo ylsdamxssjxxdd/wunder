@@ -38,8 +38,9 @@ Windows 上也可以执行 `build.bat pack -a linux-x64`；组包器是 Python 3
 - 运行 `.run` 后直接装完，全程没有任何提问：桌面版、命令行与全部补充组件（Python、Git、ripgrep、FFmpeg、7-Zip、内置浏览器、字体）一次装好，并创建应用菜单项与桌面启动图标。有没有终端、有没有 stdin 都一样，`curl … | sh` 之类的方式也能跑通。
 - `.run` 内的补充组件以 xz 压缩，体积比旧版 gzip 小约 200 MB；目标系统需要 `xz`（Ubuntu 18.04 及更新版本默认自带，最小化系统请安装 `xz-utils`）。
 - 默认安装到 `~/.wunder`；改目录用 `--home=PATH`（或预先设置非空的 `WUNDER_HOME`）。检测到已有安装时原地升级：只替换程序文件与组件目录，配置、会话、工作区保留，不再二次确认。
+- 补充组件与 Windows 安装器对齐，支持未变化跳过：打包时对每个组件按相对路径与文件内容生成整树 SHA-256，并把入口文件（如 `bin/rg`、`bin/python3`）及大小写入 `components.txt`；安装成功后在该组件目录写入 `opt/<组件>/.wunder-install.sha256`（含架构、整树摘要、入口文件大小与 mtime）。再次运行安装包时，标记与入口文件的大小、mtime 都一致就跳过该组件（不删目录、不解压），需要更新的组件照常替换；标记缺失或值不符会重装该组件。为避免重读上万个文件，不逐个校验本地内容，非入口文件损坏时使用 `--repair` 整目录重装所选组件。
 - 全程只有一行进度：解压安装包、清理旧文件、命令行、桌面版、命令与桌面入口、补充组件都在同一行原地推进（0–100%），最后一行 `100% 安装完成` 后接固定摘要。进度只写 stderr，`> install.log` 之类的重定向不会污染摘要；终端里原地刷新，非终端按 10% 一档换行输出。
-- 只有在需要更小体积时才用 `--components=python,git` 只装列出的组件；`--no-desktop-entry`、`--no-desktop-icon` 可分别跳过菜单项与桌面图标；`--no-progress`（或设置 `NO_COLOR`）关闭进度条。`-y`/`--yes`/`--all` 仍然接受但已无作用（安装本来就无交互、默认全选）。
+- 只有在需要更小体积时才用 `--components=python,git` 只装列出的组件；`--repair` 强制重装选中的补充组件（忽略“未变化跳过”）；`--no-desktop-entry`、`--no-desktop-icon` 可分别跳过菜单项与桌面图标；`--no-progress`（或设置 `NO_COLOR`）关闭进度条。`-y`/`--yes`/`--all` 仍然接受但已无作用（安装本来就无交互、默认全选）。
 - 安装过程只推进那一行进度，结束时给出一份固定摘要（版本 / 目录 / 桌面版 / 命令行 / 组件 / 卸载）；无法创建链接、菜单项等提示附在摘要之后，不再打断进度。
 - 安装根会写入 `.wunder-home`。桌面程序本体解压在 `app/desktop`（AppDir 结构，含 `AppRun`、`usr/bin`、`usr/lib` 与默认 `config`），`bin/wunder-desktop` 启动器会导出 `WUNDER_HOME=<安装根>` 后执行 `app/desktop/AppRun`；直接运行 `AppRun` 或 `bin/wunder-cli` 时，运行时也会通过标记文件识别安装根。显式设置的非空 `WUNDER_HOME` 优先。`bin/wunder` 是 `wunder-cli` 的兼容符号链接。
 - 安装器会在 `~/.local/bin` 创建 `wunder-cli`、`wunder-desktop`、`desktop` 和 `wunder` 命令链接；root 安装时还会把 `wunder-cli`、`wunder-desktop`、`wunder` 链接到 `/usr/local/bin`（服务器 root 的 PATH 通常不含 `~/.local/bin`），安装后可直接输入 `wunder-cli` 运行。若 `~/.profile`、`~/.bashrc` 或 `~/.zshrc` 未包含 `~/.local/bin`，会追加一段带标记的 `PATH` 设置。命令行以启动目录作为工作区（`-C` 可覆盖）。

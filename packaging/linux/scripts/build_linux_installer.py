@@ -19,6 +19,7 @@ import io
 import json
 import lzma
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -28,7 +29,18 @@ import time
 from pathlib import Path
 
 KNOWN_COMPONENTS = ("python", "git", "rg", "ffmpeg", "7zip", "browser")
-SUPPLEMENT_NORMALIZATION_VERSION = 2
+# Preferred entry point (relative to opt/<component>) used by the installer's
+# unchanged-component probe. Missing paths fall back to the first file.
+COMPONENT_ENTRIES = {
+    "python": "bin/python3",
+    "git": "bin/git",
+    "rg": "bin/rg",
+    "ffmpeg": "bin/ffmpeg",
+    "7zip": "bin/7zz",
+}
+# Stored inside each installed component; never part of the packed identity.
+INSTALL_MARKER = ".wunder-install.sha256"
+SUPPLEMENT_NORMALIZATION_VERSION = 3
 ELF_MACHINES = {"x64": 0x3E, "arm64": 0xB7}
 # The supplement keeps its published amd64/arm64 file names.
 SUPPLEMENT_ARCH = {"x64": "amd64", "arm64": "arm64"}
@@ -134,6 +146,70 @@ def sha256_file(path):
     finally:
         handle.close()
     return digest.hexdigest()
+
+
+class HashingStream(object):
+    """Pass file bytes through to tarfile while hashing what was copied."""
+
+    def __init__(self, stream, digest):
+        self._stream = stream
+        self._digest = digest
+
+    def read(self, size=-1):
+        block = self._stream.read(size)
+        if block:
+            self._digest.update(block)
+        return block
+
+
+def component_identity(key, records, sizes):
+    """Hash installed names, kinds and bytes, not archive order or timestamps."""
+    digest = hashlib.sha256()
+    for relative, kind, value in sorted(records):
+        digest.update(relative.encode("utf-8") + b"\0")
+        if kind == "f":
+            digest.update(b"f\0")
+            digest.update(bytes.fromhex(value))
+        else:
+            digest.update(kind.encode("ascii") + b"\0")
+            digest.update(value.encode("utf-8"))
+
+    by_name = dict((relative, (kind, value)) for relative, kind, value in records)
+
+    def resolve(relative, depth=0):
+        if depth > 16:
+            return None
+        item = by_name.get(relative)
+        if item is None:
+            return None
+        kind, value = item
+        if kind == "f":
+            return sizes.get(relative)
+        if kind == "h":
+            prefix = "opt/" + key + "/"
+            if not value.startswith(prefix):
+                return None
+            return resolve(value[len(prefix):], depth + 1)
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(relative), value))
+        if target == ".." or target.startswith("../"):
+            return None
+        return resolve(target, depth + 1)
+
+    preferred = [COMPONENT_ENTRIES.get(key, "")]
+    if key == "browser":
+        preferred.extend(
+            sorted(relative for relative, kind, _ in records if kind == "f" and relative.endswith("/chrome"))
+        )
+    regular = sorted(relative for relative, kind, _ in records if kind == "f")
+    preferred.extend(regular)
+    preferred.extend(sorted(relative for relative, _, _ in records))
+    for candidate in preferred:
+        if not candidate:
+            continue
+        entry_bytes = resolve(candidate)
+        if entry_bytes is not None:
+            return digest.hexdigest(), candidate, entry_bytes
+    fail("component has no readable entry file: " + key)
 
 
 def read_version(root):
@@ -303,6 +379,8 @@ def normalize_supplement(source, destination):
     metadata = {}
     unknown = set()
     entry_dirs = {}
+    records = dict((key, []) for key in KNOWN_COMPONENTS)
+    sizes = dict((key, {}) for key in KNOWN_COMPONENTS)
     temporary = destination.with_name(destination.name + ".tmp")
     if temporary.exists():
         temporary.unlink()
@@ -339,6 +417,11 @@ def normalize_supplement(source, destination):
                     unknown.add(parts[1])
                     continue
                 component = parts[1]
+                relative = ""
+                if not member.isdir():
+                    relative = name[len("opt/" + component) + 1:] if name != "opt/" + component else ""
+                    if relative == INSTALL_MARKER:
+                        fail("supplement contains reserved installer marker: " + name)
                 if member.isdir():
                     pass
                 elif member.isfile():
@@ -353,6 +436,7 @@ def normalize_supplement(source, destination):
                         )
                     member.linkname = link
                     components[component]["files"] += 1
+                    records[component].append((relative, "l", link))
                 elif member.islnk():
                     link = safe_link_name(member.linkname)
                     link_parts = link.split("/") if link else []
@@ -367,6 +451,7 @@ def normalize_supplement(source, destination):
                         )
                     member.linkname = link
                     components[component]["files"] += 1
+                    records[component].append((relative, "h", link))
                 else:
                     continue
 
@@ -390,7 +475,10 @@ def normalize_supplement(source, destination):
                     if extracted is None:
                         fail("cannot read supplement member: " + member.name)
                     copied.size = member.size
-                    target_tar.addfile(copied, extracted)
+                    content_digest = hashlib.sha256()
+                    target_tar.addfile(copied, HashingStream(extracted, content_digest))
+                    records[component].append((relative, "f", content_digest.hexdigest()))
+                    sizes[component][relative] = member.size
                 elif member.issym() or member.islnk():
                     target_tar.addfile(copied)
 
@@ -427,6 +515,10 @@ def normalize_supplement(source, destination):
         entry = metadata.get(key) if isinstance(metadata, dict) else None
         if isinstance(entry, dict) and isinstance(entry.get("version"), str):
             components[key]["version"] = entry["version"]
+        sha256, entry_path, entry_bytes = component_identity(key, records[key], sizes[key])
+        components[key]["sha256"] = sha256
+        components[key]["entry"] = entry_path
+        components[key]["entryBytes"] = entry_bytes
 
     os.replace(str(temporary), str(destination))
     return dict((key, components[key]) for key in present)
@@ -497,13 +589,16 @@ def build_payload(
                 "version": info.get("version", ""),
                 "bytes": info["bytes"],
                 "files": info["files"],
+                "sha256": info.get("sha256", ""),
+                "entry": info.get("entry", ""),
+                "entryBytes": info.get("entryBytes", 0),
                 "defaultSelected": True,
             }
             for key, info in components.items()
         ],
     }
     components_text = "".join(
-        "%s|%s|opt/%s|%s|%s|%s\n"
+        "%s|%s|opt/%s|%s|%s|%s|%s|%s|%s\n"
         % (
             key,
             component_label(key, info),
@@ -511,6 +606,9 @@ def build_payload(
             info.get("version", ""),
             info["bytes"],
             info["files"],
+            info.get("sha256", ""),
+            info.get("entry", ""),
+            info.get("entryBytes", 0),
         )
         for key, info in components.items()
     )
@@ -777,6 +875,9 @@ def main():
                 "version": info.get("version", ""),
                 "bytes": info["bytes"],
                 "files": info["files"],
+                "sha256": info.get("sha256", ""),
+                "entry": info.get("entry", ""),
+                "entryBytes": info.get("entryBytes", 0),
                 "defaultSelected": True,
             }
             for key, info in components.items()
