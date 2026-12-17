@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>在本地登录云端账号 | 使用说明书</title>
+  <meta name="description" content="电脑或手机登录后就能使用云端线程。只有想从浏览器操作这台设备时，才需要开启本机共享。">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/interlink/index","language":"zh-CN","title":"在本地登录云端账号","summary":"电脑或手机登录后就能使用云端线程。只有想从浏览器操作这台设备时，才需要开启本机共享。","updated_at":"2026-12-16","read_when":[],"source_docs":[],"tab":"互通","group":"账号","group_path":["账号"],"url":"/docs/zh-CN/interlink/","headings":[{"id":"section-1","level":1,"text":"在本地登录云端账号"},{"id":"section-2","level":2,"text":"桌面版登录"},{"id":"section-3","level":2,"text":"登录后选方向"},{"id":"section-4","level":2,"text":"安卓版和命令行登录"}],"prev_slug":"zh-CN/concepts/core-compatibility","next_slug":"zh-CN/interlink/local-device","markdown":"# 在本地登录云端账号\n\n已经登录，直接选择操作方向：[在本地操作云端](/docs/zh-CN/interlink/local-device/) 或 [从云端操作本地](/docs/zh-CN/interlink/cloud-control/)。\n\n## 桌面版登录\n\n1. 打开 wunder 桌面版，点左下角「设置」，在左栏点「账号」。\n2. 在「云端账户」填入管理员提供的 **wunder 服务地址**，例如 `https://cloud.example.com`。保留地址中的协议和端口。这里不填模型服务地址，也不用复制浏览器里的登录页路径。\n3. 填写你登录[云端版](/docs/zh-CN/forms/cloud-usage/)时用的「用户名」和「密码」，点「登录」。初次使用先让两个共享开关保持关闭。\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-interlink-login.png?v=6d4fd4d1a4c3\" alt=\"桌面版设置中选中账号，右侧依次为服务地址、用户名和密码，登录按钮在表单左下方\">\n  <figcaption>图中为示例地址。看到「已连接」和自己的用户名后，关闭设置，回到左栏顶部切换设备。<\/figcaption>\n<\/figure>\n\n只有浏览器网址时，先向管理员确认本地客户端应填的地址。[默认部署](/docs/zh-CN/forms/cloud-deploy/)中，服务端和云端版网页可能使用不同端口。账号密码只填在登录表单里，不要发到聊天中。\n\n## 登录后选方向\n\n- **在电脑上继续浏览器里的任务**：点左上角「本地」，选「云端」，打开[云端工作线程](/docs/zh-CN/interlink/local-device/)。不用共享电脑里的文件。\n- **在浏览器里使用电脑上的文件**：在电脑的账号页[打开两项共享](/docs/zh-CN/interlink/cloud-control/)，再到云端版选择这台电脑。只勾选「同步基础设置」会同步主题、头像等偏好，不会共享工作区。\n\n## 安卓版和命令行登录\n\n**安卓版**：点对话页左上角菜单，从抽屉底部打开「设置 → 账号」。在「登录云端」填入同一服务地址、用户名和密码，点「登录」。在「云端账号」下核对用户名、本机设备和连接状态。\n\n**命令行**：把示例地址换成自己的服务地址，在终端运行第一条命令，按提示输入用户名和密码，再用第二条查看登录状态。\n\n```bash\nwunder-cli cloud login --server https://cloud.example.com\nwunder-cli cloud status\n```\n\n更多操作见[命令行使用](/docs/zh-CN/forms/cli-usage/)。登录成功但浏览器看不到本机文件时，先检查[我的设备与共享状态](/docs/zh-CN/interlink/devices/)，无需重新配置模型。\n","source_path":"使用说明书/zh-CN/interlink/index.md"}</script>
+</body>
+</html>

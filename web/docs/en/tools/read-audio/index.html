@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Audio Reader | 使用说明书</title>
+  <meta name="description" content="Listen to a recording or a video soundtrack and locate pauses, background sounds or changes in music by time.">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"en/tools/read-audio","language":"en","title":"Audio Reader","summary":"Listen to a recording or a video soundtrack and locate pauses, background sounds or changes in music by time.","updated_at":"2026-12-16","read_when":[],"source_docs":[],"tab":"Tools","group":"Multimodal","group_path":["Multimodal"],"url":"/docs/en/tools/read-audio/","headings":[{"id":"section-1","level":1,"text":"Audio Reader"},{"id":"section-2","level":2,"text":"Listen to a recording"},{"id":"section-3","level":2,"text":"Select or compare clips"},{"id":"section-4","level":2,"text":"Files and time ranges"}],"prev_slug":"en/tools/read-image","next_slug":"en/tools/multimodal-generation","markdown":"# Audio Reader\n\nAudio Reader (`read_audio`) sends the sound of a selected clip to the current chat model. Use it for tone, rhythm or ambient sounds. For a transcript or subtitles, use [Speech to Text](/docs/en/tools/multimodal-generation/). For video frames, use [Image Reader](/docs/en/tools/read-image/).\n\n## Listen to a recording\n\n1. In model settings, enable **Audio** for a language model that accepts native audio input. Connections using the Anthropic Messages protocol don’t support this tool.\n2. Audio Reader is off by default. Enable it in the agent’s tool settings, save and start a new thread. On Cloud, an administrator must also enable it under **Built-in tools**.\n3. Put a recording in the current [workspace](/docs/en/concepts/workspaces/). Substitute its filename in this message and send it:\n\n> Listen to the first 15 seconds of recording.m4a. List the background sounds and the time each one starts. Mark anything you can’t hear clearly.\n\nThe tool reports the actual start and end times. The model hears only that clip. With a remote model, the clip goes to the model provider with the next request. Chat history keeps only the path and time range. Specify the clip again to replay it.\n\n## Select or compare clips\n\n- **Video soundtrack**: “Listen only to seconds 12.5 through 23 of clip.mp4 and mark where the music fades out.” The tool uses FFmpeg to read the first audio track, not the picture.\n- **Compare two clips**: “Compare seconds 0–10 and 30–40 of recording.m4a. Describe changes in speech rate and pauses.” Each round allows two clips. Send another message for a third.\n- **Keep listening**: Each clip lasts at most 60 seconds. If more audio remains, `next_start` gives the next starting point. Say “Continue listening from where you stopped.”\n\n## Files and time ranges\n\n`path` must point to an accessible local audio or video file, not a URL. Both `start` and `end` are measured in seconds from the beginning of the file and accept decimals. The default start is 0. Without an end time, the tool reads up to 60 seconds. Each clip must be 0.025 to 60 seconds long.\n\nIf the tool can’t read the sound, check that the file is in the current workspace, plays correctly and has an audio track. Try a short clip starting at 0 to rule out a start time beyond the end of the file.\n","source_path":"使用说明书/en/tools/read-audio.md"}</script>
+</body>
+</html>

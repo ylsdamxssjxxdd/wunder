@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>从云端版操作本地设备 | 使用说明书</title>
+  <meta name="description" content="在目标电脑或手机上开启共享，再从浏览器选择这台设备、打开工作区并发送任务。">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/interlink/cloud-control","language":"zh-CN","title":"从云端版操作本地设备","summary":"在目标电脑或手机上开启共享，再从浏览器选择这台设备、打开工作区并发送任务。","updated_at":"2026-12-16","read_when":[],"source_docs":[],"tab":"互通","group":"双向操作","group_path":["双向操作"],"url":"/docs/zh-CN/interlink/cloud-control/","headings":[{"id":"section-1","level":1,"text":"从云端版操作本地设备"},{"id":"section-2","level":2,"text":"1. 在目标设备上开启共享"},{"id":"section-3","level":2,"text":"2. 在浏览器里选设备和工作区"},{"id":"section-4","level":2,"text":"3. 用本机文件验证方向"},{"id":"section-5","level":2,"text":"4. 结束远程操作"}],"prev_slug":"zh-CN/interlink/local-device","next_slug":"zh-CN/interlink/devices","markdown":"# 从云端版操作本地设备\n\n## 1. 在目标设备上开启共享\n\n先在要操作的电脑或手机上[登录云端账号](/docs/zh-CN/interlink/)。**授权范围内的远程操作不会在本机逐项弹窗确认**。先确认账号和共享范围，只在需要远程操作时打开以下两项。\n\n1. 打开「设置 → 账号」。安卓版在「互通与同步」下找到开关。\n2. 开启「允许远程访问本地」。此时只共享设备摘要，不能读取文件或线程内容。\n3. 再开启「共享工作区与线程」。让软件保持运行、设备联网。无需在本机开放端口。\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-interlink-account.png?v=62beb88d8e74\" alt=\"桌面版账号页已连接，下方允许远程访问本地和共享工作区与线程两个开关均为橙色\">\n  <figcaption>看下面两行的开关。第一行「同步基础设置」只同步偏好，与远程访问无关。<\/figcaption>\n<\/figure>\n\n**如果目标是命令行**：在本机用同一账号登录命令行，执行 `wunder-cli cloud share full`，再运行 `wunder-cli` 并保持交互界面打开。仅执行登录或共享命令不会保持连接。可在另一个终端执行 `wunder-cli cloud share` 查看共享范围，或执行 `wunder-cli cloud share off` 关闭。`summary` 只共享设备摘要，不能操作线程。\n\n## 2. 在浏览器里选设备和工作区\n\n用**同一服务端、同一账号**登录[云端版](/docs/zh-CN/forms/cloud-usage/)。点左上角「云端」旁的下拉箭头，选在线的设备。图里选的是「示例电脑」，实际使用时选自己的设备名。展开目标工作区，点已有线程继续，或点工作区右侧的「+」新建线程。\n\n<div class=\"docs-preview-grid\">\n  <figure>\n    <img src=\"/docs/images/guide-interlink-cloud-picker.png?v=2dc0de24f27c\" alt=\"云端版设备菜单：示例电脑旁为绿色在线标记，示例终端为离线状态\">\n    <figcaption><strong>选电脑<\/strong>：选带绿色圆点的「示例电脑」。<\/figcaption>\n  <\/figure>\n  <figure>\n    <img src=\"/docs/images/guide-interlink-cloud-workspace.png?v=3c52d497dd00\" alt=\"设备名已变为示例电脑，文档整理工作区下有两条线程，右侧有加号\">\n    <figcaption><strong>选工作区<\/strong>：顶部显示电脑名，在「文档整理」行新建工作线程。<\/figcaption>\n  <\/figure>\n<\/div>\n\n## 3. 用本机文件验证方向\n\n在目标电脑的工作目录里准备一份不含隐私的 `互通示例.txt`，自行写两行不同的文字。回到浏览器，核对设备名和工作区，刷新「工作目录」，确认列表里有这个文件。在刚建的远程线程发送：\n\n> 只读取当前工作目录中的「互通示例.txt」，逐字回复第二行，不改动任何文件。\n\n把回复和电脑上的原文对照。再回到电脑，切到「本地」，打开同一工作区的这条线程查看任务记录。文件仍在本机，读取的内容可能传给模型服务；互通不会把整个目录同步到云端。\n\n输入框的「＋」显示目标设备上这条线程所属智能体的预设问题。切换页面不会停止任务。重新打开仍在运行的线程，可在云端版输入框点「停止」，也可在目标设备上停止。\n\n## 4. 结束远程操作\n\n在浏览器切回「云端」只会切换工作区，**不会关闭共享**。用完后，在目标设备关闭「允许远程访问本地」。设备不在手边时，也可以在[我的设备](/docs/zh-CN/interlink/devices/)中断开连接。看不到工作区或不能发送任务时，先查[设备状态与权限](/docs/zh-CN/interlink/devices/)。\n","source_path":"使用说明书/zh-CN/interlink/cloud-control.md"}</script>
+</body>
+</html>

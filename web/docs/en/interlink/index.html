@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in to Cloud on a local device | 使用说明书</title>
+  <meta name="description" content="Signing in lets you use Cloud threads on your computer or phone. Enable local sharing only to operate that device from a browser.">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"en/interlink/index","language":"en","title":"Sign in to Cloud on a local device","summary":"Signing in lets you use Cloud threads on your computer or phone. Enable local sharing only to operate that device from a browser.","updated_at":"2026-12-16","read_when":[],"source_docs":[],"tab":"Interlink","group":"Account","group_path":["Account"],"url":"/docs/en/interlink/","headings":[{"id":"section-1","level":1,"text":"Sign in to Cloud on a local device"},{"id":"section-2","level":2,"text":"Sign in on Desktop"},{"id":"section-3","level":2,"text":"Choose where to work"},{"id":"section-4","level":2,"text":"Sign in on Android or the CLI"}],"prev_slug":"en/concepts/core-compatibility","next_slug":"en/interlink/local-device","markdown":"# Sign in to Cloud on a local device\n\nIf you’re already signed in to wunder, go to [Local to Cloud](/docs/en/interlink/local-device/) or [Cloud to local](/docs/en/interlink/cloud-control/).\n\n## Sign in on Desktop\n\n1. In wunder Desktop, click **Settings** at the bottom left and choose **Account**.\n2. Under **Cloud account**, enter the **wunder Server address** supplied by your administrator, for example `https://cloud.example.com`. Include the protocol and any port. Do not use a model endpoint or the path to a browser sign-in page.\n3. Enter the **Username** and **Password** you use in [Cloud](/docs/en/forms/cloud-usage/) and click **Sign in**. Leave both sharing switches off for now.\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-interlink-login.png?v=6d4fd4d1a4c3\" alt=\"Desktop Account settings with the server address, username, password and Sign in button below the fields\">\n  <figcaption>The address shown is an example. When you see Connected and your username, close Settings and switch devices at the top of the sidebar.<\/figcaption>\n<\/figure>\n\nIf you only have the browser URL, ask your administrator for the address to use in local apps. The [default deployment](/docs/en/forms/cloud-deploy/) can use different ports for the Server and the Cloud website. Enter your password in the sign-in form, never in chat.\n\n## Choose where to work\n\n- **Continue a browser task on your computer**: click **Local** at the top left, choose **Cloud** and open a [Cloud thread](/docs/en/interlink/local-device/). No need to share your computer’s files.\n- **Use files on your computer from a browser**: [enable both sharing switches](/docs/en/interlink/cloud-control/) in Account on that computer, then select it in Cloud. **Sync basic settings** only syncs preferences such as your theme and avatar, not workspaces.\n\n## Sign in on Android or the CLI\n\n**Android**: open the top-left menu in chat, then **Settings → Account** at the bottom of the drawer. Enter the same server address, username and password, and tap **Sign in**. Check your username, device and connection status under Cloud account.\n\n**CLI**: replace the example address with yours. Run the first command and enter your username and password at the prompts. Run the second to check your sign-in status.\n\n```bash\nwunder-cli cloud login --server https://cloud.example.com\nwunder-cli cloud status\n```\n\nSee [CLI usage](/docs/en/forms/cli-usage/) for more commands. If sign-in succeeds but files are missing in the browser, check [My devices and sharing](/docs/en/interlink/devices/) before changing any model settings.\n","source_path":"使用说明书/en/interlink/index.md"}</script>
+</body>
+</html>

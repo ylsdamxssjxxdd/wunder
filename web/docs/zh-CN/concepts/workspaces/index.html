@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>工作区、工作目录和生成的文件 | 使用说明书</title>
+  <meta name="description" content="先看任务在哪台设备上执行，再看相对路径。换一条线程不一定会换目录。">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/concepts/workspaces","language":"zh-CN","title":"工作区、工作目录和生成的文件","summary":"先看任务在哪台设备上执行，再看相对路径。换一条线程不一定会换目录。","updated_at":"2026-12-15","read_when":[],"source_docs":[],"tab":"能力","group":"日常操作","group_path":["日常操作"],"url":"/docs/zh-CN/concepts/workspaces/","headings":[{"id":"section-1","level":1,"text":"工作区、工作目录和生成的文件"},{"id":"section-2","level":2,"text":"把文件交给智能体"},{"id":"section-3","level":2,"text":"做一份能找回的结果"},{"id":"section-4","level":2,"text":"两条线程处理同一批文件"}],"prev_slug":"zh-CN/tools/skills","next_slug":"zh-CN/concepts/sessions-and-rounds","markdown":"# 工作区、工作目录和生成的文件\n\n**工作区**是一组可用的文件和文件夹。**工作目录**是这次任务从哪里开始找文件。例如工作目录已经是「草稿」，让智能体读 `说明.txt` 即可，写成 `草稿/说明.txt` 可能会多找一层。\n\n## 把文件交给智能体\n\n- [桌面版](/docs/zh-CN/forms/desktop-usage/)：为这次任务选一个单独的文件夹。先放入需要处理的副本，核对工作目录后再开始。不要为了让智能体找到一个文件，就把整个磁盘当工作区。\n- [安卓版](/docs/zh-CN/forms/android-usage/)：从会话抽屉进入工作区。通过文件选择器选取文件后，在目标工作区核对文件名。要在其他应用继续处理生成的文件，使用文件菜单中的保存到手机操作。\n- [云端版](/docs/zh-CN/forms/cloud-usage/)：先上传，等文件出现在云端目录中再引用。聊天里贴出电脑上的路径不会传送文件。下载后修改的是本地副本，云端旧文件不会跟着改。\n- [命令行](/docs/zh-CN/forms/cli-usage/)：先核对启动时的工作目录。通过[设备互通](/docs/zh-CN/capabilities/interlink/)操作另一台设备时，核对设备名和远端目录；同名目录不代表内容相同。\n\n## 做一份能找回的结果\n\n1. 发送「只列出当前目录下的文件名和大小，不进入子目录」。找不到原件时先换目录，或确认上传已完成。\n2. 发送「把说明.txt 的首段另存为 摘要.txt。目标已存在时不要覆盖，换一个名称。告诉我实际保存的相对路径」。\n3. 在文件列表刷新并打开结果，核对首段与原件是否一致。准备交给别人时，先在接收方能访问的位置另存一份。\n\n## 两条线程处理同一批文件\n\n历史消息按线程分开，文件则可能共用。同一时间需要跑两份修改时，分别指定输出目录，确认结果后再合并。新建线程不会备份或还原文件。恢复已归档的会话也不会找回已删除的原件。\n\n目录可见却没有写入权限时，先在自己有权写入的目录另存副本。文件名很相近时，要求智能体[按名称或内容查找](/docs/zh-CN/tools/workspace-files/)，列出候选路径供你确认。\n","source_path":"使用说明书/zh-CN/concepts/workspaces.md"}</script>
+</body>
+</html>

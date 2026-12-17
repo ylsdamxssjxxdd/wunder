@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Check connections and stop sharing in My devices | 使用说明书</title>
+  <meta name="description" content="Find the setting to change from the device card. Disconnecting, clearing a snapshot and removing a device have different effects.">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"en/interlink/devices","language":"en","title":"Check connections and stop sharing in My devices","summary":"Find the setting to change from the device card. Disconnecting, clearing a snapshot and removing a device have different effects.","updated_at":"2026-12-16","read_when":[],"source_docs":[],"tab":"Interlink","group":"Device management","group_path":["Device management"],"url":"/docs/en/interlink/devices/","headings":[{"id":"section-1","level":1,"text":"Check connections and stop sharing in My devices"},{"id":"section-2","level":2,"text":"Find the device"},{"id":"section-3","level":2,"text":"Restore access"},{"id":"section-4","level":2,"text":"Stop access"}],"prev_slug":"en/interlink/cloud-control","next_slug":"en/capabilities/interlink","markdown":"# Check connections and stop sharing in My devices\n\n## Find the device\n\nIn Cloud, click your account at the bottom left, open **Settings → My devices** and click **Refresh** at the top right. Find the computer, phone or CLI by name and type. Browser sessions are not listed.\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-interlink-cloud-devices.png?v=0ecb24f4ecab\" alt=\"My devices: the online demo computer can open its remote workspace, while the offline CLI cannot despite allowing connections\">\n  <figcaption>Both example devices allow connections. Only the computer on the left is online and ready to open.<\/figcaption>\n<\/figure>\n\nClick **Open remote workspace** to [choose a workspace and send a task](/docs/en/interlink/cloud-control/). If the button is unavailable, check the **Access** row first.\n\n## Restore access\n\n| What you see | Next step |\n| --- | --- |\n| Device missing | Check the [server address and username](/docs/en/interlink/) in Settings → Account on the device. Sign in to the same account as in the browser, then refresh. |\n| Disabled in Cloud | Confirm that you still use the device, then turn on **Allow device connection** on its card. |\n| Disconnected. Check device sharing. | Keep the local app open and online. Check **Allow remote local access**, wait for the connection and refresh. |\n| No workspace access | Check **Share workspace and threads**. The first switch alone can bring the device online without sharing files or threads. |\n| Disabled by administrator, or you can read but cannot act | Ask the administrator to check [device permissions](/docs/en/capabilities/interlink/). Permission to read files does not grant permission to send messages or edit files. |\n\nAfter a disconnect, reopen the original thread and check its latest message and the target file. A task may already have run. Do not immediately repeat a write or deletion.\n\n## Stop access\n\n- **Disconnect temporarily**: stop any tasks you no longer want running. Turn off **Allow device connection** and confirm **Disconnect**. The device stays signed in. You can also turn off **Allow remote local access** on the device itself.\n- **Delete Cloud listings**: stop sharing first and click **Clear snapshot**. The snapshot contains directory, thread and task listings, not a backup of local files. Sharing again can rebuild it.\n- **Retire a device**: verify its name, click **Remove device** and confirm. This signs the device out and disconnects it without deleting local files or threads. Signing in again registers it anew.\n","source_path":"使用说明书/en/interlink/devices.md"}</script>
+</body>
+</html>

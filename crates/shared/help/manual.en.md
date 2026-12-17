@@ -48,7 +48,7 @@ wunder Desktop is the local AI workbench and the default entry point for individ
 | Windows 10/11 | 64-bit x64 | `wunder-desktop-<version>-win10-x64-setup.exe` |
 | Linux | x64 / arm64, Ubuntu 18.04 baseline | `wunder-desktop-<version>-linux-x64.run` or `wunder-desktop-<version>-linux-arm64.run` |
 
-- **Windows**: run the installer. The component page selects Desktop, CLI and all supplements (Python, Node, Git, ripgrep, FFmpeg, 7-Zip, PowerShell, etc.) by default; clear what you don't need. Upgrades skip unchanged components. To restore missing or damaged files, select only the affected components and check Repair (修复安装). This replaces the entire directory of each selected supplement. Selecting Desktop creates desktop and Start menu shortcuts. The default install directory is `%USERPROFILE%\.wunder`, and can be changed.
+- **Windows**: run the installer. The component page selects Desktop, CLI and all supplements (Python, Node, Git, ripgrep, FFmpeg, 7-Zip, PowerShell, etc.) by default; clear what you don't need. Selecting Desktop creates desktop and Start menu shortcuts. The default install directory is `%USERPROFILE%\.wunder`, and can be changed.
 - **Linux**: make the `.run` file executable and run it. Installation asks no questions: Desktop, CLI and all supplements are installed together, with an application menu entry and desktop icon; neither FUSE nor administrator rights is needed. It installs to `~/.wunder` by default; pass `--home=PATH` or set a non-empty `WUNDER_HOME` for another directory. An existing installation is upgraded in place, keeping configuration, sessions and workspaces. Installation needs `xz` (included on Ubuntu 18.04 and newer; install `xz-utils` on minimal systems).
 - Desktop also offers the `.portable` single file, which unpacks to the same layout on first launch, and a `.tar.gz` directory archive.
 - After installation the Desktop executable is `bin/wunder-desktop` (`bin\wunder-desktop.exe` on Windows) and the CLI is `bin/wunder-cli`. The Linux installer links `wunder-desktop`, `wunder-cli` and `wunder` into `~/.local/bin`; when CLI is selected, the Windows installer adds `bin` to the current user's `PATH`, so a new terminal can run them directly.
@@ -3882,6 +3882,8 @@ To use files that stay on your computer, choose **Local** at the top left and op
 
 ## 1. Enable sharing on the target device
 
+**For a CLI target**, sign in to the same account, run `wunder-cli cloud share full`, then start `wunder-cli` and keep its interactive session open. A one-shot command alone does not maintain a connection. In another terminal, use `wunder-cli cloud share` to check the scope or `wunder-cli cloud share off` to disable access. Summary sharing does not permit thread control.
+
 [Sign in](topic:interlink-index) on the computer or phone you want to use. **Permitted remote actions do not prompt for individual confirmation on the device.** Check the account and scope first. Enable the following only when you need remote access.
 
 1. Open **Settings → Account**. On Android, find the switches under Interlink and sync.
@@ -3907,6 +3909,8 @@ On the target computer, put two different lines of non-sensitive text in `interl
 > Read only interlink-sample.txt in the current working directory. Quote the second line exactly. Do not change any files.
 
 Compare the reply with the original on the computer. Choose **Local** on that computer and open the thread in the same workspace to check the task history. You can also stop a running task there. The file stays local, but its contents may go to the model provider. Interlink does not sync the whole folder to Cloud.
+
+The composer’s **+** shows preset questions from the thread’s agent on the target device. Leaving the page does not stop the task. Reopen a running thread and click **Stop** in Cloud to cancel it.
 
 ## 4. End remote access
 

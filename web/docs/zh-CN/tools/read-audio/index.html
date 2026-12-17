@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>听音工具 | 使用说明书</title>
+  <meta name="description" content="让模型直接听录音或视频的声音，按秒定位停顿、背景声或音乐变化。">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/tools/read-audio","language":"zh-CN","title":"听音工具","summary":"让模型直接听录音或视频的声音，按秒定位停顿、背景声或音乐变化。","updated_at":"2026-12-16","read_when":[],"source_docs":[],"tab":"工具","group":"多模态","group_path":["多模态"],"url":"/docs/zh-CN/tools/read-audio/","headings":[{"id":"section-1","level":1,"text":"听音工具"},{"id":"section-2","level":2,"text":"听一段录音"},{"id":"section-3","level":2,"text":"选取或比较片段"},{"id":"section-4","level":2,"text":"文件和时间范围"}],"prev_slug":"zh-CN/tools/read-image","next_slug":"zh-CN/tools/multimodal-generation","markdown":"# 听音工具\n\n听音工具（`read_audio`）把指定片段的声音交给当前对话模型。要听语气、节奏或环境声，用听音工具；只要文字稿或字幕，用[声转文](/docs/zh-CN/tools/multimodal-generation/)；要看视频画面，用[读图工具](/docs/zh-CN/tools/read-image/)。\n\n## 听一段录音\n\n1. 在模型设置里为支持原生音频输入的语言模型开启「支持听觉」。通过 Anthropic Messages 协议接入的模型不能使用听音工具。\n2. 听音工具默认关闭。在智能体的工具设置里勾选「听音工具」，保存后新建工作线程。使用云端版时，还需要管理员在「内置工具」里启用它。\n3. 把一段录音放进当前[工作区](/docs/zh-CN/concepts/workspaces/)，把下面的文件名换成自己的，发送：\n\n> 听一下 录音.m4a 的前 15 秒。列出背景声和每种声音开始的时间。听不清的地方请标出来。\n\n工具会给出实际听取的起止时间。模型只听到这段声音。使用远程模型时，这段音频会随下一次请求发给模型服务；聊天历史只保留文件路径和时间范围，需要重听时再指定片段。\n\n## 选取或比较片段\n\n- **听视频**：「只听 片段.mp4 第 12.5 秒到第 23 秒，标出音乐淡出的位置。」工具通过 FFmpeg 读取第一条音轨，不读取画面。\n- **比较两段**：「比较 录音.m4a 的 0 到 10 秒和 30 到 40 秒，说说语速和停顿的差别。」每轮最多听两段。还要听第三段时，再发一条消息。\n- **接着听**：每段最长 60 秒。还有后续内容时，结果里的 `next_start` 是下一段的起点。直接说「从刚才结束的位置继续听」即可。\n\n## 文件和时间范围\n\n`path` 是可访问的本地音频或视频文件路径，不接受网址。`start` 和 `end` 都按文件开头起算，单位为秒，可带小数。起点默认是 0，省略终点则最多听 60 秒。每段时长须在 0.025 到 60 秒之间。\n\n读不到声音时，先确认文件已上传或放在当前工作区，能正常播放且含有音轨。再从第 0 秒试听一小段，排除起点超出文件时长的情况。\n","source_path":"使用说明书/zh-CN/tools/read-audio.md"}</script>
+</body>
+</html>

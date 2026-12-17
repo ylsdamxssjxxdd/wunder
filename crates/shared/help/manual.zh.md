@@ -48,7 +48,7 @@ wunder 桌面版是本地 AI 工作台，个人用户的默认入口。装在自
 | Windows 10/11 | 64 位 x64 | `wunder-desktop-<版本>-win10-x64-setup.exe` |
 | Linux | x64 / arm64，Ubuntu 18.04 基线 | `wunder-desktop-<版本>-linux-x64.run` 或 `wunder-desktop-<版本>-linux-arm64.run` |
 
-- **Windows**：运行安装程序。组件页默认全选桌面版、命令行与补充组件（Python、Node、Git、ripgrep、FFmpeg、7-Zip、PowerShell 等），不需要的可以逐项取消。升级会跳过未变化的组件。文件缺失或损坏时，只选需要恢复的组件并勾选“修复安装”；这会替换所选补充组件的整个目录。勾选桌面版会创建桌面快捷方式与开始菜单项；安装目录默认 `%USERPROFILE%\.wunder`，可以改。
+- **Windows**：运行安装程序。组件页默认全选桌面版、命令行与补充组件（Python、Node、Git、ripgrep、FFmpeg、7-Zip、PowerShell 等），不需要的可以逐项取消。勾选桌面版会创建桌面快捷方式与开始菜单项；安装目录默认 `%USERPROFILE%\.wunder`，可以改。
 - **Linux**：给 `.run` 加执行权限后运行。安装过程没有提问，桌面版、命令行与全部补充组件一次装好，并创建应用菜单项与桌面图标；不需要 FUSE 或管理员权限。默认安装到 `~/.wunder`，可用 `--home=PATH` 或预先设置非空的 `WUNDER_HOME` 指定其他目录。检测到已有安装时原地升级，配置、会话与工作区保留。安装需要系统有 `xz`（Ubuntu 18.04 及更新版本默认自带，最小化系统请安装 `xz-utils`）。
 - 另提供 `.portable` 单文件（首次启动解压到同一布局）与 `.tar.gz` 目录归档。
 - 装好后桌面的可执行文件是 `bin/wunder-desktop`（Windows 为 `bin\wunder-desktop.exe`），命令行是 `bin/wunder-cli`。Linux 安装器会把 `wunder-desktop`、`wunder-cli` 与 `wunder` 命令链接到 `~/.local/bin`；Windows 安装器在勾选命令行时把 `bin` 加入当前用户 `PATH`，新开终端即可直接运行。
@@ -3904,6 +3904,8 @@ wunder-cli cloud status
 ![桌面版账号页已连接，下方允许远程访问本地和共享工作区与线程两个开关均为橙色](art/guide-interlink-account.png)
 *看下面两行的开关。第一行「同步基础设置」只同步偏好，与远程访问无关。*
 
+**如果目标是命令行**：在本机用同一账号登录命令行，执行 `wunder-cli cloud share full`，再运行 `wunder-cli` 并保持交互界面打开。仅执行登录或共享命令不会保持连接。可在另一个终端执行 `wunder-cli cloud share` 查看共享范围，或执行 `wunder-cli cloud share off` 关闭。`summary` 只共享设备摘要，不能操作线程。
+
 ## 2. 在浏览器里选设备和工作区
 
 用**同一服务端、同一账号**登录[云端版](topic:forms-cloud-usage)。点左上角「云端」旁的下拉箭头，选在线的设备。图里选的是「示例电脑」，实际使用时选自己的设备名。展开目标工作区，点已有线程继续，或点工作区右侧的「+」新建线程。
@@ -3919,7 +3921,9 @@ wunder-cli cloud status
 
 > 只读取当前工作目录中的「互通示例.txt」，逐字回复第二行，不改动任何文件。
 
-把回复和电脑上的原文对照。再回到电脑，切到「本地」，打开同一工作区的这条线程查看任务记录。需要中止时在目标设备上点停止。文件仍在本机，读取的内容可能传给模型服务；互通不会把整个目录同步到云端。
+把回复和电脑上的原文对照。再回到电脑，切到「本地」，打开同一工作区的这条线程查看任务记录。文件仍在本机，读取的内容可能传给模型服务；互通不会把整个目录同步到云端。
+
+输入框的「＋」显示目标设备上这条线程所属智能体的预设问题。切换页面不会停止任务。重新打开仍在运行的线程，可在云端版输入框点「停止」，也可在目标设备上停止。
 
 ## 4. 结束远程操作
 

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operate a local device from Cloud | 使用说明书</title>
+  <meta name="description" content="Enable sharing on the target computer or phone, then choose that device, open a workspace and send a task from your browser.">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"en/interlink/cloud-control","language":"en","title":"Operate a local device from Cloud","summary":"Enable sharing on the target computer or phone, then choose that device, open a workspace and send a task from your browser.","updated_at":"2026-12-16","read_when":[],"source_docs":[],"tab":"Interlink","group":"Two-way access","group_path":["Two-way access"],"url":"/docs/en/interlink/cloud-control/","headings":[{"id":"section-1","level":1,"text":"Operate a local device from Cloud"},{"id":"section-2","level":2,"text":"1. Enable sharing on the target device"},{"id":"section-3","level":2,"text":"2. Choose a device and workspace in the browser"},{"id":"section-4","level":2,"text":"3. Verify with a local file"},{"id":"section-5","level":2,"text":"4. End remote access"}],"prev_slug":"en/interlink/local-device","next_slug":"en/interlink/devices","markdown":"# Operate a local device from Cloud\n\n## 1. Enable sharing on the target device\n\n**For a CLI target**, sign in to the same account, run `wunder-cli cloud share full`, then start `wunder-cli` and keep its interactive session open. A one-shot command alone does not maintain a connection. In another terminal, use `wunder-cli cloud share` to check the scope or `wunder-cli cloud share off` to disable access. Summary sharing does not permit thread control.\n\n[Sign in](/docs/en/interlink/) on the computer or phone you want to use. **Permitted remote actions do not prompt for individual confirmation on the device.** Check the account and scope first. Enable the following only when you need remote access.\n\n1. Open **Settings → Account**. On Android, find the switches under Interlink and sync.\n2. Turn on **Allow remote local access**. This shares a device summary only. Files and thread contents are not yet accessible.\n3. Turn on **Share workspace and threads** as well. Keep the app running and the device online. No inbound port is needed.\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-interlink-account.png?v=62beb88d8e74\" alt=\"Desktop Account shows Connected and the two orange switches for remote access and workspace sharing\">\n  <figcaption>Check the bottom two switches. Sync basic settings at the top is for preferences only.<\/figcaption>\n<\/figure>\n\n## 2. Choose a device and workspace in the browser\n\nSign in to [Cloud](/docs/en/forms/cloud-usage/) on **the same Server with the same account**. Click the arrow beside **Cloud** at the top left and select your online device. The example uses a demo computer. Expand the target workspace and open a thread or click **+** beside the workspace to start one.\n\n<div class=\"docs-preview-grid\">\n  <figure>\n    <img src=\"/docs/images/guide-interlink-cloud-picker.png?v=2dc0de24f27c\" alt=\"Cloud device picker showing a green status dot next to the demo computer and an offline CLI device\">\n    <figcaption><strong>Choose a computer<\/strong>: select the demo computer marked with a green dot.<\/figcaption>\n  <\/figure>\n  <figure>\n    <img src=\"/docs/images/guide-interlink-cloud-workspace.png?v=3c52d497dd00\" alt=\"The selected computer shows two threads and a plus button next to the document workspace\">\n    <figcaption><strong>Choose a workspace<\/strong>: check the computer name at the top, then start a thread on the workspace row.<\/figcaption>\n  <\/figure>\n<\/div>\n\n## 3. Verify with a local file\n\nOn the target computer, put two different lines of non-sensitive text in `interlink-sample.txt` in the workspace folder. In the browser, check the device and workspace, refresh **Working directory** and look for the file. Send this in the new remote thread:\n\n> Read only interlink-sample.txt in the current working directory. Quote the second line exactly. Do not change any files.\n\nCompare the reply with the original on the computer. Choose **Local** on that computer and open the thread in the same workspace to check the task history. You can also stop a running task there. The file stays local, but its contents may go to the model provider. Interlink does not sync the whole folder to Cloud.\n\nThe composer’s **+** shows preset questions from the thread’s agent on the target device. Leaving the page does not stop the task. Reopen a running thread and click **Stop** in Cloud to cancel it.\n\n## 4. End remote access\n\nChoosing Cloud in the browser changes the workspace. **It does not turn off sharing.** Turn off **Allow remote local access** on the target device. If it is out of reach, disconnect it in [My devices](/docs/en/interlink/devices/). If a workspace is missing or you cannot send a task, check [device status and permissions](/docs/en/interlink/devices/).\n","source_path":"使用说明书/en/interlink/cloud-control.md"}</script>
+</body>
+</html>
