@@ -341,17 +341,18 @@ export component ToolsPage inherits Rectangle {
                             clip: true;
                             ListView { x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
                                 for tool in root.server-tools : Rectangle {
-                                    height: 62px;
+                                    height: 68px;
                                     mcp-hot := TouchArea {
-                                        width: parent.width; height: 58px;
+                                        width: parent.width; height: 64px;
                                         mouse-cursor: pointer;
                                         clicked => { root.inspect(tool.name, tool.description); }
                                         Rectangle {
                                             border-radius: Theme.radius-sm;
                                             background: mcp-hot.has-hover ? Theme.hover : Theme.surface;
-                                            VerticalLayout { padding-left: 10px; padding-right: 10px; padding-top: 8px; spacing: 2px;
-                                                ToolText { height: 19px; text: tool.title == "" ? tool.name : tool.title; font-size: Theme.font-md; font-weight: 600; color: Theme.text; }
-                                                ToolText { height: 30px; text: tool.description; wrap: word-wrap; font-size: Theme.font-xs; color: Theme.muted; }
+                                            clip: true;
+                                            VerticalLayout { padding-left: 10px; padding-right: 10px; padding-top: 7px; spacing: 2px;
+                                                ToolText { height: 19px; text: tool.title == "" ? tool.name : tool.title; font-size: Theme.font-md; font-weight: 600; color: Theme.text; max-lines: 1; overflow: elide; }
+                                                ToolText { height: 32px; text: tool.description; wrap: word-wrap; max-lines: 2; overflow: elide; vertical-alignment: top; font-size: Theme.font-xs; color: Theme.muted; }
                                             }
                                         }
                                     }
