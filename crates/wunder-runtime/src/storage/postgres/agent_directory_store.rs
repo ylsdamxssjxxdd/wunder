@@ -32,6 +32,10 @@ fn aliased_agent_columns() -> String {
 
 pub(super) trait PostgresAgentDirectoryStorage {
     fn get_user_tool_access_impl(&self, user_id: &str) -> Result<Option<UserToolAccessRecord>>;
+    fn list_user_tool_access_for_users_impl(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<UserToolAccessRecord>>;
     fn set_user_tool_access_impl(
         &self,
         user_id: &str,
@@ -88,6 +92,43 @@ impl PostgresAgentDirectoryStorage for PostgresStorage {
             allowed_tools,
             updated_at,
         }))
+    }
+
+    fn list_user_tool_access_for_users_impl(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<UserToolAccessRecord>> {
+        self.ensure_initialized()?;
+        let mut cleaned = user_ids
+            .iter()
+            .map(|user_id| user_id.trim().to_string())
+            .filter(|user_id| !user_id.is_empty())
+            .collect::<Vec<_>>();
+        cleaned.sort();
+        cleaned.dedup();
+        if cleaned.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.conn()?;
+        let mut output = Vec::new();
+        for chunk in cleaned.chunks(USER_ID_CHUNK) {
+            let rows = conn.query(
+                "SELECT user_id, allowed_tools, updated_at FROM user_tool_access WHERE user_id = ANY($1)",
+                &[&chunk],
+            )?;
+            for row in rows {
+                let user_id: String = row.get(0);
+                let allowed: Option<String> = row.get(1);
+                output.push(UserToolAccessRecord {
+                    user_id,
+                    allowed_tools: allowed
+                        .map(|value| Self::parse_string_list(Some(value)))
+                        .filter(|items| !items.is_empty()),
+                    updated_at: row.get(2),
+                });
+            }
+        }
+        Ok(output)
     }
 
     fn set_user_tool_access_impl(

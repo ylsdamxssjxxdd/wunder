@@ -1676,6 +1676,10 @@ pub trait CronStore {
 /// Agent directory storage.
 pub trait AgentDirectoryStore {
     fn get_user_tool_access(&self, user_id: &str) -> Result<Option<UserToolAccessRecord>>;
+    fn list_user_tool_access_for_users(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<UserToolAccessRecord>>;
     fn set_user_tool_access(
         &self,
         user_id: &str,

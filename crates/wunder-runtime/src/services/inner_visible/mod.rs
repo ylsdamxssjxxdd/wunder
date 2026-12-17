@@ -127,6 +127,22 @@ impl InnerVisibleService {
             .await
     }
 
+    pub async fn materialize_user_states(&self, user_ids: Vec<String>) {
+        use futures::{stream, StreamExt};
+
+        stream::iter(user_ids.into_iter().map(|user_id| {
+            let service = self.clone();
+            async move {
+                if let Err(err) = service.materialize_user_state(&user_id).await {
+                    warn!("failed to materialize inner-visible state for {user_id}: {err}");
+                }
+            }
+        }))
+        .buffer_unordered(8)
+        .collect::<Vec<()>>()
+        .await;
+    }
+
     async fn sync_user_state_with_mode(
         &self,
         user_id: &str,

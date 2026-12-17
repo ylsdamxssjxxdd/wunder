@@ -355,6 +355,7 @@ export const elements = {
   presetAgentList: document.getElementById("presetAgentList"),
   presetAgentDetailTitle: document.getElementById("presetAgentDetailTitle"),
   presetAgentDetailMeta: document.getElementById("presetAgentDetailMeta"),
+  presetAgentOperationStatus: document.getElementById("presetAgentOperationStatus"),
   presetAgentSaveBtn: document.getElementById("presetAgentSaveBtn"),
   presetAgentSyncForceBtn: document.getElementById("presetAgentSyncForceBtn"),
   presetAgentSyncSummary: document.getElementById("presetAgentSyncSummary"),

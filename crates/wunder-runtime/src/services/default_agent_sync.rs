@@ -2,9 +2,13 @@ use crate::services::agent_abilities::resolve_selected_declared_names;
 use crate::services::default_agent_protocol::{
     default_agent_config_from_record, default_agent_meta_key, is_builtin_default_agent_name,
     normalize_default_agent_preset_questions, normalize_default_agent_welcome,
-    record_from_default_agent_config, DefaultAgentConfig, DEFAULT_AGENT_NAME,
+    record_from_default_agent_config, DefaultAgentConfig, DEFAULT_AGENT_META_PREFIX,
+    DEFAULT_AGENT_NAME,
 };
-use crate::services::default_tool_profile::{default_tool_names, initialize_default_builtin_tools};
+use crate::services::default_tool_profile::{
+    default_tool_names, initialize_default_builtin_tools,
+    initialize_default_builtin_tools_in_memory,
+};
 use crate::services::user_agent_presets::{
     build_requested_tool_names_for_sync, merge_user_owned_tool_selections, PresetSyncMode,
     PresetSyncSummary,
@@ -16,14 +20,16 @@ use crate::services::worker_card_settings::{
 use crate::state::AppState;
 use crate::storage::{
     normalize_sandbox_container_id, UserAccountRecord, UserAgentPresetBinding,
-    UserAgentPresetSnapshot, UserAgentRecord, DEFAULT_SANDBOX_CONTAINER_ID,
+    UserAgentPresetSnapshot, UserAgentRecord, UserToolAccessRecord, DEFAULT_SANDBOX_CONTAINER_ID,
 };
 use crate::user_access::{
     build_user_tool_context, compute_allowed_tool_names, UserToolContext, UserToolContextBase,
 };
 use anyhow::Result;
 use chrono::Utc;
-use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 pub use crate::services::default_agent_protocol::DEFAULT_AGENT_ID_ALIAS;
 
@@ -31,10 +37,62 @@ const DEFAULT_AGENT_ACCESS_LEVEL: &str = "A";
 const DEFAULT_AGENT_APPROVAL_MODE: &str = "full_auto";
 const DEFAULT_AGENT_STATUS: &str = "active";
 const DEFAULT_AGENT_SYNC_BINDING_PREFIX: &str = "default_agent_sync_binding_v1:";
+const DEFAULT_AGENT_BUILTIN_BASELINE_PREFIX: &str = "default_agent_builtin_baseline_v1:";
 pub const PRESET_TEMPLATE_USER_ID: &str = "preset_template";
 
 fn now_ts() -> f64 {
     Utc::now().timestamp_millis() as f64 / 1000.0
+}
+
+fn default_sync_context_revision(
+    template: &DefaultAgentConfig,
+    context: &UserToolContextBase,
+) -> u64 {
+    let payload = serde_json::to_string(&(template, &context.config)).unwrap_or_default();
+    let mut hasher = DefaultHasher::new();
+    payload.hash(&mut hasher);
+    for unit in &context.org_units {
+        unit.unit_id.hash(&mut hasher);
+        unit.parent_id.hash(&mut hasher);
+        unit.level.hash(&mut hasher);
+        unit.path.hash(&mut hasher);
+        unit.leader_ids.hash(&mut hasher);
+        unit.updated_at.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn default_sync_user_revision(
+    context_revision: u64,
+    user: &UserAccountRecord,
+    tool_access: Option<&UserToolAccessRecord>,
+    user_tools_version: f64,
+    builtin_baseline: Option<&String>,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    context_revision.hash(&mut hasher);
+    user.unit_id.hash(&mut hasher);
+    user.access_level.hash(&mut hasher);
+    user.roles.hash(&mut hasher);
+    user.status.hash(&mut hasher);
+    user_tools_version.to_bits().hash(&mut hasher);
+    builtin_baseline.hash(&mut hasher);
+    if let Some(access) = tool_access {
+        access.allowed_tools.hash(&mut hasher);
+        access.updated_at.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn default_state_matches_binding(
+    raw_config: Option<&String>,
+    legacy_record: Option<&UserAgentRecord>,
+    binding: &UserAgentPresetBinding,
+) -> bool {
+    let empty = HashSet::new();
+    let config = config_from_preloaded_state(raw_config, legacy_record, &empty, &empty);
+    let record = record_from_config("default_sync_probe", &config);
+    snapshot_from_default_record(&record, &empty) == binding.last_applied
 }
 
 #[derive(Debug, Default)]
@@ -115,6 +173,26 @@ fn config_from_record(
     let mut config = default_agent_config_from_record(record);
     normalize_default_agent_config(&mut config, skill_name_keys);
     config
+}
+
+fn config_from_preloaded_state(
+    raw: Option<&String>,
+    legacy_record: Option<&UserAgentRecord>,
+    allowed: &HashSet<String>,
+    skill_name_keys: &HashSet<String>,
+) -> DefaultAgentConfig {
+    if let Some(mut config) = raw
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .and_then(|value| serde_json::from_str::<DefaultAgentConfig>(value).ok())
+    {
+        normalize_default_agent_config(&mut config, skill_name_keys);
+        return config;
+    }
+    if let Some(record) = legacy_record {
+        return config_from_record(record, skill_name_keys);
+    }
+    build_default_agent_config(allowed, skill_name_keys)
 }
 
 fn record_from_config(user_id: &str, config: &DefaultAgentConfig) -> UserAgentRecord {
@@ -411,21 +489,6 @@ fn apply_sync_mode(
     changed
 }
 
-fn load_sync_binding(state: &AppState, user_id: &str) -> Result<Option<UserAgentPresetBinding>> {
-    let raw = state
-        .user_store
-        .get_meta(&default_agent_sync_binding_key(user_id))?;
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let cleaned = raw.trim();
-    if cleaned.is_empty() {
-        return Ok(None);
-    }
-    let parsed = serde_json::from_str::<UserAgentPresetBinding>(cleaned).ok();
-    Ok(parsed.filter(|binding| binding.preset_id == DEFAULT_AGENT_ID_ALIAS))
-}
-
 fn save_sync_binding(
     state: &AppState,
     user_id: &str,
@@ -459,7 +522,31 @@ async fn persist_default_agent_state(
     record: &UserAgentRecord,
     sync_created: bool,
 ) -> Result<()> {
-    let skill_name_keys = collect_user_skill_name_keys(state, user_id).await;
+    let context = build_user_tool_context(state, user_id).await;
+    let legacy_exists = state
+        .user_store
+        .storage_backend()
+        .get_user_agent(user_id, DEFAULT_AGENT_ID_ALIAS)?
+        .is_some();
+    persist_default_agent_state_from_context(
+        state,
+        user_id,
+        record,
+        sync_created,
+        &context,
+        legacy_exists,
+    )
+}
+
+fn persist_default_agent_state_from_context(
+    state: &AppState,
+    user_id: &str,
+    record: &UserAgentRecord,
+    sync_created: bool,
+    context: &UserToolContext,
+    legacy_exists: bool,
+) -> Result<()> {
+    let skill_name_keys = collect_context_skill_names(context);
     let mut config = config_from_record(record, &skill_name_keys);
     if sync_created {
         let now = now_ts();
@@ -473,12 +560,7 @@ async fn persist_default_agent_state(
         .user_store
         .set_meta(&default_agent_meta_key(user_id), &payload)?;
 
-    if state
-        .user_store
-        .storage_backend()
-        .get_user_agent(user_id, DEFAULT_AGENT_ID_ALIAS)?
-        .is_some()
-    {
+    if legacy_exists {
         let mut legacy = record.clone();
         legacy.user_id = user_id.trim().to_string();
         legacy.agent_id = DEFAULT_AGENT_ID_ALIAS.to_string();
@@ -555,10 +637,25 @@ pub async fn sync_default_agent_across_users(
     )
     .await?;
 
+    let default_meta = state
+        .user_store
+        .list_meta_prefix(DEFAULT_AGENT_META_PREFIX)?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    let sync_binding_meta = state
+        .user_store
+        .list_meta_prefix(DEFAULT_AGENT_SYNC_BINDING_PREFIX)?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    let builtin_baseline_meta = state
+        .user_store
+        .list_meta_prefix(DEFAULT_AGENT_BUILTIN_BASELINE_PREFIX)?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
     let mut offset = 0;
-    // 配置、技能与组织架构在整轮同步内视为只读快照；逐用户重建会让耗时随
-    // 用户数线性膨胀，这是大舰队下保存后预览、推送都很慢的主因。
     let context_base = UserToolContextBase::load(state).await;
+    let context_revision = default_sync_context_revision(&template_config, &context_base);
+    let mut materialize_user_ids = Vec::new();
     loop {
         let (users, total) = state.user_store.list_users(None, unit_scope, offset, 200)?;
         if users.is_empty() {
@@ -569,31 +666,83 @@ pub async fn sync_default_agent_across_users(
             .iter()
             .map(|user| user.user_id.clone())
             .collect::<Vec<_>>();
-        let bound_users = state
+        let mut bound_users = HashSet::new();
+        let mut default_records = HashMap::new();
+        for record in state.user_store.list_user_agents_for_users(&ids)? {
+            if crate::services::user_agent_presets::is_default_agent_record(&record) {
+                default_records.insert(record.user_id.clone(), record);
+            } else if record.preset_binding.is_some() {
+                bound_users.insert(record.user_id);
+            }
+        }
+        let mut tool_access_by_user = state
             .user_store
-            .list_user_agents_for_users(&ids)?
+            .list_user_tool_access_for_users(&ids)?
             .into_iter()
-            .filter(|record| {
-                !crate::services::user_agent_presets::is_default_agent_record(record)
-                    && record.preset_binding.is_some()
-            })
-            .map(|record| record.user_id)
-            .collect::<HashSet<_>>();
+            .map(|access| (access.user_id.clone(), access))
+            .collect::<HashMap<_, _>>();
         for user in users {
             if bound_users.contains(&user.user_id) {
                 continue;
             }
-            // 一个用户只建一次上下文，allowed / 技能键 / 目标快照全部复用。
-            let context = context_base.context_for(state, &user.user_id);
+            let tool_access = tool_access_by_user.remove(&user.user_id);
+            let meta_key = default_agent_meta_key(&user.user_id);
+            let raw_config = default_meta.get(&meta_key);
+            let legacy_record = default_records.get(&user.user_id);
+            let binding = sync_binding_meta
+                .get(&default_agent_sync_binding_key(&user.user_id))
+                .and_then(|raw| serde_json::from_str::<UserAgentPresetBinding>(raw.trim()).ok())
+                .filter(|binding| binding.preset_id == DEFAULT_AGENT_ID_ALIAS);
+            let binding_matches = binding.is_some();
+            let mut has_explicit =
+                raw_config.is_some_and(|raw| !raw.trim().is_empty()) || legacy_record.is_some();
+            let builtin_baseline_key =
+                format!("{DEFAULT_AGENT_BUILTIN_BASELINE_PREFIX}{}", user.user_id);
+            let previous_builtin_baseline = builtin_baseline_meta.get(&builtin_baseline_key);
+            let user_tools_version = state
+                .user_tool_manager
+                .store()
+                .load_user_tools(&user.user_id)
+                .version;
+            let mut user_revision = default_sync_user_revision(
+                context_revision,
+                &user,
+                tool_access.as_ref(),
+                user_tools_version,
+                previous_builtin_baseline,
+            );
+            let revision_matches = binding
+                .as_ref()
+                .is_some_and(|binding| binding.preset_revision == user_revision);
+            if binding_matches
+                && has_explicit
+                && revision_matches
+                && binding.as_ref().is_some_and(|binding| {
+                    default_state_matches_binding(raw_config, legacy_record, binding)
+                })
+            {
+                continue;
+            }
+
+            let context = context_base.context_for_with_access(state, &user.user_id, tool_access);
             let allowed = compute_allowed_tool_names(&user, &context);
             let current_skill_name_keys = collect_context_skill_names(&context);
-            let current_config = resolve_effective_default_agent_config(
-                state,
-                &user,
+            let mut current_config = config_from_preloaded_state(
+                raw_config,
+                legacy_record,
                 &allowed,
                 &current_skill_name_keys,
-            )
-            .await?;
+            );
+            let previous_baseline = previous_builtin_baseline
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok());
+            let (initialized_config, next_builtin_baseline) =
+                initialize_default_builtin_tools_in_memory(
+                    &mut current_config,
+                    &allowed,
+                    &current_skill_name_keys,
+                    previous_baseline.clone(),
+                );
+            has_explicit |= initialized_config;
             let current_record = record_from_config(&user.user_id, &current_config);
             let current = snapshot_from_default_record(&current_record, &current_skill_name_keys);
             let target = build_target_snapshot_from_context(
@@ -602,12 +751,6 @@ pub async fn sync_default_agent_across_users(
                 &current_record,
                 &context,
             );
-            let binding = load_sync_binding(state, &user.user_id)?;
-            let binding_matches = binding
-                .as_ref()
-                .map(|item| item.preset_id == DEFAULT_AGENT_ID_ALIAS)
-                .unwrap_or(false);
-            let has_explicit = has_explicit_default_agent_state(state, &user.user_id)?;
             let baseline = binding
                 .as_ref()
                 .map(|item| item.last_applied.clone())
@@ -620,7 +763,7 @@ pub async fn sync_default_agent_across_users(
                 });
             let decision = plan_snapshot_sync(&current, &baseline, &target);
 
-            if !decision.visible_diff && binding_matches && has_explicit {
+            if !decision.visible_diff && binding_matches && revision_matches && has_explicit {
                 continue;
             }
 
@@ -646,33 +789,43 @@ pub async fn sync_default_agent_across_users(
                 continue;
             }
 
+            if previous_baseline.as_ref() != Some(&next_builtin_baseline) {
+                let raw_baseline = serde_json::to_string(&next_builtin_baseline)?;
+                state
+                    .user_store
+                    .set_meta(&builtin_baseline_key, &raw_baseline)?;
+                user_revision = default_sync_user_revision(
+                    context_revision,
+                    &user,
+                    context.tool_access.as_ref(),
+                    user_tools_version,
+                    Some(&raw_baseline),
+                );
+            }
             let mut next_record = current_record.clone();
             let applied = apply_sync_mode(&mut next_record, &baseline, &target, mode);
-            let write_config = !has_explicit || applied || !binding_matches;
+            let write_config = initialized_config || !has_explicit || applied || !binding_matches;
             if write_config {
-                persist_default_agent_state(state, &user.user_id, &next_record, !has_explicit)
-                    .await?;
+                persist_default_agent_state_from_context(
+                    state,
+                    &user.user_id,
+                    &next_record,
+                    !has_explicit,
+                    &context,
+                    legacy_record.is_some(),
+                )?;
             }
             save_sync_binding(
                 state,
                 &user.user_id,
                 &UserAgentPresetBinding {
                     preset_id: DEFAULT_AGENT_ID_ALIAS.to_string(),
-                    preset_revision: 1,
+                    preset_revision: user_revision,
                     last_applied: target,
                 },
             )?;
             if write_config {
-                if let Err(err) = state
-                    .inner_visible
-                    .materialize_user_state(&user.user_id)
-                    .await
-                {
-                    tracing::warn!(
-                        "failed to sync inner-visible default-agent state for {}: {err}",
-                        user.user_id
-                    );
-                }
+                materialize_user_ids.push(user.user_id.clone());
             }
         }
 
@@ -680,6 +833,10 @@ pub async fn sync_default_agent_across_users(
             break;
         }
     }
+    state
+        .inner_visible
+        .materialize_user_states(materialize_user_ids)
+        .await;
     Ok(summary)
 }
 

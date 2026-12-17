@@ -1,10 +1,10 @@
 // AI生成
-﻿import { elements } from "./elements.js?v=20261017-01";
+﻿import { elements } from "./elements.js?v=20261217-01";
 import { state } from "./state.js";
 import { getWunderBase } from "./api.js";
 import { appendLog } from "./log.js?v=20261011-01";
 import { notify } from "./notify.js";
-import { t } from "./i18n.js?v=20261017-01";
+import { t } from "./i18n.js?v=20261217-01";
 import { formatTimestamp } from "./utils.js?v=20251229-02";
 import { ensureLlmConfigLoaded } from "./llm.js?v=20261209-01";
 import { listGlobalCompanions } from "./companions.js?v=20260506-01";
@@ -284,8 +284,7 @@ const ensureState = () => {
       userAgent: null,
       syncPreview: null,
       syncLoading: false,
-      syncRequestToken: 0,
-      syncPromise: null,
+      syncPhase: "",
       syncLog: [],
       bindings: null,
       picker: null,
@@ -1251,6 +1250,57 @@ const selectedAbilityNamesFromPreset = (preset) =>
     ...(Array.isArray(preset?.declared_skill_names) ? preset.declared_skill_names : []),
   ]);
 
+const setButtonBusy = (button, busy, busyTitle = "") => {
+  if (!button) {
+    return;
+  }
+  const icon = button.querySelector("i");
+  if (busy) {
+    if (button.dataset.idleIcon === undefined && icon) {
+      button.dataset.idleIcon = icon.className;
+    }
+    if (button.dataset.idleTitle === undefined) {
+      button.dataset.idleTitle = button.getAttribute("title") || "";
+    }
+    button.classList.add("is-loading");
+    button.setAttribute("aria-busy", "true");
+    if (icon) {
+      icon.className = "fa-solid fa-circle-notch";
+    }
+    if (busyTitle) {
+      button.title = busyTitle;
+    }
+    return;
+  }
+  button.classList.remove("is-loading");
+  button.removeAttribute("aria-busy");
+  if (icon && button.dataset.idleIcon !== undefined) {
+    icon.className = button.dataset.idleIcon;
+  }
+  if (button.dataset.idleTitle !== undefined) {
+    button.title = button.dataset.idleTitle;
+  }
+};
+
+const renderPresetOperationStatus = () => {
+  const status = elements.presetAgentOperationStatus;
+  if (!status) {
+    return;
+  }
+  let text = "";
+  if (state.presetAgents.saving === true) {
+    text = t("presetAgents.status.saving");
+  } else if (state.presetAgents.syncLoading) {
+    text = t(
+      state.presetAgents.syncPhase === "execute"
+        ? "presetAgents.sync.executing"
+        : "presetAgents.sync.summaryLoading"
+    );
+  }
+  status.textContent = text;
+  status.classList.toggle("is-active", Boolean(text));
+};
+
 const renderPresetActionState = () => {
   const preset = selectedPreset();
   const hasPreset = Boolean(preset);
@@ -1258,6 +1308,7 @@ const renderPresetActionState = () => {
   const saving = state.presetAgents.saving === true;
   if (elements.presetAgentSaveBtn) {
     elements.presetAgentSaveBtn.disabled = !hasPreset || !dirty || saving;
+    setButtonBusy(elements.presetAgentSaveBtn, saving, t("presetAgents.status.saving"));
   }
   if (elements.presetAgentDeleteBtn) {
     elements.presetAgentDeleteBtn.disabled = !hasPreset || isDefaultPreset(preset) || saving;
@@ -1268,6 +1319,7 @@ const renderPresetActionState = () => {
   if (elements.presetAgentVisibilityBtn) {
     elements.presetAgentVisibilityBtn.disabled = !hasPreset || saving;
   }
+  renderPresetOperationStatus();
 };
 
 const presetVisibilitySummary = (preset) => {
@@ -2012,7 +2064,15 @@ const renderSyncSummary = () => {
   const preset = selectedPreset();
   const dirty = state.presetAgents.draftDirty === true;
   const canSync = Boolean(preset?.preset_id) && !dirty && state.presetAgents.saving !== true;
-  elements.presetAgentSyncForceBtn.disabled = !canSync || state.presetAgents.syncLoading;
+  const syncing = state.presetAgents.syncLoading === true;
+  elements.presetAgentSyncForceBtn.disabled = !canSync || syncing;
+  const syncBusyTitle = t(
+    state.presetAgents.syncPhase === "execute"
+      ? "presetAgents.sync.executing"
+      : "presetAgents.sync.summaryLoading"
+  );
+  setButtonBusy(elements.presetAgentSyncForceBtn, syncing, syncBusyTitle);
+  renderPresetOperationStatus();
 
   // 同步摘要卡片已移除，仅维护按钮状态与契约徽章
   const summary = elements.presetAgentSyncSummary;
@@ -2123,7 +2183,6 @@ const renderPresetList = () => {
       renderAll();
       await Promise.all([
         refreshContext({ ensureAgent: true, silent: true }),
-        loadSyncPreview({ silent: true }),
         loadBindings({ silent: true }),
       ]);
     });
@@ -2550,9 +2609,39 @@ const loadBindings = async ({ silent = false, force = false } = {}) => {
 // 影响面预览 + 二次确认（换绑 / 解绑 / 强制同步 / 重建智能体共用）
 // ---------------------------------------------------------------------------
 
-const impactState = { onConfirm: null, busy: false, requireTarget: false, requireAck: false };
+const impactState = {
+  onConfirm: null,
+  busy: false,
+  requireTarget: false,
+  requireAck: false,
+  confirmLabel: "",
+  busyLabel: "",
+};
+
+const setImpactConfirmContent = (label, busy = false) => {
+  const confirmBtn = elements.presetImpactConfirm;
+  if (!confirmBtn) {
+    return;
+  }
+  confirmBtn.textContent = "";
+  const icon = document.createElement("i");
+  icon.className = busy ? "fa-solid fa-circle-notch is-spinning" : "fa-solid fa-check";
+  icon.setAttribute("aria-hidden", "true");
+  const text = document.createElement("span");
+  text.textContent = label;
+  confirmBtn.append(icon, text);
+  confirmBtn.classList.toggle("is-loading", busy);
+  if (busy) {
+    confirmBtn.setAttribute("aria-busy", "true");
+  } else {
+    confirmBtn.removeAttribute("aria-busy");
+  }
+};
 
 const closeImpactModal = () => {
+  if (impactState.busy) {
+    return;
+  }
   elements.presetImpactModal?.classList.remove("active");
   impactState.onConfirm = null;
   impactState.busy = false;
@@ -2568,6 +2657,17 @@ const syncImpactConfirmState = () => {
   const targetOk = !impactState.requireTarget || Boolean(String(elements.presetImpactPresetSelect?.value || "").trim());
   const ackOk = !impactState.requireAck || elements.presetImpactAck?.checked === true;
   confirmBtn.disabled = impactState.busy || !targetOk || !ackOk;
+  [elements.presetImpactClose, elements.presetImpactCancel].forEach((button) => {
+    if (button) {
+      button.disabled = impactState.busy;
+    }
+  });
+  if (elements.presetImpactPresetSelect) {
+    elements.presetImpactPresetSelect.disabled = impactState.busy;
+  }
+  if (elements.presetImpactAck) {
+    elements.presetImpactAck.disabled = impactState.busy;
+  }
 };
 
 const renderImpactPresetOptions = (selectedId = "") => {
@@ -2625,6 +2725,7 @@ const openImpactModal = ({
   ackLabel = "",
   hint = "",
   confirmLabel = "",
+  busyLabel = "",
   danger = false,
   onConfirm,
 }) => {
@@ -2636,6 +2737,8 @@ const openImpactModal = ({
   impactState.busy = false;
   impactState.requireTarget = Boolean(targetPreset);
   impactState.requireAck = Boolean(ackLabel);
+  impactState.confirmLabel = confirmLabel || t("presetAgents.impact.confirm");
+  impactState.busyLabel = busyLabel || t("presetAgents.impact.executing");
 
   elements.presetImpactTitle.textContent = title || t("presetAgents.impact.title");
   elements.presetImpactSummary.textContent = summary || "";
@@ -2664,7 +2767,7 @@ const openImpactModal = ({
 
   elements.presetImpactHint.textContent = hint || "";
   elements.presetImpactHint.style.display = hint ? "" : "none";
-  elements.presetImpactConfirm.textContent = confirmLabel || t("presetAgents.impact.confirm");
+  setImpactConfirmContent(impactState.confirmLabel);
   elements.presetImpactConfirm.classList.toggle("danger", danger === true);
   syncImpactConfirmState();
   elements.presetImpactModal.classList.add("active");
@@ -2687,6 +2790,7 @@ const submitImpactConfirm = async () => {
     return;
   }
   impactState.busy = true;
+  setImpactConfirmContent(impactState.busyLabel || t("presetAgents.impact.executing"), true);
   syncImpactConfirmState();
   let ok = false;
   try {
@@ -2695,6 +2799,7 @@ const submitImpactConfirm = async () => {
     notify(t("presetAgents.bindings.result.failed", { message: error?.message || "-" }), "error");
   } finally {
     impactState.busy = false;
+    setImpactConfirmContent(impactState.confirmLabel || t("presetAgents.impact.confirm"));
     syncImpactConfirmState();
     if (ok) {
       closeImpactModal();
@@ -2747,10 +2852,7 @@ const reloadAfterBindingChange = async () => {
     state.presetAgents.presets = stabilizePresetListOrder(listed.items, state.presetAgents.presets);
     renderPresetList();
   }
-  await Promise.all([
-    loadBindings({ silent: true, force: true }),
-    loadSyncPreview({ silent: true, force: true }),
-  ]);
+  await loadBindings({ silent: true, force: true });
 };
 
 const openBindSelectedUsers = (userIds) => {
@@ -3285,7 +3387,8 @@ const savePreset = async ({ silentSuccess = false } = {}) => {
     return state.presetAgents.savePromise || false;
   }
   const draftVersion = Number(state.presetAgents.draftVersion) || 0;
-  const saveTask = (async () => {
+  state.presetAgents.saving = true;
+  const saveTask = Promise.resolve().then(async () => {
     try {
       const current = selectedPreset();
       const effective = effectiveSelectedPreset() || current;
@@ -3332,9 +3435,6 @@ const savePreset = async ({ silentSuccess = false } = {}) => {
         setSelectedPreset(nextDefaultPreset);
         state.presetAgents.userAgent = normalizeUserAgent(savedDefaultPayload?.data || {});
         await refreshContext({ ensureAgent: true, silent: true });
-        // 影响面统计是全舰队扫描，与「保存配置」无关，必须放后台：
-        // 挂在保存等待链上会让保存按钮的耗时随用户数线性增长。
-        void loadSyncPreview({ silent: true });
         renderAll();
       } else {
         state.presetAgents.presets = state.presetAgents.presets.map((item) =>
@@ -3343,7 +3443,6 @@ const savePreset = async ({ silentSuccess = false } = {}) => {
         setSelectedPreset(next);
         await persistPresets({ selectedName: next.name, selectedPresetId: next.preset_id });
         await refreshContext({ ensureAgent: false, silent: true });
-        void loadSyncPreview({ silent: true });
         renderAll();
       }
       if ((Number(state.presetAgents.draftVersion) || 0) === draftVersion) {
@@ -3370,9 +3469,10 @@ const savePreset = async ({ silentSuccess = false } = {}) => {
       renderPresetActionState();
       renderSyncSummary();
     }
-  })();
-  state.presetAgents.saving = true;
+  });
   state.presetAgents.savePromise = saveTask;
+  renderPresetActionState();
+  renderSyncSummary();
   return saveTask;
 };
 
@@ -3433,7 +3533,6 @@ const deletePreset = async () => {
     });
     if (selectedPreset()) {
       await refreshContext({ ensureAgent: true, silent: true });
-      void loadSyncPreview({ silent: true });
     } else {
       state.presetAgents.userAgent = null;
       state.presetAgents.cronJobs = [];
@@ -3590,65 +3689,7 @@ const deleteChannelAccount = async (channel, accountId) => {
   }
 };
 
-// 覆盖预览：mode=force + dry_run=true，只统计影响面，不落库。
-const loadSyncPreview = ({ silent = false, force = false } = {}) => {
-  const preset = selectedPreset();
-  if (!preset?.preset_id) {
-    state.presetAgents.syncPreview = null;
-    state.presetAgents.syncLoading = false;
-    renderSyncSummary();
-    return Promise.resolve(null);
-  }
-
-  const requestToken = (Number(state.presetAgents.syncRequestToken) || 0) + 1;
-  state.presetAgents.syncRequestToken = requestToken;
-  state.presetAgents.syncLoading = true;
-  renderSyncSummary();
-
-  // 记录在跑的预览，推送时可复用它，避免同一轮全舰队扫描跑两遍。
-  const task = (async () => {
-    const result = await syncPresetAgents({
-      presetId: normalizePresetId(preset.preset_id),
-      mode: "force",
-      dryRun: true,
-      force,
-    });
-    if (state.presetAgents.syncRequestToken !== requestToken) {
-      return null;
-    }
-    state.presetAgents.syncLoading = false;
-    if (!result.ok) {
-      state.presetAgents.syncPreview = null;
-      if (!result.unavailable && !silent) {
-        notify(t("presetAgents.toast.syncFailed", { message: result.message || "-" }), "error");
-      }
-      renderSyncSummary();
-      renderBindings();
-      return null;
-    }
-    state.presetAgents.syncPreview = result.result;
-    renderSyncSummary();
-    return result.result;
-  })();
-  const tracked = task.then(
-    (value) => {
-      if (state.presetAgents.syncPromise === tracked) {
-        state.presetAgents.syncPromise = null;
-      }
-      return value;
-    },
-    (error) => {
-      if (state.presetAgents.syncPromise === tracked) {
-        state.presetAgents.syncPromise = null;
-      }
-      throw error;
-    }
-  );
-  state.presetAgents.syncPromise = tracked;
-  return tracked;
-};
-
-// 覆盖系统全局配置：先预览（dry_run=true）→ 二次确认 → dry_run=false 落库。
+// 覆盖系统全局配置：点击后按需预览（dry_run=true）→ 二次确认 → dry_run=false 落库。
 const runPresetSync = async () => {
   const saved = await ensurePresetDraftSaved("presetAgents.error.saveBeforeSync");
   if (!saved) {
@@ -3660,18 +3701,20 @@ const runPresetSync = async () => {
   }
   const normalizedMode = "force";
   const presetId = normalizePresetId(preset.preset_id);
-  // 保存后预览在后台跑；点推送时先等它落地，别让同一次全舰队扫描并行两遍。
-  if (state.presetAgents.syncPromise) {
-    await state.presetAgents.syncPromise.catch(() => null);
+  let preview;
+  state.presetAgents.syncLoading = true;
+  state.presetAgents.syncPhase = "preview";
+  state.presetAgents.syncPreview = null;
+  renderSyncSummary();
+  try {
+    preview = await syncPresetAgents({ presetId, mode: normalizedMode, dryRun: true, force: true });
+  } catch (error) {
+    preview = { ok: false, unavailable: false, message: error?.message || "-" };
+  } finally {
+    state.presetAgents.syncLoading = false;
+    state.presetAgents.syncPhase = "";
+    renderSyncSummary();
   }
-  // The page keeps a dry-run result for the selected revision. Reusing it
-  // avoids running the full fleet scan a second time when the administrator
-  // clicks the action immediately after the preview has loaded.
-  const cachedPreview = state.presetAgents.syncPreview;
-  const preview =
-    cachedPreview?.preset_id === presetId && cachedPreview?.dry_run === true
-      ? { ok: true, result: cachedPreview }
-      : await syncPresetAgents({ presetId, mode: normalizedMode, dryRun: true });
   if (!preview.ok) {
     if (preview.unavailable) {
       notify(t("presetAgents.contract.notReady"), "warn");
@@ -3695,13 +3738,22 @@ const runPresetSync = async () => {
     ackLabel: "",
     hint: t("presetAgents.sync.forceHint"),
     confirmLabel: t("presetAgents.action.syncForce"),
+    busyLabel: t("presetAgents.sync.executing"),
     danger: true,
     onConfirm: async () => {
       state.presetAgents.syncLoading = true;
+      state.presetAgents.syncPhase = "execute";
       renderSyncSummary();
-      const executed = await syncPresetAgents({ presetId, mode: normalizedMode, dryRun: false });
-      state.presetAgents.syncLoading = false;
-      renderSyncSummary();
+      let executed;
+      try {
+        executed = await syncPresetAgents({ presetId, mode: normalizedMode, dryRun: false });
+      } catch (error) {
+        executed = { ok: false, unavailable: false, message: error?.message || "-" };
+      } finally {
+        state.presetAgents.syncLoading = false;
+        state.presetAgents.syncPhase = "";
+        renderSyncSummary();
+      }
       if (!executed.ok) {
         if (executed.unavailable) {
           notify(t("presetAgents.contract.notReady"), "warn");
@@ -3723,7 +3775,7 @@ const runPresetSync = async () => {
       });
       notify(text, "success");
       appendSyncLog(text);
-      state.presetAgents.syncPreview = done;
+      state.presetAgents.syncPreview = null;
       await reloadAfterBindingChange();
       return true;
     },
@@ -3770,15 +3822,13 @@ export const loadPresetAgents = async ({
 
     renderAll();
     // Render the preset list as soon as its own request completes. Tool
-    // catalogs, bindings, and the fleet preview are secondary data and must
-    // not keep the page blank while a large installation is scanned.
+    // catalogs and bindings are secondary data and must not keep the page blank.
     state.presetAgents.loading = false;
     renderAll();
     void Promise.allSettled([
       loadModelCatalog({ silent: true }),
       loadGlobalCompanionsForPresetAgents({ silent: true }),
       refreshContext({ ensureAgent: true, silent: true }),
-      loadSyncPreview({ silent: true, force }),
       loadBindings({ silent: true, force }),
     ]).then(() => renderAll());
     if (!silent) {
@@ -3872,7 +3922,7 @@ const bindBindingControls = () => {
   }
   bindOnce(elements.presetBindingReloadBtn, () => {
     resetContractState();
-    loadBindings({ silent: false, force: true }).then(() => loadSyncPreview({ silent: true, force: true }));
+    loadBindings({ silent: false, force: true });
   });
   bindOnce(elements.presetBindingAddBtn, () => openBindingPicker());
   bindOnce(elements.presetBindingRebindBtn, () => {

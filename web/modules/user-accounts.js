@@ -10,7 +10,7 @@ import { ensureOrgUnitsLoaded, getOrgUnitMap, getOrgUnitOptions } from "./org-un
 import { getAuthHeaders } from "./admin-auth.js?v=20260120-01";
 import { isRemovedSwarmTool } from "../shared/deprecated-tools.js";
 import { downloadXlsx } from "../shared/xlsx.js?v=20261016-01";
-import { openImpactConfirmModal } from "./preset-agents.js?v=20261012-01";
+import { openImpactConfirmModal } from "./preset-agents.js?v=20261217-01";
 import {
   CONTRACT_STATE_UNAVAILABLE,
   getContractState,

@@ -65,13 +65,22 @@ impl UserToolContextBase {
     }
 
     pub fn context_for(&self, state: &AppState, user_id: &str) -> UserToolContext {
-        let bindings = state
-            .user_tool_manager
-            .build_bindings(&self.config, &self.skills, user_id);
         let tool_access = state
             .user_store
             .get_user_tool_access(user_id)
             .unwrap_or(None);
+        self.context_for_with_access(state, user_id, tool_access)
+    }
+
+    pub fn context_for_with_access(
+        &self,
+        state: &AppState,
+        user_id: &str,
+        tool_access: Option<UserToolAccessRecord>,
+    ) -> UserToolContext {
+        let bindings = state
+            .user_tool_manager
+            .build_bindings(&self.config, &self.skills, user_id);
         UserToolContext {
             config: self.config.clone(),
             skills: self.skills.clone(),

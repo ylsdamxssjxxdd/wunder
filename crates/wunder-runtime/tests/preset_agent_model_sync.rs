@@ -1312,6 +1312,10 @@ async fn preset_model_sync_safe_and_force_respects_user_override() {
             "model-c".to_string(),
             build_llm_model("http://127.0.0.1:18080/v1", "provider-c", "llm"),
         );
+        config.llm.models.insert(
+            "user-custom-model".to_string(),
+            build_llm_model("http://127.0.0.1:18080/v1", "provider-user-custom", "llm"),
+        );
         config.user_agents.presets = vec![build_preset_config(
             "preset_sync_model_name",
             Some("model-a"),

@@ -2100,6 +2100,12 @@ impl AgentDirectoryStore for SqliteStorage {
     fn get_user_tool_access(&self, user_id: &str) -> Result<Option<UserToolAccessRecord>> {
         self.get_user_tool_access_impl(user_id)
     }
+    fn list_user_tool_access_for_users(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<UserToolAccessRecord>> {
+        self.list_user_tool_access_for_users_impl(user_ids)
+    }
     fn set_user_tool_access(
         &self,
         user_id: &str,

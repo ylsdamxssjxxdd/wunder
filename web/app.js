@@ -45,7 +45,7 @@ import {
 import { initUserManagementPanel, loadUserStats } from "./modules/users.js?v=20260215-01";
 import { initInterlinkFleet } from "./modules/interlink-fleet.js?v=20261212-01";
 import { initUserAccountsPanel, loadUserAccounts } from "./modules/user-accounts.js?v=20261016-01";
-import { initPresetAgentsPanel, loadPresetAgents } from "./modules/preset-agents.js?v=20261017-01";
+import { initPresetAgentsPanel, loadPresetAgents } from "./modules/preset-agents.js?v=20261217-01";
 import { initCompanionsPanel, loadCompanions } from "./modules/companions.js?v=20260506-01";
 import { initOrgUnitsPanel, loadOrgUnits } from "./modules/org-units.js?v=20260215-01";
 

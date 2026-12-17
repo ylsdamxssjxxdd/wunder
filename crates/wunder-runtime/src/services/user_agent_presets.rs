@@ -1092,6 +1092,7 @@ pub async fn sync_preset_across_users(
     dry_run: bool,
 ) -> Result<PresetSyncSummary> {
     let mut summary = PresetSyncSummary::default();
+    let mut materialize_user_ids = Vec::new();
     let mut offset = 0;
     // 与默认智能体同步一致：整轮只取一次配置/技能/组织架构快照，
     // 避免逐用户深拷贝，让耗时不再随用户数线性放大。
@@ -1109,6 +1110,12 @@ pub async fn sync_preset_across_users(
             .iter()
             .map(|user| user.user_id.clone())
             .collect::<Vec<_>>();
+        let mut tool_access_by_user = state
+            .user_store
+            .list_user_tool_access_for_users(&user_ids)?
+            .into_iter()
+            .map(|access| (access.user_id.clone(), access))
+            .collect::<HashMap<_, _>>();
         let mut agents_by_user: HashMap<String, Vec<UserAgentRecord>> = HashMap::new();
         for chunk in user_ids.chunks(AGENT_BATCH_SIZE) {
             for record in state.user_store.list_user_agents_for_users(chunk)? {
@@ -1175,7 +1182,11 @@ pub async fn sync_preset_across_users(
                 continue;
             }
 
-            let context = context_base.context_for(state, &user.user_id);
+            let context = context_base.context_for_with_access(
+                state,
+                &user.user_id,
+                tool_access_by_user.remove(&user.user_id),
+            );
             let skill_name_keys = collect_context_skill_names(&context);
             let mut target = build_target_snapshot_from_context(&user, preset, &context);
             let current = snapshot_from_record(&record, &skill_name_keys);
@@ -1226,22 +1237,17 @@ pub async fn sync_preset_across_users(
             }
             log_convergence(&user.user_id, &record.agent_id, &archived_ids);
             if applied || !revision_matches || !archived_ids.is_empty() {
-                if let Err(err) = state
-                    .inner_visible
-                    .materialize_user_state(&user.user_id)
-                    .await
-                {
-                    tracing::warn!(
-                        "failed to sync inner-visible preset state for {}: {err}",
-                        user.user_id
-                    );
-                }
+                materialize_user_ids.push(user.user_id.clone());
             }
         }
         if offset >= total {
             break;
         }
     }
+    state
+        .inner_visible
+        .materialize_user_states(materialize_user_ids)
+        .await;
     Ok(summary)
 }
 

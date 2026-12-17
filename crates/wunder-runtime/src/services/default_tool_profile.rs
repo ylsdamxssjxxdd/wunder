@@ -227,17 +227,12 @@ fn ensure_desktop_control_selected(
 }
 
 /// 已有默认智能体补齐首次可用的内置工具；记住已处理集合，保留后续手动取消。
-pub(crate) fn initialize_default_builtin_tools(
-    store: &crate::user_store::UserStore,
-    user_id: &str,
+pub(crate) fn initialize_default_builtin_tools_in_memory(
     config: &mut crate::services::default_agent_protocol::DefaultAgentConfig,
     allowed: &HashSet<String>,
     skill_names: &HashSet<String>,
-) -> anyhow::Result<()> {
-    let key = format!("default_agent_builtin_baseline_v1:{}", user_id.trim());
-    let previous = store
-        .get_meta(&key)?
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok());
+    previous: Option<Vec<String>>,
+) -> (bool, Vec<String>) {
     let mut known: HashSet<String> = previous
         .as_deref()
         .unwrap_or_default()
@@ -249,7 +244,8 @@ pub(crate) fn initialize_default_builtin_tools(
         .into_iter()
         .filter(|name| known.insert(name.clone()))
         .collect();
-    if !additions.is_empty() {
+    let changed = !additions.is_empty();
+    if changed {
         use crate::services::agent_abilities::{
             resolve_agent_runtime_tool_names, resolve_record_ability_items,
             resolve_selected_declared_names,
@@ -272,6 +268,26 @@ pub(crate) fn initialize_default_builtin_tools(
             resolve_record_ability_items(&[], &config.tool_names, &tools, &skills, skill_names);
         config.declared_tool_names = tools;
         config.declared_skill_names = skills;
+    }
+    let mut baseline: Vec<String> = known.into_iter().collect();
+    baseline.sort();
+    (changed, baseline)
+}
+
+pub(crate) fn initialize_default_builtin_tools(
+    store: &crate::user_store::UserStore,
+    user_id: &str,
+    config: &mut crate::services::default_agent_protocol::DefaultAgentConfig,
+    allowed: &HashSet<String>,
+    skill_names: &HashSet<String>,
+) -> anyhow::Result<()> {
+    let key = format!("default_agent_builtin_baseline_v1:{}", user_id.trim());
+    let previous = store
+        .get_meta(&key)?
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok());
+    let (changed, baseline) =
+        initialize_default_builtin_tools_in_memory(config, allowed, skill_names, previous.clone());
+    if changed {
         store.set_meta(
             &crate::services::default_agent_protocol::default_agent_meta_key(user_id),
             &serde_json::to_string(config)?,
@@ -287,8 +303,6 @@ pub(crate) fn initialize_default_builtin_tools(
             )?;
         }
     }
-    let mut baseline: Vec<String> = known.into_iter().collect();
-    baseline.sort();
     if previous.as_ref() != Some(&baseline) {
         store.set_meta(&key, &serde_json::to_string(&baseline)?)?;
     }

@@ -312,6 +312,10 @@ impl UserStore {
         self.storage.get_meta(key)
     }
 
+    pub fn list_meta_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        self.storage.list_meta_prefix(prefix)
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.storage.set_meta(key, value)
     }
@@ -907,6 +911,13 @@ impl UserStore {
 
     pub fn get_user_tool_access(&self, user_id: &str) -> Result<Option<UserToolAccessRecord>> {
         self.storage.get_user_tool_access(user_id)
+    }
+
+    pub fn list_user_tool_access_for_users(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<UserToolAccessRecord>> {
+        self.storage.list_user_tool_access_for_users(user_ids)
     }
 
     pub fn set_user_tool_access(&self, user_id: &str, allowed: Option<&Vec<String>>) -> Result<()> {

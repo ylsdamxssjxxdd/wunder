@@ -37,6 +37,10 @@ fn placeholders(count: usize) -> String {
 
 pub(super) trait SqliteAgentDirectoryStorage {
     fn get_user_tool_access_impl(&self, user_id: &str) -> Result<Option<UserToolAccessRecord>>;
+    fn list_user_tool_access_for_users_impl(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<UserToolAccessRecord>>;
     fn set_user_tool_access_impl(
         &self,
         user_id: &str,
@@ -95,6 +99,47 @@ impl SqliteAgentDirectoryStorage for SqliteStorage {
             allowed_tools,
             updated_at: raw.1,
         }))
+    }
+
+    fn list_user_tool_access_for_users_impl(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<UserToolAccessRecord>> {
+        self.ensure_initialized()?;
+        let mut cleaned = user_ids
+            .iter()
+            .map(|user_id| user_id.trim().to_string())
+            .filter(|user_id| !user_id.is_empty())
+            .collect::<Vec<_>>();
+        cleaned.sort();
+        cleaned.dedup();
+        if cleaned.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.open()?;
+        let mut output = Vec::new();
+        for chunk in cleaned.chunks(USER_ID_CHUNK) {
+            let sql = format!(
+                "SELECT user_id, allowed_tools, updated_at FROM user_tool_access WHERE user_id IN ({})",
+                placeholders(chunk.len())
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), |row| {
+                let allowed: Option<String> = row.get(1)?;
+                Ok((row.get::<_, String>(0)?, allowed, row.get::<_, f64>(2)?))
+            })?;
+            for row in rows {
+                let (user_id, allowed, updated_at) = row?;
+                output.push(UserToolAccessRecord {
+                    user_id,
+                    allowed_tools: allowed
+                        .map(|value| Self::parse_string_list(Some(value)))
+                        .filter(|items| !items.is_empty()),
+                    updated_at,
+                });
+            }
+        }
+        Ok(output)
     }
 
     fn set_user_tool_access_impl(
