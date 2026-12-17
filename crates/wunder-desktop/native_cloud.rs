@@ -182,6 +182,43 @@ impl NativeDesktop {
         Ok(CloudStatusView::project(shared().status()))
     }
 
+    /// Make sure the local config carries fresh `cloud/<id>` projections for
+    /// the signed-in account so the local device's model picker can select
+    /// cloud models. Returns true when the stored entries were rewritten.
+    pub fn cloud_sync_models(&self) -> Result<bool> {
+        let state = self.state().clone();
+        self.runtime
+            .block_on(shared().ensure_cloud_models(&state.config_store))
+    }
+
+    /// Keys of the synthesized cloud chat models currently in the local config
+    /// (same filter as the composer catalogue). The shell compares this with
+    /// the projected picker list to notice background synthesis.
+    pub fn cloud_model_keys(&self) -> Result<Vec<String>> {
+        let state = self.state().clone();
+        let config = self.runtime.block_on(state.config_store.get());
+        let mut keys: Vec<String> = config
+            .llm
+            .models
+            .iter()
+            .filter(|(key, model)| {
+                let cloud = key.starts_with(wunder_server::cloud::CLOUD_MODEL_PREFIX)
+                    || wunder_server::llm::normalize_provider(model.provider.as_deref())
+                        == wunder_server::cloud::CLOUD_PROVIDER;
+                cloud
+                    && model
+                        .model_type
+                        .as_deref()
+                        .unwrap_or("llm")
+                        .eq_ignore_ascii_case("llm")
+                    && model.enable != Some(false)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort();
+        Ok(keys)
+    }
+
     /// Current login/account snapshot for UI binding.
     pub fn cloud_status(&self) -> Result<CloudStatusView> {
         Ok(CloudStatusView::project(shared().status()))

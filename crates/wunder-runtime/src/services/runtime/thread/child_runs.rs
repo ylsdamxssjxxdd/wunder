@@ -149,6 +149,21 @@ impl ChildRuns {
         })
     }
 
+    /// 该线程自己或其下任意一层仍在执行的子运行数量。供状态栏计数展示。
+    pub(crate) fn running_descendant_count(&self, session_id: &str) -> usize {
+        let entries = self.entries.lock();
+        entries
+            .values()
+            .filter(|entry| {
+                entry.executing
+                    && entry
+                        .ancestors
+                        .iter()
+                        .any(|ancestor| ancestor == session_id)
+            })
+            .count()
+    }
+
     pub(crate) fn token(&self, session_id: &str) -> Option<CancellationToken> {
         self.entries
             .lock()
@@ -293,6 +308,8 @@ mod tests {
         let nested = registry.register("nested", "child").unwrap();
         assert!(registry.has_running_descendant("parent"));
         assert!(registry.has_running_descendant("child"));
+        assert_eq!(registry.running_descendant_count("parent"), 2);
+        assert_eq!(registry.running_descendant_count("child"), 1);
         let parents = registry.running_parents();
         assert!(parents.contains("parent"));
         assert!(parents.contains("child"));
@@ -301,12 +318,15 @@ mod tests {
         nested.settle();
         assert!(!registry.has_running_descendant("child"));
         assert!(registry.has_running_descendant("parent"));
+        assert_eq!(registry.running_descendant_count("parent"), 1);
+        assert_eq!(registry.running_descendant_count("child"), 0);
         let parents = registry.running_parents();
         assert_eq!(parents.len(), 1);
         assert!(parents.contains("parent"));
 
         drop(child);
         assert!(!registry.has_running_descendant("parent"));
+        assert_eq!(registry.running_descendant_count("parent"), 0);
         assert!(registry.running_parents().is_empty());
     }
 

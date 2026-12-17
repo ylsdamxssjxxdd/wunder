@@ -569,7 +569,6 @@ pub(crate) async fn spawn_session_run(
         run_request.stream = true;
         let child_orchestrator = orchestrator.clone();
         let child_token = _child_run.as_ref().map(|guard| guard.token.clone());
-        let execution_guard = _child_run.clone();
         let progress = announce_for_start
             .as_ref()
             .filter(|entry| entry.emit_parent_events)
@@ -581,7 +580,6 @@ pub(crate) async fn spawn_session_run(
                 )
             });
         let mut run_handle = session_run_runtime().spawn(async move {
-            let _execution_guard = execution_guard;
             session_run_stream::run_request(child_orchestrator, run_request, child_token, progress)
                 .await
         });

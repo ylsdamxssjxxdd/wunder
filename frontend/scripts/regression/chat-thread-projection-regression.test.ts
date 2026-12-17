@@ -61,11 +61,11 @@ test('durable subagents retain run identity, progress and independent lifecycle 
   const state = emptyChatThreadState('fixture-session');
   const turn = { turn_id: 'fixture-parent', user_round: 1, status: 'completed', content: 'Fixture task' };
   const other = { turn_id: 'fixture-other', user_round: 2, status: 'running', content: 'Another task' };
-  const child = (run: string, revision: number, latest: string) => ({
-    item_id: `${turn.turn_id}:subagent-${run}`, turn_id: turn.turn_id, kind: 'subagent_run',
+  const child = (run: string, revision: number, latest: string, overrides: Record<string, unknown> = {}) => ({
+    item_id: `${turn.turn_id}:subagent-${run}:rev${revision}`, turn_id: turn.turn_id, kind: 'subagent_run',
     status: 'completed', visibility: 'user', revision,
     runtime: { run_id: run, session_id: `session-${run}`, status: 'running', terminal: false,
-      can_terminate: true, latest_message: latest,
+      can_terminate: true, latest_message: latest, ...overrides,
       metrics: { tool_calls: revision, account_credits_consumed: 0, context_tokens: 2048, model_request_count: 3 } }
   });
   const first = child('run-a', 1, 'First update');
@@ -78,14 +78,21 @@ test('durable subagents retain run identity, progress and independent lifecycle 
   const read = () => buildChatThreadRenderableMessages(state).filter(row => row.role === 'assistant');
   assert.equal(read()[0].subagents?.length, 2);
   assert.equal(read()[1].subagents?.length, 0);
+  assert.equal(read()[0].subagents?.[0].key, 'run-a');
   assert.equal(read()[0].subagents?.[0].latest_message, 'Latest update');
   const materialized = materializeChatRuntimeMessage(read()[0])!;
   assert.equal(materialized.subagents[0].status, 'running');
   assert.equal(materialized.subagents[0].canTerminate, true);
   assert.equal(materialized.subagents[0].metrics.account_credits_consumed, 0);
   const expected = read()[0].subagents;
-  applyChatThreadSnapshot(state, { cursor: 5, turns: [turn, other], items: [updated, second] });
+  applyChatThreadSnapshot(state, { cursor: 5, turns: [turn, other], items: [first, second, updated] });
   assert.deepEqual(read()[0].subagents, expected);
+  const settled = child('run-a', 3, 'Finished output', { status: 'success', terminal: true, can_terminate: false });
+  applyFrames(state, [itemUpsert(6, settled)]);
+  const finished = read()[0].subagents?.find((item) => item.key === 'run-a');
+  assert.equal(finished?.status, 'success');
+  assert.equal(finished?.terminal, true);
+  assert.equal(finished?.latest_message, 'Finished output');
 });
 
 test('goal continuations share the root bubble live, after replay and after snapshot reload', () => {

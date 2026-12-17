@@ -125,6 +125,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { ElMessage } from 'element-plus';
 import { formatCompactCount } from '@/utils/compactNumber';
 import { normalizeChatTimestampMs } from '@/utils/chatTiming';
 import { formatDurationSeconds } from '@/utils/messageStats';
@@ -416,7 +417,12 @@ const terminate = async (item: SubagentPanelItem) => {
   if (!key || !props.sessionId) return;
   terminatingKeys.value.add(key);
   try {
-    await chatStore.controlSubagent(props.sessionId, item, 'interrupt');
+    const result = await chatStore.controlSubagent(props.sessionId, item, 'interrupt');
+    if (!result) {
+      ElMessage.error('中断请求未被接受，请稍后重试');
+    }
+  } catch (error: any) {
+    ElMessage.error(String(error?.response?.data?.detail || error?.message || '中断失败'));
   } finally {
     terminatingKeys.value.delete(key);
   }

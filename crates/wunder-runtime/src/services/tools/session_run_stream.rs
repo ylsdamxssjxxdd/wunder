@@ -23,10 +23,38 @@ pub(super) fn run_request(
         {
             return Err(anyhow!("interrupted"));
         }
-        let mut stream = Box::pin(orchestrator.clone().stream(request).await?);
+        // A child stop must end the stream consumer even while the provider or
+        // a tool is still producing events: checking the token only once before
+        // opening the stream left interrupted children running to completion.
+        let cancel = async {
+            match &cancellation {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(cancel);
+        let stream_source = orchestrator.clone();
+        let mut stream = tokio::select! {
+            biased;
+            _ = &mut cancel => return Err(anyhow!("interrupted")),
+            result = stream_source.stream(request) => Box::pin(result?),
+        };
         let mut outcome = None;
         let mut failure = None;
-        while let Some(event) = stream.next().await {
+        loop {
+            let next = tokio::select! {
+                biased;
+                _ = &mut cancel => {
+                    if let Some(progress) = progress.as_mut() {
+                        let _ = progress.flush(&orchestrator).await;
+                    }
+                    return Err(anyhow!("interrupted"));
+                }
+                next = stream.next() => next,
+            };
+            let Some(event) = next else {
+                break;
+            };
             let event = match event {
                 Ok(item) => item,
                 Err(_) => continue,

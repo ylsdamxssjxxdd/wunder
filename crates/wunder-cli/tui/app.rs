@@ -1465,6 +1465,11 @@ impl TuiApp {
             .command_sessions
             .background_task_count(&self.runtime.user_id, &self.session_id)
             > 0
+            || self
+                .runtime
+                .state
+                .monitor
+                .has_running_child_runs(&self.session_id)
         {
             self.frame_requester
                 .schedule_frame_in(Duration::from_millis(250));
@@ -1764,10 +1769,15 @@ impl TuiApp {
 
     fn background_task_summary(&mut self) -> Option<String> {
         let broker = &self.runtime.state.control.command_sessions;
+        let monitor = &self.runtime.state.monitor;
         let user_id = &self.runtime.user_id;
+        let session_id = self.session_id.clone();
         self.background_task_footer
-            .summary(&self.session_id, self.is_zh_language(), || {
-                broker.background_task_count(user_id, &self.session_id)
+            .summary(&session_id, self.is_zh_language(), || {
+                (
+                    broker.background_task_count(user_id, &session_id),
+                    monitor.running_child_run_count(&session_id),
+                )
             })
     }
 
@@ -6729,6 +6739,11 @@ impl TuiApp {
                 .command_sessions
                 .background_task_count(&self.runtime.user_id, session)
                 > 0
+            || self
+                .runtime
+                .state
+                .monitor
+                .has_running_child_runs(session)
     }
 
     /// Fold the durable feed of the thread on screen. Token deltas stay the fast

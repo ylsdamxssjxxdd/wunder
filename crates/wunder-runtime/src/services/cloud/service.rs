@@ -1866,6 +1866,39 @@ impl CloudService {
         Ok(desired.into_keys().collect())
     }
 
+    /// 确保本机配置里的 `cloud/<id>` 投影条目与当前会话一致：本地设备也
+    /// 能直接用云端模型处理本机任务。条目齐全且指向当前会话时只做一次
+    /// 配置读取（不发网络请求）；缺失或会话已更换/轮换令牌时才重新合成。
+    pub async fn ensure_cloud_models(&self, config_store: &ConfigStore) -> Result<bool> {
+        let Some(session) = self.session() else {
+            return Ok(false);
+        };
+        let expected_base = format!("{}/wunder/cloud/v1", session.server.trim_end_matches('/'));
+        let current = config_store.get().await;
+        let mut has_any = false;
+        let mut stale = false;
+        for (_key, model) in current
+            .llm
+            .models
+            .iter()
+            .filter(|(key, _)| key.starts_with(CLOUD_MODEL_PREFIX))
+        {
+            has_any = true;
+            if model.provider.as_deref() != Some(CLOUD_PROVIDER)
+                || model.base_url.as_deref() != Some(expected_base.as_str())
+                || model.api_key.as_deref() != Some(session.token.as_str())
+            {
+                stale = true;
+                break;
+            }
+        }
+        if has_any && !stale {
+            return Ok(false);
+        }
+        self.synthesize_cloud_models(config_store).await?;
+        Ok(true)
+    }
+
     // ------------------------------------------------------------------
     // Log reporting
     // ------------------------------------------------------------------

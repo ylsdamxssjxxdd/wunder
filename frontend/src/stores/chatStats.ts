@@ -856,8 +856,18 @@ export const normalizeMessageSubagent = (payload): MessageSubagentItem | null =>
     source,
     agentState
   );
-  const sessionId = String(source.session_id ?? source.sessionId ?? '').trim();
-  const runId = String(source.run_id ?? source.runId ?? '').trim();
+  const sessionId = pickSubagentTextValue(
+    source.session_id,
+    source.sessionId,
+    normalizedDetail.session_id,
+    normalizedDetail.sessionId
+  );
+  const runId = pickSubagentTextValue(
+    source.run_id,
+    source.runId,
+    normalizedDetail.run_id,
+    normalizedDetail.runId
+  );
   const key = runId || sessionId;
   if (!key) return null;
   const label = String(

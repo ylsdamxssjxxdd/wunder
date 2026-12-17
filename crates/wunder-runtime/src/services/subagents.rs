@@ -551,6 +551,47 @@ fn resolve_latest_parent_turn_key(items: &[Value]) -> Option<ParentTurnKey> {
     items.iter().filter_map(payload_parent_turn_key).max()
 }
 
+/// Interrupting a run whose worker vanished (for example after a process
+/// restart before the lease expired) must still settle its durable record;
+/// otherwise the card stays "running" forever and every later click is a no-op.
+fn settle_orphan_interrupted_run(
+    storage: &dyn StorageBackend,
+    user_id: &str,
+    session_id: &str,
+    monitor: Option<&MonitorState>,
+) -> Result<bool> {
+    let Some(monitor) = monitor else {
+        return Ok(false);
+    };
+    if monitor.child_run_token(session_id).is_some() {
+        return Ok(false);
+    }
+    let Some(mut run) = storage
+        .list_session_runs_by_session(user_id, session_id, 1)?
+        .into_iter()
+        .next()
+    else {
+        return Ok(false);
+    };
+    if !matches!(
+        run.status.trim().to_ascii_lowercase().as_str(),
+        "queued" | "running" | "waiting"
+    ) {
+        return Ok(false);
+    }
+    let now = now_ts();
+    run.status = "cancelled".to_string();
+    run.error = Some("interrupted".to_string());
+    run.finished_time = if run.finished_time > 0.0 {
+        run.finished_time
+    } else {
+        now
+    };
+    run.updated_time = now;
+    storage.upsert_session_run(&run)?;
+    Ok(true)
+}
+
 pub fn control_parent_subagents(
     storage: &dyn StorageBackend,
     monitor: Option<&MonitorState>,
@@ -561,26 +602,51 @@ pub fn control_parent_subagents(
     dispatch_id: Option<&str>,
 ) -> Result<Value> {
     let normalized_action = action.trim().to_ascii_lowercase();
-    let mut items = list_parent_subagents(storage, monitor, user_id, parent_session_id, None)?;
+    let mut requested_order: Vec<String> = Vec::new();
+    let mut requested = HashSet::new();
+    for value in target_session_ids {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if requested.insert(trimmed.to_string()) {
+            requested_order.push(trimmed.to_string());
+        }
+    }
+    // A paged dock may show children beyond the default list window, so a
+    // targeted control command resolves its own session ids instead of asking
+    // the bounded directory list to happen to contain them.
+    let mut items = if requested_order.is_empty() {
+        list_parent_subagents(storage, monitor, user_id, parent_session_id, None)?
+    } else {
+        let cleaned_parent = parent_session_id.trim();
+        let mut resolved = Vec::new();
+        for session_id in &requested_order {
+            let Some(session) = storage.get_chat_session(user_id, session_id)? else {
+                continue;
+            };
+            if session
+                .parent_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                != Some(cleaned_parent)
+            {
+                continue;
+            }
+            let item = build_runtime_item(storage, monitor, user_id, session)?;
+            if should_include_parent_subagent_runtime_item(&item) {
+                resolved.push(runtime_item_payload(item));
+            }
+        }
+        resolved
+    };
     if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
         items.retain(|item| {
             item.get("dispatch_id")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 == Some(dispatch_id)
-        });
-    }
-    let requested = target_session_ids
-        .iter()
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .collect::<HashSet<_>>();
-    if !requested.is_empty() {
-        items.retain(|item| {
-            item.get("session_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .is_some_and(|value| requested.contains(value))
         });
     }
     let mut updated = Vec::new();
@@ -596,12 +662,18 @@ pub fn control_parent_subagents(
         match normalized_action.as_str() {
             "interrupt" | "cancel" | "stop" => {
                 let changed = monitor.is_some_and(|entry| entry.cancel(session_id));
+                let settled = if changed {
+                    false
+                } else {
+                    settle_orphan_interrupted_run(storage, user_id, session_id, monitor)?
+                };
+                let updated_any = changed || settled;
                 updated.push(json!({
                     "session_id": session_id,
                     "run_id": item.get("run_id").cloned().unwrap_or(Value::Null),
                     "dispatch_id": item.get("dispatch_id").cloned().unwrap_or(Value::Null),
-                    "updated": changed,
-                    "status": if changed { "cancelling" } else { "unchanged" },
+                    "updated": updated_any,
+                    "status": if changed { "cancelling" } else if settled { "cancelled" } else { "unchanged" },
                     "action": "interrupt",
                 }));
             }
@@ -910,11 +982,22 @@ fn runtime_thread_item(
     let Some(run_id) = runtime["run_id"].as_str() else {
         return Ok(None);
     };
+    // Canonical completed items are immutable by item id. A subagent card is a
+    // sequence of observations of the same run, so each distinct observation
+    // needs its own item id; the write-time projection collapses revisions by
+    // the run identity carried inside `runtime`.
+    let digest = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(serde_json::to_vec(&runtime).unwrap_or_default());
+        format!("{:x}", hasher.finalize())
+    };
     // The record is a completed observation, while runtime.status belongs to
     // the child. Settling the parent must never settle a background child.
     Ok(Some(json!({
         "session_id": parent_session_id, "turn_id": turn, "user_round": round,
-        "item_id": format!("{turn}:subagent-{run_id}"), "kind": "subagent_run",
+        "item_id": format!("{turn}:subagent-{run_id}:{}", &digest[..16]),
+        "kind": "subagent_run",
         "status": "completed", "visibility": "user", "runtime": runtime,
     })))
 }
@@ -1640,12 +1723,19 @@ fn apply_remaining_action(
             RemainingAction::Keep => {}
             RemainingAction::Interrupt => {
                 let changed = monitor.is_some_and(|entry| entry.cancel(session_id));
+                let orphan_settled = if changed {
+                    false
+                } else {
+                    settle_orphan_interrupted_run(storage, user_id, session_id, monitor)
+                        .unwrap_or(false)
+                };
+                let updated_any = changed || orphan_settled;
                 settled.push(json!({
                     "session_id": session_id,
                     "run_id": item.run.as_ref().map(|record| record.run_id.clone()),
                     "dispatch_id": item.run.as_ref().and_then(|record| record.dispatch_id.clone()),
-                    "status": if changed { "cancelling" } else { "unchanged" },
-                    "updated": changed,
+                    "status": if changed { "cancelling" } else if orphan_settled { "cancelled" } else { "unchanged" },
+                    "updated": updated_any,
                     "action": "interrupt",
                 }));
             }
@@ -2027,7 +2117,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_child_snapshot_keeps_parent_identity_and_original_metrics() {
+    fn completed_child_snapshot_publishes_latest_status_and_metrics() {
         let (dir, storage) = build_storage();
         let user = "fixture-user";
         let parent = "fixture-parent";
@@ -2062,35 +2152,36 @@ mod tests {
         assert_eq!(payload["turn_id"], accepted["turn_id"]);
         let first = storage.commit_thread_item(user, &payload).unwrap().unwrap();
         let mut record = storage.get_session_run("fixture-run").unwrap().unwrap();
+        record.status = "success".to_string();
         record.metadata.as_mut().unwrap()["subagent_progress"]["tool_calls"] = json!(4);
         record.result = Some("Latest fixture reply".into());
+        record.finished_time = 1.2;
+        record.updated_time = 1.2;
         storage.upsert_session_run(&record).unwrap();
         let runtime = super::build_runtime_item(&storage, None, user, session).unwrap();
         let updated = super::runtime_thread_item(&storage, user, parent, runtime)
             .unwrap()
             .unwrap();
-        assert!(storage
-            .commit_thread_item(user, &updated)
-            .unwrap()
-            .is_none());
-        let snapshot = storage.thread_snapshot(user, parent).unwrap();
-        let items: Vec<_> = snapshot["items"]
-            .as_array()
-            .unwrap()
+        let second = storage.commit_thread_item(user, &updated).unwrap().unwrap();
+        assert_ne!(first["item_id"], second["item_id"]);
+        // The canonical log keeps both immutable observations, while the chat
+        // card collapses them onto one run and shows the committed outcome.
+        let page = storage
+            .thread_view_page(user, parent, "chat", None, 10)
+            .unwrap();
+        let row = page
+            .chat
             .iter()
-            .filter(|item| item["kind"] == "subagent_run")
-            .collect();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0]["item_id"], first["item_id"]);
-        assert_eq!(
-            items[0]["payload"]["runtime"]["latest_message"],
-            "result-fixture-child"
-        );
-        assert_eq!(items[0]["payload"]["runtime"]["metrics"]["tool_calls"], 2);
-        assert_eq!(
-            items[0]["payload"]["runtime"]["metrics"]["account_credits_consumed"],
-            0
-        );
+            .find(|row| row.root_turn_id == accepted["turn_id"].as_str().unwrap())
+            .expect("parent chat row");
+        assert_eq!(row.subagents.len(), 1);
+        let card = &row.subagents[0];
+        assert_eq!(card["run_id"], "fixture-run");
+        assert_eq!(card["status"], "success");
+        assert_eq!(card["terminal"], true);
+        assert_eq!(card["latest_message"], "Latest fixture reply");
+        assert_eq!(card["metrics"]["tool_calls"], 4);
+        assert_eq!(card["metrics"]["account_credits_consumed"], 0);
     }
 
     #[test]

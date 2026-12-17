@@ -1667,7 +1667,7 @@ async fn the_footer_shows_background_tasks_without_adding_a_row() {
     app.background_task_footer = BackgroundTaskFooter::new(&session_id);
     assert_eq!(
         app.background_task_footer
-            .summary(&session_id, false, || 2)
+            .summary(&session_id, false, || (2, 0))
             .as_deref(),
         Some("2 background terminals running")
     );
@@ -1682,6 +1682,24 @@ async fn the_footer_shows_background_tasks_without_adding_a_row() {
         footer.contains("2 background terminals running"),
         "{footer:?}"
     );
+    assert_eq!(rows.len(), before.len());
+
+    // Async subagents are background work too: a child run that outlives the
+    // visible turn gets the same footer indicator as a background command.
+    app.background_task_footer = BackgroundTaskFooter::new(&session_id);
+    assert_eq!(
+        app.background_task_footer
+            .summary(&session_id, false, || (0, 1))
+            .as_deref(),
+        Some("1 subagent running")
+    );
+    assert_eq!(
+        app.background_task_summary().as_deref(),
+        Some("1 subagent running")
+    );
+    let rows = draw_rows(&mut app, 120, 24);
+    let footer = rows.last().cloned().unwrap_or_default();
+    assert!(footer.contains("1 subagent running"), "{footer:?}");
     assert_eq!(rows.len(), before.len());
 }
 

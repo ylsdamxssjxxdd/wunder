@@ -4,7 +4,7 @@ use crate::config::LlmModelConfig;
 use crate::config_store::ConfigStore;
 use crate::skills::SkillRegistry;
 use crate::state::{AppState, AppStateInitOptions};
-use crate::storage::ChatSessionRecord;
+use crate::storage::{ChatSessionRecord, SessionRunRecord};
 use axum::{routing::post, Json, Router};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -15,6 +15,11 @@ use std::time::Duration;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_pool_parent_stop_then_resume_and_reassign_same_session() {
     run_child_pool_scenario(Scenario::Interrupt, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subagent_control_interrupt_stops_running_child() {
+    run_child_pool_scenario(Scenario::ControlInterrupt, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -76,6 +81,7 @@ async fn subagent_deadline_wakes_idle_parent_once_without_wait() {
 enum Scenario {
     Messaging,
     Interrupt,
+    ControlInterrupt,
     Siblings,
     InvalidToolCalls,
     DeadlineInbox,
@@ -386,6 +392,87 @@ async fn run_child_pool_scenario(scenario: Scenario, postgres: Option<String>) {
     })
     .await
     .unwrap();
+    if scenario == Scenario::ControlInterrupt {
+        let result = crate::services::subagents::control_parent_subagents(
+            state.storage.as_ref(),
+            Some(state.monitor.as_ref()),
+            &user.user_id,
+            &parent_id,
+            "interrupt",
+            &[child_id.clone()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(result["updated_total"], 1, "{result}");
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let run = state.storage.get_session_run(run_id).unwrap().unwrap();
+                if run.status == "cancelled" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // A durable running record whose worker disappeared (no live child-run
+        // token) must still settle when the user clicks interrupt.
+        let orphan_child = format!("orphan_{}", uuid::Uuid::new_v4().simple());
+        let mut orphan_session = state
+            .storage
+            .get_chat_session(&user.user_id, &child_id)
+            .unwrap()
+            .unwrap();
+        orphan_session.session_id = orphan_child.clone();
+        state.storage.upsert_chat_session(&orphan_session).unwrap();
+        let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+        state
+            .storage
+            .upsert_session_run(&SessionRunRecord {
+                run_id: "run_orphan_fixture".into(),
+                session_id: orphan_child.clone(),
+                parent_session_id: Some(parent_id.clone()),
+                user_id: user.user_id.clone(),
+                dispatch_id: None,
+                run_kind: Some("subagent".into()),
+                requested_by: Some("subagent_control".into()),
+                agent_id: None,
+                model_name: None,
+                status: "running".into(),
+                queued_time: now,
+                started_time: now,
+                finished_time: 0.0,
+                elapsed_s: 0.0,
+                result: None,
+                error: None,
+                updated_time: now,
+                metadata: None,
+            })
+            .unwrap();
+        let orphan_result = crate::services::subagents::control_parent_subagents(
+            state.storage.as_ref(),
+            Some(state.monitor.as_ref()),
+            &user.user_id,
+            &parent_id,
+            "interrupt",
+            &[orphan_child],
+            None,
+        )
+        .unwrap();
+        assert_eq!(orphan_result["updated_total"], 1, "{orphan_result}");
+        assert_eq!(orphan_result["items"][0]["status"], "cancelled");
+        assert_eq!(
+            state
+                .storage
+                .get_session_run("run_orphan_fixture")
+                .unwrap()
+                .unwrap()
+                .status,
+            "cancelled"
+        );
+        server.abort();
+        return;
+    }
     if messaging {
         let guide = json!({"action":"send","session_id":child_id,"message":"guidance","message_id":"guide_1"});
         for _ in 0..2 {

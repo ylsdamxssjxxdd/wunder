@@ -60,6 +60,7 @@ import {
 } from '@/utils/messageFeedback';
 import { createWsMultiplexer } from '@/utils/ws';
 import { isDemoMode, loadDemoChatState, saveDemoChatState } from '@/utils/demo';
+import { emitSubagentPoolChanged } from '@/utils/subagentPoolEvents';
 import { emitAgentRuntimeRefresh, emitWorkspaceRefresh } from '@/utils/workspaceEvents';
 import { chatPerf } from '@/utils/chatPerf';
 import { chatDebugLog, isChatDebugEnabled } from '@/utils/chatDebug';
@@ -208,18 +209,42 @@ export const chatSubagentFeedbackActions = {
     async controlSubagent(sessionId, subagent, action = 'terminate') {
       const targetSessionId = resolveSessionKey(sessionId || this.activeSessionId);
       if (!targetSessionId) return null;
-      const sessionIdList = Array.isArray(subagent)
-        ? subagent
-        : [subagent?.session_id ?? subagent?.sessionId ?? subagent];
-      const sessionIds = sessionIdList
-        .map((value) => String(value || '').trim())
-        .filter(Boolean);
+      const pickSessionId = (value) => {
+        if (typeof value === 'string' || typeof value === 'number') {
+          return String(value).trim();
+        }
+        if (!value || typeof value !== 'object') return '';
+        const record = value as Record<string, unknown>;
+        const detail =
+          record.detail && typeof record.detail === 'object'
+            ? (record.detail as Record<string, unknown>)
+            : {};
+        const candidates = [
+          record.session_id,
+          record.sessionId,
+          detail.session_id,
+          detail.sessionId
+        ];
+        for (const candidate of candidates) {
+          const text = String(candidate ?? '').trim();
+          if (text) return text;
+        }
+        return '';
+      };
+      const sessionIdList = Array.isArray(subagent) ? subagent : [subagent];
+      const sessionIds = Array.from(new Set(
+        sessionIdList.map(pickSessionId).filter(Boolean)
+      ));
       if (sessionIds.length === 0) return null;
       const { data } = await controlSessionSubagentsApi(targetSessionId, {
         action,
         session_ids: sessionIds
       });
       await this.refreshSessionSubagents(targetSessionId, { force: true });
+      // The dock keeps its own paged rows; refresh them immediately instead of
+      // waiting for the next 3s reconcile tick, otherwise the interrupted row
+      // keeps its old "运行中" state and the click looks ignored.
+      emitSubagentPoolChanged(targetSessionId);
       return data?.data || null;
     },
     async submitMessageFeedback(sessionId, itemId, vote) {

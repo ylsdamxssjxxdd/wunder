@@ -1772,6 +1772,11 @@ impl MonitorState {
         self.child_runs.has_running_descendant(session_id)
     }
 
+    /// 该线程自身或其下任意一层仍在执行的子运行数量（状态栏指示使用）。
+    pub fn running_child_run_count(&self, session_id: &str) -> usize {
+        self.child_runs.running_descendant_count(session_id)
+    }
+
     pub fn cancel(&self, session_id: &str) -> bool {
         self.cancel_with_source(session_id, "monitor_cancel")
     }

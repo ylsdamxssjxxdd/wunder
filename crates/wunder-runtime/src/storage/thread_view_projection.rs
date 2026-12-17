@@ -1147,7 +1147,20 @@ pub(crate) const MAX_ROW_SUBAGENTS: usize = 8;
 pub(crate) fn subagent_card(item: &Value, id: &str, revision: i64) -> Option<Value> {
     let runtime = item.get("runtime")?.as_object()?;
     let mut card = serde_json::Map::new();
-    card.insert("key".into(), json!(preview(id, 96)));
+    // The card identity is the child run, not one progress observation's item
+    // id: newer observations must replace the existing card instead of
+    // appending a second row for the same run.
+    let key = ["run_id", "session_id", "dispatch_id"]
+        .iter()
+        .find_map(|field| {
+            runtime
+                .get(*field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or(id);
+    card.insert("key".into(), json!(preview(key, 96)));
     for field in [
         "run_id",
         "session_id",
@@ -1214,6 +1227,10 @@ pub(crate) fn upsert_subagent_card(cards: &mut Vec<Value>, card: Value) {
         .iter_mut()
         .find(|c| c.get("key").and_then(Value::as_str) == Some(key.as_str()))
     {
+        // A late progress flush must never reopen a settled child.
+        if subagent_card_is_terminal(existing) && !subagent_card_is_terminal(&card) {
+            return;
+        }
         *existing = card;
         return;
     }
@@ -1221,6 +1238,38 @@ pub(crate) fn upsert_subagent_card(cards: &mut Vec<Value>, card: Value) {
     while cards.len() > MAX_ROW_SUBAGENTS {
         cards.remove(0);
     }
+}
+
+fn subagent_card_is_terminal(card: &Value) -> bool {
+    if card.get("terminal").and_then(Value::as_bool) == Some(true)
+        || card.get("failed").and_then(Value::as_bool) == Some(true)
+    {
+        return true;
+    }
+    matches!(
+        card.get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "success"
+            | "succeeded"
+            | "complete"
+            | "completed"
+            | "done"
+            | "finished"
+            | "idle"
+            | "error"
+            | "failed"
+            | "timeout"
+            | "cancelled"
+            | "canceled"
+            | "closed"
+            | "aborted"
+            | "archived"
+            | "not_found"
+    )
 }
 
 #[cfg(test)]
@@ -1594,8 +1643,8 @@ mod tests {
                 "metrics": {"tool_calls": 3, "context_tokens": 1024, "child_turn_id": "turn-9"}
             }
         });
-        let card = subagent_card(&item, "turn-1:subagent-run-1", 7).expect("card");
-        assert_eq!(card["key"], "turn-1:subagent-run-1");
+        let card = subagent_card(&item, "turn-1:subagent-run-1:rev1", 7).expect("card");
+        assert_eq!(card["key"], "run-1");
         assert_eq!(card["session_id"], "child-session");
         assert_eq!(card["status"], "running");
         assert_eq!(card["canTerminate"], true);
@@ -1611,11 +1660,23 @@ mod tests {
             &json!({"runtime": {"session_id": "child-session", "run_id": "run-1",
                 "status": "completed", "terminal": true, "can_terminate": false,
                 "metrics": {"tool_calls": 5}}}),
-            "turn-1:subagent-run-1",
+            "turn-1:subagent-run-1:rev2",
             9,
         )
         .expect("card");
         upsert_subagent_card(&mut cards, updated);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0]["status"], "completed");
+        assert_eq!(cards[0]["updated_seq"], 9);
+        // 迟到的进度帧不能把已结束的子智能体重新打开。
+        let stale = subagent_card(
+            &json!({"runtime": {"session_id": "child-session", "run_id": "run-1",
+                "status": "running", "terminal": false, "can_terminate": true}}),
+            "turn-1:subagent-run-1:rev3",
+            10,
+        )
+        .expect("card");
+        upsert_subagent_card(&mut cards, stale);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0]["status"], "completed");
         assert_eq!(cards[0]["updated_seq"], 9);
@@ -1631,7 +1692,7 @@ mod tests {
         }
         assert_eq!(cards.len(), MAX_ROW_SUBAGENTS);
         // 窗口裁剪丢掉最旧的运行，同 key 的进度推进永远保留最新一份。
-        assert!(cards.iter().all(|c| c["key"] != "turn-1:subagent-run-1"));
+        assert!(cards.iter().all(|c| c["key"] != "run-1"));
     }
 
     #[test]

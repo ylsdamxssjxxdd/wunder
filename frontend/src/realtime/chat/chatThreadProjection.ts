@@ -426,6 +426,97 @@ const buildUserBubble = (
   };
 };
 
+const DURABLE_SUBAGENT_TERMINAL_STATUSES = new Set([
+  'aborted',
+  'archived',
+  'canceled',
+  'cancelled',
+  'closed',
+  'complete',
+  'completed',
+  'done',
+  'error',
+  'failed',
+  'finished',
+  'idle',
+  'not_found',
+  'success',
+  'succeeded',
+  'timeout'
+]);
+
+const durableSubagentRuntime = (
+  item: ThreadItemState
+): Record<string, unknown> | null => {
+  if (item.kind !== 'subagent_run') return null;
+  const runtime = item.raw?.runtime;
+  return isPlainRecord(runtime) ? runtime : null;
+};
+
+const durableSubagentKey = (
+  item: ThreadItemState,
+  runtime: Record<string, unknown>
+): string => firstText(
+  runtime.run_id,
+  runtime.runId,
+  runtime.session_id,
+  runtime.sessionId,
+  runtime.dispatch_id,
+  runtime.dispatchId,
+  runtime.key,
+  item.itemId
+);
+
+const durableSubagentTerminal = (
+  runtime: Record<string, unknown>
+): boolean => {
+  if (runtime.terminal === true || runtime.failed === true) return true;
+  return DURABLE_SUBAGENT_TERMINAL_STATUSES.has(normalizeStatus(runtime.status));
+};
+
+const durableSubagentSequence = (item: ThreadItemState): number => {
+  const created = Number(item.raw?.created_seq ?? item.raw?.createdSeq);
+  return Math.max(Number.isFinite(created) && created > 0 ? created : 0, item.order);
+};
+
+/**
+ * One run can publish many immutable observations (start, progress, finish).
+ * Collapse them onto the newest one; a settled child stays settled even when a
+ * delayed progress frame lands afterwards.
+ */
+const collectDurableSubagents = (
+  items: ThreadItemState[]
+): ChatRuntimeMessageProjection['subagents'] => {
+  const selected = new Map<string, { item: ThreadItemState; runtime: Record<string, unknown> }>();
+  for (const item of items) {
+    const runtime = durableSubagentRuntime(item);
+    if (!runtime) continue;
+    const key = durableSubagentKey(item, runtime);
+    const previous = selected.get(key);
+    if (previous) {
+      const previousTerminal = durableSubagentTerminal(previous.runtime);
+      const nextTerminal = durableSubagentTerminal(runtime);
+      if (previousTerminal && !nextTerminal) continue;
+      const previousSeq = durableSubagentSequence(previous.item);
+      const nextSeq = durableSubagentSequence(item);
+      if (nextTerminal === previousTerminal && nextSeq < previousSeq) continue;
+      if (nextSeq === previousSeq && item.revision < previous.item.revision) continue;
+    }
+    selected.set(key, { item, runtime });
+  }
+  return [...selected.entries()].map(([key, { item, runtime }]) => ({
+    ...runtime,
+    key,
+    updatedSeq: item.revision,
+    durable: true,
+    detail: runtime,
+    canTerminate: runtime.can_terminate === true,
+    updated_at: typeof runtime.updated_time === 'number'
+      ? new Date(runtime.updated_time * 1000).toISOString()
+      : ''
+  }));
+};
+
 const buildAssistantBubble = (
   state: ChatThreadState,
   turn: ThreadTurnState,
@@ -509,13 +600,7 @@ const buildAssistantBubble = (
     cancelled: resolved.cancelled,
     workflowItems: records,
     timeline,
-    subagents: turnItems.filter(item => item.kind === 'subagent_run' && isPlainRecord(item.raw.runtime))
-      .map(item => {
-        const runtime = item.raw.runtime as Record<string, unknown>;
-        return { ...runtime, key: item.itemId, updatedSeq: item.revision, durable: true, detail: runtime,
-          canTerminate: runtime.can_terminate === true,
-          updated_at: typeof runtime.updated_time === 'number' ? new Date(runtime.updated_time * 1000).toISOString() : '' };
-      }),
+    subagents: collectDurableSubagents(turnItems),
     raw: buildAssistantBubbleRaw(turn, latestTextItem)
   };
   if (turn.userRound !== null || stats) {

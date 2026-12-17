@@ -1045,6 +1045,17 @@ test('terminal subagent flags settle stale running status and termination contro
   assert.equal(item.status, 'completed');
   assert.equal(item.terminal, true);
   assert.equal(item.canTerminate, false);
+
+  // Detail-only identities still resolve so the interrupt action can target
+  // the child run instead of silently sending an empty session id.
+  const nested = normalizeMessageSubagent({
+    session_id: '',
+    detail: { session_id: 'child-nested', run_id: 'run-nested' },
+    status: 'running',
+    can_terminate: true
+  });
+  assert.equal(nested.session_id, 'child-nested');
+  assert.equal(nested.run_id, 'run-nested');
 });
 
 test('subagent rows keep their spawn order while progress keeps rewriting updated_time', async () => {

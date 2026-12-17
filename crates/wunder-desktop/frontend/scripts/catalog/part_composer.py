@@ -58,6 +58,8 @@ ENTRIES = [
     ("cp_model_choose", "选择模型", "Choose model"),
     ("cp_model_thread_note", "当前线程使用的模型", "Model used by this thread"),
     ("cp_model_cloud", "云端模型", "Cloud model"),
+    ("model_cloud_cost", "云端 · 使用云端额度", "Cloud · Uses cloud quota"),
+    ("model_local_cost", "本机配置", "Local setup"),
     # ---- 未配置模型引导横幅 ----
     ("cp_model_setup_hint", "还没有配置模型，先添加一个模型再开始对话。", "No model configured yet. Add one to start chatting."),
     ("cp_model_setup_action", "配置模型", "Set up model"),

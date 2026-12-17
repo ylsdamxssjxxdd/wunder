@@ -408,6 +408,68 @@ fn bind_preferences(app: &MainWindow, api: Arc<NativeDesktop>) {
     });
 }
 
+/// Re-project only the model catalogue (used when background cloud synthesis
+/// adds or removes `cloud/<id>` entries). Keeps any in-progress editor draft
+/// untouched instead of running the full settings reload.
+pub(crate) fn apply_model_catalogue(app: &MainWindow, settings: DesktopSettings) {
+    let projecting = app.get_model_projecting();
+    app.set_model_projecting(true);
+    let selected = app.get_settings_model_key().to_string();
+    let cards: Vec<crate::ModelCard> = settings.models.into_iter().map(to_model_card).collect();
+    let selected_index = cards
+        .iter()
+        .position(|model| model.key == selected)
+        .map(|index| index as i32);
+    let dirty = crate::model_editor::has_unsaved(app);
+    model_catalogue().set(app, cards);
+    if !selected.is_empty() {
+        if let Some(index) = selected_index {
+            app.set_selected_model(index);
+        } else if !dirty {
+            crate::entity_state::restore_model(app, &selected);
+        }
+    }
+    let current = app.get_selected_model_key().to_string();
+    let inherited = app.get_selected_agent_model().to_string();
+    let models = app.get_composer_models();
+    if !current.is_empty() && models.iter().any(|model| model.key == current) {
+        select_model_key(app, &current);
+    } else if current.is_empty() && !models.iter().any(|model| model.key == inherited) {
+        let fallback = models
+            .iter()
+            .find(|model| model.is_default)
+            .or_else(|| models.iter().find(|model| !model.is_cloud));
+        app.set_selected_agent_model(fallback.map(|model| model.key).unwrap_or_default());
+    }
+    app.set_model_projecting(projecting);
+}
+
+/// Compare the picker's cloud entries with the ones stored in the config and
+/// reload the catalogue when background synthesis changed them. Runs on the
+/// UI thread; the settings read happens on a worker.
+fn reconcile_cloud_catalogue(app: &MainWindow, expected: Vec<String>, api: Arc<NativeDesktop>) {
+    let mut shown: Vec<String> = app
+        .get_composer_models()
+        .iter()
+        .filter(|model| model.is_cloud)
+        .map(|model| model.key.to_string())
+        .collect();
+    let mut expected = expected;
+    shown.sort();
+    expected.sort();
+    if shown == expected {
+        return;
+    }
+    let weak = app.as_weak();
+    run_background(move || {
+        if let Ok(settings) = api.get_desktop_settings() {
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                apply_model_catalogue(&app, settings);
+            });
+        }
+    });
+}
+
 /// Project the façade's `CloudStatusView` onto the shell properties the
 /// settings card and the sidebar quota badge bind to. Signed-in drafts show
 /// the session values; signed-out drafts keep whatever the user typed.
@@ -501,6 +563,11 @@ fn restart_cloud_status_poll(app_weak: slint::Weak<MainWindow>, api: Arc<NativeD
                 let refresh_account =
                     refresh_tick.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 == 0;
                 run_background(move || {
+                    // Keep the synthesized `cloud/<id>` entries present so the
+                    // local device can pick cloud models, and hand the config
+                    // keys to the UI thread to detect a stale picker list.
+                    let _ = api.cloud_sync_models();
+                    let cloud_keys = api.cloud_model_keys().unwrap_or_default();
                     let status = if refresh_account {
                         // Keep projecting the cached state when the network is
                         // unavailable.  A 401 still marks the service
@@ -513,12 +580,14 @@ fn restart_cloud_status_poll(app_weak: slint::Weak<MainWindow>, api: Arc<NativeD
                     } else {
                         api.cloud_status()
                     };
+                    let api_ui = api.clone();
                     let _ = weak.upgrade_in_event_loop(move |app| {
                         if !app.get_cloud_busy() {
                             if let Ok(status) = status {
                                 push_cloud_status(&app, status);
                             }
                         }
+                        reconcile_cloud_catalogue(&app, cloud_keys, api_ui);
                         pending.store(false, std::sync::atomic::Ordering::Release);
                     });
                 });
@@ -533,6 +602,20 @@ fn restart_cloud_status_poll(app_weak: slint::Weak<MainWindow>, api: Arc<NativeD
 /// from the shell into the call; it is never logged nor persisted.
 fn bind_cloud(app: &MainWindow, api: Arc<NativeDesktop>) {
     restart_cloud_status_poll(app.as_weak(), api.clone());
+    // Converge the picker with a persisted cloud session as soon as the shell
+    // starts instead of waiting for the first poll tick. When the startup probe
+    // adopts a shared login asynchronously the poll below picks the entries up.
+    {
+        let weak = app.as_weak();
+        let api = api.clone();
+        run_background(move || {
+            let _ = api.cloud_sync_models();
+            let keys = api.cloud_model_keys().unwrap_or_default();
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                reconcile_cloud_catalogue(&app, keys, api);
+            });
+        });
+    }
     let weak = app.as_weak();
     let browser_api = api.clone();
     let opening = Arc::new(std::sync::atomic::AtomicBool::new(false));
