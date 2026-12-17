@@ -940,11 +940,17 @@ async fn external_token_launch(
     let unit_snapshot = unit_id.clone();
     let desktop_mode_snapshot = desktop_mode;
     let session_scope_snapshot = resolve_login_session_scope(&headers);
+    let fallback_username_snapshot = if validated_user_id != launch_username {
+        Some(validated_user_id.clone())
+    } else {
+        None
+    };
     let (session, created, updated) =
         blocking::run_db("auth.external_token_launch.provision", move || {
-            provision_external_launch_session(
+            provision_external_launch_session_with_fallback(
                 &user_store,
                 &username_snapshot,
+                fallback_username_snapshot.as_deref(),
                 None,
                 unit_snapshot,
                 desktop_mode_snapshot,
@@ -2205,6 +2211,26 @@ fn provision_external_launch_session(
     )
 }
 
+fn provision_external_launch_session_with_fallback(
+    user_store: &UserStore,
+    username: &str,
+    fallback_username: Option<&str>,
+    password: Option<&str>,
+    unit_id: Option<String>,
+    desktop_mode: bool,
+    session_scope: &str,
+) -> anyhow::Result<(crate::user_store::UserSession, bool, bool)> {
+    external_service::provision_external_launch_session_with_fallback(
+        user_store,
+        username,
+        fallback_username,
+        password,
+        unit_id,
+        desktop_mode,
+        session_scope,
+    )
+}
+
 fn localize_register_error(err: &anyhow::Error) -> String {
     localize_register_error_message(&err.to_string())
 }
@@ -2450,6 +2476,7 @@ mod tests {
         localize_register_error_message, localize_reset_password_error_message,
         localize_update_profile_error_message, normalize_avatar_color, normalize_avatar_icon,
         normalize_theme_mode, normalize_theme_palette, provision_external_launch_session,
+        provision_external_launch_session_with_fallback,
         resolve_external_embed_target_agent_name,
         resolve_external_token_login_target_from_candidates, summarize_user_session_records,
         validate_external_embed_jwt, DEFAULT_EXTERNAL_LAUNCH_PASSWORD,
@@ -2764,6 +2791,75 @@ mod tests {
             .login("external_1", DEFAULT_EXTERNAL_LAUNCH_PASSWORD)
             .expect("login with default password");
         assert_eq!(login.user.user_id, "external_1");
+    }
+
+    #[test]
+    fn provision_external_launch_session_falls_back_when_username_is_admin() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("external-launch-admin-fallback.db");
+        let storage = Arc::new(SqliteStorage::new(db_path.to_string_lossy().to_string()));
+        let store = UserStore::new(storage as Arc<dyn StorageBackend>);
+        store
+            .create_user(
+                "boss",
+                None,
+                "pass1234",
+                Some("A"),
+                None,
+                vec!["admin".to_string()],
+                "active",
+                false,
+            )
+            .expect("create admin");
+
+        let (session, created, _) = provision_external_launch_session_with_fallback(
+            &store,
+            "boss",
+            Some("jx_9"),
+            None,
+            None,
+            false,
+            UserStore::default_session_scope(),
+        )
+        .expect("fallback session");
+        assert!(created);
+        assert_eq!(session.user.user_id, "jx_9");
+        assert!(!UserStore::is_admin(&session.user));
+
+        let repeated = provision_external_launch_session_with_fallback(
+            &store,
+            "boss",
+            Some("jx_9"),
+            None,
+            None,
+            false,
+            UserStore::default_session_scope(),
+        )
+        .expect("reuse fallback user");
+        assert_eq!(repeated.0.user.user_id, "jx_9");
+
+        let protected = provision_external_launch_session_with_fallback(
+            &store,
+            "admin",
+            Some("jx_10"),
+            None,
+            None,
+            false,
+            UserStore::default_session_scope(),
+        )
+        .expect("default admin fallback");
+        assert_eq!(protected.0.user.user_id, "jx_10");
+
+        let err = provision_external_launch_session(
+            &store,
+            "boss",
+            None,
+            None,
+            false,
+            UserStore::default_session_scope(),
+        )
+        .expect_err("admin without fallback must fail");
+        assert!(err.to_string().contains("admin account is protected"));
     }
 
     #[tokio::test]

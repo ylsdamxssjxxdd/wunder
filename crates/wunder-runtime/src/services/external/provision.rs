@@ -237,6 +237,28 @@ pub fn provision_external_launch_session(
     desktop_mode: bool,
     session_scope: &str,
 ) -> Result<(crate::services::user_store::UserSession, bool, bool)> {
+    provision_external_launch_session_with_fallback(
+        user_store,
+        username,
+        None,
+        password,
+        unit_id,
+        desktop_mode,
+        session_scope,
+    )
+}
+
+/// 外部单点登录创建/登录账号。当首选用户名命中受保护的管理员账号时，
+/// 改用调用方提供的备用用户名（如 `jx_<id>`），避免与 wunder 管理员共用账号。
+pub fn provision_external_launch_session_with_fallback(
+    user_store: &UserStore,
+    username: &str,
+    fallback_username: Option<&str>,
+    password: Option<&str>,
+    unit_id: Option<String>,
+    desktop_mode: bool,
+    session_scope: &str,
+) -> Result<(crate::services::user_store::UserSession, bool, bool)> {
     if let Some(password) = password {
         let cleaned = password.trim();
         if !cleaned.is_empty() {
@@ -253,9 +275,19 @@ pub fn provision_external_launch_session(
 
     let normalized =
         UserStore::normalize_user_id(username).ok_or_else(|| anyhow!("invalid username"))?;
-    if UserStore::is_default_admin(&normalized) {
-        return Err(anyhow!("admin account is protected"));
-    }
+    let normalized = if external_username_is_protected(user_store, &normalized)? {
+        let fallback = fallback_username
+            .and_then(UserStore::normalize_user_id)
+            .filter(|candidate| candidate != &normalized);
+        match fallback {
+            Some(candidate) if !external_username_is_protected(user_store, &candidate)? => {
+                candidate
+            }
+            _ => return Err(anyhow!("admin account is protected")),
+        }
+    } else {
+        normalized
+    };
 
     let mut created = false;
     let mut updated = false;
@@ -300,6 +332,16 @@ pub fn provision_external_launch_session(
     };
     let session = user_store.issue_session_for_user_with_scope(user, session_scope)?;
     Ok((session, created, updated))
+}
+
+fn external_username_is_protected(user_store: &UserStore, normalized: &str) -> Result<bool> {
+    if UserStore::is_default_admin(normalized) {
+        return Ok(true);
+    }
+    Ok(user_store
+        .get_user_by_username(normalized)?
+        .map(|user| UserStore::is_admin(&user))
+        .unwrap_or(false))
 }
 
 fn sync_external_unit_binding(
