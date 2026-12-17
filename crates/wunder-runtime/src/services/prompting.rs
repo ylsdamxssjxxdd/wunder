@@ -25,6 +25,7 @@ use tokio::sync::{Mutex as TokioMutex, Notify};
 const DEFAULT_CACHE_TTL_S: f64 = 10.0;
 const DEFAULT_CACHE_MAX_ITEMS: usize = 128;
 const SYSTEM_PROMPT_ROLE_PATH: &str = "prompts/system/role.txt";
+const SYSTEM_PROMPT_USER_PATH: &str = "prompts/system/user.txt";
 const SYSTEM_PROMPT_ENGINEERING_PATH: &str = "prompts/system/engineering.txt";
 const SYSTEM_PROMPT_TOOLS_PROTOCOL_PATH: &str = "prompts/system/tools_protocol.txt";
 const SYSTEM_PROMPT_SKILLS_PROTOCOL_PATH: &str = "prompts/system/skills_protocol.txt";
@@ -185,7 +186,7 @@ impl PromptComposer {
         let workdir_key = workdir.to_string_lossy();
         let preview_skill_key = if preview_skill { "preview" } else { "meta" };
         let base_key = format!(
-            "{workspace_id}|{current_agent_key}|{config_version}|{prompt_template_key}|{templates_revision}|{workdir_key}|{overrides_key}|{tool_key}|{tool_mode_key}|{user_tool_version}|{shared_tool_version}|{agent_prompt_key}|{preview_skill_key}|{language}"
+            "{workspace_id}|{prompt_owner_user_id}|{current_agent_key}|{config_version}|{prompt_template_key}|{templates_revision}|{workdir_key}|{overrides_key}|{tool_key}|{tool_mode_key}|{user_tool_version}|{shared_tool_version}|{agent_prompt_key}|{preview_skill_key}|{language}"
         );
         let workspace_version = workspace.get_tree_cache_version(workspace_id);
         let cache_key = format!("{base_key}|{workspace_version}");
@@ -287,6 +288,7 @@ impl PromptComposer {
             let prompt = build_system_prompt_skeleton(
                 config,
                 &prompt_template_scope,
+                prompt_owner_user_id,
                 allowed_tool_names,
                 tool_call_mode,
                 &tool_specs,
@@ -519,10 +521,42 @@ fn read_prompt_template_from_scope(
     )
 }
 
+/// 模板缺失时的兜底文案，与英文提示词包保持一致。
+const BUILTIN_USER_IDENTITY: &str = "[Current user]
+User ID: {USER_ID}
+This conversation acts on behalf of this user. When a tool or an external system needs a user identifier (for example a `userId` argument), pass this ID; never invent or substitute another value.";
+
+/// 当前用户身份块：让模型知道本次对话代表哪个账号。
+///
+/// 管理员可以按提示词包自定义 `prompts/system/user.txt`；模板缺失或为空时退回内置文案，
+/// 保证任何提示词包、任何形态都不会丢掉这条事实。
+fn build_user_identity_block(
+    config: &Config,
+    template_scope: &PromptTemplateScope,
+    user_id: &str,
+) -> String {
+    let user_id = user_id.trim();
+    if user_id.is_empty() {
+        return String::new();
+    }
+    let template =
+        read_prompt_template_from_scope(config, template_scope, Path::new(SYSTEM_PROMPT_USER_PATH));
+    let template = if template.trim().is_empty() {
+        BUILTIN_USER_IDENTITY.to_string()
+    } else {
+        template
+    };
+    render_template(
+        &template,
+        &HashMap::from([("USER_ID".to_string(), user_id.to_string())]),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_system_prompt_skeleton(
     config: &Config,
     template_scope: &PromptTemplateScope,
+    user_id: &str,
     allowed_tool_names: &HashSet<String>,
     tool_call_mode: ToolCallMode,
     tools: &[ToolSpec],
@@ -538,6 +572,8 @@ fn build_system_prompt_skeleton(
 
     let role =
         read_prompt_template_from_scope(config, template_scope, Path::new(SYSTEM_PROMPT_ROLE_PATH));
+    // 当前用户标识随线程提示词冻结：模型据此知道"我是谁"，被调用的外部系统也能识别操作人。
+    let user_block = build_user_identity_block(config, template_scope, user_id);
 
     let mut engineering_flags = HashMap::new();
     let is_local = is_local_runtime_mode(&config.server.mode);
@@ -711,7 +747,14 @@ fn build_system_prompt_skeleton(
         )]),
     );
 
-    let mut blocks = vec![role, engineering, tools_block, skills_block, memory_block];
+    let mut blocks = vec![
+        role,
+        user_block,
+        engineering,
+        tools_block,
+        skills_block,
+        memory_block,
+    ];
     blocks.retain(|value| !value.trim().is_empty());
     if !blocks
         .iter()
@@ -1192,6 +1235,35 @@ fn now_ts() -> f64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn system_prompt_states_the_current_user_id() {
+        let config = Config::default();
+        let scope = resolve_prompt_template_scope(&config, "demo-user");
+        let prompt = build_system_prompt_skeleton(
+            &config,
+            &scope,
+            "jx_7",
+            &HashSet::new(),
+            ToolCallMode::FunctionCall,
+            &[],
+            "/workspaces/jx_7",
+            "",
+            &[],
+            &[],
+            None,
+            false,
+        );
+        assert!(prompt.contains("jx_7"), "{prompt}");
+        assert!(!prompt.contains("{USER_ID}"), "{prompt}");
+    }
+
+    #[test]
+    fn user_identity_block_is_skipped_without_a_user_id() {
+        let config = Config::default();
+        let scope = resolve_prompt_template_scope(&config, "demo-user");
+        assert!(build_user_identity_block(&config, &scope, "  ").is_empty());
+    }
 
     #[test]
     fn markdown_paths_use_forward_slashes() {

@@ -1,0 +1,3 @@
+[Current user]
+User ID: {USER_ID}
+This conversation acts on behalf of this user. When a tool or an external system needs a user identifier (for example a `userId` argument), pass this ID; never invent or substitute another value.
