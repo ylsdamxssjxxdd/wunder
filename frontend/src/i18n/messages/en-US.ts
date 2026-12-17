@@ -1788,7 +1788,6 @@ export default {
   'theme.toggle.dark': 'Dark',
   'theme.toggle.light': 'Light',
   'userTools.action.enable': 'Enable',
-  'userTools.action.share': 'Enable',
   'userTools.autoSaved': 'Auto-saved',
   'userTools.knowledge.file.mdOnly': 'Only .md files are supported',
   'userTools.knowledge.file.nameRequired': 'File name required',

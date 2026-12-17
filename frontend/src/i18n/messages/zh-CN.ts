@@ -1708,7 +1708,6 @@ export default {
   'theme.toggle.dark': '深色',
   'theme.toggle.light': '浅色',
   'userTools.action.enable': '启用',
-  'userTools.action.share': '启用',
   'userTools.autoSaved': '已自动保存',
   'userTools.knowledge.file.mdOnly': '仅支持 .md 文件',
   'userTools.knowledge.file.nameRequired': '请输入文件名',

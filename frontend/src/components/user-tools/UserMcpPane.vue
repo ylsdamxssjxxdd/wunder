@@ -121,14 +121,6 @@
                 <span class="mst-tool-name">{{ resolveToolTitle(tool) }}</span>
                 <span class="mst-tool-desc">{{ tool.description || t('common.noDescription') }}</span>
               </div>
-              <label v-if="!isLocalMode" class="mst-tool-share" @click.stop>
-                <input
-                  type="checkbox"
-                  :checked="isToolShared(tool)"
-                  @change="toggleToolShare(tool, ($event.target as HTMLInputElement).checked)"
-                />
-                <span>{{ t('userTools.action.share') }}</span>
-              </label>
             </div>
           </div>
         </template>
@@ -339,7 +331,6 @@ const isPasteMode = computed(() => mcpModalAdding.value && mcpModalMode.value ==
 
 const activeServer = computed(() => servers.value[selectedIndex.value] || null);
 const activeTools = computed(() => toolsByIndex.value[selectedIndex.value] || []);
-const isLocalMode = computed(() => false);
 const hasConnected = computed(() =>
   toolsByIndex.value.some((tools) => Array.isArray(tools) && tools.length > 0)
 );
@@ -457,8 +448,6 @@ const normalizeUserMcpServer = (server) => {
     headers,
     auth: server?.auth || '',
     allow_tools: [],
-    shared_tools: Array.isArray(server?.shared_tools) ? server.shared_tools : [],
-    enabled: true,
     tool_specs: rawToolSpecs
   };
 };
@@ -571,11 +560,6 @@ const saveServers = async () => {
         auth: server.auth || '',
         tool_specs: Array.isArray(server.tool_specs) ? server.tool_specs : [],
         allow_tools: [],
-        shared_tools: isLocalMode.value
-          ? []
-          : Array.isArray(server.shared_tools)
-          ? server.shared_tools
-          : [],
         enabled: true
       }))
     };
@@ -776,7 +760,6 @@ const addServer = () => {
     description: '',
     headers: {},
     allow_tools: [],
-    shared_tools: [],
     tool_specs: []
   });
   servers.value.push(next);
@@ -885,28 +868,6 @@ const refreshAll = async () => {
   ElMessage.success(t('userTools.mcp.refreshAllSuccess'));
 };
 
-const isToolShared = (tool) => {
-  const server = activeServer.value;
-  if (!server) return false;
-  const sharedList = Array.isArray(server.shared_tools) ? server.shared_tools : [];
-  return sharedList.includes(tool.name);
-};
-
-const toggleToolShare = (tool, checked) => {
-  const server = activeServer.value;
-  if (!server) return;
-  let nextShared = Array.isArray(server.shared_tools) ? server.shared_tools.slice() : [];
-  if (checked) {
-    if (!nextShared.includes(tool.name)) {
-      nextShared.push(tool.name);
-    }
-  } else {
-    nextShared = nextShared.filter((name) => name !== tool.name);
-  }
-  server.shared_tools = nextShared;
-  scheduleSave();
-};
-
 const resolveToolTitle = (tool) => {
   const title = String(tool?.title || '').trim();
   if (title) return title;
@@ -921,16 +882,12 @@ const openToolDetail = (tool) => {
     t('userTools.mcp.meta.title'),
     t('userTools.mcp.meta.server', { name: serverTitle })
   ];
-  if (!isLocalMode.value) {
-    metaParts.push(isToolShared(tool) ? t('userTools.shared.on') : t('userTools.shared.off'));
-  }
   toolDetail.value = {
     title: resolveToolTitle(tool),
     meta: metaParts.join(' · '),
     description: tool.description || '',
     schema: formatToolSchema(getToolInputSchema(tool))
   };
-  toolDetail.value.meta = metaParts.join(' · ');
   toolDetailVisible.value = true;
 };
 

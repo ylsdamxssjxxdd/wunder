@@ -366,24 +366,6 @@
   white-space: nowrap;
 }
 
-.mst-tool-share {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--mz-text-muted);
-  font-size: var(--mz-font-xs);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.mst-tool-share input {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--mz-primary);
-  cursor: pointer;
-}
-
 /* ------------------------------------------------------------ 技能面板 */
 
 .mst-skill-tag {
