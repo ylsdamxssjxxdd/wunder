@@ -925,6 +925,11 @@ async fn batch_spawn(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
     if parent_session_id.is_empty() {
         return Err(anyhow!(i18n::prompt_t("error.session_not_found")));
     }
+    crate::services::subagent_models::ensure_global_slots_for_subagent(
+        context.storage.as_ref(),
+        context.config,
+        tasks.len(),
+    )?;
     // 整批先按当前模型配置校验：任何一个任务越过并发上限都不派发，避免
     // “部分成功”把超限藏在半批结果里。
     let dispatch_plan = crate::services::subagent_models::resolve_dispatch_plan(
@@ -1490,6 +1495,70 @@ mod tests {
             Some("ws_demo"),
             "child must stay in the parent workspace instead of the agent default"
         );
+        assert!(
+            !prepared.request.allow_queue,
+            "child runs must fail fast when global slots are full instead of waiting behind the parent"
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_and_batch_spawn_are_rejected_when_only_one_global_session_slot_exists() {
+        let mut harness = SubagentTestHarness::new();
+        harness.config.server.max_active_sessions = 1;
+        harness.upsert_session("sess_parent_single_slot", None);
+        let context = harness.context("sess_parent_single_slot");
+
+        for args in [
+            json!({"action": "spawn", "task": "hello"}),
+            json!({"action": "batch_spawn", "tasks": [{"task": "hello"}]}),
+        ] {
+            let error = super::execute(&context, &args)
+                .await
+                .expect_err("dispatch must be rejected before creating a child");
+            assert!(
+                error.to_string().contains("server.max_active_sessions"),
+                "unexpected error: {error}"
+            );
+        }
+        let (children, total) = harness
+            .storage
+            .list_chat_sessions(
+                "fixture-owner",
+                None,
+                Some("sess_parent_single_slot"),
+                0,
+                10,
+            )
+            .expect("list children");
+        assert!(children.is_empty());
+        assert_eq!(total, 0);
+    }
+
+    #[tokio::test]
+    async fn spawn_is_rejected_when_global_active_sessions_are_full() {
+        let mut harness = SubagentTestHarness::new();
+        harness.config.server.max_active_sessions = 2;
+        harness.upsert_session("sess_parent_full_slots", None);
+        for session in ["sess_busy_a", "sess_busy_b"] {
+            harness
+                .storage
+                .try_acquire_session_lock(session, "fixture-owner", "agent_parent", 60.0, 10)
+                .expect("acquire busy session lock");
+        }
+        let context = harness.context("sess_parent_full_slots");
+        let error = super::execute(&context, &json!({"action": "spawn", "task": "hello"}))
+            .await
+            .expect_err("a full server must reject dispatch instead of blocking");
+        assert!(
+            error.to_string().contains("active sessions are full"),
+            "unexpected error: {error}"
+        );
+        let (children, total) = harness
+            .storage
+            .list_chat_sessions("fixture-owner", None, Some("sess_parent_full_slots"), 0, 10)
+            .expect("list children");
+        assert!(children.is_empty());
+        assert_eq!(total, 0);
     }
 
     #[tokio::test]

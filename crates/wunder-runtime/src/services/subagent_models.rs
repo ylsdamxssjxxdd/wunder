@@ -221,6 +221,50 @@ pub(crate) fn check_capacity(limit: usize, active: usize, adding: usize) -> Resu
     Ok(())
 }
 
+/// 全局活跃会话没有足够空位时拒绝子智能体派发。
+///
+/// 父会话执行期间本身占着一个槽位，子会话需要额外槽位；上限为 1 时必然
+/// 死锁，满员时同步派发会一直等待其他会话让位。这里按当前活跃锁数量预先
+/// 判断，不足就直接拒绝；子会话运行时的 `allow_queue = false` 兜底处理
+/// 检查与真正启动之间的并发竞态。
+pub(crate) fn ensure_global_slots_for_subagent(
+    storage: &dyn StorageBackend,
+    config: &Config,
+    adding: usize,
+) -> Result<()> {
+    let max_active = config.server.max_active_sessions.max(1);
+    if max_active <= 1 {
+        return check_global_slot_capacity(max_active, 0, adding);
+    }
+    let active = storage
+        .count_session_locks()
+        .map_err(|err| {
+            anyhow!("subagent dispatch rejected: failed to inspect active sessions: {err}")
+        })?
+        .max(0) as usize;
+    check_global_slot_capacity(max_active, active, adding)
+}
+
+fn check_global_slot_capacity(max_active: usize, active: usize, adding: usize) -> Result<()> {
+    let max_active = max_active.max(1);
+    if max_active <= 1 {
+        return Err(anyhow!(
+            "subagent dispatch rejected: server.max_active_sessions is {max_active}, \
+             but a child session needs its own active-session slot while the parent \
+             is running; raise server.max_active_sessions to at least 2"
+        ));
+    }
+    let adding = adding.max(1);
+    if active.saturating_add(adding) > max_active {
+        return Err(anyhow!(
+            "subagent dispatch rejected: global active sessions are full \
+             ({active}/{max_active}), {adding} slot(s) required; wait for a running \
+             session to finish or raise server.max_active_sessions"
+        ));
+    }
+    Ok(())
+}
+
 /// 派发前的容量校验。`adding` 是本批要新建的子智能体数量。
 pub(crate) fn ensure_capacity(
     storage: &dyn StorageBackend,
@@ -436,6 +480,21 @@ mod tests {
         assert_eq!(count_active_child_sessions(&runs, None), 3);
         // 对 child-a 再次发送时它自己不算占位。
         assert_eq!(count_active_child_sessions(&runs, Some("child-a")), 2);
+    }
+
+    #[test]
+    fn global_session_slot_limits_reject_subagent_dispatch() {
+        let single = check_global_slot_capacity(1, 0, 1)
+            .expect_err("a single global slot would deadlock the parent");
+        assert!(single.to_string().contains("server.max_active_sessions"));
+        assert!(check_global_slot_capacity(2, 1, 1).is_ok());
+        let full = check_global_slot_capacity(2, 2, 1)
+            .expect_err("a full server must reject a child needing another slot");
+        assert!(full.to_string().contains("active sessions are full"));
+        let batch =
+            check_global_slot_capacity(2, 1, 2).expect_err("a batch must reserve every child slot");
+        assert!(batch.to_string().contains("2 slot(s) required"));
+        assert!(check_global_slot_capacity(300, 0, 4).is_ok());
     }
 
     #[test]

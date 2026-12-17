@@ -301,7 +301,10 @@ pub(crate) fn prepare_child_session(
             agent_prompt,
             preview_skill,
             attachments: None,
-            allow_queue: true,
+            // Child runs must fail fast when global active-session slots are
+            // full instead of queueing behind their own parent (which holds a
+            // slot for the whole tool call) and blocking synchronous spawn.
+            allow_queue: false,
             is_admin: context.is_admin,
             enforce_runtime_queue: false,
             approval_tx: None,
