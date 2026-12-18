@@ -156,6 +156,7 @@ export const state = {
     userFilter: "",
     sessionStatusFilter: "all",
     feedbackFilter: "all",
+    sessionTimeScoped: true,
     timeRangeHours: 3,
     serviceSnapshot: null,
     pagination: {

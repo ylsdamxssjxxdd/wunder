@@ -67,6 +67,12 @@ if (Test-Path -LiteralPath $outputFull) {
     New-Item -ItemType Directory -Path $outputFull -Force | Out-Null
 }
 
+$dirtyLines = git -c core.quotepath=false status --porcelain --untracked-files=normal
+if ($LASTEXITCODE -eq 0 -and $dirtyLines) {
+    Write-Warning 'Working tree has uncommitted changes; these files are NOT included in this export:'
+    $dirtyLines | ForEach-Object { Write-Host "  $_" }
+}
+
 $statusLines = git -c core.quotepath=false diff --name-status --find-renames "$resolvedBaseCommit^" HEAD
 if ($LASTEXITCODE -ne 0) {
     throw 'git diff failed'
@@ -151,3 +157,6 @@ Write-Host "Copied files : $copiedCount"
 Write-Host "Deleted files: $($uniqueDeletePaths.Count)"
 Write-Host "Manifest     : $manifestPath"
 Write-Host "Delete list  : $deleteListPath"
+if ($uniqueDeletePaths.Count -gt 0) {
+    Write-Warning 'After overlaying files on the target, delete old paths listed in __deleted_files.txt.'
+}

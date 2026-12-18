@@ -86,12 +86,21 @@ api.interceptors.request.use((config) => {
 const isCanceledRequest = (error: unknown) => asHttpError(error)?.code === 'ERR_CANCELED';
 
 let authRedirecting = false;
+let authRevalidating = false;
 
 const resolveUnauthorizedRedirectPath = (): string => {
   if (typeof window === 'undefined') {
     return FORCE_LOGOUT_LOGIN_PATH;
   }
   return resolveLogoutRedirectPath(window.location.pathname);
+};
+
+const isPublicAuthPage = (): boolean => {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  const currentPath = String(window.location.pathname || '').trim().toLowerCase();
+  return currentPath === '/login' || currentPath === '/register' || currentPath === '/admin/login';
 };
 
 const resolveHttpErrorCode = (error: HttpError): string => {
@@ -119,22 +128,43 @@ const shouldForceAuthRedirect = (error: HttpError): boolean => {
   if (error.response?.status !== 401 || isCanceledRequest(error)) {
     return false;
   }
-  if (typeof window === 'undefined') {
-    return false;
-  }
-  const currentPath = String(window.location.pathname || '').trim().toLowerCase();
-  if (
-    currentPath === '/login' ||
-    currentPath === '/register' ||
-    currentPath === '/admin/login'
-  ) {
+  if (typeof window === 'undefined' || isPublicAuthPage()) {
     return false;
   }
   const code = resolveHttpErrorCode(error);
-  if (code === 'AUTH_REQUIRED' || code === 'SESSION_REPLACED') {
+  if (code === 'SESSION_REPLACED') {
     return true;
   }
-  return isProfileRequest(error);
+  if (isProfileRequest(error)) {
+    return true;
+  }
+  // A 401 from a background resource request must not wipe a still-valid
+  // session on its own. Revalidate /auth/me first; only a failed revalidation
+  // forces logout (see revalidateAuthSession).
+  return false;
+};
+
+const shouldRevalidateAuthSession = (error: HttpError): boolean => {
+  if (error.response?.status !== 401 || isCanceledRequest(error)) {
+    return false;
+  }
+  if (typeof window === 'undefined' || isPublicAuthPage() || isProfileRequest(error)) {
+    return false;
+  }
+  return resolveHttpErrorCode(error) === 'AUTH_REQUIRED';
+};
+
+const revalidateAuthSession = (): void => {
+  if (authRevalidating || typeof window === 'undefined') {
+    return;
+  }
+  authRevalidating = true;
+  void api
+    .get('/auth/me')
+    .catch(() => undefined)
+    .finally(() => {
+      authRevalidating = false;
+    });
 };
 
 const forceLogoutAndRedirect = (token: string): void => {
@@ -228,6 +258,8 @@ api.interceptors.response.use(
     if (shouldForceAuthRedirect(source)) {
       clearMaintenance();
       forceLogoutAndRedirect(String(source.config?.__wunderAuthToken || '').trim());
+    } else if (shouldRevalidateAuthSession(source)) {
+      revalidateAuthSession();
     }
     if (shouldEnterMaintenance(source)) {
       markMaintenance({

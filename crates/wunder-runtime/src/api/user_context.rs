@@ -185,6 +185,17 @@ async fn resolve_user_internal(
                 device_id: None,
             });
         }
+        // The token is valid, but the caller is not allowed to act as the
+        // requested user. This is an authorization failure, not a missing or
+        // invalid credential: reporting 401/AUTH_REQUIRED here makes clients
+        // treat another user's workspace reference as an expired session and
+        // force-logout a logged-in user.
+        if token_user.is_some() || api_key_valid || token_is_admin {
+            return Err(error_response(
+                StatusCode::FORBIDDEN,
+                i18n::t("error.permission_denied"),
+            ));
+        }
         return Err(error_response(
             StatusCode::UNAUTHORIZED,
             i18n::t("error.auth_required"),

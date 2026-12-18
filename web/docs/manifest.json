@@ -1,6 +1,6 @@
 {
   "generator": "wunder-static-docs-v1",
-  "generated_at": "2026-12-17T00:01:31.814448+00:00",
+  "generated_at": "2026-12-18T07:31:03.226530+00:00",
   "site": {
     "name": "使用说明书",
     "description": "wunder 使用说明书：从安装、连接模型到交付文件，按设备查操作步骤和常见问题。 / Help for wunder Desktop, Android, Cloud, CLI and Admin.",
@@ -1447,6 +1447,7 @@
     "site.css",
     "manifest.json",
     "search.json",
+    "api-docs.json",
     "assets",
     "art",
     "images",

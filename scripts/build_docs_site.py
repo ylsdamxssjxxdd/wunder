@@ -17,12 +17,15 @@ SITE_CONFIG_PATH = DOCS_SOURCE_DIR / "site.json"
 SITE_ASSET_DIR = Path(__file__).resolve().parent / "docs_site"
 OUTPUT_DIR = REPO_ROOT / "web" / "docs"
 GENERATOR_NAME = "wunder-static-docs-v1"
+API_DOCS_SOURCE_PATH = REPO_ROOT / "web" / "api-docs.json"
+API_DOCS_TARGET_NAME = "api-docs.json"
 ROOT_GENERATED_FILES = [
     "index.html",
     "site.js",
     "site.css",
     "manifest.json",
     "search.json",
+    API_DOCS_TARGET_NAME,
     "assets",
     "art",
     "images",
@@ -513,6 +516,12 @@ def copy_site_assets() -> None:
     shutil.copy2(LOGO_SOURCE_PATH, logo_output)
 
 
+def copy_api_docs() -> None:
+    if not API_DOCS_SOURCE_PATH.exists():
+        raise FileNotFoundError(f"缺少接口文档数据: {API_DOCS_SOURCE_PATH}")
+    shutil.copy2(API_DOCS_SOURCE_PATH, OUTPUT_DIR / API_DOCS_TARGET_NAME)
+
+
 def copy_docs_assets() -> None:
     if not DOCS_ASSET_SOURCE_DIR.exists():
         return
@@ -561,6 +570,7 @@ def build() -> None:
     cleanup_legacy_outputs()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     copy_site_assets()
+    copy_api_docs()
     copy_docs_assets()
     copy_preview_images(pages)
     asset_version = compute_asset_version(

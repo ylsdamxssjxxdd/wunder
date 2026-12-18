@@ -27,12 +27,16 @@ const { chromium } = require('playwright');
   try {
     const page = await browser.newPage({ locale: 'zh-CN' });
     const errors = [];
+    const monitorRequests = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
       if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: index });
-      if (url.pathname === '/wunder/admin/monitor') return route.fulfill({ json: { sessions: rows, service: {} } });
+      if (url.pathname === '/wunder/admin/monitor') {
+        monitorRequests.push(url);
+        return route.fulfill({ json: { sessions: rows, service: {} } });
+      }
       if (!url.pathname.endsWith('.js')) return route.fulfill({ status: 204 });
       const file = path.resolve(root, '.' + url.pathname);
       if (!file.startsWith(root + path.sep)) return route.abort();
@@ -81,6 +85,16 @@ const { chromium } = require('playwright');
     assert.equal(await page.locator('#monitorTableBody tr').count(), 4);
     const pageInfo = await page.locator('#monitorActivePageInfo').textContent();
     assert(pageInfo.includes('4'), pageInfo);
+
+    // Thread management uses sessions mode and must show every thread
+    // regardless of the monitor time window configured above.
+    await page.evaluate(() => window.refreshRows({ mode: 'sessions' }));
+    assert.equal(await page.locator('#monitorTableBody tr').count(), 5, 'sessions mode shows the full thread list');
+    const lastRequest = monitorRequests[monitorRequests.length - 1];
+    assert.equal(lastRequest.searchParams.get('active_only'), 'false');
+    assert.equal(lastRequest.searchParams.has('tool_hours'), false);
+    assert.equal(lastRequest.searchParams.has('start_time'), false);
+    assert.equal(lastRequest.searchParams.has('end_time'), false);
     assert.deepEqual(errors, []);
     console.log('PASS: monitor time window applies to table/pagination/token trend; active excludes waiting; waiting stays separate and cancellable');
   } finally {

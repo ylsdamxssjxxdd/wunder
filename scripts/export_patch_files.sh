@@ -60,6 +60,14 @@ if [[ $keep_existing -eq 0 ]]; then
     find "$out_abs" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 fi
 
+# 导出范围只来自 <base>^..HEAD；工作区里尚未提交的修改/新增文件不会被选中，
+# 提前提示，避免把它们漏在补丁之外。
+dirty_status="$(git -c core.quotepath=false status --porcelain --untracked-files=normal)"
+if [[ -n "$dirty_status" ]]; then
+    echo "警告：工作区存在未提交改动，以下文件不会包含在本次导出中：" >&2
+    printf '%s\n' "$dirty_status" | sed 's/^/  /' >&2
+fi
+
 # -z：以 NUL 分隔，安全处理含空格、中文、引号的路径
 copy_paths=()
 delete_paths=()
@@ -136,3 +144,6 @@ echo "复制文件：$copied_count"
 echo "删除文件：${#delete_paths[@]}"
 echo "清单：$manifest"
 echo "删除清单：$delete_list"
+if [[ ${#delete_paths[@]} -gt 0 ]]; then
+    echo "提示：目标端覆盖文件后，请按 __deleted_files.txt 删除对应旧路径。" >&2
+fi

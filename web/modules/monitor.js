@@ -190,6 +190,7 @@ const ensureMonitorState = () => {
       userFilter: "",
       sessionStatusFilter: "all",
       feedbackFilter: "all",
+      sessionTimeScoped: true,
       timeRangeHours: DEFAULT_MONITOR_TIME_RANGE_HOURS,
       serviceSnapshot: null,
       pagination: {
@@ -223,6 +224,9 @@ const ensureMonitorState = () => {
   }
   if (typeof state.monitor.availableToolsLanguage !== "string") {
     state.monitor.availableToolsLanguage = "";
+  }
+  if (typeof state.monitor.sessionTimeScoped !== "boolean") {
+    state.monitor.sessionTimeScoped = true;
   }
   if (!Array.isArray(state.monitor.sessions)) {
     state.monitor.sessions = [];
@@ -1974,6 +1978,14 @@ const filterSessionsByInterval = (sessions) => {
   });
 };
 
+// 线程管理页（sessions 模式）展示全部线程，不继承内部状态页的监视时间范围
+const filterSessionsForView = (sessions) => {
+  if (state.monitor.sessionTimeScoped === false) {
+    return Array.isArray(sessions) ? sessions : [];
+  }
+  return filterSessionsByInterval(sessions);
+};
+
 // 更新 token 瓒嬪娍鎶樼嚎鍥?
 const renderTokenTrendChart = () => {
   if (!tokenTrendChart) {
@@ -2599,7 +2611,7 @@ const renderMonitorSessions = (sessions) => {
     return;
   }
   syncMonitorSessionFilterInputs();
-  const filteredByInterval = filterSessionsByInterval(sessions || []);
+  const filteredByInterval = filterSessionsForView(sessions || []);
   const filteredByUser = filterSessionsByUser(filteredByInterval);
   const filteredByStatus = filterSessionsByStatus(filteredByUser);
   const filteredByFeedback = filterSessionsByFeedback(filteredByStatus);
@@ -2936,7 +2948,7 @@ const closeMonitorToolModal = () => {
 
 // 鎵撳紑绾跨▼鐘舵€佹槑缁嗗脊绐楋紝鏄剧ず瀵瑰簲鐘舵€佺殑浼氳瘽璁板綍
 const refreshStatusList = (key) => {
-  const scopedSessions = filterSessionsByInterval(state.monitor.sessions || []);
+  const scopedSessions = filterSessionsForView(state.monitor.sessions || []);
   const matchedSessions = scopedSessions.filter((session) => matchSessionByStatusKey(session, key));
   if (elements.monitorStatusMeta) {
     const windowLabel = getMonitorTimeWindowLabel();
@@ -3001,13 +3013,17 @@ export const loadMonitorData = async (options = {}) => {
           })
         : Promise.resolve(null);
     const params = new URLSearchParams({ active_only: "false" });
-    const timeRange = resolveMonitorTimeFilterRange();
-    if (timeRange) {
-      params.set("start_time", (timeRange.start / 1000).toFixed(3));
-      params.set("end_time", (timeRange.end / 1000).toFixed(3));
-    } else {
-      const toolHours = getMonitorTimeRangeHours();
-      params.set("tool_hours", String(toolHours));
+    // sessions 模式只服务线程管理页，需要全量线程；内部状态页才按监视时间筛选。
+    const includeAllSessions = mode === "sessions";
+    if (!includeAllSessions) {
+      const timeRange = resolveMonitorTimeFilterRange();
+      if (timeRange) {
+        params.set("start_time", (timeRange.start / 1000).toFixed(3));
+        params.set("end_time", (timeRange.end / 1000).toFixed(3));
+      } else {
+        const toolHours = getMonitorTimeRangeHours();
+        params.set("tool_hours", String(toolHours));
+      }
     }
     const endpoint = `${wunderBase}/admin/monitor?${params.toString()}`;
     const response = await fetch(endpoint);
@@ -3017,6 +3033,7 @@ export const loadMonitorData = async (options = {}) => {
     const result = await response.json();
     const sessions = Array.isArray(result.sessions) ? result.sessions : [];
     state.monitor.sessions = sessions;
+    state.monitor.sessionTimeScoped = !includeAllSessions;
     if (openStatusKey !== null) refreshStatusList(openStatusKey);
     if (mode === "full") {
       renderMonitorMetrics(result.system);

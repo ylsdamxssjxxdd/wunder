@@ -104,14 +104,18 @@ async fn send_request(
 }
 
 async fn login(context: &TestContext) -> String {
+    login_as(&context.app, &context.username, "password-123").await
+}
+
+async fn login_as(app: &Router, username: &str, password: &str) -> String {
     let (status, bytes) = send_request(
-        &context.app,
+        app,
         Method::POST,
         "/wunder/auth/login",
         None,
         Some(json!({
-            "username": context.username,
-            "password": "password-123",
+            "username": username,
+            "password": password,
         })),
     )
     .await;
@@ -257,4 +261,59 @@ async fn content_endpoint_resolves_public_path_without_workspace_segment() {
         "missing workspace segment 404: {body}"
     );
     assert_eq!(body["content"], "plain content\n");
+}
+
+#[tokio::test]
+async fn cross_user_workspace_paths_return_forbidden_instead_of_auth_required() {
+    let context = build_context("doc_owner_user").await;
+    let other_username = "doc_intruder_user";
+    context
+        .state
+        .user_store
+        .create_user(
+            other_username,
+            Some(format!("{other_username}@example.test")),
+            "password-123",
+            Some("A"),
+            None,
+            vec!["user".to_string()],
+            "active",
+            false,
+        )
+        .expect("create other user");
+    seed_agent_workspace_file(&context, "temp/secret.png", "secret-bytes\n");
+
+    let other_token = login_as(&context.app, other_username, "password-123").await;
+    let public_path = format!(
+        "/workspaces/{}/workspace/temp/secret.png",
+        context.username
+    );
+    for endpoint in ["download", "content"] {
+        let suffix = if endpoint == "content" {
+            "&include_content=true"
+        } else {
+            ""
+        };
+        let path = format!("/wunder/workspace/{endpoint}?path={public_path}{suffix}");
+        let (status, bytes) = send_request(&context.app, Method::GET, &path, Some(&other_token), None).await;
+        let body: Value = serde_json::from_slice(&bytes).expect("error body");
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{endpoint} cross-user access must be forbidden: {body}"
+        );
+        assert_ne!(
+            body["error"]["code"],
+            json!("AUTH_REQUIRED"),
+            "{endpoint} must not report a valid session as unauthenticated: {body}"
+        );
+        assert_eq!(body["error"]["code"], json!("FORBIDDEN"));
+    }
+
+    // No credential at all is still a genuine authentication failure.
+    let path = format!("/wunder/workspace/download?path={public_path}");
+    let (status, bytes) = send_request(&context.app, Method::GET, &path, None, None).await;
+    let body: Value = serde_json::from_slice(&bytes).expect("error body");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"]["code"], json!("AUTH_REQUIRED"));
 }
