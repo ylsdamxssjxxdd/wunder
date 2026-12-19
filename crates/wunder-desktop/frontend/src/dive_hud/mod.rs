@@ -197,6 +197,9 @@ mod platform {
         /// 首次显示时刻：窗口管理器会把无边框窗口挪进工作区（例如顶栏
         /// 下方 32px），位置异步生效；短时间内按真实窗口原点延迟落标注。
         mapped_at: Cell<Option<Instant>>,
+        /// 当前显示的标注与落标注时的窗口原点；窗口被 WM 挪动后据此重算。
+        marks: Rc<RefCell<Vec<HudMark>>>,
+        marks_origin: Rc<RefCell<Option<(f32, f32)>>>,
     }
 
     thread_local! {
@@ -223,14 +226,37 @@ mod platform {
         });
         let ripple_started: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
         let marks_deadline: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
+        let marks: Rc<RefCell<Vec<HudMark>>> = Rc::new(RefCell::new(Vec::new()));
+        let marks_origin: Rc<RefCell<Option<(f32, f32)>>> = Rc::new(RefCell::new(None));
         let dive_active = Rc::new(Cell::new(false));
         let timer = Rc::new(Timer::default());
         let ripple_for_timer = Rc::clone(&ripple_started);
         let deadline_for_timer = Rc::clone(&marks_deadline);
+        let state_marks = Rc::clone(&marks);
+        let state_origin = Rc::clone(&marks_origin);
+        let marks_for_timer = Rc::clone(&marks);
+        let origin_for_timer = Rc::clone(&marks_origin);
         let active_for_timer = Rc::clone(&dive_active);
         let weak = hud.as_weak();
+        let mut origin_probe_tick: u32 = 0;
         timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(hud) = weak.upgrade() else { return };
+            // 标注显示期间窗口可能被 WM 重新定位（首次上屏最常见），原点变了
+            // 就按新原点重算一遍，避免整批标注停在旧原点对应的位置。
+            if deadline_for_timer.borrow().is_some() && !marks_for_timer.borrow().is_empty() {
+                origin_probe_tick = origin_probe_tick.wrapping_add(1);
+                if origin_probe_tick % 4 == 0 {
+                    let origin = hud_window_origin(&hud.window());
+                    let moved = origin_for_timer.borrow().map_or(true, |(x, y)| {
+                        (x - origin.0).abs() > 0.5 || (y - origin.1).abs() > 0.5
+                    });
+                    if moved {
+                        let scale = hud.window().scale_factor().max(0.01) as f32;
+                        apply_annotations(&hud, &marks_for_timer.borrow(), origin, scale);
+                        *origin_for_timer.borrow_mut() = Some(origin);
+                    }
+                }
+            }
             let started = *ripple_for_timer.borrow();
             if let Some(started) = started {
                 let elapsed = started.elapsed().as_secs_f32() * 1000.0;
@@ -250,6 +276,8 @@ mod platform {
                 .is_some_and(|deadline| Instant::now() >= deadline);
             if expired {
                 *deadline_for_timer.borrow_mut() = None;
+                marks_for_timer.borrow_mut().clear();
+                *origin_for_timer.borrow_mut() = None;
                 let _ = hud.set_annotations(empty_annotations());
                 if !active_for_timer.get()
                     && !hud.get_guide_visible()
@@ -267,6 +295,8 @@ mod platform {
                 dive_active,
                 timer,
                 mapped_at: Cell::new(None),
+                marks: Rc::clone(&state_marks),
+                marks_origin: Rc::clone(&state_origin),
             });
         });
         true
@@ -447,6 +477,8 @@ mod platform {
             if let Some(state) = slot.borrow().as_ref() {
                 let _ = state.hud.set_annotations(empty_annotations());
                 *state.marks_deadline.borrow_mut() = None;
+                state.marks.borrow_mut().clear();
+                *state.marks_origin.borrow_mut() = None;
             }
         });
     }
@@ -457,6 +489,8 @@ mod platform {
             let Some(state) = slot.as_ref() else { return };
             let _ = state.hud.set_annotations(empty_annotations());
             *state.marks_deadline.borrow_mut() = None;
+            state.marks.borrow_mut().clear();
+            *state.marks_origin.borrow_mut() = None;
             if !state.dive_active.get()
                 && !state.hud.get_guide_visible()
                 && !state.hud.get_ripple_visible()
@@ -506,17 +540,21 @@ mod platform {
         }
     }
 
-    fn apply_marks_now(state: &State, marks: &[HudMark], ttl_ms: u64) {
-        let window = state.hud.window();
-        let origin = hud_window_origin(&window);
-        let scale = window.scale_factor().max(0.01) as f32;
+    fn apply_annotations(hud: &DiveHud, marks: &[HudMark], origin: (f32, f32), scale: f32) {
         let model: Vec<HudAnnotation> = marks
             .iter()
             .map(|mark| to_slint_annotation(mark, scale, origin))
             .collect();
-        let _ = state
-            .hud
-            .set_annotations(ModelRc::new(VecModel::from(model)));
+        let _ = hud.set_annotations(ModelRc::new(VecModel::from(model)));
+    }
+
+    fn apply_marks_now(state: &State, marks: &[HudMark], ttl_ms: u64) {
+        let window = state.hud.window();
+        let origin = hud_window_origin(&window);
+        let scale = window.scale_factor().max(0.01) as f32;
+        apply_annotations(&state.hud, marks, origin, scale);
+        *state.marks.borrow_mut() = marks.to_vec();
+        *state.marks_origin.borrow_mut() = Some(origin);
         *state.marks_deadline.borrow_mut() = Some(Instant::now() + Duration::from_millis(ttl_ms));
     }
 
@@ -618,8 +656,10 @@ mod platform {
             let by = -uy;
             annotation.hx1 = x2 + (bx * cos - by * sin) * head;
             annotation.hy1 = y2 + (bx * sin + by * cos) * head;
+            // 另一侧箭翼是绕箭杆反向旋转 -spread，y 分量取负号；
+            // 之前写反导致两翼重合、看起来只剩半个箭头。
             annotation.hx2 = x2 + (bx * cos + by * sin) * head;
-            annotation.hy2 = y2 + (bx * sin - by * cos) * head;
+            annotation.hy2 = y2 + (-bx * sin + by * cos) * head;
             annotation.label_x = ((x1 + x2) * 0.5).max(4.0);
             annotation.label_y = (y1.min(y2) - 28.0).max(2.0);
         } else {
@@ -650,6 +690,36 @@ mod platform {
             return None;
         }
         Some(([values[0], values[1], values[2], values[3]], norm, screen))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn arrow_head_has_two_symmetric_wings() {
+            let mark = HudMark {
+                kind: MarkKind::Arrow,
+                x1: 0,
+                y1: 100,
+                x2: 120,
+                y2: 100,
+                label: None,
+            };
+            let arrow = to_slint_annotation(&mark, 1.0, (0.0, 0.0));
+            assert_eq!(arrow.kind, 2);
+            assert!(
+                (arrow.hx1 - arrow.hx2).abs() < 0.01,
+                "wings must mirror across the shaft"
+            );
+            assert!(arrow.hy1 < 100.0 - 4.0, "upper wing above the shaft");
+            assert!(arrow.hy2 > 100.0 + 4.0, "lower wing below the shaft");
+            assert!(
+                ((100.0 - arrow.hy1) - (arrow.hy2 - 100.0)).abs() < 0.01,
+                "wings must be equally far from the shaft"
+            );
+            assert!(arrow.hx1 < 120.0);
+        }
     }
 }
 

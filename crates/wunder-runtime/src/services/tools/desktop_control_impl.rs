@@ -29,6 +29,10 @@ const MAX_ANNOTATE_LABEL_CHARS: usize = 60;
 const MIN_ANNOTATE_TTL_MS: u64 = 1_000;
 const MAX_ANNOTATE_TTL_MS: u64 = 60_000;
 const DEFAULT_ANNOTATE_TTL_MS: u64 = 20_000;
+/// 覆盖层首次映射后需几帧才上屏：annotate 轮询确认描边颜色出现后再截图。
+const ANNOTATION_PAINT_TIMEOUT_MS: u64 = 1_500;
+const ANNOTATION_PAINT_POLL_MS: u64 = 60;
+const ANNOTATION_PROBE_MIN_PIXELS: usize = 12;
 const MAX_SCREENSHOT_BYTES: u64 = 8 * 1024 * 1024;
 // Give native menus and window state time to settle before the observation
 // screenshot. The first delay is deliberately bounded; we then compare a
@@ -308,6 +312,126 @@ impl DesktopAction {
             _ => None,
         }
     }
+}
+
+/// Every action name accepted by the tool schema. Used to find which actions
+/// own a given field when building corrective error messages.
+const DESKTOP_ACTION_NAMES: &[&str] = &[
+    "left_click",
+    "left_double_click",
+    "right_click",
+    "middle_click",
+    "left_hold",
+    "right_hold",
+    "middle_hold",
+    "left_release",
+    "right_release",
+    "middle_release",
+    "scroll_down",
+    "scroll_up",
+    "press_key",
+    "type_text",
+    "wait",
+    "move_mouse",
+    "drag_drop",
+    "annotate",
+    "clear_annotations",
+];
+
+/// Top-level fields each action accepts. Single source of truth for both
+/// runtime validation and the corrective hint so the two can never drift.
+fn action_allowed_fields(action: DesktopAction) -> &'static [&'static str] {
+    match action {
+        DesktopAction::PressKey => &["bbox", "action", "key"],
+        DesktopAction::TypeText => &["bbox", "action", "text"],
+        DesktopAction::Wait => &["bbox", "action", "delay_ms"],
+        DesktopAction::MoveMouse => &["bbox", "action", "duration_ms"],
+        DesktopAction::DragDrop => &["bbox", "action", "to_bbox", "duration_ms"],
+        DesktopAction::Annotate => &["action", "shapes", "ttl_ms"],
+        DesktopAction::ClearAnnotations => &["action"],
+        DesktopAction::ScrollDown | DesktopAction::ScrollUp => {
+            &["bbox", "action", "scroll_steps"]
+        }
+        _ => &["bbox", "action"],
+    }
+}
+
+fn actions_accepting_field(field: &str) -> Vec<&'static str> {
+    DESKTOP_ACTION_NAMES
+        .iter()
+        .copied()
+        .filter(|name| {
+            DesktopAction::from_raw(name)
+                .is_some_and(|action| action_allowed_fields(action).contains(&field))
+        })
+        .collect()
+}
+
+/// Rejected-field error that tells the model exactly how to fix the call:
+/// which actions do accept the stray field (if any), and which fields the
+/// chosen action allows. Actionable on the next attempt without guessing.
+fn invalid_field_error(extra: &str, action_raw: &str, action: DesktopAction) -> String {
+    let allowed = action_allowed_fields(action).join(", ");
+    let owners = actions_accepting_field(extra);
+    if owners.is_empty() {
+        let suggestion = closest_field_name(extra)
+            .map(|name| format!("; did you mean '{name}'?"))
+            .unwrap_or_default();
+        return format!(
+            "field '{extra}' is not valid for desktop action '{action_raw}'{suggestion}; action '{action_raw}' accepts: {allowed}"
+        );
+    }
+    format!(
+        "field '{extra}' is not valid for desktop action '{action_raw}'; '{extra}' only applies to action {}; action '{action_raw}' accepts: {allowed}",
+        owners
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    )
+}
+
+/// Closest known top-level field name within a small edit distance, for typo
+/// hints such as `dalay_ms` -> `delay_ms`.
+fn closest_field_name(field: &str) -> Option<&'static str> {
+    const KNOWN: &[&str] = &[
+        "action",
+        "bbox",
+        "delay_ms",
+        "duration_ms",
+        "key",
+        "scroll_steps",
+        "shapes",
+        "text",
+        "to_bbox",
+        "ttl_ms",
+    ];
+    let lowered = field.trim().to_ascii_lowercase();
+    KNOWN
+        .iter()
+        .copied()
+        .map(|name| (name, edit_distance(&lowered, name)))
+        .filter(|(_, distance)| *distance <= 2)
+        .min_by_key(|(_, distance)| *distance)
+        .map(|(name, _)| name)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            current[j + 1] = (previous[j + 1] + 1)
+                .min(current[j] + 1)
+                .min(previous[j] + cost);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()]
 }
 
 pub(crate) struct DesktopControlArgs {
@@ -883,6 +1007,139 @@ pub(crate) fn annotate_event_payload(
     })
 }
 
+/// 一条待验证的标注描边区域：归一化截图坐标下的矩形与描边颜色。
+/// 覆盖层描边是不透明纯色，在新鲜截图里找到这些颜色即说明标注已上屏。
+#[derive(Clone, Debug)]
+struct AnnotationProbe {
+    rect: [u32; 4],
+    color: [u8; 3],
+}
+
+const HUD_MARK_CYAN: [u8; 3] = [0x38, 0xBD, 0xF8];
+const HUD_MARK_AMBER: [u8; 3] = [0xFF, 0xD1, 0x66];
+
+fn shape_corners(bbox: &BBox) -> (i32, i32, i32, i32) {
+    (
+        bbox.x1.min(bbox.x2),
+        bbox.y1.min(bbox.y2),
+        bbox.x1.max(bbox.x2),
+        bbox.y1.max(bbox.y2),
+    )
+}
+
+fn annotation_probes(shapes: &[AnnotateShape], norm: (i32, i32)) -> Vec<AnnotationProbe> {
+    let (nw, nh) = (norm.0.max(1), norm.1.max(1));
+    let clamp_rect = |x1: i32, y1: i32, x2: i32, y2: i32| -> Option<[u32; 4]> {
+        let x1 = x1.clamp(0, nw);
+        let y1 = y1.clamp(0, nh);
+        let x2 = x2.clamp(0, nw);
+        let y2 = y2.clamp(0, nh);
+        (x2 > x1 && y2 > y1).then_some([x1 as u32, y1 as u32, x2 as u32, y2 as u32])
+    };
+    let mut probes = Vec::new();
+    for shape in shapes {
+        let (x1, y1, x2, y2) = shape_corners(&shape.bbox);
+        if shape.kind == AnnotateShapeKind::Arrow {
+            let Some(to) = shape.to_bbox.as_ref() else {
+                continue;
+            };
+            let (tx1, ty1, tx2, ty2) = shape_corners(to);
+            // 箭翼最大 22px，探测区多留一点包住整个箭头。
+            if let Some(rect) = clamp_rect(
+                x1.min(tx1) - 28,
+                y1.min(ty1) - 28,
+                x2.max(tx2) + 28,
+                y2.max(ty2) + 28,
+            ) {
+                probes.push(AnnotationProbe {
+                    rect,
+                    color: HUD_MARK_AMBER,
+                });
+            }
+        } else if let Some(rect) = clamp_rect(x1 - 6, y1 - 6, x2 + 6, y2 + 6) {
+            probes.push(AnnotationProbe {
+                rect,
+                color: HUD_MARK_CYAN,
+            });
+        }
+    }
+    probes
+}
+
+/// 在截图里查找每条标注的描边颜色；全部找到才算已上屏（抗锯齿/混色按 ±24 容差）。
+fn annotation_pixels_present(path: &Path, probes: &[AnnotationProbe]) -> bool {
+    if probes.is_empty() {
+        return false;
+    }
+    let Ok(image) = image::open(path) else {
+        return false;
+    };
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    probes.iter().all(|probe| {
+        let [x1, y1, x2, y2] = probe.rect;
+        let x2 = x2.min(width);
+        let y2 = y2.min(height);
+        let mut hits = 0usize;
+        for y in y1..y2 {
+            for x in x1..x2 {
+                let pixel = rgba.get_pixel(x, y);
+                if pixel[0].abs_diff(probe.color[0]) <= 24
+                    && pixel[1].abs_diff(probe.color[1]) <= 24
+                    && pixel[2].abs_diff(probe.color[2]) <= 24
+                {
+                    hits += 1;
+                    if hits >= ANNOTATION_PROBE_MIN_PIXELS {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
+/// 轮询新鲜截图，直到覆盖层把标注画到屏幕上（首次映射可能慢于一个合成帧）。
+async fn wait_for_annotation_paint(
+    config: &DesktopControlConfig,
+    shapes: &[AnnotateShape],
+    norm: (i32, i32),
+    screen: (i32, i32),
+) -> bool {
+    let probes = annotation_probes(shapes, norm);
+    if probes.is_empty() {
+        return false;
+    }
+    let started = Instant::now();
+    loop {
+        let shot = match capture_screenshot(
+            config.capture_timeout_ms.max(100),
+            Some(screen),
+            norm,
+        )
+        .await
+        {
+            Ok(shot) => shot,
+            Err(_) => return false,
+        };
+        let path = shot.path.clone();
+        let probes_for_cpu = probes.clone();
+        let painted = blocking::run_cpu("desktop_annotation_probe", move || {
+            Ok(annotation_pixels_present(&path, &probes_for_cpu))
+        })
+        .await
+        .unwrap_or(false);
+        let _ = fs::remove_file(&shot.path).await;
+        if painted {
+            return true;
+        }
+        if started.elapsed().as_millis() as u64 >= ANNOTATION_PAINT_TIMEOUT_MS {
+            return false;
+        }
+        sleep(Duration::from_millis(ANNOTATION_PAINT_POLL_MS)).await;
+    }
+}
+
 pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
     ensure_desktop_enabled(context.config)?;
     let payload = parse_desktop_control_args(args)?;
@@ -960,8 +1217,15 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             (norm_width, norm_height),
             (screen_width, screen_height),
         );
-        // 覆盖层在下一个合成帧才上屏；稍等后再截图，让调用方直接看到标注结果。
-        sleep(Duration::from_millis(120)).await;
+        // 覆盖层首次映射后要过几帧才上屏；先轮询确认标注已画出来，再截稳定帧，
+        // 否则返回的截图是标注出现前的旧画面，模型无法核对位置。
+        let overlay_confirmed = wait_for_annotation_paint(
+            &config,
+            &payload.shapes,
+            (norm_width, norm_height),
+            (screen_width, screen_height),
+        )
+        .await;
         let observation = capture_stable_screenshot(
             &config,
             false,
@@ -969,6 +1233,12 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             (norm_width, norm_height),
         )
         .await;
+        let drawn = annotate_event_payload(
+            &payload.shapes,
+            payload.ttl_ms,
+            (norm_width, norm_height),
+            (screen_width, screen_height),
+        );
         let mut data = json!({
             "action": payload.action_raw,
             "action_applied": true,
@@ -976,6 +1246,8 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             "ttl_ms": payload.ttl_ms,
             "normalized_width": norm_width,
             "normalized_height": norm_height,
+            "overlay_confirmed": overlay_confirmed,
+            "drawn": drawn["shapes"],
         });
         match observation {
             Ok((screenshot, settled_ms, stable, change_ratio)) => {
@@ -1008,11 +1280,19 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
         return Ok(build_model_tool_success(
             "desktop_control",
             "completed",
-            format!(
-                "Drew {} temporary annotation shape(s) on the desktop for {} ms.",
-                payload.shapes.len(),
-                payload.ttl_ms
-            ),
+            if overlay_confirmed {
+                format!(
+                    "Drew {} temporary annotation shape(s) on the desktop for {} ms; verify in the screenshot that the marks sit on the intended target.",
+                    payload.shapes.len(),
+                    payload.ttl_ms
+                )
+            } else {
+                format!(
+                    "Drew {} temporary annotation shape(s) for {} ms, but the overlay paint was not confirmed within {ANNOTATION_PAINT_TIMEOUT_MS} ms; the screenshot may not show them.",
+                    payload.shapes.len(),
+                    payload.ttl_ms
+                )
+            },
             data,
         ));
     }
@@ -1352,21 +1632,9 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
         })?;
     let action = DesktopAction::from_raw(action_raw)
         .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_control.unknown_action")))?;
-    let allowed: &[&str] = match action {
-        DesktopAction::PressKey => &["bbox", "action", "key"],
-        DesktopAction::TypeText => &["bbox", "action", "text"],
-        DesktopAction::Wait => &["bbox", "action", "delay_ms"],
-        DesktopAction::MoveMouse => &["bbox", "action", "duration_ms"],
-        DesktopAction::DragDrop => &["bbox", "action", "to_bbox", "duration_ms"],
-        DesktopAction::Annotate => &["action", "shapes", "ttl_ms"],
-        DesktopAction::ClearAnnotations => &["action"],
-        DesktopAction::ScrollDown | DesktopAction::ScrollUp => &["bbox", "action", "scroll_steps"],
-        _ => &["bbox", "action"],
-    };
+    let allowed = action_allowed_fields(action);
     if let Some(extra) = obj.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(anyhow!(
-            "field '{extra}' is not valid for desktop action '{action_raw}'"
-        ));
+        return Err(anyhow!(invalid_field_error(extra, action_raw, action)));
     }
     let bbox = obj.get("bbox").map(parse_bbox).transpose()?;
     let delay_ms = optional_u64_field(obj, "delay_ms")?.unwrap_or(0);
@@ -1462,7 +1730,7 @@ fn parse_annotate_shapes(obj: &serde_json::Map<String, Value>) -> Result<Vec<Ann
             .find(|key| !matches!(key.as_str(), "shape" | "bbox" | "to_bbox" | "label"))
         {
             return Err(anyhow!(
-                "field '{extra}' is not valid for an annotate shape"
+                "field '{extra}' is not valid for an annotate shape; a shape accepts: shape, bbox, to_bbox, label"
             ));
         }
         let kind = item
@@ -4489,6 +4757,52 @@ mod tests {
     }
 
     #[test]
+    fn cross_action_field_error_names_owner_and_allowed_fields() {
+        let error = match parse_desktop_control_args(&json!({
+            "action": "wait",
+            "ttl_ms": 5000
+        })) {
+            Ok(_) => panic!("ttl_ms must be rejected for wait"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("'ttl_ms' only applies to action 'annotate'"),
+            "{error}"
+        );
+        assert!(
+            error.contains("action 'wait' accepts: bbox, action, delay_ms"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn unknown_field_error_suggests_closest_field_name() {
+        let error = match parse_desktop_control_args(&json!({
+            "action": "wait",
+            "dalay_ms": 500
+        })) {
+            Ok(_) => panic!("typo field must be rejected"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("did you mean 'delay_ms'?"), "{error}");
+    }
+
+    #[test]
+    fn schema_action_enum_matches_allowed_field_table() {
+        let spec = desktop_control_tool_spec("en-US");
+        let actions = spec.input_schema["properties"]["action"]["enum"]
+            .as_array()
+            .expect("action enum");
+        let names: Vec<&str> = actions.iter().filter_map(Value::as_str).collect();
+        assert_eq!(names, DESKTOP_ACTION_NAMES);
+        for name in DESKTOP_ACTION_NAMES {
+            let action = DesktopAction::from_raw(name).expect("known action");
+            assert!(!actions_accepting_field("action").is_empty());
+            assert!(action_allowed_fields(action).contains(&"action"), "{name}");
+        }
+    }
+
+    #[test]
     fn parse_desktop_control_args_accepts_action_specific_fields() {
         let payload = parse_desktop_control_args(&json!({
             "bbox": [10, 20, 30, 40],
@@ -4606,6 +4920,68 @@ mod tests {
         assert_eq!(payload["shapes"][1]["shape"], "arrow");
         assert_eq!(payload["shapes"][1]["to_bbox"], json!([100, 50, 140, 90]));
         assert!(payload["shapes"][1].get("label").is_none());
+    }
+
+    #[test]
+    fn annotation_probes_detect_painted_strokes() {
+        let shapes = vec![
+            AnnotateShape {
+                kind: AnnotateShapeKind::Ellipse,
+                bbox: BBox {
+                    x1: 40,
+                    y1: 20,
+                    x2: 120,
+                    y2: 80,
+                },
+                to_bbox: None,
+                label: None,
+            },
+            AnnotateShape {
+                kind: AnnotateShapeKind::Arrow,
+                bbox: BBox {
+                    x1: 10,
+                    y1: 10,
+                    x2: 20,
+                    y2: 20,
+                },
+                to_bbox: Some(BBox {
+                    x1: 100,
+                    y1: 50,
+                    x2: 140,
+                    y2: 90,
+                }),
+                label: None,
+            },
+        ];
+        let probes = annotation_probes(&shapes, (1280, 720));
+        assert_eq!(probes.len(), 2);
+        assert_eq!(probes[0].color, HUD_MARK_CYAN);
+        assert_eq!(probes[0].rect, [34, 14, 126, 86]);
+        assert_eq!(probes[1].color, HUD_MARK_AMBER);
+
+        let path = std::env::temp_dir().join(format!(
+            "wunder-annotation-probe-{}.png",
+            Uuid::new_v4().simple()
+        ));
+        let mut image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_pixel(1280, 720, Rgba([0, 0, 0, 255]));
+        for x in 40..120 {
+            image.put_pixel(x, 20, Rgba([0x38, 0xBD, 0xF8, 255]));
+        }
+        image.save(&path).expect("save probe png");
+        assert!(
+            annotation_pixels_present(&path, &probes[..1]),
+            "cyan stroke must be detected inside the ellipse box"
+        );
+        assert!(
+            !annotation_pixels_present(&path, &probes),
+            "missing amber arrow must keep the set unconfirmed"
+        );
+        for x in 100..140 {
+            image.put_pixel(x, 70, Rgba([0xFF, 0xD1, 0x66, 255]));
+        }
+        image.save(&path).expect("save probe png");
+        assert!(annotation_pixels_present(&path, &probes));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

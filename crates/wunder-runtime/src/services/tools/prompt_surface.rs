@@ -324,7 +324,7 @@ const SURFACE_RULES: &[SurfaceRule] = &[
     },
     SurfaceRule {
         tool: "桌面控制",
-        brief_en: "Drive this desktop. Pointer actions take bbox=[x1,y1,x2,y2] in the returned screenshot's exact pixel space (normalized_width x normalized_height; 1920x1080 stays 1920x1080, never rescale or assume a fixed grid); type_text without bbox types into the focused control (newlines become Enter); press_key/scroll/wait take only their own field; action=annotate draws temporary rect/ellipse/arrow marks with optional labels on the overlay without sending input. Verify the returned screenshot before retrying.",
+        brief_en: "Drive this desktop. Pointer actions take bbox=[x1,y1,x2,y2] in the last returned screenshot's pixel space (use normalized_width x normalized_height directly; never convert from another screenshot). action=wait (optional delay_ms) returns a fresh screenshot without input. type_text may omit bbox for the focused control (newlines become Enter). press_key/scroll/wait take only own fields; annotate draws temporary rect/ellipse/arrow marks with optional labels without input. Verify the screenshot before retrying.",
         drop_actions: &[
             "middle_click",
             "left_hold",
@@ -770,6 +770,12 @@ mod tests {
         let actions = properties["action"]["enum"].as_array().expect("actions");
         assert!(!actions.iter().any(|value| value == "drag_drop"));
         assert!(actions.iter().any(|value| value == "annotate"));
+        // 仅观察桌面（不发送输入）用 action=wait 拿新截图，且坐标只能按最近返回
+        // 截图的 normalized_width/height 读取，不能从外部截图换算。
+        assert!(projected.description.contains("action=wait"));
+        assert!(projected.description.contains("without input"));
+        assert!(projected.description.contains("normalized_width"));
+        assert!(projected.description.contains("another screenshot"));
     }
 
     #[test]

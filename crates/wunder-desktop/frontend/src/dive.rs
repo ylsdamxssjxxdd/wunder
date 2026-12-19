@@ -8,6 +8,7 @@
 use crate::{DiveBar, DiveLogRow, MainWindow, Theme};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -58,6 +59,8 @@ struct State {
     context_capacity: Option<f64>,
     /// Dive 会话累计消耗的额度（模型请求次数）。
     credits: i64,
+    /// 任务执行期间收到、尚未交付给模型的语音指令（按到达顺序，完成后合并发送）。
+    pending_voice: VecDeque<String>,
 }
 
 fn state() -> Option<Rc<RefCell<State>>> {
@@ -120,6 +123,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         context_used: None,
         context_capacity: None,
         credits: 0,
+        pending_voice: VecDeque::new(),
     }));
     {
         let state_ref = new_state.clone();
@@ -1223,6 +1227,7 @@ fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
         let api = s.api.clone();
         s.running = false;
         s.approval_id.clear();
+        s.pending_voice.clear();
         (stream, session, was, api)
     };
     if let Some(stream) = stream {
@@ -1355,6 +1360,36 @@ fn toggle_mic(bar: &DiveBar, state: &Rc<RefCell<State>>) {
 /// 都按指令执行，不再按字数/词数把用户说的话留在输入框里。
 fn voice_should_auto_submit(enabled: bool, text: &str) -> bool {
     enabled && !text.trim().is_empty()
+}
+
+/// 任务执行期间收到的语音不打断当前动作，按到达顺序暂存；上限内丢弃最早
+/// 的旧补充，避免连续语音让待处理列表无界增长。
+const MAX_PENDING_VOICE: usize = 8;
+
+fn queue_pending_voice(queue: &mut VecDeque<String>, text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if queue.len() >= MAX_PENDING_VOICE {
+        queue.pop_front();
+    }
+    queue.push_back(trimmed.to_string());
+    true
+}
+
+/// 当前回合结束后把暂存的语音合并成一条补充指令交给模型，保留到达顺序。
+fn pending_voice_message(queue: &VecDeque<String>) -> Option<String> {
+    let parts: Vec<&str> = queue
+        .iter()
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
 }
 
 fn handle_voice_result(bar: &DiveBar, state: &Rc<RefCell<State>>, result: Result<String, String>) {
@@ -1845,6 +1880,8 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     for event in events {
         match event {
             crate::voice_duplex::DuplexEvent::SpeechOnset => {
+                // 检测到开口只停掉播报，让麦克风听清人声；正在执行的任务
+                // 继续跑，不因语音而取消。
                 let playback = state.borrow_mut().playback.take();
                 if let Some(mut playback) = playback {
                     playback.stop();
@@ -1858,8 +1895,7 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                     }
                 }
                 if state.borrow().running {
-                    stop_current(bar, state, "检测到语音，已停止当前任务");
-                    set_status(bar, "正在聆听…");
+                    set_status(bar, "检测到语音，当前任务继续，完成后执行补充指令");
                 } else {
                     set_status(bar, "正在聆听…");
                 }
@@ -1869,7 +1905,6 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 if trimmed.is_empty() {
                     continue;
                 }
-                bar.set_draft(trimmed.clone().into());
                 push_log(state, LOG_TONE_VOICE, "语音", format!("识别结果：{trimmed}"));
                 let auto = voice_should_auto_submit(
                     state.borrow().settings.voice_auto_submit,
@@ -1877,10 +1912,26 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 );
                 if auto {
                     if state.borrow().running {
-                        stop_current(bar, state, "正在切换新指令…");
+                        // 任务中收到语音：不打断当前动作，先排队；等本回合
+                        // 结束后与执行结果一并交给模型继续执行。
+                        {
+                            let mut s = state.borrow_mut();
+                            queue_pending_voice(&mut s.pending_voice, &trimmed);
+                        }
+                        bar.set_draft("".into());
+                        push_log(
+                            state,
+                            LOG_TONE_STATUS,
+                            "语音",
+                            format!("已排队，待当前动作完成后执行：{trimmed}"),
+                        );
+                        set_status(bar, "语音已排队，当前任务继续…");
+                        continue;
                     }
+                    bar.set_draft(trimmed.clone().into());
                     start_task(bar, state, trimmed);
                 } else {
+                    bar.set_draft(trimmed.into());
                     set_status(bar, "语音已转写到输入框，可编辑后发送");
                 }
             }
@@ -1958,12 +2009,15 @@ fn tick(state: &Rc<RefCell<State>>) {
         return;
     }
     if let Some(result) = finished {
-        {
+        let queued_voice = {
             let mut s = state.borrow_mut();
             s.stream = None;
             s.running = false;
             s.approval_id.clear();
-        }
+            let message = pending_voice_message(&s.pending_voice);
+            s.pending_voice.clear();
+            message
+        };
         bar.set_approval_visible(false);
         match result {
             Ok(()) => {
@@ -1975,7 +2029,9 @@ fn tick(state: &Rc<RefCell<State>>) {
                     push_log(state, LOG_TONE_MODEL, "模型", answer);
                 }
                 set_status(&bar, "已完成");
-                queue_tts(state);
+                if queued_voice.is_none() {
+                    queue_tts(state);
+                }
             }
             Err(error) => {
                 set_phase(&bar, "error");
@@ -1988,6 +2044,11 @@ fn tick(state: &Rc<RefCell<State>>) {
             if let Some(main) = main.upgrade() {
                 show_bar(&main, state, false);
             }
+        }
+        // 任务执行期间收到并排队的语音：本次动作完成后一并交给模型继续。
+        if let Some(text) = queued_voice {
+            push_log(state, LOG_TONE_STATUS, "语音", "当前动作已完成，继续执行排队的语音");
+            start_task(&bar, state, text);
         }
         sync_dive_cursor(state);
     }
@@ -2068,13 +2129,36 @@ mod tests {
     }
 
     #[test]
+    fn voice_during_running_queues_in_order_and_merges() {
+        use super::{MAX_PENDING_VOICE, pending_voice_message, queue_pending_voice};
+        use std::collections::VecDeque;
+        let mut queue = VecDeque::new();
+        assert!(pending_voice_message(&queue).is_none());
+        assert!(!queue_pending_voice(&mut queue, "   "));
+        assert!(queue_pending_voice(&mut queue, " 把音量调高 "));
+        assert!(queue_pending_voice(&mut queue, "然后保存"));
+        assert_eq!(
+            pending_voice_message(&queue).as_deref(),
+            Some("把音量调高\n然后保存")
+        );
+        // 连续语音超过上限时丢弃最早一条，队列保持有界。
+        for index in 0..MAX_PENDING_VOICE + 2 {
+            assert!(queue_pending_voice(&mut queue, &format!("第{index}条")));
+        }
+        assert_eq!(queue.len(), MAX_PENDING_VOICE);
+        assert_eq!(queue.front().map(String::as_str), Some("第2条"));
+        let expected_last = format!("第{}条", MAX_PENDING_VOICE + 1);
+        assert_eq!(queue.back().map(String::as_str), Some(expected_last.as_str()));
+    }
+
+    #[test]
     fn full_duplex_keeps_listening_and_allows_barge_in_while_running() {
         use super::{dive_input_enabled, dive_mic_enabled, duplex_monitor_enabled};
         // 全双工：输入条可见或任务执行中都持续监听，除非手动暂停。
         assert!(duplex_monitor_enabled(true, false, true, false));
         assert!(duplex_monitor_enabled(false, true, true, false));
         assert!(!duplex_monitor_enabled(false, true, true, true));
-        // 执行中仍可输入改口、点击麦克风暂停/恢复。
+        // 执行中仍可输入补充指令、点击麦克风暂停/恢复。
         assert!(dive_input_enabled("running", true));
         assert!(dive_mic_enabled("running", true));
         // 非全双工（半双工）：执行期间禁用输入与麦克风。
