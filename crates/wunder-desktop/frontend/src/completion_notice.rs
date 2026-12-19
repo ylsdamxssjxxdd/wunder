@@ -12,7 +12,7 @@ use crate::runtime_phase::Phase;
 use crate::{CompletionNotice, I18n, MainWindow};
 use slint::{ComponentHandle, Model};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long one notice stays on screen before hiding itself.
@@ -41,6 +41,10 @@ thread_local! {
     static HIDE_TIMER: slint::Timer = slint::Timer::default();
     /// The session the visible toast opens on click.
     static OPEN_SESSION: RefCell<String> = RefCell::new(String::new());
+    /// Sessions owned by a mode with its own surface (Dive 堕落模式): their
+    /// completions already show in the bar itself and must not pop a toast or
+    /// wake the companion.
+    static SUPPRESSED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Smoke runs drive full turns and compare screenshots, so their windows
     /// must never pop a toast; `install_ready_without_pets` turns this off.
     static ENABLED: RefCell<bool> = const { RefCell::new(true) };
@@ -75,10 +79,31 @@ fn completion_fires(previous: &str, next: &str) -> bool {
     previous == "hot" && next == "done"
 }
 
+/// Mark a session whose completion notices are handled elsewhere (Dive).
+/// Bounded: only the most recent suppressed sessions can still report status.
+const SUPPRESSED_LIMIT: usize = 32;
+
+pub fn suppress_session(session: &str) {
+    if session.is_empty() {
+        return;
+    }
+    SUPPRESSED.with(|slot| {
+        let mut set = slot.borrow_mut();
+        if set.len() >= SUPPRESSED_LIMIT {
+            set.clear();
+        }
+        set.insert(session.to_string());
+    });
+}
+
+fn session_suppressed(session: &str) -> bool {
+    !session.is_empty() && SUPPRESSED.with(|slot| slot.borrow().contains(session))
+}
+
 /// Mark a settlement this window actually watched. Only the notification side
 /// uses it: the durable row keeps `done` until the next turn starts.
 pub fn mark_recent_settle(session: &str) {
-    if session.is_empty() {
+    if session.is_empty() || session_suppressed(session) {
         return;
     }
     RECENT_SETTLES.with(|slot| {
@@ -89,6 +114,9 @@ pub fn mark_recent_settle(session: &str) {
 
 /// Whether this session's outcome is still news to the companion sprite.
 pub fn recent_settle_active(session: &str) -> bool {
+    if session_suppressed(session) {
+        return false;
+    }
     RECENT_SETTLES.with(|slot| {
         slot.borrow()
             .get(session)
@@ -117,7 +145,7 @@ pub fn expire_recent_settles() -> (Vec<String>, bool) {
 
 /// Observe one thread status transition.
 pub fn observe_status(app: &MainWindow, session: &str, phase: Phase) {
-    if !ENABLED.with(|slot| *slot.borrow()) {
+    if !ENABLED.with(|slot| *slot.borrow()) || session_suppressed(session) {
         return;
     }
     let next = kind_of(phase);
@@ -554,5 +582,14 @@ mod tests {
         assert!(!recent_settle_active("fixture-never-ran"));
         mark_recent_settle("");
         assert!(!recent_settle_active(""));
+    }
+
+    #[test]
+    fn suppressed_session_never_pops_a_settle_notice() {
+        let session = "fixture-dive-suppressed";
+        suppress_session(session);
+        assert!(session_suppressed(session));
+        mark_recent_settle(session);
+        assert!(!recent_settle_active(session));
     }
 }

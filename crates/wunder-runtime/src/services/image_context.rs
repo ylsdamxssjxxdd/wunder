@@ -642,6 +642,7 @@ const FOLLOWUP_PROMPT_KEYS: [&str; 4] = [
 ];
 /// 缩小视图说明的固定前缀。
 const IMAGE_VIEW_NOTE_PREFIX: &str = "[image_view]";
+const IMAGE_DIMENSIONS_NOTE_PREFIX: &str = "[image_dimensions]";
 
 /// 这段内容是不是引擎自己追加的图片跟进（读图回读、浏览器/桌面截图），而不是
 /// 用户开的轮次。重建后的请求已经丢了消息 `meta`，只能看内容：引擎跟进由引导语
@@ -668,7 +669,9 @@ pub(crate) fn parts_are_engine_followup(content: &[Value]) -> bool {
             scaffolding_seen = true;
             continue;
         }
-        if text.starts_with(IMAGE_VIEW_NOTE_PREFIX) {
+        if text.starts_with(IMAGE_VIEW_NOTE_PREFIX)
+            || text.starts_with(IMAGE_DIMENSIONS_NOTE_PREFIX)
+        {
             scaffolding_seen = true;
             continue;
         }
@@ -1280,6 +1283,10 @@ mod tests {
             }),
             serde_json::json!({
                 "type": "text",
+                "text": "[image_dimensions] Actual image dimensions: 1180x1000 pixels (model view: 472x400 pixels)."
+            }),
+            serde_json::json!({
+                "type": "text",
                 "text": "[image_view] View downscaled from 1180x1000 to 472x400."
             }),
             serde_json::json!({
@@ -1295,7 +1302,7 @@ mod tests {
             serde_json::json!({
                 "type": "text",
                 "text": format!(
-                    "{} The attached screenshot is exactly 1280x720 pixels; use pixel coordinates in this screenshot's own space (no rescaling or conversion).",
+                    "{} The attached screenshot is exactly 1280x720 pixels. Locate targets on a 0-1000 grid, then convert to this screenshot's pixels: x_px = x/1000*1280, y_px = y/1000*720; pass the pixel bbox, never raw 0-1000 values.",
                     crate::i18n::t("tool.desktop_control.followup_prompt")
                 )
             }),

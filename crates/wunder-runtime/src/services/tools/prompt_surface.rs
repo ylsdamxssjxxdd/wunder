@@ -324,7 +324,7 @@ const SURFACE_RULES: &[SurfaceRule] = &[
     },
     SurfaceRule {
         tool: "桌面控制",
-        brief_en: "Drive this desktop. Pointer actions take bbox=[x1,y1,x2,y2] in the last returned screenshot's pixel space (use normalized_width x normalized_height directly; never convert from another screenshot). action=wait (optional delay_ms) returns a fresh screenshot without input. type_text may omit bbox for the focused control (newlines become Enter). press_key/scroll/wait take only own fields; annotate draws temporary rect/ellipse/arrow marks with optional labels without input. Verify the screenshot before retrying.",
+        brief_en: "Desktop control. Estimate targets on a 0-1000 grid, then convert to latest screenshot's pixels: x_px=x/1000*normalized_width, y_px=y/1000*normalized_height; pass pixel bbox=[x1,y1,x2,y2], never 0-1000 values or another screenshot's coords. action=wait (delay_ms optional) returns a fresh screenshot without input. type_text omits bbox for focused control (newlines=Enter). Each action takes only own fields; annotate draws rect/ellipse/arrow marks with optional labels, no input. Verify the screenshot before retrying.",
         drop_actions: &[
             "middle_click",
             "left_hold",
@@ -774,6 +774,8 @@ mod tests {
         // 截图的 normalized_width/height 读取，不能从外部截图换算。
         assert!(projected.description.contains("action=wait"));
         assert!(projected.description.contains("without input"));
+        assert!(projected.description.contains("0-1000"));
+        assert!(projected.description.contains("x/1000"));
         assert!(projected.description.contains("normalized_width"));
         assert!(projected.description.contains("another screenshot"));
     }

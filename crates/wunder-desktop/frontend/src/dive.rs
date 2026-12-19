@@ -846,7 +846,7 @@ fn project(state: &State) {
     } else {
         "".into()
     });
-    match state.logs.last() {
+    match state.logs.iter().rev().find(|row| !is_phase_echo_log(row)) {
         Some(row) => {
             bar.set_log_visible(true);
             bar.set_last_log(DiveLogRow {
@@ -858,6 +858,12 @@ fn project(state: &State) {
         }
         None => bar.set_log_visible(false),
     }
+}
+
+/// 纯阶段回显（执行中/已完成）只保留在设置页完整日志里，不占输入条下方
+/// 信息区；否则指令与模型回答会被它们瞬间顶掉，用户永远看不到。
+fn is_phase_echo_log(row: &DiveLogRow) -> bool {
+    row.kind == "状态" && (row.text == "执行中…" || row.text == "已完成")
 }
 
 /// 信息条上的上下文占用百分比；未知时为空串（不显示）。
@@ -1171,6 +1177,9 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
             }
         },
     };
+    // 堕落模式有自己的输入条与信息区，完成后不弹系统「已完成」提示，
+    // 也不唤醒伴随宠物。
+    crate::completion_notice::suppress_session(&session);
     let instruction = text.clone();
     let input = NativeChatInput {
         session_id: session,
@@ -2126,6 +2135,23 @@ mod tests {
         );
         let other = json!({"event": "llm_output_delta", "data": {"delta": "x"}});
         assert_eq!(super::parse_credit_update(&other), None);
+    }
+
+    #[test]
+    fn info_bar_skips_phase_echo_logs_so_instruction_and_reply_stay_visible() {
+        use super::is_phase_echo_log;
+        let row = |kind: &str, text: &str| crate::DiveLogRow {
+            time: "10:00:00".into(),
+            kind: kind.into(),
+            tone: 0,
+            text: text.into(),
+        };
+        assert!(is_phase_echo_log(&row("状态", "执行中…")));
+        assert!(is_phase_echo_log(&row("状态", "已完成")));
+        assert!(!is_phase_echo_log(&row("指令", "打开设置")));
+        assert!(!is_phase_echo_log(&row("模型", "已经打开设置")));
+        assert!(!is_phase_echo_log(&row("状态", "已停止")));
+        assert!(!is_phase_echo_log(&row("工具", "desktop_control")));
     }
 
     #[test]

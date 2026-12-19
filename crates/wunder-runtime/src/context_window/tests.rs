@@ -357,7 +357,7 @@ fn replayed_engine_followups_do_not_open_turns() {
             "role":"user",
             "content":[
                 {"type":"text","text":format!(
-                    "{} The attached screenshot is exactly 1280x720 pixels; use pixel coordinates in this screenshot's own space (no rescaling or conversion).",
+                    "{} The attached screenshot is exactly 1280x720 pixels. Locate targets on a 0-1000 grid, then convert to this screenshot's pixels: x_px = x/1000*1280, y_px = y/1000*720; pass the pixel bbox, never raw 0-1000 values.",
                     crate::i18n::t("tool.desktop_control.followup_prompt")
                 )},
                 {"type":"text","text":"[inline image omitted from persisted context]"}

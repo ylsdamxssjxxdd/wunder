@@ -536,10 +536,13 @@ fn compact_projection_read_image_returns_artifact_cards_only() {
     let result = ToolResultPayload::from_value(json!({
         "ok": true,
         "data": {"path":"frame.png", "resolved_path":"audit-only", "media_kind":"image", "size_bytes":12,
+            "dimensions":{"width":1996,"height":1248,"view_width":1996,"view_height":1248},
             "result":{"frame_count":1,"attachments":[{"name":"frame.png","content_type":"image/png","public_path":"frames/frame.png","content":"base64-audit-only"}]}}
     }));
     let data = result.to_compact_payload("read_image")["data"].clone();
     assert_eq!(data["media_kind"], "image");
+    assert_eq!(data["dimensions"]["width"], 1996);
+    assert_eq!(data["dimensions"]["height"], 1248);
     assert!(data.get("resolved_path").is_none());
     assert!(data["artifacts"][0].get("content").is_none());
 }

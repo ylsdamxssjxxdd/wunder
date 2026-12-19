@@ -1886,7 +1886,7 @@ fn ensure_desktop_enabled(config: &Config) -> Result<()> {
 pub(crate) fn build_followup_prompt(base: String, norm_width: i32, norm_height: i32) -> String {
     if norm_width > 0 && norm_height > 0 {
         format!(
-            "{base} The attached screenshot is exactly {norm_width}x{norm_height} pixels; use pixel coordinates in this screenshot's own space (no rescaling or conversion)."
+            "{base} The attached screenshot is exactly {norm_width}x{norm_height} pixels. Locate targets on a 0-1000 grid, then convert to this screenshot's pixels: x_px = x/1000*{norm_width}, y_px = y/1000*{norm_height}; pass the pixel bbox, never raw 0-1000 values."
         )
     } else {
         base

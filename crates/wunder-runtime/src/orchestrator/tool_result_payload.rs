@@ -2442,6 +2442,7 @@ fn project_read_image_success(data: &Value) -> Option<Value> {
             "source_public_path",
             "media_kind",
             "size_bytes",
+            "dimensions",
             "view",
             "stats",
             "crop",

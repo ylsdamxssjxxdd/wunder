@@ -160,6 +160,31 @@ fn image_view_data_relative(view: &MediaViewDims, reference: (u32, u32)) -> Valu
     })
 }
 
+/// Model-visible actual image dimensions: always top-level so even compact
+/// projections that drop `view` still tell the model the real pixel size.
+fn image_dimensions_data(view: &MediaViewDims) -> Value {
+    json!({
+        "width": view.source_width,
+        "height": view.source_height,
+        "view_width": view.width,
+        "view_height": view.height,
+    })
+}
+
+fn image_dimensions_notice(view: &MediaViewDims) -> String {
+    if view.width == view.source_width && view.height == view.source_height {
+        format!(
+            " Image dimensions: {}x{} pixels.",
+            view.source_width, view.source_height
+        )
+    } else {
+        format!(
+            " Image dimensions: {}x{} pixels (model view {}x{}).",
+            view.source_width, view.source_height, view.width, view.height
+        )
+    }
+}
+
 fn image_crop_data(crop: ImageCrop) -> Value {
     json!({
         "x": crop.x,
@@ -670,6 +695,7 @@ pub async fn tool_read_image(context: &ToolContext<'_>, args: &Value) -> Result<
             "media_kind": media_kind,
             "size_bytes": metadata.len(),
             "source_public_path": source_public_path,
+            "dimensions": image_dimensions_data(&view_dims),
             "view": image_view_data_relative(&view_dims, view_reference),
             "result": {
                 "kind": "image",
@@ -720,11 +746,15 @@ pub async fn tool_read_image(context: &ToolContext<'_>, args: &Value) -> Result<
             })
             .unwrap_or_default();
         let message = if payload.stats_only {
-            format!("Computed region statistics for {raw_path}.{frame_note}{clamped_notice}")
+            format!(
+                "Computed region statistics for {raw_path}.{}{frame_note}{clamped_notice}",
+                image_dimensions_notice(&view_dims)
+            )
         } else {
             format!(
-                "Prepared visual media {} for model inspection.{}{}{}{}",
+                "Prepared visual media {} for model inspection.{}{}{}{}{}",
                 raw_path,
+                image_dimensions_notice(&view_dims),
                 frame_note,
                 clamped_notice,
                 image_resize_notice_relative(&view_dims, view_reference),
@@ -746,7 +776,17 @@ pub async fn tool_read_image(context: &ToolContext<'_>, args: &Value) -> Result<
         if let Some(frame) = set.frames.first() {
             let attachment = serde_json::to_value(&frame.attachment).unwrap_or(Value::Null);
             let entry = frame_entry_data(frame);
-            let data = json!({
+            let frame_dims = tokio::fs::read(&frame.file_path)
+                .await
+                .ok()
+                .and_then(|bytes| super::image_tool_contract::image_dimensions(&bytes))
+                .map(|(width, height)| MediaViewDims {
+                    source_width: width,
+                    source_height: height,
+                    width,
+                    height,
+                });
+            let mut data = json!({
                 "path": raw_path,
                 "resolved_path": resolved.to_string_lossy().to_string(),
                 "media_kind": media_kind,
@@ -767,11 +807,17 @@ pub async fn tool_read_image(context: &ToolContext<'_>, args: &Value) -> Result<
                     "attachments": [attachment],
                 },
             });
+            let dimensions_notice = if let Some(dims) = frame_dims.as_ref() {
+                data["dimensions"] = image_dimensions_data(dims);
+                image_dimensions_notice(dims)
+            } else {
+                String::new()
+            };
             return Ok(build_model_tool_success(
                 "read_image",
                 "completed",
                 format!(
-                    "Returned frame {} of {} at {:.2}s (0-based, full detail; frame delay {} ms). Add crop/scale/stats to inspect a region, or pass frame=N for another frame.",
+                    "Returned frame {} of {} at {:.2}s (0-based, full detail; frame delay {} ms).{dimensions_notice} Add crop/scale/stats to inspect a region, or pass frame=N for another frame.",
                     frame.index,
                     set.total_frames,
                     frame.timestamp_ms as f64 / 1000.0,
@@ -805,6 +851,12 @@ pub async fn tool_read_image(context: &ToolContext<'_>, args: &Value) -> Result<
     )
     .await?;
     let view_data = result.view.as_ref().map(image_view_data);
+    let dimensions_data = result.view.as_ref().map(image_dimensions_data);
+    let dimensions_notice = result
+        .view
+        .as_ref()
+        .map(image_dimensions_notice)
+        .unwrap_or_default();
     let resize_notice = result
         .view
         .as_ref()
@@ -820,6 +872,9 @@ pub async fn tool_read_image(context: &ToolContext<'_>, args: &Value) -> Result<
     });
     if let Some(view_data) = view_data {
         data["result"]["view"] = view_data;
+    }
+    if let Some(dimensions) = dimensions_data {
+        data["dimensions"] = dimensions;
     }
     if let Some(fingerprint) = fingerprint.as_ref() {
         data["mtime_ms"] = json!(fingerprint.mtime_ms);
@@ -842,8 +897,8 @@ pub async fn tool_read_image(context: &ToolContext<'_>, args: &Value) -> Result<
         "read_image",
         "completed",
         format!(
-            "Prepared visual media {} for model inspection.{}{}{}",
-            raw_path, auto_notice, resize_notice, unchanged_notice,
+            "Prepared visual media {} for model inspection.{}{}{}{}",
+            raw_path, auto_notice, dimensions_notice, resize_notice, unchanged_notice,
         ),
         data,
     ))
@@ -1037,6 +1092,15 @@ fn persistent_image_view_texts(data: &Value) -> Vec<String> {
                     .map(|value| value as u32)
                     .unwrap_or(view.source_height),
             );
+            texts.push(crate::i18n::prompt_t_with_params(
+                "tool.read_image.followup_dimensions",
+                &std::collections::HashMap::from([
+                    ("width".to_string(), reference.0.to_string()),
+                    ("height".to_string(), reference.1.to_string()),
+                    ("view_width".to_string(), view.width.to_string()),
+                    ("view_height".to_string(), view.height.to_string()),
+                ]),
+            ));
             if let Some(factor) = view_downscale_factor(&view, reference) {
                 let key = if factor > 2.0 {
                     "tool.read_image.followup_resize_detail"
@@ -1054,6 +1118,28 @@ fn persistent_image_view_texts(data: &Value) -> Vec<String> {
                     ]),
                 ));
             }
+        }
+    } else if let Some(dimensions) = data.get("dimensions").filter(|value| value.is_object()) {
+        let width = dimensions.get("width").and_then(Value::as_u64).unwrap_or(0);
+        let height = dimensions.get("height").and_then(Value::as_u64).unwrap_or(0);
+        if width > 0 && height > 0 {
+            let view_width = dimensions
+                .get("view_width")
+                .and_then(Value::as_u64)
+                .unwrap_or(width);
+            let view_height = dimensions
+                .get("view_height")
+                .and_then(Value::as_u64)
+                .unwrap_or(height);
+            texts.push(crate::i18n::prompt_t_with_params(
+                "tool.read_image.followup_dimensions",
+                &std::collections::HashMap::from([
+                    ("width".to_string(), width.to_string()),
+                    ("height".to_string(), height.to_string()),
+                    ("view_width".to_string(), view_width.to_string()),
+                    ("view_height".to_string(), view_height.to_string()),
+                ]),
+            ));
         }
     }
     texts
@@ -1542,6 +1628,21 @@ mod tests {
         let first = tool_read_image(&context, &json!({ "path": "left.png" }))
             .await
             .expect("first read");
+        assert_eq!(first["data"]["dimensions"]["width"], json!(40));
+        assert_eq!(first["data"]["dimensions"]["height"], json!(30));
+        assert_eq!(first["data"]["dimensions"]["view_width"], json!(40));
+        assert_eq!(first["data"]["dimensions"]["view_height"], json!(30));
+        assert!(first["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Image dimensions: 40x30 pixels."));
+        let dimension_texts = super::persistent_image_view_texts(&first["data"]);
+        assert!(
+            dimension_texts
+                .iter()
+                .any(|text| text.starts_with("[image_dimensions]") && text.contains("40")),
+            "missing dimensions followup text: {dimension_texts:?}"
+        );
         assert_eq!(first["data"]["sha256_8"].as_str().map(str::len), Some(8));
         assert_eq!(first["data"]["unchanged_since_last_read"], json!(false));
         assert!(!first["summary"]
