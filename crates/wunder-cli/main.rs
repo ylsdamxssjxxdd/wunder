@@ -27,7 +27,7 @@ mod workspace_context;
 use anyhow::{anyhow, Context, Result};
 use args::{
     ApprovalModeArg, Cli, ColorArg, Command, CompletionCommand, ConfigCommand, ConfigSubcommand,
-    DoctorCommand, ExecCommand, GlobalArgs, McpAddCommand, McpCommand, McpGetCommand,
+    DiveBenchCommand, DoctorCommand, ExecCommand, GlobalArgs, McpAddCommand, McpCommand, McpGetCommand,
     McpListCommand, McpLoginCommand, McpNameCommand, McpSubcommand, ResumeCommand,
     SkillNameCommand, SkillsCommand, SkillsListCommand, SkillsSubcommand, SkillsUploadCommand,
     StressThreadCommand, ToolCallModeArg, ToolCommand, ToolRunCommand, ToolSubcommand,
@@ -156,6 +156,58 @@ fn init_tracing() {
         .try_init();
 }
 
+async fn handle_dive_bench(runtime: &CliRuntime, command: DiveBenchCommand) -> Result<()> {
+    #[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
+    {
+        let config = runtime.state.config_store.get().await;
+        let cases = match command.cases.as_ref() {
+            Some(path) => {
+                let raw = fs::read_to_string(path)
+                    .with_context(|| format!("failed to read cases: {}", path.display()))?;
+                serde_json::from_str::<Vec<wunder_server::tools::dive_bench::GroundingBenchCase>>(&raw)
+                    .with_context(|| format!("invalid cases JSON: {}", path.display()))?
+            }
+            None => Vec::new(),
+        };
+        let options = wunder_server::tools::dive_bench::DiveBenchOptions {
+            output: command.output.clone(),
+            frames: command.frames,
+            with_pointer: command.with_pointer,
+            cases,
+            expect_text: command.expect_text.clone(),
+        };
+        let report = wunder_server::tools::dive_bench::run_dive_bench(&config, &options)
+            .await
+            .map_err(|error| anyhow!("dive bench failed: {error}"))?;
+        if command.json {
+            println!("{}", serde_json::to_string_pretty(&report.score)?);
+        } else {
+            println!("Dive bench reports saved to {}", report.output.display());
+            println!("{}", serde_json::to_string_pretty(&report.score)?);
+            for row in &report.summary {
+                println!(
+                    "- {:<18} {:<12} passed={} failed={} skipped={} p50_ms={} p95_ms={} accuracy={:?} mean_error_px={:?}",
+                    row.metric,
+                    row.profile,
+                    row.passed,
+                    row.failed,
+                    row.skipped,
+                    row.p50_ms.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
+                    row.p95_ms.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
+                    row.accuracy,
+                    row.mean_error_px,
+                );
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(not(all(feature = "desktop-control", any(windows, target_os = "linux"))))]
+    {
+        let _ = (runtime, command);
+        Err(anyhow!("dive bench requires the desktop-control feature"))
+    }
+}
+
 fn dispatch_command<'a>(
     runtime: &'a CliRuntime,
     global: &'a GlobalArgs,
@@ -171,6 +223,7 @@ fn dispatch_command<'a>(
         Command::StressThread(cmd) => Box::pin(handle_stress_thread(runtime, global, cmd)),
         Command::Trajectory(cmd) => Box::pin(trajectory::handle(runtime, global, cmd)),
         Command::Doctor(cmd) => Box::pin(handle_doctor(runtime, global, cmd)),
+        Command::DiveBench(cmd) => Box::pin(handle_dive_bench(runtime, cmd)),
         Command::Cloud(cmd) => Box::pin(cloud_command::handle_cloud(runtime, global, cmd)),
         Command::Completion(cmd) => Box::pin(handle_completion(cmd)),
     }

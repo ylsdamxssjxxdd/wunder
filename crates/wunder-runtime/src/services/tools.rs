@@ -22,6 +22,13 @@ mod context;
 mod desktop_control;
 #[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
 mod desktop_control_impl;
+mod desktop_automation;
+#[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
+mod desktop_frame_gate;
+#[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
+pub mod dive_bench;
+#[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
+mod desktop_automation_impl;
 mod dispatch;
 mod edit_args;
 mod edit_batch;

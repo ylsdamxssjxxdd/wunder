@@ -152,15 +152,15 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct BBox {
-    x1: i32,
-    y1: i32,
-    x2: i32,
-    y2: i32,
+pub(crate) struct BBox {
+    pub(crate) x1: i32,
+    pub(crate) y1: i32,
+    pub(crate) x2: i32,
+    pub(crate) y2: i32,
 }
 
 impl BBox {
-    fn center(&self) -> (i32, i32) {
+    pub(crate) fn center(&self) -> (i32, i32) {
         let mut x1 = self.x1;
         let mut y1 = self.y1;
         let mut x2 = self.x2;
@@ -178,7 +178,7 @@ impl BBox {
     /// clamped to the edge, which turned a wrong guess into a click on the
     /// screen border. Reject it instead, so the model can re-read
     /// `normalized_width`/`normalized_height` and retry.
-    fn out_of_bounds(&self, norm_width: i32, norm_height: i32) -> bool {
+    pub(crate) fn out_of_bounds(&self, norm_width: i32, norm_height: i32) -> bool {
         [self.x1, self.x2]
             .into_iter()
             .any(|value| value < 0 || value > norm_width)
@@ -188,8 +188,8 @@ impl BBox {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum DesktopAction {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DesktopAction {
     LeftClick,
     LeftDoubleClick,
     RightClick,
@@ -210,7 +210,7 @@ enum DesktopAction {
 }
 
 impl DesktopAction {
-    fn from_raw(raw: &str) -> Option<Self> {
+    pub(crate) fn from_raw(raw: &str) -> Option<Self> {
         match raw.trim() {
             "left_click" => Some(Self::LeftClick),
             "left_double_click" => Some(Self::LeftDoubleClick),
@@ -234,27 +234,27 @@ impl DesktopAction {
     }
 }
 
-struct DesktopControlArgs {
+pub(crate) struct DesktopControlArgs {
     /// `wait` and `press_key` never move the pointer, so a coordinate is
     /// optional there; every pointer action still requires one.
-    bbox: Option<BBox>,
-    action: DesktopAction,
-    action_raw: String,
-    key: Option<String>,
-    text: Option<String>,
-    delay_ms: u64,
-    duration_ms: u64,
-    scroll_steps: i32,
-    to_bbox: Option<BBox>,
+    pub(crate) bbox: Option<BBox>,
+    pub(crate) action: DesktopAction,
+    pub(crate) action_raw: String,
+    pub(crate) key: Option<String>,
+    pub(crate) text: Option<String>,
+    pub(crate) delay_ms: u64,
+    pub(crate) duration_ms: u64,
+    pub(crate) scroll_steps: i32,
+    pub(crate) to_bbox: Option<BBox>,
 }
 
-struct DesktopScreenshot {
-    path: PathBuf,
-    download_url: String,
-    norm_width: i32,
-    norm_height: i32,
-    size_bytes: usize,
-    signature: FrameSignature,
+pub(crate) struct DesktopScreenshot {
+    pub(crate) path: PathBuf,
+    pub(crate) download_url: String,
+    pub(crate) norm_width: i32,
+    pub(crate) norm_height: i32,
+    pub(crate) size_bytes: usize,
+    pub(crate) signature: FrameSignature,
 }
 
 /// A screen-space rectangle owned by this process. The agent window itself
@@ -262,15 +262,15 @@ struct DesktopScreenshot {
 /// would report every observation as unsettled even when the controlled
 /// application has finished redrawing.
 #[derive(Clone, Copy, Debug)]
-struct PixelRect {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
+pub(crate) struct PixelRect {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
 }
 
 impl PixelRect {
-    fn normalized(
+    pub(crate) fn normalized(
         self,
         screen_width: i32,
         screen_height: i32,
@@ -323,18 +323,99 @@ const FRAME_CELL_CHANNEL_TOLERANCE: i16 = 12;
 /// Share of compared cells that may change while the frame still counts as
 /// settled. 0.4% of a 1280x720 frame is about 14 cells.
 const FRAME_STABLE_CHANGED_RATIO: f64 = 0.004;
+/// 变化帧流使用的低分辨率亮度网格：画面按归一化尺寸切成 128x72 格，只用于
+/// 本地判断“画面是否真的变了”（参考 DeskDive 的变化帧门控），不进入模型上下文。
+const LUMA_COLS: usize = 128;
+const LUMA_ROWS: usize = 72;
+/// 亮度格差值不超过该阈值时视为同一格，吸收缩放与抗锯齿噪声。
+const LUMA_DIFF_TOLERANCE: i16 = 4;
 
 #[derive(Clone, Default, PartialEq)]
-struct FrameSignature {
+pub(crate) struct FrameSignature {
     cols: usize,
     rows: usize,
     cells: Vec<Option<[u8; 3]>>,
+    luma_cols: usize,
+    luma_rows: usize,
+    luma: Vec<Option<u8>>,
+}
+
+/// 亮度网格差异的汇总：变化比例、脏矩形（归一化 0..10000 坐标）以及是否只是
+/// 光标/输入光标闪烁导致的单列窄条变化。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FrameLumaDelta {
+    pub(crate) changed_cells: usize,
+    pub(crate) compared_cells: usize,
+    pub(crate) changed_ratio: f64,
+    pub(crate) dirty_rect: Option<[i32; 4]>,
+    pub(crate) cursor_only: bool,
 }
 
 impl FrameSignature {
+    /// 亮度网格差异：容忍通道差 <= `LUMA_DIFF_TOLERANCE`，并识别光标闪烁。
+    pub(crate) fn luma_delta(&self, other: &Self) -> FrameLumaDelta {
+        if self.luma_cols == 0
+            || self.luma_cols != other.luma_cols
+            || self.luma_rows != other.luma_rows
+            || self.luma.len() != other.luma.len()
+        {
+            return FrameLumaDelta {
+                changed_cells: 0,
+                compared_cells: 0,
+                changed_ratio: 1.0,
+                dirty_rect: None,
+                cursor_only: false,
+            };
+        }
+        let mut compared = 0usize;
+        let mut changed = 0usize;
+        let (mut min_col, mut min_row) = (usize::MAX, usize::MAX);
+        let (mut max_col, mut max_row) = (0usize, 0usize);
+        for row in 0..self.luma_rows {
+            let row_offset = row * self.luma_cols;
+            for col in 0..self.luma_cols {
+                let index = row_offset + col;
+                let (Some(left), Some(right)) = (self.luma[index], other.luma[index]) else {
+                    continue;
+                };
+                compared += 1;
+                if (i16::from(left) - i16::from(right)).abs() > LUMA_DIFF_TOLERANCE {
+                    changed += 1;
+                    min_col = min_col.min(col);
+                    min_row = min_row.min(row);
+                    max_col = max_col.max(col);
+                    max_row = max_row.max(row);
+                }
+            }
+        }
+        let dirty_rect = (changed > 0).then(|| {
+            [
+                (min_col * 10_000 / self.luma_cols) as i32,
+                (min_row * 10_000 / self.luma_rows) as i32,
+                ((max_col + 1) * 10_000 / self.luma_cols) as i32,
+                ((max_row + 1) * 10_000 / self.luma_rows) as i32,
+            ]
+        });
+        let bbox_cols = if changed > 0 { max_col - min_col + 1 } else { 0 };
+        // 单列窄竖条（输入光标、文本选择柄）不当作可见画面变化。
+        let cursor_only = changed > 0 && bbox_cols <= 1;
+        let changed_ratio = if compared == 0 {
+            1.0
+        } else {
+            changed as f64 / compared as f64
+        };
+        FrameLumaDelta {
+            changed_cells: changed,
+            compared_cells: compared,
+            changed_ratio,
+            dirty_rect,
+            cursor_only,
+        }
+    }
+
     /// Share of comparable cells that differ. Masked cells are skipped, so the
     /// agent's own window cannot make the ratio meaningless.
-    fn changed_ratio(&self, other: &Self) -> f64 {
+    pub(crate) fn changed_ratio(&self, other: &Self) -> f64 {
         if self.cols != other.cols || self.rows != other.rows {
             return 1.0;
         }
@@ -361,7 +442,7 @@ impl FrameSignature {
     }
 }
 
-fn frame_signature(
+pub(crate) fn frame_signature(
     rgba: &[u8],
     width: usize,
     height: usize,
@@ -411,7 +492,117 @@ fn frame_signature(
             ]));
         }
     }
-    FrameSignature { cols, rows, cells }
+    // 低分辨率亮度网格：每个格取块内亮度均值（77R+150G+29B >> 8），
+    // 用于变化帧门控与 ROI 比较；被自身窗口遮罩的格记为 None。
+    let luma_cols = LUMA_COLS.min(width.max(1));
+    let luma_rows = LUMA_ROWS.min(height.max(1));
+    let mut luma = Vec::with_capacity(luma_cols.saturating_mul(luma_rows));
+    for row in 0..luma_rows {
+        let y0 = row * height / luma_rows;
+        let y1 = ((row + 1) * height / luma_rows).max(y0 + 1).min(height);
+        for col in 0..luma_cols {
+            let x0 = col * width / luma_cols;
+            let x1 = ((col + 1) * width / luma_cols).max(x0 + 1).min(width);
+            if inside((x0 + x1) / 2, (y0 + y1) / 2) {
+                luma.push(None);
+                continue;
+            }
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            for y in y0..y1 {
+                let row_offset = y * width;
+                for x in x0..x1 {
+                    let offset = (row_offset + x) * 4;
+                    let r = u64::from(rgba[offset]);
+                    let g = u64::from(rgba[offset + 1]);
+                    let b = u64::from(rgba[offset + 2]);
+                    sum += (77 * r + 150 * g + 29 * b) >> 8;
+                    count += 1;
+                }
+            }
+            luma.push((count > 0).then(|| (sum / count) as u8));
+        }
+    }
+    FrameSignature {
+        cols,
+        rows,
+        cells,
+        luma_cols,
+        luma_rows,
+        luma,
+    }
+}
+
+/// Paint over rectangles owned by this process so the model never sees the
+/// workbench or the Dive input bar in an observation frame.
+fn mask_own_windows(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    masks: &[(usize, usize, usize, usize)],
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    for &(x0, y0, x1, y1) in masks {
+        let x1 = x1.min(width);
+        let y1 = y1.min(height);
+        for y in y0..y1 {
+            let row_offset = y * width;
+            for x in x0..x1 {
+                let offset = (row_offset + x) * 4;
+                if offset + 3 < rgba.len() {
+                    rgba[offset] = 36;
+                    rgba[offset + 1] = 36;
+                    rgba[offset + 2] = 36;
+                    rgba[offset + 3] = 255;
+                }
+            }
+        }
+    }
+}
+
+/// 从 `rect` 中减去 `cut`，返回剩余的至多四块矩形。
+fn subtract_pixel_rect(rect: PixelRect, cut: PixelRect) -> Vec<PixelRect> {
+    let (rx0, ry0) = (rect.x, rect.y);
+    let (rx1, ry1) = (rect.x + rect.width, rect.y + rect.height);
+    let cx0 = cut.x.max(rx0);
+    let cy0 = cut.y.max(ry0);
+    let cx1 = (cut.x + cut.width).min(rx1);
+    let cy1 = (cut.y + cut.height).min(ry1);
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return vec![rect];
+    }
+    let mut out = Vec::with_capacity(4);
+    if cy0 > ry0 {
+        out.push(PixelRect { x: rx0, y: ry0, width: rx1 - rx0, height: cy0 - ry0 });
+    }
+    if cy1 < ry1 {
+        out.push(PixelRect { x: rx0, y: cy1, width: rx1 - rx0, height: ry1 - cy1 });
+    }
+    if cx0 > rx0 {
+        out.push(PixelRect { x: rx0, y: cy0, width: cx0 - rx0, height: cy1 - cy0 });
+    }
+    if cx1 < rx1 {
+        out.push(PixelRect { x: cx1, y: cy0, width: rx1 - cx1, height: cy1 - cy0 });
+    }
+    out
+}
+
+/// 依次减去所有遮挡矩形；用于只遮住本进程窗口仍露出的部分，避免把叠在
+/// 本进程窗口之上的其他应用窗口一并涂掉。
+fn subtract_pixel_rects(mut rects: Vec<PixelRect>, cuts: &[PixelRect]) -> Vec<PixelRect> {
+    for cut in cuts {
+        let mut next = Vec::new();
+        for rect in rects {
+            next.extend(subtract_pixel_rect(rect, *cut));
+        }
+        rects = next;
+        if rects.is_empty() {
+            break;
+        }
+    }
+    rects
 }
 
 #[derive(Default)]
@@ -772,7 +963,7 @@ fn parse_followup_payload(result_data: &Value) -> Result<Option<FollowupPayload>
     }))
 }
 
-async fn read_screenshot_data_url(path: &Path) -> Result<String> {
+pub(crate) async fn read_screenshot_data_url(path: &Path) -> Result<String> {
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|_| anyhow!(crate::i18n::prompt_t("tool.desktop_control.capture_failed")))?;
@@ -793,7 +984,7 @@ struct FollowupPayload {
     prompt: String,
 }
 
-fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlArgs> {
+pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlArgs> {
     let obj = args
         .as_object()
         .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_control.invalid_args")))?;
@@ -916,7 +1107,7 @@ fn optional_i32_field(obj: &serde_json::Map<String, Value>, key: &str) -> Result
         .ok_or_else(|| anyhow!("{key} must be an integer"))
 }
 
-fn parse_bbox(value: &Value) -> Result<BBox> {
+pub(crate) fn parse_bbox(value: &Value) -> Result<BBox> {
     // Some function-call transports stringify non-scalar JSON arguments
     // before they reach the runtime. Keep the public schema strict (bbox is
     // an array), but recover this transport representation here so a valid
@@ -992,7 +1183,7 @@ fn ensure_desktop_enabled(config: &Config) -> Result<()> {
     )))
 }
 
-fn build_followup_prompt(base: String, norm_width: i32, norm_height: i32) -> String {
+pub(crate) fn build_followup_prompt(base: String, norm_width: i32, norm_height: i32) -> String {
     if norm_width > 0 && norm_height > 0 {
         format!("{base} (normalized {norm_width}x{norm_height})")
     } else {
@@ -1000,7 +1191,7 @@ fn build_followup_prompt(base: String, norm_width: i32, norm_height: i32) -> Str
     }
 }
 
-fn map_coord(value: i32, src_max: i32, dst_max: i32) -> i32 {
+pub(crate) fn map_coord(value: i32, src_max: i32, dst_max: i32) -> i32 {
     if dst_max <= 0 {
         return 0;
     }
@@ -1050,7 +1241,7 @@ pub fn fit_normalized_size(
     }
 }
 
-async fn capture_screenshot(
+pub(crate) async fn capture_screenshot(
     timeout_ms: u64,
     expected_screen: Option<(i32, i32)>,
     norm: (i32, i32),
@@ -1081,7 +1272,7 @@ async fn capture_screenshot(
 /// applications can briefly keep an old frame before a delayed update begins.
 /// Animated desktops still return the newest frame after bounded probes, with
 /// a truthful unsettled flag so the caller waits instead of replaying input.
-async fn capture_stable_screenshot(
+pub(crate) async fn capture_stable_screenshot(
     config: &DesktopControlConfig,
     delay_after_action: bool,
     expected_screen: Option<(i32, i32)>,
@@ -1148,7 +1339,7 @@ fn observation_probe_timeout_ms(elapsed_ms: u64, capture_timeout_ms: u64) -> Opt
         .map(|remaining| remaining.min(capture_timeout_ms))
 }
 
-async fn persist_screenshot_to_user_container(
+pub(crate) async fn persist_screenshot_to_user_container(
     context: &ToolContext<'_>,
     screenshot: &DesktopScreenshot,
 ) {
@@ -1206,7 +1397,7 @@ async fn persist_screenshot_to_user_container(
     prune_dir_frames(&directory, keep);
 }
 
-fn cleanup_old_frames(path: &Path, max_frames: usize) {
+pub(crate) fn cleanup_old_frames(path: &Path, max_frames: usize) {
     let Some(dir) = path.parent() else {
         return;
     };
@@ -1240,7 +1431,7 @@ fn prune_dir_frames(dir: &Path, max_frames: usize) {
     }
 }
 
-fn capture_screenshot_blocking(
+pub(crate) fn capture_screenshot_blocking(
     norm_width: i32,
     norm_height: i32,
     expected_screen: Option<(i32, i32)>,
@@ -1258,19 +1449,17 @@ fn capture_screenshot_blocking(
             )));
         }
     }
-    let resized = resize_rgba(
+    let mut resized = resize_rgba(
         &rgba,
         screen_width as u32,
         screen_height as u32,
         norm_width as u32,
         norm_height as u32,
     )?;
-    let png = encode_png(&resized, norm_width as u32, norm_height as u32)?;
-    if png.len() as u64 > MAX_SCREENSHOT_BYTES {
-        return Err(anyhow!(crate::i18n::prompt_t(
-            "tool.desktop_control.capture_too_large"
-        )));
-    }
+    // The agent's own windows (workbench, Dive input bar, notices) are
+    // painted over with a neutral block before the frame reaches the model.
+    // Stability hashing already ignored them, but they still covered the real
+    // application underneath and could be mistaken for a clickable target.
     let masks: Vec<_> = own_window_rects()
         .into_iter()
         .filter_map(|rect| {
@@ -1282,6 +1471,13 @@ fn capture_screenshot_blocking(
             )
         })
         .collect();
+    mask_own_windows(&mut resized, norm_width as usize, norm_height as usize, &masks);
+    let png = encode_png(&resized, norm_width as u32, norm_height as u32)?;
+    if png.len() as u64 > MAX_SCREENSHOT_BYTES {
+        return Err(anyhow!(crate::i18n::prompt_t(
+            "tool.desktop_control.capture_too_large"
+        )));
+    }
     let signature = frame_signature(&resized, norm_width as usize, norm_height as usize, &masks);
     let dir = resolve_temp_dir()?.join("desktop_control");
     let path =
@@ -1303,7 +1499,7 @@ fn capture_screenshot_blocking(
     })
 }
 
-fn resolve_temp_dir() -> Result<PathBuf> {
+pub(crate) fn resolve_temp_dir() -> Result<PathBuf> {
     const TEMP_DIR_ROOT_ENV: &str = "WUNDER_TEMP_DIR_ROOT";
     if let Ok(value) = std::env::var(TEMP_DIR_ROOT_ENV) {
         let trimmed = value.trim();
@@ -1341,7 +1537,7 @@ mod temp_dir_tests {
     }
 }
 
-fn sanitize_session_id(value: &str) -> String {
+pub(crate) fn sanitize_session_id(value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return "default".to_string();
@@ -1363,7 +1559,7 @@ fn sanitize_session_id(value: &str) -> String {
     }
 }
 
-fn resize_rgba(
+pub(crate) fn resize_rgba(
     rgba: &[u8],
     width: u32,
     height: u32,
@@ -1381,7 +1577,7 @@ fn resize_rgba(
     Ok(resized.into_raw())
 }
 
-fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+pub(crate) fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new(&mut buf);
     encoder
@@ -1390,7 +1586,7 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn screen_size() -> Result<(i32, i32)> {
+pub(crate) fn screen_size() -> Result<(i32, i32)> {
     let (width, height) = screen_metrics()?;
     if width <= 0 || height <= 0 {
         return Err(anyhow!(crate::i18n::prompt_t(
@@ -1432,39 +1628,52 @@ fn own_window_rects() -> Vec<PixelRect> {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     };
 
+    // EnumWindows 按 Z 序自顶向下枚举：先遇到的外部窗口在本进程窗口之上，
+    // 这些区域不能被遮罩覆盖；本进程窗口只遮住尚未被上方外部窗口盖住的部分。
     struct Context {
         pid: u32,
+        occluders: Vec<PixelRect>,
         rects: Vec<PixelRect>,
     }
 
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let context = &mut *(lparam as *mut Context);
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid != context.pid || IsWindowVisible(hwnd) == 0 {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
             return 1;
         }
         let mut rect = std::mem::zeroed::<RECT>();
-        if GetWindowRect(hwnd, &mut rect) != 0 {
-            let width = rect.right.saturating_sub(rect.left);
-            let height = rect.bottom.saturating_sub(rect.top);
-            if width > 0 && height > 0 {
-                context.rects.push(PixelRect {
-                    x: rect.left,
-                    y: rect.top,
-                    width,
-                    height,
-                });
-            }
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+        let width = rect.right.saturating_sub(rect.left);
+        let height = rect.bottom.saturating_sub(rect.top);
+        if width <= 0 || height <= 0 {
+            return 1;
+        }
+        let pixel = PixelRect {
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+        };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == context.pid {
+            context
+                .rects
+                .extend(subtract_pixel_rects(vec![pixel], &context.occluders));
+        } else {
+            context.occluders.push(pixel);
         }
         1
     }
 
     let mut context = Context {
         pid: unsafe { GetCurrentProcessId() },
+        occluders: Vec::new(),
         rects: Vec::new(),
     };
     unsafe {
@@ -1486,9 +1695,63 @@ fn own_window_rects() -> Vec<PixelRect> {
             return Ok(Vec::new());
         }
         let root = (xlib.XRootWindow)(display, screen);
-        let mut rects = Vec::new();
-        collect_own_x11_windows(xlib, display, root, root, pid, pid_atom, 0, &mut rects);
-        Ok(rects)
+        let mut root_return = 0 as x11_dl::xlib::Window;
+        let mut parent_return = 0 as x11_dl::xlib::Window;
+        let mut children: *mut x11_dl::xlib::Window = std::ptr::null_mut();
+        let mut child_count = 0u32;
+        if (xlib.XQueryTree)(
+            display,
+            root,
+            &mut root_return,
+            &mut parent_return,
+            &mut children,
+            &mut child_count,
+        ) == 0
+            || children.is_null()
+        {
+            return Ok(Vec::new());
+        }
+        // XQueryTree 的 children 自底向上；逆序处理即自顶向下：先出现的
+        // 外部顶层窗口在本进程窗口之上，需从本进程窗口的遮罩里扣掉，避免
+        // 把叠在自身窗口上的其他应用窗口一起涂黑。
+        let mut occluders: Vec<PixelRect> = Vec::new();
+        let mut masks: Vec<PixelRect> = Vec::new();
+        for index in (0..child_count as usize).rev() {
+            let top = *children.add(index);
+            let mut attributes: x11_dl::xlib::XWindowAttributes = std::mem::zeroed();
+            if (xlib.XGetWindowAttributes)(display, top, &mut attributes) == 0
+                || attributes.map_state != x11_dl::xlib::IsViewable
+                || attributes.width <= 0
+                || attributes.height <= 0
+            {
+                continue;
+            }
+            let mut x = 0i32;
+            let mut y = 0i32;
+            let mut child = 0 as x11_dl::xlib::Window;
+            if (xlib.XTranslateCoordinates)(display, top, root, 0, 0, &mut x, &mut y, &mut child)
+                == 0
+            {
+                continue;
+            }
+            let top_rect = PixelRect {
+                x,
+                y,
+                width: attributes.width,
+                height: attributes.height,
+            };
+            let mut clients = Vec::new();
+            collect_own_x11_windows(xlib, display, top, root, pid, pid_atom, 0, &mut clients);
+            if clients.is_empty() {
+                occluders.push(top_rect);
+            } else {
+                for client in clients {
+                    masks.extend(subtract_pixel_rects(vec![client], &occluders));
+                }
+            }
+        }
+        (xlib.XFree)(children as *mut std::ffi::c_void);
+        Ok(masks)
     })
     .unwrap_or_default()
 }
@@ -1607,8 +1870,183 @@ fn own_window_rects() -> Vec<PixelRect> {
     Vec::new()
 }
 
+/// 读取活动窗口的轻量快照（窗口 id、标题、几何与屏幕尺寸），供变化帧门控判断
+/// 焦点/标题/几何是否变化；拿不到时返回空快照，不影响截屏本身。
+#[cfg(target_os = "linux")]
+unsafe fn read_x11_property(
+    xlib: &x11_dl::xlib::Xlib,
+    display: *mut x11_dl::xlib::Display,
+    window: x11_dl::xlib::Window,
+    atom: x11_dl::xlib::Atom,
+    req_type: x11_dl::xlib::Atom,
+) -> Option<(Vec<u8>, i32, usize)> {
+    if atom == 0 {
+        return None;
+    }
+    let mut actual_type = 0 as x11_dl::xlib::Atom;
+    let mut actual_format = 0i32;
+    let mut nitems = 0 as std::ffi::c_ulong;
+    let mut bytes_after = 0 as std::ffi::c_ulong;
+    let mut property: *mut u8 = std::ptr::null_mut();
+    let status = (xlib.XGetWindowProperty)(
+        display,
+        window,
+        atom,
+        0,
+        1024,
+        0,
+        req_type,
+        &mut actual_type,
+        &mut actual_format,
+        &mut nitems,
+        &mut bytes_after,
+        &mut property,
+    );
+    let mut out = None;
+    if status == 0 && !property.is_null() {
+        let bytes = match actual_format {
+            32 => nitems as usize * std::mem::size_of::<std::ffi::c_ulong>(),
+            16 => nitems as usize * 2,
+            _ => nitems as usize,
+        };
+        let slice = std::slice::from_raw_parts(property as *const u8, bytes);
+        out = Some((slice.to_vec(), actual_format, nitems as usize));
+    }
+    if !property.is_null() {
+        (xlib.XFree)(property as *mut std::ffi::c_void);
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot {
+    use super::desktop_frame_gate::OsSnapshot;
+    with_x11(|xlib, display, screen| unsafe {
+        let mut snapshot = OsSnapshot {
+            screen_width: (xlib.XDisplayWidth)(display, screen),
+            screen_height: (xlib.XDisplayHeight)(display, screen),
+            ..Default::default()
+        };
+        let root = (xlib.XRootWindow)(display, screen);
+        let active_atom = (xlib.XInternAtom)(
+            display,
+            b"_NET_ACTIVE_WINDOW\0".as_ptr() as *const std::ffi::c_char,
+            0,
+        );
+        let mut window = 0 as x11_dl::xlib::Window;
+        if let Some((bytes, format, items)) =
+            read_x11_property(xlib, display, root, active_atom, 0)
+        {
+            if format == 32 && items >= 1 && bytes.len() >= std::mem::size_of::<std::ffi::c_ulong>() {
+                window = *(bytes.as_ptr() as *const std::ffi::c_ulong) as x11_dl::xlib::Window;
+            }
+        }
+        if window == 0 {
+            let mut focus = 0 as x11_dl::xlib::Window;
+            let mut revert = 0i32;
+            (xlib.XGetInputFocus)(display, &mut focus, &mut revert);
+            window = focus;
+        }
+        if window == 0 {
+            return Ok(snapshot);
+        }
+        snapshot.window_id = Some(window as u64);
+        let name_atom = (xlib.XInternAtom)(
+            display,
+            b"_NET_WM_NAME\0".as_ptr() as *const std::ffi::c_char,
+            0,
+        );
+        let utf8_atom = (xlib.XInternAtom)(
+            display,
+            b"UTF8_STRING\0".as_ptr() as *const std::ffi::c_char,
+            0,
+        );
+        if let Some((bytes, format, _)) =
+            read_x11_property(xlib, display, window, name_atom, utf8_atom)
+        {
+            if format == 8 {
+                let text = String::from_utf8_lossy(&bytes)
+                    .trim_end_matches('\0')
+                    .to_string();
+                if !text.is_empty() {
+                    snapshot.window_title = Some(text);
+                }
+            }
+        }
+        if snapshot.window_title.is_none() {
+            let mut name: *mut std::ffi::c_char = std::ptr::null_mut();
+            if (xlib.XFetchName)(display, window, &mut name) != 0 && !name.is_null() {
+                let text = std::ffi::CStr::from_ptr(name).to_string_lossy().to_string();
+                if !text.is_empty() {
+                    snapshot.window_title = Some(text);
+                }
+                (xlib.XFree)(name as *mut std::ffi::c_void);
+            }
+        }
+        let mut attributes: x11_dl::xlib::XWindowAttributes = std::mem::zeroed();
+        if (xlib.XGetWindowAttributes)(display, window, &mut attributes) != 0
+            && attributes.width > 0
+            && attributes.height > 0
+        {
+            let mut x = 0i32;
+            let mut y = 0i32;
+            let mut child = 0 as x11_dl::xlib::Window;
+            if (xlib.XTranslateCoordinates)(display, window, root, 0, 0, &mut x, &mut y, &mut child)
+                != 0
+            {
+                snapshot.window_rect =
+                    Some((x, y, attributes.width, attributes.height));
+            }
+        }
+        Ok(snapshot)
+    })
+    .unwrap_or_default()
+}
+
 #[cfg(windows)]
-fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
+pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot {
+    use super::desktop_frame_gate::OsSnapshot;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    };
+    let (screen_width, screen_height) = screen_metrics().unwrap_or((0, 0));
+    let mut snapshot = OsSnapshot {
+        screen_width,
+        screen_height,
+        ..Default::default()
+    };
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd != 0 {
+            snapshot.window_id = Some(hwnd as u64);
+            let mut buffer = [0u16; 512];
+            let len = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+            if len > 0 {
+                snapshot.window_title =
+                    Some(String::from_utf16_lossy(&buffer[..len as usize]));
+            }
+            let mut rect: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rect) != 0 {
+                snapshot.window_rect = Some((
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                ));
+            }
+        }
+    }
+    snapshot
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot {
+    Default::default()
+}
+
+#[cfg(windows)]
+pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
@@ -1723,7 +2161,7 @@ fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
 }
 
 #[cfg(target_os = "linux")]
-fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
+pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
     with_x11(|xlib, display, screen| unsafe {
         let width = (xlib.XDisplayWidth)(display, screen);
         let height = (xlib.XDisplayHeight)(display, screen);
@@ -1852,33 +2290,33 @@ fn x11_color(value: u32, mask: std::ffi::c_ulong) -> u8 {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
+pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
     Err(anyhow!(crate::i18n::prompt_t(
         "tool.desktop_control.unsupported_platform"
     )))
 }
 
 #[derive(Clone, Copy)]
-enum MouseButton {
+pub(crate) enum MouseButton {
     Left,
     Right,
     Middle,
 }
 
-fn mouse_click(button: MouseButton, x: i32, y: i32) -> Result<()> {
+pub(crate) fn mouse_click(button: MouseButton, x: i32, y: i32) -> Result<()> {
     mouse_down(button, x, y)?;
     mouse_up(button, x, y)?;
     Ok(())
 }
 
-fn mouse_double_click(button: MouseButton, x: i32, y: i32) -> Result<()> {
+pub(crate) fn mouse_double_click(button: MouseButton, x: i32, y: i32) -> Result<()> {
     mouse_click(button, x, y)?;
     std::thread::sleep(std::time::Duration::from_millis(80));
     mouse_click(button, x, y)?;
     Ok(())
 }
 
-fn mouse_down(button: MouseButton, x: i32, y: i32) -> Result<()> {
+pub(crate) fn mouse_down(button: MouseButton, x: i32, y: i32) -> Result<()> {
     set_cursor_pos(x, y)?;
     match button {
         MouseButton::Left => send_mouse_event(MouseEvent::LeftDown),
@@ -1887,7 +2325,7 @@ fn mouse_down(button: MouseButton, x: i32, y: i32) -> Result<()> {
     }
 }
 
-fn mouse_up(button: MouseButton, x: i32, y: i32) -> Result<()> {
+pub(crate) fn mouse_up(button: MouseButton, x: i32, y: i32) -> Result<()> {
     set_cursor_pos(x, y)?;
     match button {
         MouseButton::Left => send_mouse_event(MouseEvent::LeftUp),
@@ -1896,12 +2334,12 @@ fn mouse_up(button: MouseButton, x: i32, y: i32) -> Result<()> {
     }
 }
 
-fn mouse_scroll(x: i32, y: i32, steps: i32) -> Result<()> {
+pub(crate) fn mouse_scroll(x: i32, y: i32, steps: i32) -> Result<()> {
     set_cursor_pos(x, y)?;
     send_mouse_wheel(steps)
 }
 
-async fn smooth_move(x: i32, y: i32, duration_ms: u64) -> Result<()> {
+pub(crate) async fn smooth_move(x: i32, y: i32, duration_ms: u64) -> Result<()> {
     if duration_ms == 0 {
         return set_cursor_pos(x, y);
     }
@@ -1918,7 +2356,7 @@ async fn smooth_move(x: i32, y: i32, duration_ms: u64) -> Result<()> {
     Ok(())
 }
 
-fn send_key_sequence(keys: &str) -> Result<()> {
+pub(crate) fn send_key_sequence(keys: &str) -> Result<()> {
     let parts: Vec<&str> = keys
         .split('+')
         .map(str::trim)
@@ -1991,7 +2429,7 @@ fn text_input_segments(text: &str) -> Vec<TextSegment> {
 }
 
 #[cfg(windows)]
-fn send_unicode_text(text: &str) -> Result<()> {
+pub(crate) fn send_unicode_text(text: &str) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
         VK_RETURN, VK_TAB,
@@ -2370,7 +2808,7 @@ unsafe fn x11_type_segments(
 }
 
 #[cfg(target_os = "linux")]
-fn send_unicode_text(text: &str) -> Result<()> {
+pub(crate) fn send_unicode_text(text: &str) -> Result<()> {
     let segments = text_input_segments(text);
     with_xtest(|xlib, xtest, display, _| unsafe {
         let borrowed = x11_borrow_keycodes(xlib, display);
@@ -2761,7 +3199,7 @@ fn set_cursor_pos(_x: i32, _y: i32) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn cursor_pos() -> Option<(i32, i32)> {
+pub(crate) fn cursor_pos() -> Option<(i32, i32)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut point = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
     let ok = unsafe { GetCursorPos(&mut point) };
@@ -2772,7 +3210,7 @@ fn cursor_pos() -> Option<(i32, i32)> {
 }
 
 #[cfg(target_os = "linux")]
-fn cursor_pos() -> Option<(i32, i32)> {
+pub(crate) fn cursor_pos() -> Option<(i32, i32)> {
     with_x11(|xlib, display, screen| unsafe {
         let root = (xlib.XRootWindow)(display, screen);
         let mut root_return = 0;
@@ -2802,7 +3240,7 @@ fn cursor_pos() -> Option<(i32, i32)> {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn cursor_pos() -> Option<(i32, i32)> {
+pub(crate) fn cursor_pos() -> Option<(i32, i32)> {
     None
 }
 
@@ -2953,6 +3391,28 @@ mod tests {
             cols: 2,
             rows: 1,
             cells: vec![Some([value, value, value]), Some([value, value, value])],
+            luma_cols: 2,
+            luma_rows: 1,
+            luma: vec![Some(value), Some(value)],
+        }
+    }
+
+    #[test]
+    fn own_window_mask_is_clipped_by_windows_above() {
+        let own = PixelRect { x: 0, y: 0, width: 100, height: 100 };
+        let above = PixelRect { x: 20, y: 20, width: 30, height: 30 };
+        let pieces = subtract_pixel_rects(vec![own], &[above]);
+        let area: i64 = pieces
+            .iter()
+            .map(|rect| i64::from(rect.width) * i64::from(rect.height))
+            .sum();
+        assert_eq!(area, 100 * 100 - 30 * 30);
+        for piece in pieces {
+            let intersects = piece.x < above.x + above.width
+                && piece.x + piece.width > above.x
+                && piece.y < above.y + above.height
+                && piece.y + piece.height > above.y;
+            assert!(!intersects, "mask piece overlaps the window above: {piece:?}");
         }
     }
 

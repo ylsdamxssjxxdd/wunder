@@ -3425,6 +3425,7 @@ fn bind_send(app: &MainWindow, state: Rc<RefCell<State>>) {
                     content: content.clone(),
                     client_message_id: Some(client_message_id.clone()),
                     reasoning_effort,
+                    dive: false,
                     inquiry_turn_id: answered
                         .as_ref()
                         .map(|panel| panel.inquiry_turn_id.clone())
@@ -4098,6 +4099,7 @@ fn hand_over_waiting_turns(app: &MainWindow, state: &Rc<RefCell<State>>, session
                 content: turn.content.clone(),
                 client_message_id: Some(turn.client_message_id.clone()),
                 reasoning_effort: None,
+                dive: false,
                 inquiry_turn_id: None,
                 attachments: turn.payload.clone(),
             });

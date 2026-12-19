@@ -41,6 +41,12 @@ pub fn install(app: &MainWindow) {
         }
     });
     let weak = app.as_weak();
+    tray.on_dive_requested(move || {
+        if let Some(app) = weak.upgrade() {
+            crate::dive::toggle_from_entry(&app);
+        }
+    });
+    let weak = app.as_weak();
     tray.on_screenshot_requested(move || {
         // TrackPopupMenu has just returned, but Explorer may still be painting
         // the dismissing menu. Capture on the next quarter-second tick so the

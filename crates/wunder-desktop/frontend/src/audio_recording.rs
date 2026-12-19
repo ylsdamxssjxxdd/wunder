@@ -19,14 +19,39 @@ pub struct RecordedAudio {
 }
 
 pub fn spawn(stop: Arc<AtomicBool>) -> std::thread::JoinHandle<Result<RecordedAudio, String>> {
-    std::thread::spawn(move || record(stop))
+    std::thread::spawn(move || record(stop, 0))
 }
 
-fn record(stop: Arc<AtomicBool>) -> Result<RecordedAudio, String> {
+/// Dive 语音：自动在说完一句（静音超过 `silence_ms`）后结束，也支持
+/// 调用方随时通过 `stop` 手动结束。检测到人声之前最多等 8 秒。
+pub fn spawn_until_silence(
+    stop: Arc<AtomicBool>,
+    silence_ms: u64,
+) -> std::thread::JoinHandle<Result<RecordedAudio, String>> {
+    std::thread::spawn(move || record(stop, silence_ms))
+}
+
+/// 判断一段 16-bit little-endian 单声道 PCM 是否有人声能量。
+fn chunk_is_loud(pcm: &[u8]) -> bool {
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for pair in pcm.chunks_exact(2) {
+        let sample = i16::from_le_bytes([pair[0], pair[1]]) as i64;
+        sum = sum.saturating_add((sample * sample) as u64);
+        count += 1;
+    }
+    if count == 0 {
+        return false;
+    }
+    let rms = ((sum / count) as f64).sqrt();
+    rms > 320.0
+}
+
+fn record(stop: Arc<AtomicBool>, silence_ms: u64) -> Result<RecordedAudio, String> {
     #[cfg(windows)]
-    let pcm = record_windows(stop)?;
+    let pcm = record_windows(stop, silence_ms)?;
     #[cfg(target_os = "linux")]
-    let pcm = record_linux(stop)?;
+    let pcm = record_linux(stop, silence_ms)?;
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         // 其他形态（macOS）没有原生采集路径，明确返回不支持而不是留空实现。
@@ -71,7 +96,7 @@ fn pcm_to_wav(pcm: &[u8], sample_rate: u32, channels: u16, bits_per_sample: u16)
 }
 
 #[cfg(windows)]
-fn record_windows(stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
+fn record_windows(stop: Arc<AtomicBool>, silence_ms: u64) -> Result<Vec<u8>, String> {
     use std::ptr::null_mut;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::{
@@ -154,11 +179,21 @@ fn record_windows(stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
     let started = Instant::now();
     let mut pcm = Vec::new();
     let max_bytes = SAMPLE_RATE as usize * 2 * MAX_RECORDING_SECONDS as usize;
+    let mut voice_seen = false;
+    let mut last_voice = Instant::now();
     loop {
         if stop.load(Ordering::Acquire)
             || started.elapsed() >= Duration::from_secs(MAX_RECORDING_SECONDS)
         {
             break;
+        }
+        if silence_ms > 0 {
+            if voice_seen && last_voice.elapsed() >= Duration::from_millis(silence_ms) {
+                break;
+            }
+            if !voice_seen && started.elapsed() >= Duration::from_secs(8) {
+                break;
+            }
         }
         let signaled = unsafe { WaitForSingleObject(event, 100) } == WAIT_OBJECT_0;
         if !signaled || header.dwFlags & WHDR_DONE == 0 {
@@ -166,6 +201,10 @@ fn record_windows(stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
         }
         let recorded = (header.dwBytesRecorded as usize).min(data.len());
         if recorded > 0 {
+            if silence_ms > 0 && chunk_is_loud(&data[..recorded]) {
+                voice_seen = true;
+                last_voice = Instant::now();
+            }
             pcm.extend_from_slice(&data[..recorded]);
         }
         if pcm.len() >= max_bytes {
@@ -196,7 +235,7 @@ fn record_windows(stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn record_linux(stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
+fn record_linux(stop: Arc<AtomicBool>, silence_ms: u64) -> Result<Vec<u8>, String> {
     use std::ffi::CString;
     use std::os::raw::{c_int, c_uint, c_void};
     use std::time::{Duration, Instant};
@@ -261,9 +300,19 @@ fn record_linux(stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
     let mut frames = vec![0i16; 1600];
     let max_bytes = RATE * 2 * MAX_RECORDING_SECONDS as usize;
     let started = Instant::now();
+    let mut voice_seen = false;
+    let mut last_voice = Instant::now();
     while !stop.load(Ordering::Acquire)
         && started.elapsed() < Duration::from_secs(MAX_RECORDING_SECONDS)
     {
+        if silence_ms > 0 {
+            if voice_seen && last_voice.elapsed() >= Duration::from_millis(silence_ms) {
+                break;
+            }
+            if !voice_seen && started.elapsed() >= Duration::from_secs(8) {
+                break;
+            }
+        }
         let read =
             unsafe { snd_pcm_readi(handle, frames.as_mut_ptr() as *mut c_void, frames.len()) };
         if read < 0 {
@@ -276,6 +325,10 @@ fn record_linux(stop: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
         }
         let bytes = read as usize * std::mem::size_of::<i16>();
         let raw = unsafe { std::slice::from_raw_parts(frames.as_ptr() as *const u8, bytes) };
+        if silence_ms > 0 && chunk_is_loud(raw) {
+            voice_seen = true;
+            last_voice = Instant::now();
+        }
         pcm.extend_from_slice(raw);
         if pcm.len() >= max_bytes {
             break;

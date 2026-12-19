@@ -367,6 +367,8 @@ impl Orchestrator {
         let session_id = prepared.session_id.clone();
         let user_id = prepared.user_id.clone();
         let question = prepared.question.clone();
+        let dive_mode = crate::services::dive::is_dive_request(prepared.config_overrides.as_ref())
+            || self.workspace.load_session_dive_mode(&user_id, &session_id);
         let display_question_override =
             extract_channel_display_question_override(prepared.config_overrides.as_ref());
         let hide_start_question = subagents::config_flag(
@@ -379,10 +381,11 @@ impl Orchestrator {
             prepared.config_overrides.as_ref(),
             subagents::HIDDEN_USER_MESSAGE_CONFIG_KEY,
         );
-        let skip_auto_memory_extract = subagents::config_flag(
-            prepared.config_overrides.as_ref(),
-            subagents::SKIP_AUTO_MEMORY_CONFIG_KEY,
-        );
+        let skip_auto_memory_extract = dive_mode
+            || subagents::config_flag(
+                prepared.config_overrides.as_ref(),
+                subagents::SKIP_AUTO_MEMORY_CONFIG_KEY,
+            );
         let goal_round = goal::read_goal_round_tag(prepared.config_overrides.as_ref());
         let display_question = display_question_override
             .clone()
@@ -604,6 +607,13 @@ impl Orchestrator {
                 &skills_snapshot,
                 Some(&user_tool_bindings),
             );
+            // Dive 只保留桌面控制工具：resolve_allowed_tool_names 会无条件补入
+            // goal 工具，这里在会话工具画像冻结前统一裁掉。
+            let allowed_tool_names = if dive_mode {
+                crate::services::dive::restrict_dive_tools(allowed_tool_names)
+            } else {
+                allowed_tool_names
+            };
             // Freeze only the named tool-profile binding in thread metadata.
             // The system prompt itself was already designed to be immutable
             // after initialization, so it must not be rewritten when this

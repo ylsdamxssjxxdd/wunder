@@ -60,6 +60,7 @@ pub fn install_ready(app: &crate::MainWindow, runtime: Arc<NativeDesktop>) {
     crate::subagent_dock::install(app, runtime.clone());
     // 线程状态：轮次结束后后台工作仍在跑时继续显示「后台运行中」。
     crate::thread_background::install(app, runtime.clone());
+    crate::dive::install(app, runtime.clone());
     crate::companion_pet::install(app, runtime);
 }
 

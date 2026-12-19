@@ -1,0 +1,270 @@
+import { I18n } from "i18n.slint";
+import { Theme } from "theme.slint";
+import { Action } from "components.slint";
+import { TextFieldMenu } from "text_field.slint";
+
+// Dive 输入条：独立的置顶无边框浮窗，由 src/dive.rs 创建与驱动。
+// phase: idle | listening | transcribing | running | done | error
+export component DiveBar inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    title: "Dive";
+
+    in-out property <string> draft: "";
+    in-out property <string> phase: "idle";
+    in-out property <string> status-text: "";
+    in-out property <string> step-text: "";
+    in-out property <string> answer-text: "";
+    in-out property <string> approval-id: "";
+    in-out property <string> approval-summary: "";
+    in-out property <bool> approval-visible: false;
+    in-out property <int> elapsed-seconds: 0;
+    in-out property <bool> recording: false;
+
+    callback submit(string);
+    callback toggle-mic();
+    callback stop-task();
+    callback hide-bar();
+    callback quit-dive();
+    callback decide-approval(string);
+    callback escape-pressed();
+    callback drag-move(length, length);
+    callback drag-finished();
+
+    // 热键唤出时由 Rust 调用，键盘焦点直接落在输入框上。
+    public function focus-input() {
+        input.focus();
+    }
+
+    width: 660px;
+    height: card.preferred-height;
+
+    card := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius-lg;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-color: #00000030;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                height: 36px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+
+                drag := TouchArea {
+                    width: 16px;
+                    height: 34px;
+                    mouse-cursor: grab;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.move && self.pressed {
+                            root.drag-move(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                        }
+                        if event.kind == PointerEventKind.up {
+                            root.drag-finished();
+                        }
+                    }
+                    Rectangle {
+                        x: 6px; y: 11px; width: 4px; height: 12px;
+                        border-radius: 2px; background: Theme.muted;
+                    }
+                    Rectangle {
+                        x: 6px; y: 5px; width: 4px; height: 4px;
+                        border-radius: 2px; background: Theme.muted;
+                    }
+                    Rectangle {
+                        x: 6px; y: 25px; width: 4px; height: 4px;
+                        border-radius: 2px; background: Theme.muted;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.input-bg;
+                    border-width: 1px;
+                    border-color: input.has-focus ? Theme.accent-ink : Theme.input-border;
+                    clip: true;
+
+                    Text {
+                        x: 10px; y: 0px; height: parent.height;
+                        text: I18n.dive_placeholder;
+                        visible: input.text == "" && input.preedit-text == "";
+                        color: Theme.muted;
+                        font-size: Theme.font-sm;
+                        vertical-alignment: center;
+                    }
+                    TextFieldMenu {
+                        text: input.text;
+                        cut() => { input.cut(); }
+                        copy() => { input.copy(); }
+                        paste() => { input.paste(); }
+                        select-all() => { input.select-all(); }
+                        input := TextInput {
+                            x: 10px; y: 0px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text <=> root.draft;
+                            single-line: true;
+                            font-size: Theme.font-sm;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            enabled: root.phase != "running" && root.phase != "listening" && root.phase != "transcribing";
+                            // 回车走 Slint 的 accepted；key-pressed 返回 reject
+                            // 会拦掉字符输入，因此 Esc 交由窗口级处理。
+                            accepted => { root.submit(root.draft); }
+                        }
+                    }
+                }
+
+                Action {
+                    width: 34px;
+                    height: 34px;
+                    icon: @image-url("../assets/icons/lc-mic.svg");
+                    label: root.recording ? I18n.dive_stop : I18n.dive_mic;
+                    enabled: root.phase != "running" && root.phase != "transcribing";
+                    pulse: root.recording;
+                    clicked => { root.toggle-mic(); }
+                }
+                Action {
+                    width: 80px;
+                    height: 34px;
+                    show-label: true;
+                    primary: true;
+                    label: I18n.dive_send;
+                    enabled: root.phase != "running" && root.draft != "";
+                    clicked => { root.submit(root.draft); }
+                }
+                Action {
+                    width: 72px;
+                    height: 34px;
+                    show-label: true;
+                    danger: true;
+                    visible: root.phase == "running" || root.phase == "listening" || root.phase == "transcribing";
+                    label: I18n.dive_stop;
+                    clicked => { root.stop-task(); }
+                }
+                Action {
+                    width: 30px;
+                    height: 34px;
+                    icon: @image-url("../assets/icons/chevron-down.svg");
+                    label: I18n.dive_hide;
+                    clicked => { root.hide-bar(); }
+                }
+                Action {
+                    width: 30px;
+                    height: 34px;
+                    icon: @image-url("../assets/icons/xmark.svg");
+                    label: I18n.dive_quit;
+                    clicked => { root.quit-dive(); }
+                }
+            }
+
+            if (root.status-text != "" || root.step-text != "") : HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 8px; height: 8px; border-radius: 4px;
+                    background: root.phase == "error" ? Theme.danger
+                        : root.phase == "done" ? Theme.success
+                        : root.phase == "running" ? Theme.accent : Theme.muted;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.status-text;
+                    color: Theme.text;
+                    font-size: Theme.font-xs;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.step-text != "" : Text {
+                    text: root.step-text;
+                    color: Theme.muted;
+                    font-size: Theme.font-xs;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            if (root.answer-text != "" && root.phase != "running") : Rectangle {
+                height: min(72px, preview.preferred-height + 16px);
+                border-radius: Theme.radius-sm;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.border;
+                preview := Text {
+                    x: 8px; y: 8px;
+                    width: parent.width - 16px;
+                    text: root.answer-text;
+                    color: Theme.text;
+                    font-size: Theme.font-xs;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+            }
+
+            if root.approval-visible : Rectangle {
+                border-radius: Theme.radius-sm;
+                background: Theme.warning-bg;
+                border-width: 1px;
+                border-color: Theme.warning;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: I18n.dive_approval_title;
+                        color: Theme.text;
+                        font-size: Theme.font-xs;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: root.approval-summary;
+                        color: Theme.text;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 6px;
+                        Action {
+                            height: 28px; width: 76px; show-label: true; primary: true;
+                            label: I18n.dive_allow_once;
+                            clicked => { root.decide-approval("once"); }
+                        }
+                        Action {
+                            height: 28px; width: 88px; show-label: true;
+                            label: I18n.dive_allow_session;
+                            clicked => { root.decide-approval("session"); }
+                        }
+                        Action {
+                            height: 28px; width: 68px; show-label: true; danger: true;
+                            label: I18n.dive_deny;
+                            clicked => { root.decide-approval("deny"); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == "\u{1b}" {
+                root.escape-pressed();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

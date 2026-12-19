@@ -3490,6 +3490,7 @@ mod tests {
                 approval_mode: None,
                 reasoning_effort: None,
                 inquiry_turn_id: None,
+                dive: false,
             },
         )
         .await

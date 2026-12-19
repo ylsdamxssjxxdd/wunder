@@ -191,6 +191,12 @@ async fn build_session_prompt_preview(
     });
     let agent_defaults = resolve_agent_tool_defaults(agent_record.as_ref());
     allowed = apply_tool_overrides(allowed, &overrides, &agent_defaults);
+    let dive_mode = state
+        .workspace
+        .load_session_dive_mode(&user.user_id, &session_id);
+    if dive_mode {
+        allowed = crate::services::dive::restrict_dive_tools(allowed);
+    }
     let tool_names = finalize_tool_names(allowed.clone());
     if request_overrides.is_none() {
         if let Some(prompt) = stored_prompt {
@@ -216,20 +222,29 @@ async fn build_session_prompt_preview(
             })));
         }
     }
-    let agent_prompt = agent_record
-        .as_ref()
-        .map(|record| record.system_prompt.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let preview_skill = agent_record
-        .as_ref()
-        .map(|record| record.preview_skill)
-        .unwrap_or(false);
+    let agent_prompt = if dive_mode {
+        None
+    } else {
+        agent_record
+            .as_ref()
+            .map(|record| record.system_prompt.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let preview_skill = if dive_mode {
+        false
+    } else {
+        agent_record
+            .as_ref()
+            .map(|record| record.preview_skill)
+            .unwrap_or(false)
+    };
     let workspace_id = resolve_agent_workspace_id(
         &state,
         &user.user_id,
         record.agent_id.as_deref().or(payload.agent_id.as_deref()),
         agent_record.as_ref(),
     );
+    let dive_overrides = dive_mode.then(|| json!({"__dive_mode": true}));
     let prompt = state
         .kernel
         .orchestrator
@@ -242,7 +257,7 @@ async fn build_session_prompt_preview(
             record.agent_id.as_deref().or(payload.agent_id.as_deref()),
             UserStore::is_admin(&user),
             &workspace_id,
-            None,
+            dive_overrides.as_ref(),
             agent_prompt.as_deref(),
             preview_skill,
         )

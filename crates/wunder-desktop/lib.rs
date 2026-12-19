@@ -20,7 +20,7 @@ pub use native::{
     random_workspace_visual, validate_cloud_password, AgentRecord, AgentSettingsEdit,
     ArchivedThreadPage, ChannelAccountCard, ChannelAccountListing, ChannelBindingCard,
     ChannelCatalogItem, ChannelLogEntry, CloudStatusView, CompanionOverlayState,
-    CompanionPlacement, CronRecord, CronRunRecord, DesktopSettings, LanPeerRecord, LanSettings,
+    AutomationEdit, AutomationSettings, CompanionPlacement, CronRecord, CronRunRecord, DesktopSettings, DiveBenchView, LanPeerRecord, LanSettings,
     ModelEdit, ModelProbeOutcome, ModelRecord, NativeChannelAccountEdit, NativeChannelBindingEdit,
     NativeChatAttachment, NativeChatEvent, NativeChatInput, NativeChatRound, NativeChatTurn,
     NativeContextUsage, NativeContextWindow, NativeCronJobEdit, NativeDesktop, NativeMessage,

@@ -94,6 +94,55 @@ pub struct DesktopSettings {
     /// content stays on disk and never enters the UI projection.
     pub virtual_replay_logs: Vec<String>,
     pub lan: LanSettings,
+    pub automation: AutomationSettings,
+}
+
+/// Dive 桌面快操（实验功能）的设置投影；密钥只暴露「是否已设置」。
+#[derive(Clone, Debug)]
+pub struct AutomationSettings {
+    pub enabled: bool,
+    pub hotkey: String,
+    pub voice_auto_submit: bool,
+    pub confirm_every_step: bool,
+    pub pause_on_user_input: bool,
+    pub hide_bar_while_running: bool,
+    pub max_model_calls: usize,
+    pub max_plan_steps: usize,
+    pub step_settle_ms: u64,
+    pub locator_base_url: String,
+    pub locator_model: String,
+    pub locator_api_key_set: bool,
+    pub locator_timeout_ms: u64,
+    pub ocr_base_url: String,
+    pub ocr_model: String,
+    pub ocr_api_key_set: bool,
+    pub watch_max_ms: u64,
+    pub watch_max_clicks: usize,
+}
+
+/// 「自动化」页一次保存的全部字段；空密钥表示保留已存值。
+#[derive(Clone, Debug, Default)]
+pub struct AutomationEdit<'a> {
+    pub enabled: bool,
+    pub hotkey: &'a str,
+    pub voice_auto_submit: bool,
+    pub confirm_every_step: bool,
+    pub pause_on_user_input: bool,
+    pub hide_bar_while_running: bool,
+    pub max_model_calls: &'a str,
+    pub max_plan_steps: &'a str,
+    pub step_settle_ms: &'a str,
+    pub locator_base_url: &'a str,
+    pub locator_model: &'a str,
+    pub locator_api_key: &'a str,
+    pub locator_api_key_clear: bool,
+    pub locator_timeout_ms: &'a str,
+    pub ocr_base_url: &'a str,
+    pub ocr_model: &'a str,
+    pub ocr_api_key: &'a str,
+    pub ocr_api_key_clear: bool,
+    pub watch_max_ms: &'a str,
+    pub watch_max_clicks: &'a str,
 }
 
 #[derive(Clone, Debug)]
@@ -1051,6 +1100,62 @@ impl NativeDesktop {
         })
     }
 
+    /// 保存「自动化」分类：写入 `tools.automation`（`wunder.yaml` 的唯一真源），
+    /// 运行中的工具与桌面输入条都从这一份读取。
+    pub fn save_automation(&self, edit: &AutomationEdit<'_>) -> Result<DesktopSettings> {
+        let hotkey = normalize_hotkey(edit.hotkey)?;
+        let max_model_calls = parse_usize_in(edit.max_model_calls, "每条指令模型调用上限", 1, 200)?;
+        let max_plan_steps = parse_usize_in(edit.max_plan_steps, "单次计划步数上限", 1, 24)?;
+        let step_settle_ms = parse_u64(edit.step_settle_ms, "每步稳定等待", 20, 2_000)?
+            .unwrap_or(120);
+        let locator_timeout_ms =
+            parse_u64(edit.locator_timeout_ms, "定位模型超时", 500, 60_000)?.unwrap_or(4_000);
+        let watch_max_ms = parse_u64(edit.watch_max_ms, "循环点击时长上限", 1_000, 300_000)?
+            .unwrap_or(30_000);
+        let watch_max_clicks =
+            parse_usize_in(edit.watch_max_clicks, "循环点击次数上限", 1, 2_000)?;
+        let locator_base_url = edit.locator_base_url.trim().trim_end_matches('/').to_string();
+        let locator_model = edit.locator_model.trim().to_string();
+        let ocr_base_url = edit.ocr_base_url.trim().trim_end_matches('/').to_string();
+        let ocr_model = edit.ocr_model.trim().to_string();
+        if !locator_base_url.is_empty() && !(locator_base_url.starts_with("http://") || locator_base_url.starts_with("https://")) {
+            bail!("定位端点必须以 http:// 或 https:// 开头");
+        }
+        if !ocr_base_url.is_empty() && !(ocr_base_url.starts_with("http://") || ocr_base_url.starts_with("https://")) {
+            bail!("OCR 端点必须以 http:// 或 https:// 开头");
+        }
+        self.update_settings(|config, _settings| {
+            let automation = &mut config.tools.automation;
+            automation.enabled = edit.enabled;
+            automation.hotkey = hotkey;
+            automation.voice_auto_submit = edit.voice_auto_submit;
+            automation.confirm_every_step = edit.confirm_every_step;
+            automation.pause_on_user_input = edit.pause_on_user_input;
+            automation.hide_bar_while_running = edit.hide_bar_while_running;
+            automation.max_model_calls = max_model_calls;
+            automation.max_plan_steps = max_plan_steps;
+            automation.step_settle_ms = step_settle_ms;
+            automation.locator_base_url = locator_base_url;
+            automation.locator_model = locator_model;
+            if edit.locator_api_key_clear {
+                automation.locator_api_key.clear();
+            } else if !edit.locator_api_key.trim().is_empty() {
+                automation.locator_api_key = edit.locator_api_key.trim().to_string();
+            }
+            automation.locator_timeout_ms = locator_timeout_ms;
+            automation.ocr_base_url = ocr_base_url;
+            automation.ocr_model = ocr_model;
+            if edit.ocr_api_key_clear {
+                automation.ocr_api_key.clear();
+            } else if !edit.ocr_api_key.trim().is_empty() {
+                automation.ocr_api_key = edit.ocr_api_key.trim().to_string();
+            }
+            automation.watch_max_ms = watch_max_ms;
+            automation.watch_max_clicks = watch_max_clicks;
+            Ok(())
+        })
+    }
+
     fn update_settings(
         &self,
         edit: impl FnOnce(&mut Config, &mut crate::runtime::DesktopSettings) -> Result<()>,
@@ -1091,6 +1196,7 @@ impl NativeDesktop {
                 current.workspace.root = config.workspace.root.clone();
                 current.workspace.container_roots = config.workspace.container_roots.clone();
                 current.i18n.default_language = config.i18n.default_language.clone();
+                current.tools.automation = config.tools.automation.clone();
             }));
         if let Err(error) = result {
             // ConfigStore currently mutates memory before persistence. Restore
@@ -1206,6 +1312,81 @@ fn parse_u64(raw: &str, name: &str, min: u64, max: u64) -> Result<Option<u64>> {
         bail!("{name} 必须在 {min} 到 {max} 之间");
     }
     Ok(Some(value))
+}
+
+fn parse_usize_in(raw: &str, name: &str, min: usize, max: usize) -> Result<usize> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        bail!("{name} 不能为空");
+    }
+    let value: usize = raw.parse().map_err(|_| anyhow!("{name} 必须是整数"))?;
+    if value < min || value > max {
+        bail!("{name} 必须在 {min} 到 {max} 之间");
+    }
+    Ok(value)
+}
+
+/// 全局热键统一成 `Mod+Mod+Key`：至少一个修饰键，避免抢占普通按键。
+pub fn normalize_hotkey(raw: &str) -> Result<String> {
+    let parts: Vec<&str> = raw
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        bail!("热键需包含至少一个修饰键，例如 Ctrl+Shift+Space");
+    }
+    let mut modifiers: Vec<&'static str> = Vec::new();
+    let mut key: Option<String> = None;
+    for (index, part) in parts.iter().enumerate() {
+        let lower = part.to_ascii_lowercase();
+        let modifier = match lower.as_str() {
+            "ctrl" | "control" => Some("Ctrl"),
+            "shift" => Some("Shift"),
+            "alt" | "option" => Some("Alt"),
+            "meta" | "super" | "win" | "cmd" | "command" => Some("Meta"),
+            _ => None,
+        };
+        if let Some(modifier) = modifier {
+            if key.is_some() {
+                bail!("热键格式无效：修饰键必须写在主键之前");
+            }
+            if !modifiers.contains(&modifier) {
+                modifiers.push(modifier);
+            }
+        } else {
+            if index + 1 != parts.len() {
+                bail!("热键只能有一个主键，且写在最后");
+            }
+            let canonical = match lower.as_str() {
+                "space" => "Space".to_string(),
+                "enter" | "return" => "Enter".to_string(),
+                "tab" => "Tab".to_string(),
+                "esc" | "escape" => "Esc".to_string(),
+                "backspace" => "Backspace".to_string(),
+                "delete" | "del" => "Delete".to_string(),
+                "up" | "down" | "left" | "right" => {
+                    let mut chars = lower.chars();
+                    let first = chars.next().unwrap_or('u').to_ascii_uppercase();
+                    format!("{first}{}", chars.as_str())
+                }
+                other if other.len() == 1 && other.chars().all(|ch| ch.is_ascii_alphanumeric()) => {
+                    other.to_ascii_uppercase()
+                }
+                other if other.starts_with('f') => {
+                    let number: u32 = other[1..].parse().map_err(|_| anyhow!("热键主键无效"))?;
+                    if !(1..=24).contains(&number) {
+                        bail!("功能键只支持 F1 到 F24");
+                    }
+                    format!("F{number}")
+                }
+                _ => bail!("热键主键无效（可用字母、数字、空格、回车、Tab、Esc、方向键或 F1–F24）"),
+            };
+            key = Some(canonical);
+        }
+    }
+    let key = key.ok_or_else(|| anyhow!("热键缺少主键"))?;
+    Ok(format!("{}+{}", modifiers.join("+"), key))
 }
 
 /// Optional free-text field: blank clears the stored value.
@@ -1629,6 +1810,30 @@ fn project(
             .filter(|id| !id.trim().is_empty())
             .collect(),
         lan,
+        automation: project_automation(&config.tools.automation),
+    }
+}
+
+fn project_automation(config: &wunder_server::config::AutomationConfig) -> AutomationSettings {
+    AutomationSettings {
+        enabled: config.enabled,
+        hotkey: config.hotkey.clone(),
+        voice_auto_submit: config.voice_auto_submit,
+        confirm_every_step: config.confirm_every_step,
+        pause_on_user_input: config.pause_on_user_input,
+        hide_bar_while_running: config.hide_bar_while_running,
+        max_model_calls: config.max_model_calls,
+        max_plan_steps: config.max_plan_steps,
+        step_settle_ms: config.step_settle_ms,
+        locator_base_url: config.locator_base_url.clone(),
+        locator_model: config.locator_model.clone(),
+        locator_api_key_set: !config.locator_api_key.trim().is_empty(),
+        locator_timeout_ms: config.locator_timeout_ms,
+        ocr_base_url: config.ocr_base_url.clone(),
+        ocr_model: config.ocr_model.clone(),
+        ocr_api_key_set: !config.ocr_api_key.trim().is_empty(),
+        watch_max_ms: config.watch_max_ms,
+        watch_max_clicks: config.watch_max_clicks,
     }
 }
 
@@ -1898,5 +2103,26 @@ impl NativeDesktop {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToString::to_string)
+    }
+}
+
+#[cfg(test)]
+mod automation_hotkey_tests {
+    use super::normalize_hotkey;
+
+    #[test]
+    fn accepts_modifier_chords_and_normalizes_case() {
+        assert_eq!(normalize_hotkey("ctrl+shift+space").unwrap(), "Ctrl+Shift+Space");
+        assert_eq!(normalize_hotkey("Alt+F5").unwrap(), "Alt+F5");
+        assert_eq!(normalize_hotkey("meta+enter").unwrap(), "Meta+Enter");
+    }
+
+    #[test]
+    fn rejects_bare_keys_and_unknown_names() {
+        assert!(normalize_hotkey("space").is_err());
+        assert!(normalize_hotkey("Ctrl+Shift").is_err());
+        assert!(normalize_hotkey("Ctrl+Banana").is_err());
+        assert!(normalize_hotkey("Ctrl+A+B").is_err());
+        assert!(normalize_hotkey("").is_err());
     }
 }

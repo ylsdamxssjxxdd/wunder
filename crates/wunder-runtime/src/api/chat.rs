@@ -119,6 +119,8 @@ pub(crate) struct ChatRequestOverrides {
     pub(crate) approval_mode: Option<String>,
     pub(crate) reasoning_effort: Option<String>,
     pub(crate) inquiry_turn_id: Option<String>,
+    /// 本次请求来自 Dive 桌面快操：线程固定为独立提示词与桌面工具面。
+    pub(crate) dive: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -340,6 +342,7 @@ async fn send_message(
             approval_mode: payload.approval_mode,
             reasoning_effort: payload.reasoning_effort,
             inquiry_turn_id: payload.inquiry_turn_id,
+            dive: false,
         },
     )
     .await?;
@@ -497,6 +500,21 @@ pub(crate) async fn build_chat_request(
         .upsert_chat_session(&record)
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
 
+    // Dive 线程标记持久化在线程元数据里；请求带标记时同时落盘，后续轮次即使
+    // 不带标记也继续使用独立 Dive 提示词与桌面工具面。
+    let stored_dive = state
+        .workspace
+        .load_session_dive_mode(&user.user_id, &session_id);
+    if request_overrides.dive && !stored_dive {
+        if let Err(err) = state
+            .workspace
+            .save_session_dive_mode(&user.user_id, &session_id)
+        {
+            tracing::warn!(%err, "failed to persist dive session mode");
+        }
+    }
+    let dive_mode = request_overrides.dive || stored_dive;
+
     // Desktop threads carry a workspace binding; its real host folder becomes
     // the tool root for this request (read/write/executed in place).
     let mut request_workspace_id = record.workspace_id.clone();
@@ -536,15 +554,26 @@ pub(crate) async fn build_chat_request(
         .await;
     let agent_defaults = resolve_agent_tool_defaults(agent_record.as_ref());
     allowed = apply_tool_overrides(allowed, &overrides, &agent_defaults);
+    if dive_mode {
+        allowed = crate::services::dive::restrict_dive_tools(allowed);
+    }
     let tool_names = finalize_tool_names(allowed);
-    let agent_prompt = agent_record
-        .as_ref()
-        .map(|record| record.system_prompt.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let preview_skill = agent_record
-        .as_ref()
-        .map(|record| record.preview_skill)
-        .unwrap_or(false);
+    let agent_prompt = if dive_mode {
+        None
+    } else {
+        agent_record
+            .as_ref()
+            .map(|record| record.system_prompt.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let preview_skill = if dive_mode {
+        false
+    } else {
+        agent_record
+            .as_ref()
+            .map(|record| record.preview_skill)
+            .unwrap_or(false)
+    };
     drop(overrides_scope);
     let title_scope = crate::core::long_task::scope("chat.prepare.title");
 
@@ -644,6 +673,12 @@ pub(crate) async fn build_chat_request(
         .filter(|id| !id.is_empty())
     {
         config_override_map.insert("__inquiry_turn_id".to_string(), json!(turn_id));
+    }
+    if dive_mode {
+        config_override_map.insert(
+            crate::services::dive::DIVE_MODE_OVERRIDE_KEY.to_string(),
+            json!(true),
+        );
     }
     if let Some(selected_model) = selected_model_name.as_deref() {
         if !selected_model_overrides.is_empty() {
@@ -763,6 +798,7 @@ pub async fn build_native_chat_request(
     attachments: Vec<AttachmentPayload>,
     reasoning_effort: Option<String>,
     inquiry_turn_id: Option<String>,
+    dive: bool,
 ) -> anyhow::Result<WunderRequest> {
     build_chat_request(
         state,
@@ -787,6 +823,7 @@ pub async fn build_native_chat_request(
             approval_mode: None,
             reasoning_effort,
             inquiry_turn_id,
+            dive,
         },
     )
     .await

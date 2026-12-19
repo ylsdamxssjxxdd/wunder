@@ -1106,6 +1106,10 @@ pub struct ToolsConfig {
     pub browser: BrowserToolConfig,
     #[serde(default)]
     pub desktop_control: DesktopControlConfig,
+    /// Dive 桌面快操实验功能（输入条、全局热键、批量计划与可选快速定位）。
+    /// 单点真源：桌面版设置页「自动化」分类读写这里，运行时工具直接读取。
+    #[serde(default)]
+    pub automation: AutomationConfig,
 }
 
 fn default_named_tool_profile() -> String {
@@ -1517,6 +1521,133 @@ pub struct DesktopControlConfig {
     pub max_frames: usize,
     #[serde(default = "default_desktop_control_capture_timeout_ms")]
     pub capture_timeout_ms: u64,
+}
+
+/// Dive 桌面快操（实验功能）配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationConfig {
+    /// 实验功能总开关。关闭时输入条、全局热键与批量/定位工具都不可用。
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub enabled: bool,
+    /// 全局热键，例如 `Ctrl+Shift+Space`。
+    #[serde(default = "default_automation_hotkey")]
+    pub hotkey: String,
+    /// 语音转写完成后自动提交任务（关闭时只放回输入框）。
+    #[serde(default = "default_automation_true")]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub voice_auto_submit: bool,
+    /// 每个桌面动作都先请求确认（默认只按工具审批策略确认）。
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub confirm_every_step: bool,
+    /// 检测到用户自己移动鼠标/键盘时暂停正在执行的计划。
+    #[serde(default = "default_automation_true")]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub pause_on_user_input: bool,
+    /// 任务运行期间自动收起输入条，完成后召回。
+    #[serde(default = "default_automation_true")]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub hide_bar_while_running: bool,
+    /// 每条指令允许的模型调用次数上限。
+    #[serde(default = "default_automation_max_model_calls")]
+    pub max_model_calls: usize,
+    /// `桌面计划` 单次最多执行的步骤数。
+    #[serde(default = "default_automation_max_plan_steps")]
+    pub max_plan_steps: usize,
+    /// 批内每步动作后的短暂稳定等待（毫秒）。
+    #[serde(default = "default_automation_step_settle_ms")]
+    pub step_settle_ms: u64,
+    /// 可选界面定位模型端点（OpenAI 兼容 `/chat/completions`，视觉）。
+    #[serde(default)]
+    pub locator_base_url: String,
+    #[serde(default)]
+    pub locator_api_key: String,
+    #[serde(default)]
+    pub locator_model: String,
+    #[serde(default = "default_automation_locator_timeout_ms")]
+    pub locator_timeout_ms: u64,
+    /// 可选 OCR 校验端点（OpenAI 兼容视觉端点）；为空时跳过文字校验。
+    #[serde(default)]
+    pub ocr_base_url: String,
+    #[serde(default)]
+    pub ocr_api_key: String,
+    #[serde(default)]
+    pub ocr_model: String,
+    /// `桌面循环点击` 的最长持续时间与总次数硬上限。
+    #[serde(default = "default_automation_watch_max_ms")]
+    pub watch_max_ms: u64,
+    #[serde(default = "default_automation_watch_max_clicks")]
+    pub watch_max_clicks: usize,
+}
+
+impl Default for AutomationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hotkey: default_automation_hotkey(),
+            voice_auto_submit: true,
+            confirm_every_step: false,
+            pause_on_user_input: true,
+            hide_bar_while_running: true,
+            max_model_calls: default_automation_max_model_calls(),
+            max_plan_steps: default_automation_max_plan_steps(),
+            step_settle_ms: default_automation_step_settle_ms(),
+            locator_base_url: String::new(),
+            locator_api_key: String::new(),
+            locator_model: String::new(),
+            locator_timeout_ms: default_automation_locator_timeout_ms(),
+            ocr_base_url: String::new(),
+            ocr_api_key: String::new(),
+            ocr_model: String::new(),
+            watch_max_ms: default_automation_watch_max_ms(),
+            watch_max_clicks: default_automation_watch_max_clicks(),
+        }
+    }
+}
+
+impl AutomationConfig {
+    /// 是否配置了界面定位模型端点。
+    pub fn locator_configured(&self) -> bool {
+        !self.locator_base_url.trim().is_empty() && !self.locator_model.trim().is_empty()
+    }
+
+    /// 是否配置了 OCR 校验端点。
+    pub fn ocr_configured(&self) -> bool {
+        !self.ocr_base_url.trim().is_empty() && !self.ocr_model.trim().is_empty()
+    }
+}
+
+fn default_automation_hotkey() -> String {
+    "Ctrl+Shift+Space".to_string()
+}
+
+fn default_automation_true() -> bool {
+    true
+}
+
+fn default_automation_max_model_calls() -> usize {
+    40
+}
+
+fn default_automation_max_plan_steps() -> usize {
+    12
+}
+
+fn default_automation_step_settle_ms() -> u64 {
+    120
+}
+
+fn default_automation_locator_timeout_ms() -> u64 {
+    4_000
+}
+
+fn default_automation_watch_max_ms() -> u64 {
+    30_000
+}
+
+fn default_automation_watch_max_clicks() -> usize {
+    300
 }
 
 impl Default for BrowserToolConfig {

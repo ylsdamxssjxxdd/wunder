@@ -1085,6 +1085,27 @@ impl WorkspaceManager {
         format!("session_model:{safe_user}:{safe_session}")
     }
 
+    fn session_dive_mode_key(&self, user_id: &str, session_id: &str) -> String {
+        let safe_user = self.safe_user_id(user_id);
+        let safe_session = session_id
+            .trim()
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let safe_session = if safe_session.trim().is_empty() {
+            "default".to_string()
+        } else {
+            safe_session
+        };
+        format!("session_dive_mode:{safe_user}:{safe_session}")
+    }
+
     fn session_context_overflow_key(&self, user_id: &str, session_id: &str) -> String {
         let safe_user = self.safe_user_id(user_id);
         let safe_session = session_id
@@ -2499,6 +2520,30 @@ impl WorkspaceManager {
             .unwrap_or(0) as i64
     }
 
+    /// 线程是否是 Dive 桌面快操线程。标记持久化在线程元数据里：Dive 线程的
+    /// 系统提示词与工具面从首轮起就与主聊天隔离，后续轮次和重开都保持一致。
+    pub fn load_session_dive_mode(&self, user_id: &str, session_id: &str) -> bool {
+        let key = self.session_dive_mode_key(user_id, session_id);
+        self.storage
+            .get_meta(&key)
+            .ok()
+            .flatten()
+            .map(|value| matches!(value.trim(), "1" | "true" | "TRUE" | "True"))
+            .unwrap_or(false)
+    }
+
+    pub fn save_session_dive_mode(&self, user_id: &str, session_id: &str) -> Result<()> {
+        let key = self.session_dive_mode_key(user_id, session_id);
+        self.storage.set_meta(&key, "1")?;
+        Ok(())
+    }
+
+    pub fn delete_session_dive_mode(&self, user_id: &str, session_id: &str) -> i64 {
+        self.storage
+            .delete_meta_prefix(&self.session_dive_mode_key(user_id, session_id))
+            .unwrap_or(0) as i64
+    }
+
     /// Thread-local model override. `None`/empty clears the override so the
     /// thread follows the agent configuration again; validity against the model
     /// catalogue is checked at resolution time, so a later-deleted model degrades
@@ -2924,6 +2969,7 @@ impl WorkspaceManager {
         let _ = self.delete_session_context_tokens(cleaned_user, cleaned_session);
         let _ = self.delete_session_reasoning_effort(cleaned_user, cleaned_session);
         let _ = self.delete_session_model_override(cleaned_user, cleaned_session);
+        let _ = self.delete_session_dive_mode(cleaned_user, cleaned_session);
         let _ = self.delete_session_context_overflow(cleaned_user, cleaned_session);
         let _ = self.delete_session_context_limit_hint(cleaned_user, cleaned_session);
         let _ = self.delete_session_compacted(cleaned_user, cleaned_session);

@@ -490,6 +490,346 @@
   "en": "Continue to app"
  },
  {
+  "key": "stc_automation",
+  "zh": "自动化",
+  "en": "Automation"
+ },
+ {
+  "key": "stc_automation_note",
+  "zh": "Dive 桌面快操：输入条、语音与批量执行",
+  "en": "Dive quick desktop control: input bar, voice and batch runs"
+ },
+ {
+  "key": "st_auto_title",
+  "zh": "Dive 桌面快操（实验）",
+  "en": "Dive quick control (experimental)"
+ },
+ {
+  "key": "st_auto_enable",
+  "zh": "开启自动化模式",
+  "en": "Enable automation mode"
+ },
+ {
+  "key": "st_auto_enable_note",
+  "zh": "开启后注册全局热键、显示输入条，并启用桌面计划与定位工具",
+  "en": "Registers the global hotkey, shows the input bar, and enables the desktop plan and locator tools"
+ },
+ {
+  "key": "st_auto_hotkey",
+  "zh": "全局热键",
+  "en": "Global hotkey"
+ },
+ {
+  "key": "st_auto_hotkey_note",
+  "zh": "显示或隐藏输入条，例如 Ctrl+Shift+Space；必须包含修饰键",
+  "en": "Shows or hides the input bar, e.g. Ctrl+Shift+Space; must include a modifier"
+ },
+ {
+  "key": "st_auto_start",
+  "zh": "启动输入条",
+  "en": "Start input bar"
+ },
+ {
+  "key": "st_auto_status",
+  "zh": "状态",
+  "en": "Status"
+ },
+ {
+  "key": "st_auto_idle",
+  "zh": "未运行",
+  "en": "Not running"
+ },
+ {
+  "key": "st_auto_behavior_title",
+  "zh": "交互与确认",
+  "en": "Interaction and confirmation"
+ },
+ {
+  "key": "st_auto_voice_submit",
+  "zh": "语音说完自动发送",
+  "en": "Submit voice input automatically"
+ },
+ {
+  "key": "st_auto_voice_submit_note",
+  "zh": "关闭后转写文字只放回输入框，需要手动发送",
+  "en": "When off, transcripts go back into the input box and wait for manual send"
+ },
+ {
+  "key": "st_auto_confirm_every",
+  "zh": "每个桌面动作都先确认",
+  "en": "Confirm every desktop step"
+ },
+ {
+  "key": "st_auto_confirm_every_note",
+  "zh": "开启后桌面控制、计划与循环点击都需要逐次审批",
+  "en": "Requires approval for every step of desktop control, plans and click loops"
+ },
+ {
+  "key": "st_auto_pause_input",
+  "zh": "用户动鼠标键盘即暂停",
+  "en": "Pause on manual input"
+ },
+ {
+  "key": "st_auto_pause_input_note",
+  "zh": "执行计划或循环点击时检测到真实人工输入就停止",
+  "en": "Stops plans and click loops when real manual mouse or keyboard input is detected"
+ },
+ {
+  "key": "st_auto_hide_bar",
+  "zh": "运行时自动收起输入条",
+  "en": "Hide the input bar while running"
+ },
+ {
+  "key": "st_auto_hide_bar_note",
+  "zh": "任务运行期间收起，完成后或按热键召回",
+  "en": "Collapses while a task runs; recall it with the hotkey or when it finishes"
+ },
+ {
+  "key": "st_auto_exec_title",
+  "zh": "执行参数",
+  "en": "Execution limits"
+ },
+ {
+  "key": "st_auto_max_calls",
+  "zh": "每条指令模型调用上限",
+  "en": "Max model calls per instruction"
+ },
+ {
+  "key": "st_auto_max_plan_steps",
+  "zh": "单次计划步数上限",
+  "en": "Max steps per plan"
+ },
+ {
+  "key": "st_auto_step_settle",
+  "zh": "每步稳定等待（毫秒）",
+  "en": "Per-step settle (ms)"
+ },
+ {
+  "key": "st_auto_watch_ms",
+  "zh": "循环点击最长时长（毫秒）",
+  "en": "Click loop max duration (ms)"
+ },
+ {
+  "key": "st_auto_watch_clicks",
+  "zh": "循环点击次数上限",
+  "en": "Click loop max clicks"
+ },
+ {
+  "key": "st_auto_locator_title",
+  "zh": "界面定位模型（可选）",
+  "en": "GUI locator model (optional)"
+ },
+ {
+  "key": "st_auto_locator_note",
+  "zh": "OpenAI 兼容视觉端点，用于桌面定位与循环点击；留空则这两个工具不可见",
+  "en": "OpenAI-compatible vision endpoint for desktop locate and click loops; leave blank to hide those tools"
+ },
+ {
+  "key": "st_auto_locator_url",
+  "zh": "端点地址",
+  "en": "Endpoint URL"
+ },
+ {
+  "key": "st_auto_locator_model",
+  "zh": "模型名称",
+  "en": "Model"
+ },
+ {
+  "key": "st_auto_locator_key",
+  "zh": "访问密钥",
+  "en": "API key"
+ },
+ {
+  "key": "st_auto_key_set",
+  "zh": "已设置密钥；留空保持不变",
+  "en": "A key is stored; leave blank to keep it"
+ },
+ {
+  "key": "st_auto_key_unset",
+  "zh": "未设置密钥（本地端点通常留空）",
+  "en": "No key stored (leave blank for local endpoints)"
+ },
+ {
+  "key": "st_auto_locator_timeout",
+  "zh": "定位超时（毫秒）",
+  "en": "Locator timeout (ms)"
+ },
+ {
+  "key": "st_auto_ocr_title",
+  "zh": "OCR 校验端点（可选）",
+  "en": "OCR verification endpoint (optional)"
+ },
+ {
+  "key": "st_auto_ocr_note",
+  "zh": "OpenAI 兼容视觉端点；配置后桌面计划的 expect_text 校验可用",
+  "en": "OpenAI-compatible vision endpoint; enables expect_text checks in desktop plans"
+ },
+ {
+  "key": "st_auto_bench_title",
+  "zh": "自测与评分",
+  "en": "Self-test and score"
+ },
+ {
+  "key": "st_auto_bench_note",
+  "zh": "在本地运行与 wunder-cli dive-bench 相同的自测：抓屏、变化帧门控与 OS 谓词夹具；不移动鼠标、不点击。报告写入用户目录的 dive-bench",
+  "en": "Runs the same local self-test as wunder-cli dive-bench: capture, change-frame gate and OS predicate fixtures, without moving the pointer or clicking. Reports go to dive-bench under the user directory"
+ },
+ {
+  "key": "st_auto_bench_status",
+  "zh": "最近一次自测",
+  "en": "Last self-test"
+ },
+ {
+  "key": "st_auto_bench_run",
+  "zh": "运行自测",
+  "en": "Run self-test"
+ },
+ {
+  "key": "st_auto_bench_running",
+  "zh": "正在自测，请稍候…",
+  "en": "Running self-test…"
+ },
+ {
+  "key": "st_auto_bench_idle",
+  "zh": "尚未自测",
+  "en": "Not run yet"
+ },
+ {
+  "key": "st_auto_save",
+  "zh": "保存自动化设置",
+  "en": "Save automation settings"
+ },
+ {
+  "key": "st_auto_footer",
+  "zh": "配置保存在 wunder.yaml 的 tools.automation，桌面版与命令行共用这一份。",
+  "en": "Stored in wunder.yaml under tools.automation, shared by the desktop and CLI forms."
+ },
+ {
+  "key": "dive_placeholder",
+  "zh": "说一句话或输入要做的操作…",
+  "en": "Say or type what to do…"
+ },
+ {
+  "key": "dive_mic",
+  "zh": "语音",
+  "en": "Voice"
+ },
+ {
+  "key": "dive_send",
+  "zh": "发送",
+  "en": "Send"
+ },
+ {
+  "key": "dive_hide",
+  "zh": "隐藏",
+  "en": "Hide"
+ },
+ {
+  "key": "dive_quit",
+  "zh": "退出 Dive",
+  "en": "Exit Dive"
+ },
+ {
+  "key": "dive_stop",
+  "zh": "停止",
+  "en": "Stop"
+ },
+ {
+  "key": "dive_listening",
+  "zh": "正在聆听，再次点击结束",
+  "en": "Listening — click again to stop"
+ },
+ {
+  "key": "dive_transcribing",
+  "zh": "正在识别…",
+  "en": "Transcribing…"
+ },
+ {
+  "key": "dive_idle",
+  "zh": "输入指令，回车发送",
+  "en": "Type a command and press Enter"
+ },
+ {
+  "key": "dive_running",
+  "zh": "执行中…",
+  "en": "Running…"
+ },
+ {
+  "key": "dive_done",
+  "zh": "已完成",
+  "en": "Done"
+ },
+ {
+  "key": "dive_failed",
+  "zh": "执行失败",
+  "en": "Failed"
+ },
+ {
+  "key": "dive_approval_title",
+  "zh": "需要确认",
+  "en": "Confirmation required"
+ },
+ {
+  "key": "dive_allow_once",
+  "zh": "允许本次",
+  "en": "Allow once"
+ },
+ {
+  "key": "dive_allow_session",
+  "zh": "本会话允许",
+  "en": "Allow for session"
+ },
+ {
+  "key": "dive_deny",
+  "zh": "跳过",
+  "en": "Skip"
+ },
+ {
+  "key": "dive_no_asr",
+  "zh": "未配置语音识别模型，请先在 设置 → 模型 中添加",
+  "en": "No speech recognition model configured; add one in Settings → Models"
+ },
+ {
+  "key": "dive_disabled",
+  "zh": "自动化模式未开启，请先在 设置 → 自动化 中启用",
+  "en": "Automation mode is off; enable it in Settings → Automation"
+ },
+ {
+  "key": "dive_no_vision",
+  "zh": "当前默认模型未声明支持视觉，请更换模型或打开支持视觉",
+  "en": "The default model does not declare vision support; switch models or enable it"
+ },
+ {
+  "key": "tr_dive",
+  "zh": "Dive 实验",
+  "en": "Dive"
+ },
+ {
+  "key": "cloud_agent_hint",
+  "zh": "智能体设置由云端版管理。",
+  "en": "Agent settings are managed in Wunder Cloud."
+ },
+ {
+  "key": "cloud_agent_label",
+  "zh": "云端智能体",
+  "en": "Cloud agent"
+ },
+ {
+  "key": "cloud_agent_default",
+  "zh": "默认智能体",
+  "en": "Default agent"
+ },
+ {
+  "key": "cloud_agent_missing",
+  "zh": "原智能体不可用",
+  "en": "Original agent unavailable"
+ },
+ {
+  "key": "cloud_choose_thread",
+  "zh": "请先选择或新建云端线程",
+  "en": "Select or create a cloud thread first"
+ },
+ {
   "key": "sb_thread_multi_select",
   "zh": "多选",
   "en": "Multi-select"
@@ -1677,6 +2017,16 @@
   "key": "cp_model_cloud",
   "zh": "云端模型",
   "en": "Cloud model"
+ },
+ {
+  "key": "model_cloud_cost",
+  "zh": "云端 · 使用云端额度",
+  "en": "Cloud · Uses cloud quota"
+ },
+ {
+  "key": "model_local_cost",
+  "zh": "本机配置",
+  "en": "Local setup"
  },
  {
   "key": "cp_model_setup_hint",

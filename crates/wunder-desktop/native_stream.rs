@@ -174,6 +174,7 @@ async fn run(
             .collect(),
         input.reasoning_effort,
         input.inquiry_turn_id,
+        input.dive,
     )
     .await?;
     // The gate may ask the window to approve a tool call. The channel belongs

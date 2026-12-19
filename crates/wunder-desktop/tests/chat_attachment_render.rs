@@ -88,6 +88,7 @@ fn image_attachment_round_trip_reaches_a_resolvable_public_path() {
             content: "请看这张图".into(),
             client_message_id: Some("fixture-attach-1".into()),
             reasoning_effort: None,
+            dive: false,
             inquiry_turn_id: None,
             attachments: vec![NativeChatAttachment {
                 name: "fixture.png".into(),

@@ -459,6 +459,7 @@ async fn handle_ws(
                                 approval_mode: payload.approval_mode,
                                 reasoning_effort: payload.reasoning_effort,
                                 inquiry_turn_id: payload.inquiry_turn_id,
+                                dive: false,
                             },
                         )
                         .await

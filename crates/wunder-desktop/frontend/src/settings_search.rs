@@ -12,8 +12,8 @@
 /// Category keywords for the search box. i18n lives on the Slint side, so the
 /// filter keys off the same two languages the shell ships. The order is the
 /// navigation order: general, runtime, account, models, MCP, skills, agent,
-/// companion, cron, memory, channels and archived threads. Help is not a
-/// category — it opens from a button on the general page.
+/// companion, cron, memory, channels, archived threads, data and automation.
+/// Help is not a category — it opens from a button on the general page.
 const SETTINGS_CATEGORY_LABELS: &[&[&str]] = &[
     &["常规", "常规设置", "general"],
     &["本地运行时", "运行时", "runtime", "node bash 路径 语法"],
@@ -28,6 +28,7 @@ const SETTINGS_CATEGORY_LABELS: &[&[&str]] = &[
     &["渠道设置", "渠道", "channels"],
     &["归档线程", "归档", "archived"],
     &["数据与恢复", "备份", "恢复", "崩溃日志", "data recovery backup restore crash"],
+    &["自动化", "dive", "输入条", "语音", "热键", "automation 实验"],
 ];
 
 /// How many categories the navigation defines. The shell's initial flag list has
@@ -83,6 +84,6 @@ mod tests {
     /// The shell hard-codes the initial flag list, so the count is a contract.
     #[test]
     fn category_count_matches_the_navigation() {
-        assert_eq!(SETTINGS_CATEGORY_COUNT, 13);
+        assert_eq!(SETTINGS_CATEGORY_COUNT, 14);
     }
 }

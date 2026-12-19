@@ -89,6 +89,24 @@ pub(crate) const DESCRIPTORS: &[ToolDescriptor] = &[
         parallel_safe: true,
         arg_aliases: &[("path", "file_path")],
     },
+    ToolDescriptor {
+        canonical: super::desktop_automation::TOOL_DESKTOP_PLAN,
+        kind: ToolKind::Control,
+        parallel_safe: false,
+        arg_aliases: &[],
+    },
+    ToolDescriptor {
+        canonical: super::desktop_automation::TOOL_DESKTOP_LOCATE,
+        kind: ToolKind::Control,
+        parallel_safe: false,
+        arg_aliases: &[],
+    },
+    ToolDescriptor {
+        canonical: super::desktop_automation::TOOL_DESKTOP_WATCH_CLICK,
+        kind: ToolKind::Control,
+        parallel_safe: false,
+        arg_aliases: &[],
+    },
 ];
 
 /// 按名字（自动解析别名）查找描述符。

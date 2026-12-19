@@ -250,6 +250,7 @@ fn start_suggest_turn(
         content: "写一份审批样例".into(),
         client_message_id: None,
         reasoning_effort: None,
+        dive: false,
         inquiry_turn_id: None,
         attachments: Vec::new(),
     })?;

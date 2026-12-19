@@ -121,6 +121,9 @@ mod profile;
 mod prompts;
 #[path = "native_settings.rs"]
 mod settings;
+#[path = "native_dive_bench.rs"]
+mod dive_bench;
+pub use dive_bench::DiveBenchView;
 #[path = "native_supplement.rs"]
 mod supplement;
 #[path = "native_update.rs"]
@@ -137,7 +140,8 @@ pub use cloud::{validate_cloud_password, CloudStatusView};
 pub use cron::{CronRecord, CronRunRecord, NativeCronJobEdit};
 pub use profile::NativeProfile;
 pub use settings::{
-    DesktopSettings, LanPeerRecord, LanSettings, ModelEdit, ModelProbeOutcome, ModelRecord,
+    AutomationEdit, AutomationSettings, DesktopSettings, LanPeerRecord, LanSettings, ModelEdit,
+    ModelProbeOutcome, ModelRecord,
 };
 pub use supplement::SupplementImportReport;
 pub use update::{
@@ -155,6 +159,8 @@ pub struct NativeChatInput {
     pub content: String,
     pub client_message_id: Option<String>,
     pub reasoning_effort: Option<String>,
+    /// Dive 桌面快操：线程使用独立极简提示词与桌面工具面，不沿用主聊天提示词。
+    pub dive: bool,
     /// Pending inquiry turn settled by this new user round.
     pub inquiry_turn_id: Option<String>,
     /// Local UI attachments retain their original data URL until the shared

@@ -375,10 +375,14 @@ impl Orchestrator {
         preview_skill: bool,
     ) -> String {
         let model = self.resolve_llm_config(config, None).ok();
-        let allowed_tool_names = self.filter_tools_for_model_capability(
+        let dive_mode = crate::services::dive::is_dive_request(config_overrides);
+        let mut allowed_tool_names = self.filter_tools_for_model_capability(
             self.resolve_allowed_tool_names(config, tool_names, skills, user_tool_bindings),
             model.as_ref().map(|(_, model)| model),
         );
+        if dive_mode {
+            allowed_tool_names = crate::services::dive::restrict_dive_tools(allowed_tool_names);
+        }
         let tool_call_mode = self.resolve_tool_call_mode(config, None);
         let prompt = self
             .build_system_prompt_with_allowed(
@@ -386,6 +390,7 @@ impl Orchestrator {
                 config_overrides,
                 &allowed_tool_names,
                 tool_call_mode,
+                dive_mode,
                 skills,
                 user_tool_bindings,
                 user_id,
@@ -395,6 +400,9 @@ impl Orchestrator {
                 preview_skill,
             )
             .await;
+        if dive_mode {
+            return prompt;
+        }
         self.append_memory_prompt(user_id, agent_id, prompt, None, None, None)
             .await
     }

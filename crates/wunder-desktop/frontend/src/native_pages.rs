@@ -1434,6 +1434,7 @@ fn avatar_tone(color: &str) -> i32 {
 }
 
 pub(crate) fn apply_settings(app: &MainWindow, settings: DesktopSettings) {
+    crate::dive::apply_settings(app, &settings.automation);
     let projecting = app.get_model_projecting();
     app.set_model_projecting(true);
     let selected = app.get_settings_model_key();

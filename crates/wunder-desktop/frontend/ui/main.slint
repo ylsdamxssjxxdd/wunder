@@ -66,6 +66,7 @@ export { AppTray } from "tray.slint";
 export { TrayNotice } from "tray-notice.slint";
 export { CompletionNotice } from "completion-notice.slint";
 export { PetOverlay } from "pet-overlay.slint";
+export { DiveBar } from "dive_bar.slint";
 export { HelpWindow } from "help_window.slint";
 export { ScreenshotOverlay, CaptureRegion } from "screenshot_overlay.slint";
 
@@ -762,6 +763,33 @@ export component MainWindow inherits Window {
     callback pick-node-path();
     callback pick-bash-path();
     callback pick-shell-path();
+    // ---- 自动化（Dive 桌面快操）设置投影 ----
+    in-out property <bool> automation-enabled: false;
+    in-out property <string> automation-hotkey: "Ctrl+Shift+Space";
+    in-out property <bool> automation-voice-auto-submit: true;
+    in-out property <bool> automation-confirm-every-step: false;
+    in-out property <bool> automation-pause-on-user-input: true;
+    in-out property <bool> automation-hide-bar: true;
+    in-out property <string> automation-max-model-calls: "40";
+    in-out property <string> automation-max-plan-steps: "12";
+    in-out property <string> automation-step-settle-ms: "120";
+    in-out property <string> automation-locator-url;
+    in-out property <string> automation-locator-model;
+    in-out property <string> automation-locator-key-draft;
+    in property <bool> automation-locator-key-set: false;
+    in-out property <string> automation-locator-timeout-ms: "4000";
+    in-out property <string> automation-ocr-url;
+    in-out property <string> automation-ocr-model;
+    in-out property <string> automation-ocr-key-draft;
+    in property <bool> automation-ocr-key-set: false;
+    in-out property <string> automation-watch-max-ms: "30000";
+    in-out property <string> automation-watch-max-clicks: "300";
+    in-out property <string> automation-status;
+    in-out property <string> automation-bench-result;
+    in-out property <bool> automation-bench-running: false;
+    callback save-automation();
+    callback start-dive();
+    callback run-dive-bench();
     // The settings page's active category, shared with the smoke harness.
     in-out property <int> settings-active-panel: 0;
     // 窄窗标题行下拉与设置页导航使用同一套分类编号（settings-tab 的取值
@@ -769,12 +797,14 @@ export component MainWindow inherits Window {
     pure function settings-category-index(tab: int) -> int {
         return tab == 14 ? 1 : tab == 13 ? 2 : tab == 1 ? 3 : tab == 2 ? 4
             : tab == 15 ? 5 : tab == 3 ? 6 : tab == 4 ? 7 : tab == 5 ? 8
-            : tab == 6 ? 9 : tab == 7 ? 10 : tab == 10 ? 11 : tab == 16 ? 12 : 0;
+            : tab == 6 ? 9 : tab == 7 ? 10 : tab == 10 ? 11 : tab == 16 ? 12
+            : tab == 17 ? 13 : 0;
     }
     pure function settings-category-tab(index: int) -> int {
         return index == 1 ? 14 : index == 2 ? 13 : index == 3 ? 1 : index == 4 ? 2
             : index == 5 ? 15 : index == 6 ? 3 : index == 7 ? 4 : index == 8 ? 5
-            : index == 9 ? 6 : index == 10 ? 7 : index == 11 ? 10 : index == 12 ? 16 : 0;
+            : index == 9 ? 6 : index == 10 ? 7 : index == 11 ? 10 : index == 12 ? 16
+            : index == 13 ? 17 : 0;
     }
     // 退出设置时把极窄窗的「分组首页」也复位：下次打开（尤其是窗口先从
     // 窄变宽再变窄）仍按当前分类展开，不会莫名回到首页。
@@ -797,7 +827,8 @@ export component MainWindow inherits Window {
     // settings-tab 一致，不能按下拉的顺序推。
     pure function settings-title() -> string {
         if (root.settings-home) { return I18n.sidebar_settings; }
-        return root.settings-active-panel == 14 ? I18n.st_tab_runtime
+        return root.settings-active-panel == 17 ? I18n.stc_automation
+            : root.settings-active-panel == 14 ? I18n.st_tab_runtime
             : root.settings-active-panel == 13 ? I18n.stc_account
             : root.settings-active-panel == 1 ? I18n.stc_models
             : root.settings-active-panel == 2 ? I18n.stc_mcp
@@ -1437,7 +1468,7 @@ export component MainWindow inherits Window {
     // query is filtered natively and the matching categories come back as one
     // flag per category, in §9.2 order.
     in-out property <string> settings-query: "";
-    in-out property <[bool]> settings-category-flags: [true, true, true, true, true, true, true, true, true, true, true, true, true];
+    in-out property <[bool]> settings-category-flags: [true, true, true, true, true, true, true, true, true, true, true, true, true, true];
     callback filter-settings-categories(string);
     // Help is not a category anymore: the general page raises this to open the
     // standalone help window.
@@ -2242,7 +2273,7 @@ export component MainWindow inherits Window {
                     if root.settings-compact && !root.narrow : ComboBox {
                         width: min(168px, root.width * 0.42);
                         height: 32px;
-                        model: [I18n.stc_general, I18n.st_tab_runtime, I18n.stc_account, I18n.stc_models,
+                        model: [I18n.stc_general, I18n.stc_automation, I18n.st_tab_runtime, I18n.stc_account, I18n.stc_models,
                             I18n.stc_mcp, I18n.stc_skills, I18n.stc_agent, I18n.stc_pet, I18n.stc_cron,
                             I18n.stc_memory, I18n.stc_channels, I18n.stc_archives, I18n.stc_data];
                         current-index: root.settings-category-index(root.settings-active-panel);
@@ -2430,6 +2461,33 @@ export component MainWindow inherits Window {
         send-key <=> root.runtime-send-key;
         font-size <=> root.runtime-font-size;
         save-preferences => { root.save-preferences(); }
+        // ---- 自动化（Dive）----
+        automation-enabled <=> root.automation-enabled;
+        automation-hotkey <=> root.automation-hotkey;
+        automation-voice-auto-submit <=> root.automation-voice-auto-submit;
+        automation-confirm-every-step <=> root.automation-confirm-every-step;
+        automation-pause-on-user-input <=> root.automation-pause-on-user-input;
+        automation-hide-bar <=> root.automation-hide-bar;
+        automation-max-model-calls <=> root.automation-max-model-calls;
+        automation-max-plan-steps <=> root.automation-max-plan-steps;
+        automation-step-settle-ms <=> root.automation-step-settle-ms;
+        automation-locator-url <=> root.automation-locator-url;
+        automation-locator-model <=> root.automation-locator-model;
+        automation-locator-key-draft <=> root.automation-locator-key-draft;
+        automation-locator-key-set: root.automation-locator-key-set;
+        automation-locator-timeout-ms <=> root.automation-locator-timeout-ms;
+        automation-ocr-url <=> root.automation-ocr-url;
+        automation-ocr-model <=> root.automation-ocr-model;
+        automation-ocr-key-draft <=> root.automation-ocr-key-draft;
+        automation-ocr-key-set: root.automation-ocr-key-set;
+        automation-watch-max-ms <=> root.automation-watch-max-ms;
+        automation-watch-max-clicks <=> root.automation-watch-max-clicks;
+        automation-status <=> root.automation-status;
+        automation-bench-result <=> root.automation-bench-result;
+        automation-bench-running <=> root.automation-bench-running;
+        save-automation => { root.save-automation(); }
+        start-dive => { root.start-dive(); }
+        run-dive-bench => { root.run-dive-bench(); }
         settings-tab <=> root.settings-active-panel;
         // ---- embedded category state (§9.2) ----
         tool-manager-status: root.status;

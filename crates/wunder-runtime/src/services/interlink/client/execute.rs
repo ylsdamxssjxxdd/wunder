@@ -1407,6 +1407,7 @@ async fn admit_turn(
         attachments,
         None,
         None,
+        false,
     )
     .await
     {
@@ -2826,6 +2827,7 @@ mod tests {
             Vec::new(),
             None,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -2847,6 +2849,7 @@ mod tests {
             Vec::new(),
             None,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -2864,6 +2867,7 @@ mod tests {
             Vec::new(),
             None,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -2878,6 +2882,7 @@ mod tests {
             Vec::new(),
             None,
             None,
+            false,
         )
         .await
         .unwrap();

@@ -28,6 +28,7 @@ mod expert_ui;
 mod feedback;
 mod file_dialog;
 mod file_icons;
+mod global_hotkey;
 mod help_browser;
 mod host_hud;
 mod hotkey;
@@ -64,6 +65,7 @@ mod settings_search;
 mod shutdown;
 mod sidebar_context;
 mod single_instance;
+mod dive;
 mod smoke;
 mod subagent_detail;
 mod subagent_dock;
@@ -1484,6 +1486,27 @@ fn install_slint_platform() -> Result<(), Box<dyn std::error::Error>> {
                             .with_active(false)
                             .with_x11_window_type(vec![winit::platform::x11::WindowType::Utility]);
                     }
+                }
+                if crate::dive::take_bar_window() {
+                    // Dive 输入条：无边框、置顶（窗口自身属性）、不进任务栏。
+                    // 与提示窗不同，输入条需要正常获得键盘焦点以便直接打字。
+                    let attributes = attributes
+                        .with_title("Dive")
+                        .with_decorations(false)
+                        .with_resizable(false);
+                    #[cfg(windows)]
+                    {
+                        use winit::platform::windows::WindowAttributesExtWindows as _;
+                        return attributes.with_skip_taskbar(true);
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        use winit::platform::x11::WindowAttributesExtX11 as _;
+                        return attributes
+                            .with_x11_window_type(vec![winit::platform::x11::WindowType::Utility]);
+                    }
+                    #[cfg(not(any(windows, target_os = "linux")))]
+                    return attributes;
                 }
                 if crate::pet_window::take_overlay_window() {
                     // A pet overlay: frameless, never activated, and on X11 a

@@ -3956,5 +3956,97 @@
   "tool.android_screen.summary_stop": {
     "en-US": "Screen capture session stopped; the authorization was released.",
     "zh-CN": "屏幕采集会话已结束，授权已释放。"
+  },
+  "tool.desktop_automation.disabled": {
+    "zh-CN": "Dive 自动化未开启；请先在「设置 → 自动化」中启用。",
+    "en-US": "Dive automation is off; enable it under Settings → Automation first."
+  },
+  "tool.desktop_automation.invalid_args": {
+    "zh-CN": "桌面自动化参数无效。",
+    "en-US": "Invalid desktop automation arguments."
+  },
+  "tool.desktop_automation.locator_unavailable": {
+    "zh-CN": "未配置界面定位模型端点；请先在「设置 → 自动化」中填写定位端点与模型。",
+    "en-US": "No GUI grounding endpoint configured; set the locator endpoint and model under Settings → Automation."
+  },
+  "tool.desktop_automation.ocr_unavailable": {
+    "zh-CN": "未配置 OCR 校验端点。",
+    "en-US": "No OCR verification endpoint is configured."
+  },
+  "tool.desktop_locate.description_required": {
+    "zh-CN": "必须提供目标描述 description。",
+    "en-US": "description is required."
+  },
+  "tool.desktop_plan.followup_prompt": {
+    "zh-CN": "桌面计划已执行完毕。下面是批次结束时的最新截图，请核对结果并决定下一步；不要重复已经成功的步骤。",
+    "en-US": "The desktop plan finished. Below is the latest screenshot at the end of the batch; verify the result before deciding the next step and do not repeat steps that already succeeded."
+  },
+  "tool.desktop_plan.followup_prompt_stopped": {
+    "zh-CN": "桌面计划提前停止（见 stop_reason 与 step_results）。下面是停止时的截图，请判断原因后再继续。",
+    "en-US": "The desktop plan stopped early (see stop_reason and step_results). Below is the screenshot when it stopped; diagnose before continuing."
+  },
+  "tool.desktop_plan.steps_empty": {
+    "zh-CN": "steps 不能为空。",
+    "en-US": "steps must not be empty."
+  },
+  "tool.desktop_plan.steps_required": {
+    "zh-CN": "必须提供 steps 数组。",
+    "en-US": "steps array is required."
+  },
+  "tool.desktop_plan.too_many_steps": {
+    "zh-CN": "steps 超过上限：最多 {limit} 步。",
+    "en-US": "Too many steps: at most {limit} allowed."
+  },
+  "tool.spec.desktop_locate.args.bbox": {
+    "zh-CN": "可选的搜索区域，使用最新截图的归一化坐标；只在范围内查找目标。",
+    "en-US": "Optional search region in the latest screenshot's normalized coordinates; limits where the target is searched."
+  },
+  "tool.spec.desktop_locate.args.description": {
+    "zh-CN": "目标的自然语言描述，例如「蓝色方块」「保存按钮」。",
+    "en-US": "Natural-language description of the target, e.g. 'blue square' or 'Save button'."
+  },
+  "tool.spec.desktop_locate.description": {
+    "zh-CN": "使用「设置 → 自动化」里配置的可选界面定位模型，按描述在当前屏幕查找目标，返回归一化坐标（point/bbox），配置了 OCR 端点时附带屏幕文字。未配置定位端点时不可用。得到坐标后请用桌面控制或桌面计划执行动作，不要凭空点击。",
+    "en-US": "Use the optional GUI grounding endpoint configured under Settings → Automation to find a target on the current screen by description and return normalized coordinates (point/bbox), plus screen text when an OCR endpoint is configured. Unavailable when no locator endpoint is configured. Act on the returned point with desktop_control or desktop_plan instead of clicking blindly."
+  },
+  "tool.spec.desktop_plan.args.action": {
+    "zh-CN": "该步的动作：left_click/left_double_click/right_click/middle_click/scroll_down/scroll_up/press_key/type_text/wait/move_mouse/drag_drop。",
+    "en-US": "Action for this step: left_click/left_double_click/right_click/middle_click/scroll_down/scroll_up/press_key/type_text/wait/move_mouse/drag_drop."
+  },
+  "tool.spec.desktop_plan.args.steps": {
+    "zh-CN": "按顺序执行的步骤列表（上限 24，且受设置 → 自动化 中的步数上限约束）。",
+    "en-US": "Ordered steps (max 24, further limited by the Automation settings step limit)."
+  },
+  "tool.spec.desktop_plan.args.verify": {
+    "zh-CN": "该步的可选校验。requires_change：该步后画面必须可见地变化（自动忽略光标闪烁）；expect_title：该步后活动窗口标题必须包含这段文字；expect_window_change：该步后活动窗口标题或焦点必须变化；expect_text：该步后截图必须能被 OCR 端点识别出这段文字。",
+    "en-US": "Optional verification for the step. requires_change: the screen must visibly change after the step (cursor flicker is ignored); expect_title: the active window title must contain this text after the step; expect_window_change: the active window title or focus must change after the step; expect_text: the OCR endpoint must find this text in the screenshot after the step."
+  },
+  "tool.spec.desktop_plan.description": {
+    "zh-CN": "一次调用内按顺序执行同一屏幕上的多步桌面动作（点击、输入、按键、滚动、等待、拖拽），适合连续填表、连续确认和列表逐项处理。steps 中每步字段与桌面控制一致，另可带 verify：requires_change=true 要求该步后画面可见地变化（自动忽略光标闪烁），expect_title 要求活动窗口标题包含指定文字，expect_window_change 要求窗口标题或焦点变化，expect_text 要求已配置的 OCR 端点在该步后的截图里找到这段文字。批内使用变化帧门控：画面未变时复用上次截图，不重复消耗视觉上下文；校验先走本地窗口谓词与像素比较，最后才调用 OCR。批次结束或停止时只返回一张截图。动作失败、校验失败（未配置 OCR 时按失败处理）、重复相同动作且画面无变化（repeat_blocked）或检测到用户动键鼠（启用时）都会立即停止，并交回已执行步数与原因。发送、删除、付款、提交订单等高风险动作不要放进计划，先询问用户。",
+    "en-US": "Execute multiple desktop actions on the same screen in one call (click, type, key, scroll, wait, drag), suited to multi-field forms and repetitive list steps. Step fields match desktop_control; an optional verify object supports requires_change (the screen must visibly change, cursor flicker ignored), expect_title (active window title must contain the text), expect_window_change (title or focus must change), and expect_text (the configured OCR endpoint must find the text). Frames are change-gated: unchanged frames reuse the previous screenshot instead of spending vision context, and checks run OS predicates and pixel diffs before calling OCR. Only one screenshot is returned at the end. The plan stops immediately on action failure, verification failure (missing OCR counts as failure), repeating the same action with no visible change (repeat_blocked), or manual user input, returning the executed count and reason. Keep risky actions (send, delete, pay, submit) out of plans and ask the user first."
+  },
+  "tool.spec.desktop_watch_click.args.bbox": {
+    "zh-CN": "可选的点击区域限制（归一化坐标）。",
+    "en-US": "Optional click region restriction in normalized coordinates."
+  },
+  "tool.spec.desktop_watch_click.args.description": {
+    "zh-CN": "要反复点击的目标描述。",
+    "en-US": "Description of the target to click repeatedly."
+  },
+  "tool.spec.desktop_watch_click.description": {
+    "zh-CN": "用配置的界面定位端点在本地闭环里反复「定位→点击」同一类目标（例如在列表里连续点同一个按钮/复选框）。画面未变时复用上次坐标，不重复调用定位端点；连续数次点击无可见变化会以 no_change 停止。达到 max_clicks、max_ms，或检测到用户动键鼠、首次定位/输入失败时也停止；同样受桌面控制审批约束。只用于同一屏幕上重复的相同目标，普通任务请使用桌面计划。",
+    "en-US": "Repeat locate-then-click on the same kind of target in a local loop using the configured GUI grounding endpoint (e.g. clicking the same button or checkbox down a list). Unchanged frames reuse the last coordinates without calling the locator again; several clicks with no visible change stop with no_change. Also stops at max_clicks, max_ms, manual user input, or a locate/input failure. Subject to desktop control approvals. Use desktop_plan for general tasks."
+  },
+  "tool.title.桌面定位": {
+    "zh-CN": "桌面定位",
+    "en-US": "Desktop locate"
+  },
+  "tool.title.桌面循环点击": {
+    "zh-CN": "桌面循环点击",
+    "en-US": "Desktop watch click"
+  },
+  "tool.title.桌面计划": {
+    "zh-CN": "桌面计划",
+    "en-US": "Desktop plan"
   }
 }

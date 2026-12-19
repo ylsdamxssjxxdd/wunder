@@ -256,6 +256,9 @@ pub enum Command {
     /// Diagnose local runtime environment / 诊断本地运行环境。
     Doctor(DoctorCommand),
 
+    /// Self-check and score Dive desktop automation / Dive 桌面快操自测与评分。
+    DiveBench(DiveBenchCommand),
+
     /// Manage the local cloud connection / 管理本地云端连接。
     Cloud(CloudCommand),
 
@@ -888,6 +891,33 @@ pub struct DoctorCommand {
     /// Probe an HTTPS URL with the selected certificate roots / 用当前证书根探测 HTTPS 地址。
     #[arg(long, value_name = "URL")]
     pub tls_probe: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct DiveBenchCommand {
+    /// Directory for benchmark reports / 评分报告输出目录。
+    #[arg(long, value_name = "DIR", default_value = "dive-bench-out")]
+    pub output: PathBuf,
+
+    /// Number of capture samples / 抓屏采样次数。
+    #[arg(long, default_value_t = 20)]
+    pub frames: usize,
+
+    /// JSON file with grounding cases: [{query, x, y, tolerance_px}] / 定位基线用例文件。
+    #[arg(long, value_name = "FILE")]
+    pub cases: Option<PathBuf>,
+
+    /// Optional expected text for OCR verification / OCR 校验的期望文字。
+    #[arg(long, value_name = "TEXT")]
+    pub expect_text: Option<String>,
+
+    /// Include pointer move checks (moves the real cursor) / 包含真实指针移动检查。
+    #[arg(long, default_value_t = false)]
+    pub with_pointer: bool,
+
+    /// Print score.json to stdout / 输出评分 JSON。
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]

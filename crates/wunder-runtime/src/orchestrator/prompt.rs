@@ -578,6 +578,7 @@ impl Orchestrator {
         config_overrides: Option<&Value>,
         allowed_tool_names: &HashSet<String>,
         tool_call_mode: ToolCallMode,
+        dive_mode: bool,
         skills: &SkillRegistry,
         user_tool_bindings: Option<&UserToolBindings>,
         user_id: &str,
@@ -603,6 +604,7 @@ impl Orchestrator {
                 config_overrides,
                 allowed_tool_names,
                 tool_call_mode,
+                dive_mode,
                 skills,
                 user_tool_bindings,
                 agent_prompt,
@@ -638,6 +640,8 @@ impl Orchestrator {
             Err(ThreadStoreError::NotFound { .. }) => None,
             Err(error) => return Err(error.into()),
         };
+        let dive_mode = crate::services::dive::is_dive_request(config_overrides)
+            || self.workspace.load_session_dive_mode(user_id, session_id);
         let resolved_agent_id = agent_id
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -657,20 +661,26 @@ impl Orchestrator {
             .unwrap_or_else(|_| self.workspace.root().to_path_buf());
         // Snapshot AGENTS.md only when the thread prompt is first finalized so
         // later file edits do not mutate the prompt already cached for this thread.
+        // Dive runs on its standalone prompt and must not inherit project instructions.
         let agents_md_policy = AgentsMdPolicy::from_config(config);
-        let effective_agent_prompt = merge_agent_prompt_with_thread_agents_snapshot(
-            agent_prompt,
-            stored.as_deref(),
-            &workdir,
-            true,
-            &agents_md_policy,
-        );
+        let effective_agent_prompt = if dive_mode {
+            None
+        } else {
+            merge_agent_prompt_with_thread_agents_snapshot(
+                agent_prompt,
+                stored.as_deref(),
+                &workdir,
+                true,
+                &agents_md_policy,
+            )
+        };
         let base_prompt = self
             .build_system_prompt_with_allowed(
                 config,
                 config_overrides,
                 allowed_tool_names,
                 tool_call_mode,
+                dive_mode,
                 skills,
                 user_tool_bindings,
                 user_id,
@@ -683,7 +693,10 @@ impl Orchestrator {
         // Freeze the initial memory snapshot together with the session prompt so
         // later turns reuse the same system prompt verbatim within the thread.
         // The goal-tool policy is static text and freezes with it.
-        let session_prompt = {
+        let session_prompt = if dive_mode {
+            // Dive 不需要长期记忆与 goal 指引，保持独立与短前缀。
+            base_prompt
+        } else {
             let mut prompt = self
                 .append_memory_prompt(
                     user_id,

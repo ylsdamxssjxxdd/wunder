@@ -1,6 +1,6 @@
 use super::mcp_pack;
 use super::{
-    android_notifications, android_screen, browser_tool, desktop_control,
+    android_notifications, android_screen, browser_tool, desktop_automation, desktop_control,
     multimodal_generation_tool, phone_control, read_audio_tool, read_image_tool,
     thread_control_tool, web_fetch_tool, web_search_tool,
 };
@@ -1208,6 +1208,9 @@ pub(crate) fn builtin_tool_specs_with_language(language: &str) -> Vec<ToolSpec> 
             ]),
         },
         desktop_control::desktop_control_tool_spec(language),
+        desktop_automation::desktop_plan_tool_spec(language),
+        desktop_automation::desktop_locate_tool_spec(language),
+        desktop_automation::desktop_watch_click_tool_spec(language),
         phone_control::phone_control_tool_spec(language),
     ];
     // Android-only surfaces are listed only after their device host is
@@ -1327,6 +1330,22 @@ pub fn builtin_aliases() -> HashMap<String, String> {
     map.insert(
         desktop_control::TOOL_DESKTOP_CONTROL_ALIAS_SHORT.to_string(),
         desktop_control::TOOL_DESKTOP_CONTROL.to_string(),
+    );
+    map.insert(
+        desktop_automation::TOOL_DESKTOP_PLAN.to_string(),
+        desktop_automation::TOOL_DESKTOP_PLAN.to_string(),
+    );
+    map.insert(
+        desktop_automation::TOOL_DESKTOP_PLAN_ALIAS.to_string(),
+        desktop_automation::TOOL_DESKTOP_PLAN.to_string(),
+    );
+    map.insert(
+        desktop_automation::TOOL_DESKTOP_LOCATE_ALIAS.to_string(),
+        desktop_automation::TOOL_DESKTOP_LOCATE.to_string(),
+    );
+    map.insert(
+        desktop_automation::TOOL_DESKTOP_WATCH_CLICK_ALIAS.to_string(),
+        desktop_automation::TOOL_DESKTOP_WATCH_CLICK.to_string(),
     );
     map.insert(
         phone_control::TOOL_PHONE_CONTROL_ALIAS.to_string(),
@@ -1488,6 +1507,19 @@ fn runtime_builtin_tool_allowed(config: &Config, canonical: &str) -> bool {
         && !desktop_control::desktop_tools_enabled(config)
     {
         return false;
+    }
+    if desktop_automation::is_desktop_automation_tool_name(canonical) {
+        let allowed = if matches!(
+            canonical,
+            desktop_automation::TOOL_DESKTOP_LOCATE | desktop_automation::TOOL_DESKTOP_WATCH_CLICK
+        ) {
+            desktop_automation::locator_tools_enabled(config)
+        } else {
+            desktop_automation::automation_tools_enabled(config)
+        };
+        if !allowed {
+            return false;
+        }
     }
     if phone_control::is_phone_control_tool_name(canonical) && !phone_control::phone_tools_enabled()
     {
@@ -2037,6 +2069,9 @@ fn preferred_english_alias(canonical: &str) -> Option<&'static str> {
         web_search_tool::TOOL_WEB_SEARCH => Some(web_search_tool::TOOL_WEB_SEARCH_ALIAS),
         web_fetch_tool::TOOL_WEB_FETCH => Some(web_fetch_tool::TOOL_WEB_FETCH_ALIAS),
         desktop_control::TOOL_DESKTOP_CONTROL => Some("desktop_control"),
+        desktop_automation::TOOL_DESKTOP_PLAN => Some("desktop_plan"),
+        desktop_automation::TOOL_DESKTOP_LOCATE => Some("desktop_locate"),
+        desktop_automation::TOOL_DESKTOP_WATCH_CLICK => Some("desktop_watch_click"),
         phone_control::TOOL_PHONE_CONTROL => Some(phone_control::TOOL_PHONE_CONTROL_ALIAS),
         android_screen::TOOL_ANDROID_SCREEN => Some(android_screen::TOOL_ANDROID_SCREEN_ALIAS),
         android_notifications::TOOL_ANDROID_NOTIFICATIONS => {

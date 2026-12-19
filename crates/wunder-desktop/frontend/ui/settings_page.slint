@@ -705,6 +705,33 @@ export component SettingsPage inherits Rectangle {
     callback pick-backup-file();
     callback restore-backup(string);
     callback view-crash-log();
+    // ---- 自动化（Dive 桌面快操）：设置页直接编辑 wunder.yaml 的 tools.automation ----
+    in-out property <bool> automation-enabled: false;
+    in-out property <string> automation-hotkey: "Ctrl+Shift+Space";
+    in-out property <bool> automation-voice-auto-submit: true;
+    in-out property <bool> automation-confirm-every-step: false;
+    in-out property <bool> automation-pause-on-user-input: true;
+    in-out property <bool> automation-hide-bar: true;
+    in-out property <string> automation-max-model-calls: "40";
+    in-out property <string> automation-max-plan-steps: "12";
+    in-out property <string> automation-step-settle-ms: "120";
+    in-out property <string> automation-locator-url;
+    in-out property <string> automation-locator-model;
+    in-out property <string> automation-locator-key-draft;
+    in property <bool> automation-locator-key-set: false;
+    in-out property <string> automation-locator-timeout-ms: "4000";
+    in-out property <string> automation-ocr-url;
+    in-out property <string> automation-ocr-model;
+    in-out property <string> automation-ocr-key-draft;
+    in property <bool> automation-ocr-key-set: false;
+    in-out property <string> automation-watch-max-ms: "30000";
+    in-out property <string> automation-watch-max-clicks: "300";
+    in property <string> automation-status;
+    in-out property <string> automation-bench-result;
+    in property <bool> automation-bench-running: false;
+    callback save-automation();
+    callback run-dive-bench();
+    callback start-dive();
     // ---- cloud account (§6.1) ----
     // Login state, quota snapshot and the drafts are wired two-way to the
     // shell; the native side owns every cloud call and pushes results back.
@@ -919,7 +946,7 @@ export component SettingsPage inherits Rectangle {
     // no bitwise operators, so the native search projection ships booleans rather
     // than a mask; an all-true list means "no query". Index = nav position, not
     // tab id.
-    in-out property <[bool]> settings-category-flags: [true, true, true, true, true, true, true, true, true, true, true, true, true];
+    in-out property <[bool]> settings-category-flags: [true, true, true, true, true, true, true, true, true, true, true, true, true, true];
     out property <bool> settings-has-matches: root.count-visible() > 0;
     out property <int> settings-visible-count: root.count-visible();    // How many categories the current query keeps; the empty state and the test
     // projections both read this instead of re-deriving the flags.
@@ -936,7 +963,8 @@ export component SettingsPage inherits Rectangle {
             + (root.settings-category-flags[9] ? 1 : 0)
             + (root.settings-category-flags[10] ? 1 : 0)
             + (root.settings-category-flags[11] ? 1 : 0)
-            + (root.settings-category-flags[12] ? 1 : 0);
+            + (root.settings-category-flags[12] ? 1 : 0)
+            + (root.settings-category-flags[13] ? 1 : 0);
     }
     // 换了模型类型后，当前提供方若不在新类型的预设里就切到该类型的默认
     // 提供方，并通知引擎按「记住的地址 → 新提供方预设」替换服务地址。
@@ -1362,6 +1390,13 @@ export component SettingsPage inherits Rectangle {
                         selected: root.settings-tab == 16;
                         clicked => { root.settings-tab = 16; }
                     }
+                    SettingsNavItem {
+                        visible: root.settings-category-flags[13];
+                        icon: @image-url("../assets/icons/bolt.svg");
+                        title: I18n.stc_automation;
+                        selected: root.settings-tab == 17;
+                        clicked => { root.settings-tab = 17; }
+                    }
                     // A live query that matches nothing says so instead of
                     // leaving an empty column with no explanation.
                     if !root.settings-has-matches : Rectangle {
@@ -1482,8 +1517,14 @@ export component SettingsPage inherits Rectangle {
                     icon: @image-url("../assets/icons/lc-archive.svg");
                     title: I18n.stc_archives;
                     detail: I18n.stc_archives_note;
-                    last: true;
                     clicked => { root.open-category(10); }
+                }
+                SettingsHomeRow {
+                    icon: @image-url("../assets/icons/bolt.svg");
+                    title: I18n.stc_automation;
+                    detail: I18n.stc_automation_note;
+                    last: true;
+                    clicked => { root.open-category(17); }
                 }
             }
         }
@@ -1500,6 +1541,86 @@ export component SettingsPage inherits Rectangle {
         VerticalLayout {
             width: parent.width;
             spacing: 0px;
+                if root.settings-tab == 17 : ScrollView { vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
+                    VerticalLayout { padding: root.compact ? 12px : 24px; spacing: 14px; alignment: start; vertical-stretch: 1;
+                        SettingsCard {
+                            SettingsCardHeader { title: I18n.st_auto_title; subtitle: I18n.stc_automation_note; }
+                            SettingRow { label: I18n.st_auto_enable; note: I18n.st_auto_enable_note;
+                                ThemeSwitch { checked <=> root.automation-enabled; toggled => { root.save-automation(); } }
+                            }
+                            SettingRow { label: I18n.st_auto_hotkey; note: I18n.st_auto_hotkey_note;
+                                FormField { width: 200px; text <=> root.automation-hotkey; placeholder: "Ctrl+Shift+Space"; committed => { root.save-automation(); } }
+                            }
+                            SettingRow { label: I18n.st_auto_status; note: root.automation-status == "" ? I18n.st_auto_idle : root.automation-status; last: true;
+                                Action { width: 120px; height: 34px; label: I18n.st_auto_start; show-label: true; primary: true; enabled: root.automation-enabled; clicked => { root.start-dive(); } }
+                            }
+                        }
+                        SettingsCard {
+                            SettingsCardHeader { title: I18n.st_auto_behavior_title; }
+                            SettingRow { label: I18n.st_auto_voice_submit; note: I18n.st_auto_voice_submit_note;
+                                ThemeSwitch { checked <=> root.automation-voice-auto-submit; toggled => { root.save-automation(); } }
+                            }
+                            SettingRow { label: I18n.st_auto_confirm_every; note: I18n.st_auto_confirm_every_note;
+                                ThemeSwitch { checked <=> root.automation-confirm-every-step; toggled => { root.save-automation(); } }
+                            }
+                            SettingRow { label: I18n.st_auto_pause_input; note: I18n.st_auto_pause_input_note;
+                                ThemeSwitch { checked <=> root.automation-pause-on-user-input; toggled => { root.save-automation(); } }
+                            }
+                            SettingRow { label: I18n.st_auto_hide_bar; note: I18n.st_auto_hide_bar_note; last: true;
+                                ThemeSwitch { checked <=> root.automation-hide-bar; toggled => { root.save-automation(); } }
+                            }
+                        }
+                        SettingsCard {
+                            SettingsCardHeader { title: I18n.st_auto_exec_title; }
+                            HorizontalLayout { spacing: 10px;
+                                FormField { horizontal-stretch: 1; label: I18n.st_auto_max_calls; text <=> root.automation-max-model-calls; committed => { root.save-automation(); } }
+                                FormField { horizontal-stretch: 1; label: I18n.st_auto_max_plan_steps; text <=> root.automation-max-plan-steps; committed => { root.save-automation(); } }
+                                FormField { horizontal-stretch: 1; label: I18n.st_auto_step_settle; text <=> root.automation-step-settle-ms; committed => { root.save-automation(); } }
+                            }
+                            HorizontalLayout { spacing: 10px; padding-top: 12px;
+                                FormField { horizontal-stretch: 1; label: I18n.st_auto_watch_ms; text <=> root.automation-watch-max-ms; committed => { root.save-automation(); } }
+                                FormField { horizontal-stretch: 1; label: I18n.st_auto_watch_clicks; text <=> root.automation-watch-max-clicks; committed => { root.save-automation(); } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        SettingsCard {
+                            SettingsCardHeader { title: I18n.st_auto_locator_title; subtitle: I18n.st_auto_locator_note; }
+                            HorizontalLayout { spacing: 10px;
+                                FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_url; placeholder: "http://127.0.0.1:8000/v1"; text <=> root.automation-locator-url; committed => { root.save-automation(); } }
+                                FormField { width: 200px; label: I18n.st_auto_locator_model; text <=> root.automation-locator-model; committed => { root.save-automation(); } }
+                            }
+                            HorizontalLayout { spacing: 10px; padding-top: 12px;
+                                FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_key; secret: true; placeholder: root.automation-locator-key-set ? I18n.st_auto_key_set : I18n.st_auto_key_unset; text <=> root.automation-locator-key-draft; committed => { root.save-automation(); } }
+                                FormField { width: 200px; label: I18n.st_auto_locator_timeout; text <=> root.automation-locator-timeout-ms; committed => { root.save-automation(); } }
+                            }
+                        }
+                        SettingsCard {
+                            SettingsCardHeader { title: I18n.st_auto_ocr_title; subtitle: I18n.st_auto_ocr_note; }
+                            HorizontalLayout { spacing: 10px;
+                                FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_url; placeholder: "http://127.0.0.1:8000/v1"; text <=> root.automation-ocr-url; committed => { root.save-automation(); } }
+                                FormField { width: 200px; label: I18n.st_auto_locator_model; text <=> root.automation-ocr-model; committed => { root.save-automation(); } }
+                            }
+                            FormField { label: I18n.st_auto_locator_key; secret: true; placeholder: root.automation-ocr-key-set ? I18n.st_auto_key_set : I18n.st_auto_key_unset; text <=> root.automation-ocr-key-draft; committed => { root.save-automation(); } }
+                        }
+                        SettingsCard {
+                            SettingsCardHeader { title: I18n.st_auto_bench_title; subtitle: I18n.st_auto_bench_note; }
+                            SettingRow { label: I18n.st_auto_bench_status; note: root.automation-bench-running ? I18n.st_auto_bench_running : (root.automation-bench-result == "" ? I18n.st_auto_bench_idle : ""); last: true;
+                                Action { width: 140px; height: 34px; label: I18n.st_auto_bench_run; show-label: true; primary: true; enabled: !root.automation-bench-running; clicked => { root.run-dive-bench(); } }
+                            }
+                            if root.automation-bench-result != "" && !root.automation-bench-running : Text {
+                                text: root.automation-bench-result;
+                                color: Theme.text;
+                                font-size: Theme.font-sm;
+                                wrap: word-wrap;
+                            }
+                        }
+                        HorizontalLayout { height: 34px; spacing: 10px;
+                            Action { width: 140px; label: I18n.st_auto_save; show-label: true; primary: true; clicked => { root.save-automation(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text { text: I18n.st_auto_footer; color: Theme.muted; font-size: Theme.font-xs; wrap: word-wrap; }
+                    }
+                }
                 if root.settings-tab == 0 : ScrollView { vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
                     VerticalLayout { padding: root.compact ? 12px : 24px; spacing: 14px; alignment: start; vertical-stretch: 1;
                         SettingsCard {

@@ -10,8 +10,8 @@ use super::schedule_task_tool;
 use super::search_content_tool::search_content;
 use super::skill_call;
 use super::{
-    android_notifications, android_screen, browser_tool, desktop_control, phone_control,
-    read_audio_tool, read_image_tool, web_fetch_tool, web_search_tool,
+    android_notifications, android_screen, browser_tool, desktop_automation, desktop_control,
+    phone_control, read_audio_tool, read_image_tool, web_fetch_tool, web_search_tool,
 };
 use super::{
     execute_mcp_tool, execute_memory_manager_tool, execute_thread_control_tool, execute_user_tool,
@@ -116,6 +116,15 @@ pub async fn execute_builtin_tool(
         }
         desktop_control::TOOL_DESKTOP_CONTROL => {
             desktop_control::tool_desktop_control(context, args).await
+        }
+        desktop_automation::TOOL_DESKTOP_PLAN => {
+            desktop_automation::tool_desktop_plan(context, args).await
+        }
+        desktop_automation::TOOL_DESKTOP_LOCATE => {
+            desktop_automation::tool_desktop_locate(context, args).await
+        }
+        desktop_automation::TOOL_DESKTOP_WATCH_CLICK => {
+            desktop_automation::tool_desktop_watch_click(context, args).await
         }
         phone_control::TOOL_PHONE_CONTROL => phone_control::tool_phone_control(context, args).await,
         // Android-only device surfaces. They resolve here so a persisted call

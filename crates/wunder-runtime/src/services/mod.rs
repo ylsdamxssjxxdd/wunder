@@ -22,6 +22,7 @@ pub mod default_agent_protocol;
 pub mod default_agent_sync;
 pub mod default_tool_profile;
 pub mod desktop_lan;
+pub mod dive;
 pub mod doc2md;
 pub mod drawio;
 pub mod external;

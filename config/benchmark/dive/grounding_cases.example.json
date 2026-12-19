@@ -1,0 +1,20 @@
+[
+  {
+    "query": "Close button in the dialog",
+    "x": 466,
+    "y": 610.5,
+    "tolerance_px": 16
+  },
+  {
+    "query": "Search input box",
+    "x": 679,
+    "y": 313.5,
+    "tolerance_px": 16
+  },
+  {
+    "query": "Primary confirm button",
+    "x": 585,
+    "y": 610.5,
+    "tolerance_px": 16
+  }
+]
