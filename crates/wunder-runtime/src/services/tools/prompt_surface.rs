@@ -324,7 +324,7 @@ const SURFACE_RULES: &[SurfaceRule] = &[
     },
     SurfaceRule {
         tool: "桌面控制",
-        brief_en: "Drive this desktop. Pointer actions take bbox=[x1,y1,x2,y2]; type_text without bbox types into the focused control (newlines become Enter); press_key/scroll/wait take only their own field. Verify the returned screenshot before retrying.",
+        brief_en: "Drive this desktop. Pointer actions take bbox=[x1,y1,x2,y2]; type_text without bbox types into the focused control (newlines become Enter); press_key/scroll/wait take only their own field; action=annotate draws temporary rect/ellipse/arrow marks with optional labels on the overlay without sending input. Verify the returned screenshot before retrying.",
         drop_actions: &[
             "middle_click",
             "left_hold",

@@ -3893,7 +3893,7 @@ mod tests {
         let variants = spec.input_schema["oneOf"]
             .as_array()
             .expect("action variants");
-        assert_eq!(variants.len(), 7);
+        assert_eq!(variants.len(), 8);
         let type_text = variants
             .iter()
             .find(|item| item["properties"]["action"]["const"] == "type_text")

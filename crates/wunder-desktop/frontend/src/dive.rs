@@ -956,10 +956,10 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
             return s.tool_calls > limit;
         }
         "tool_result" => {
-            crate::dive_hud::clear();
+            crate::dive_hud::clear_cue();
         }
         "dive_hud" => {
-            crate::dive_hud::apply_cue(data);
+            crate::dive_hud::apply_event(data);
         }
         "llm_output_delta" => {
             let delta = data

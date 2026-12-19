@@ -534,6 +534,9 @@ async fn execute_action(
             dc::smooth_move(to_cx, to_cy, duration).await?;
             dc::mouse_up(dc::MouseButton::Left, to_cx, to_cy)
         }
+        // Plan steps could carry annotate too; the overlay event is emitted by
+        // the plan loop before execution, so the action itself is a no-op.
+        dc::DesktopAction::Annotate => Ok(()),
     }
 }
 
@@ -648,14 +651,24 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
             }
         }
         let step_started = Instant::now();
-        dc::emit_dive_hud_cue(
-            context,
-            &step.action.action_raw,
-            step.action.bbox.as_ref(),
-            step.action.to_bbox.as_ref(),
-            screen.normalized(),
-            screen.screen_size(),
-        );
+        if step.action.action == dc::DesktopAction::Annotate {
+            dc::emit_dive_hud_annotate(
+                context,
+                &step.action.shapes,
+                step.action.ttl_ms,
+                screen.normalized(),
+                screen.screen_size(),
+            );
+        } else {
+            dc::emit_dive_hud_cue(
+                context,
+                &step.action.action_raw,
+                step.action.bbox.as_ref(),
+                step.action.to_bbox.as_ref(),
+                screen.normalized(),
+                screen.screen_size(),
+            );
+        }
         if let Err(error) = execute_action(&step.action, &screen).await {
             stop_reason = "action_failed";
             failed_step = Some(index);

@@ -11,11 +11,11 @@ pub use enabled::*;
 #[cfg(not(all(feature = "desktop-control", any(windows, target_os = "linux"))))]
 mod disabled {
     use super::super::context::ToolContext;
-    use super::super::tool_error::{build_failed_tool_result, ToolErrorMeta};
+    use super::super::tool_error::{ToolErrorMeta, build_failed_tool_result};
     use crate::config::Config;
     use crate::schemas::ToolSpec;
     use anyhow::Result;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     pub const TOOL_DESKTOP_CONTROL: &str = "桌面控制";
     pub const TOOL_DESKTOP_CONTROL_ALIAS: &str = "desktop_control";
@@ -74,6 +74,9 @@ mod disabled {
         let mut drag = base();
         drag.insert("to_bbox".to_string(), reference("bbox"));
         drag.insert("duration_ms".to_string(), reference("duration_ms"));
+        let mut annotate = serde_json::Map::new();
+        annotate.insert("shapes".to_string(), reference("shapes"));
+        annotate.insert("ttl_ms".to_string(), reference("ttl_ms"));
         ToolSpec {
             name: TOOL_DESKTOP_CONTROL.to_string(),
             title: None,
@@ -81,7 +84,9 @@ mod disabled {
             input_schema: json!({"type":"object","$defs":{
                 "bbox": bbox, "scroll_steps":{"type":"integer","minimum":1,"maximum":100},
                 "key":{"type":"string","minLength":1,"maxLength":128}, "text":{"type":"string","minLength":1,"maxLength":16384},
-                "delay_ms":{"type":"integer","minimum":0,"maximum":30000}, "duration_ms":{"type":"integer","minimum":0,"maximum":30000}
+                "delay_ms":{"type":"integer","minimum":0,"maximum":30000}, "duration_ms":{"type":"integer","minimum":0,"maximum":30000},
+                "shapes":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"object","properties":{"shape":{"enum":["rect","ellipse","arrow"]},"bbox":reference("bbox"),"to_bbox":reference("bbox"),"label":{"type":"string","minLength":1,"maxLength":60}},"required":["shape","bbox"],"additionalProperties":false}},
+                "ttl_ms":{"type":"integer","minimum":1000,"maximum":30000}
             },"oneOf":[
                 branch(json!({"enum":["left_click","left_double_click","right_click","middle_click","left_hold","right_hold","middle_hold","left_release","right_release","middle_release"]}), base(), &["action","bbox"]),
                 branch(json!({"enum":["scroll_down","scroll_up"]}), scroll, &["action","bbox"]),
@@ -89,7 +94,8 @@ mod disabled {
                 branch(json!({"const":"type_text"}), typing, &["action","text"]),
                 branch(json!({"const":"wait"}), wait, &["action","bbox"]),
                 branch(json!({"const":"move_mouse"}), move_mouse, &["action","bbox"]),
-                branch(json!({"const":"drag_drop"}), drag, &["action","bbox","to_bbox"])
+                branch(json!({"const":"drag_drop"}), drag, &["action","bbox","to_bbox"]),
+                branch(json!({"const":"annotate"}), annotate, &["action","shapes"])
             ]}),
         }
     }

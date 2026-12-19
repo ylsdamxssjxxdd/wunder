@@ -1,17 +1,17 @@
-use super::{build_model_tool_success, ToolContext};
+use super::{ToolContext, build_model_tool_success};
 use crate::config::{Config, DesktopControlConfig};
 use crate::core::blocking;
 use crate::schemas::ToolSpec;
 use crate::storage::USER_PRIVATE_CONTAINER_ID;
-use anyhow::{anyhow, Result};
-use base64::engine::general_purpose::STANDARD;
+use anyhow::{Result, anyhow};
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use image::ImageEncoder;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tokio::fs;
-use tokio::time::{sleep, Duration};
+use tokio::time::{Duration, sleep};
 use tracing::warn;
 
 pub const TOOL_DESKTOP_CONTROL: &str = "桌面控制";
@@ -24,6 +24,11 @@ const MAX_SCROLL_STEPS: i32 = 100;
 const MAX_INPUT_TEXT_CHARS: usize = 16 * 1024;
 const MAX_KEY_CHARS: usize = 128;
 const MAX_NORMALIZED_COORD: i32 = 10_000;
+const MAX_ANNOTATE_SHAPES: usize = 12;
+const MAX_ANNOTATE_LABEL_CHARS: usize = 60;
+const MIN_ANNOTATE_TTL_MS: u64 = 1_000;
+const MAX_ANNOTATE_TTL_MS: u64 = 30_000;
+const DEFAULT_ANNOTATE_TTL_MS: u64 = 12_000;
 const MAX_SCREENSHOT_BYTES: u64 = 8 * 1024 * 1024;
 // Give native menus and window state time to settle before the observation
 // screenshot. The first delay is deliberately bounded; we then compare a
@@ -107,6 +112,41 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
             "description": t("tool.spec.desktop_control.args.duration_ms")
         }),
     );
+    defs.insert(
+        "shapes".to_string(),
+        json!({
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_ANNOTATE_SHAPES,
+            "description": t("tool.spec.desktop_control.args.shapes"),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "shape": {
+                        "enum": ["rect", "ellipse", "arrow"],
+                        "description": t("tool.spec.desktop_control.args.shape")
+                    },
+                    "bbox": {"$ref": "#/$defs/bbox"},
+                    "to_bbox": {"$ref": "#/$defs/bbox"},
+                    "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_ANNOTATE_LABEL_CHARS,
+                        "description": t("tool.spec.desktop_control.args.label")
+                    }
+                },
+                "required": ["shape", "bbox"],
+                "additionalProperties": false
+            }
+        }),
+    );
+    defs.insert(
+        "ttl_ms".to_string(),
+        json!({
+            "type": "integer", "minimum": MIN_ANNOTATE_TTL_MS, "maximum": MAX_ANNOTATE_TTL_MS,
+            "description": t("tool.spec.desktop_control.args.ttl_ms")
+        }),
+    );
     let reference = |name: &str| json!({"$ref": format!("#/$defs/{name}")});
     let input_branch =
         |action: Value, mut fields: serde_json::Map<String, Value>, required: &[&str]| {
@@ -134,6 +174,9 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
     let mut drag = base();
     drag.insert("to_bbox".to_string(), reference("bbox"));
     drag.insert("duration_ms".to_string(), reference("duration_ms"));
+    let mut annotate = serde_json::Map::new();
+    annotate.insert("shapes".to_string(), reference("shapes"));
+    annotate.insert("ttl_ms".to_string(), reference("ttl_ms"));
 
     ToolSpec {
         name: TOOL_DESKTOP_CONTROL.to_string(),
@@ -146,7 +189,8 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
             input_branch(json!({"const": "type_text"}), typing, &["action", "text"]),
             input_branch(json!({"const": "wait"}), wait, &["action"]),
             input_branch(json!({"const": "move_mouse"}), move_mouse, &["action", "bbox"]),
-            input_branch(json!({"const": "drag_drop"}), drag, &["action", "bbox", "to_bbox"])
+            input_branch(json!({"const": "drag_drop"}), drag, &["action", "bbox", "to_bbox"]),
+            input_branch(json!({"const": "annotate"}), annotate, &["action", "shapes"])
         ]}),
     }
 }
@@ -189,6 +233,42 @@ impl BBox {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnnotateShapeKind {
+    Rect,
+    Ellipse,
+    Arrow,
+}
+
+impl AnnotateShapeKind {
+    pub(crate) fn from_raw(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rect" | "box" | "rectangle" => Some(Self::Rect),
+            "ellipse" | "circle" | "oval" => Some(Self::Ellipse),
+            "arrow" => Some(Self::Arrow),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Rect => "rect",
+            Self::Ellipse => "ellipse",
+            Self::Arrow => "arrow",
+        }
+    }
+}
+
+/// One temporary instruction drawn on the desktop by the Corrupt HUD overlay.
+/// Coordinates are normalized like every other desktop tool bbox.
+#[derive(Clone, Debug)]
+pub(crate) struct AnnotateShape {
+    pub(crate) kind: AnnotateShapeKind,
+    pub(crate) bbox: BBox,
+    pub(crate) to_bbox: Option<BBox>,
+    pub(crate) label: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DesktopAction {
     LeftClick,
     LeftDoubleClick,
@@ -207,6 +287,7 @@ pub(crate) enum DesktopAction {
     Wait,
     MoveMouse,
     DragDrop,
+    Annotate,
 }
 
 impl DesktopAction {
@@ -229,6 +310,7 @@ impl DesktopAction {
             "wait" => Some(Self::Wait),
             "move_mouse" => Some(Self::MoveMouse),
             "drag_drop" => Some(Self::DragDrop),
+            "annotate" => Some(Self::Annotate),
             _ => None,
         }
     }
@@ -246,6 +328,9 @@ pub(crate) struct DesktopControlArgs {
     pub(crate) duration_ms: u64,
     pub(crate) scroll_steps: i32,
     pub(crate) to_bbox: Option<BBox>,
+    /// `annotate` payload: temporary shapes drawn on the desktop overlay.
+    pub(crate) shapes: Vec<AnnotateShape>,
+    pub(crate) ttl_ms: u64,
 }
 
 pub(crate) struct DesktopScreenshot {
@@ -396,7 +481,11 @@ impl FrameSignature {
                 ((max_row + 1) * 10_000 / self.luma_rows) as i32,
             ]
         });
-        let bbox_cols = if changed > 0 { max_col - min_col + 1 } else { 0 };
+        let bbox_cols = if changed > 0 {
+            max_col - min_col + 1
+        } else {
+            0
+        };
         // 单列窄竖条（输入光标、文本选择柄）不当作可见画面变化。
         let cursor_only = changed > 0 && bbox_cols <= 1;
         let changed_ratio = if compared == 0 {
@@ -575,16 +664,36 @@ fn subtract_pixel_rect(rect: PixelRect, cut: PixelRect) -> Vec<PixelRect> {
     }
     let mut out = Vec::with_capacity(4);
     if cy0 > ry0 {
-        out.push(PixelRect { x: rx0, y: ry0, width: rx1 - rx0, height: cy0 - ry0 });
+        out.push(PixelRect {
+            x: rx0,
+            y: ry0,
+            width: rx1 - rx0,
+            height: cy0 - ry0,
+        });
     }
     if cy1 < ry1 {
-        out.push(PixelRect { x: rx0, y: cy1, width: rx1 - rx0, height: ry1 - cy1 });
+        out.push(PixelRect {
+            x: rx0,
+            y: cy1,
+            width: rx1 - rx0,
+            height: ry1 - cy1,
+        });
     }
     if cx0 > rx0 {
-        out.push(PixelRect { x: rx0, y: cy0, width: cx0 - rx0, height: cy1 - cy0 });
+        out.push(PixelRect {
+            x: rx0,
+            y: cy0,
+            width: cx0 - rx0,
+            height: cy1 - cy0,
+        });
     }
     if cx1 < rx1 {
-        out.push(PixelRect { x: cx1, y: cy0, width: rx1 - cx1, height: cy1 - cy0 });
+        out.push(PixelRect {
+            x: cx1,
+            y: cy0,
+            width: rx1 - cx1,
+            height: cy1 - cy0,
+        });
     }
     out
 }
@@ -683,7 +792,11 @@ pub(crate) fn emit_dive_hud_cue(
     };
     let ripple = matches!(
         action,
-        "left_click" | "left_double_click" | "right_click" | "middle_click" | "type_text"
+        "left_click"
+            | "left_double_click"
+            | "right_click"
+            | "middle_click"
+            | "type_text"
             | "drag_drop"
     );
     let mut data = json!({
@@ -698,6 +811,75 @@ pub(crate) fn emit_dive_hud_cue(
         data["to_bbox"] = corners(to);
     }
     emitter.emit("dive_hud", data);
+}
+
+/// Dive 模式下的临时桌面标注：把模型要求画出的框、椭圆、箭头与文字
+/// 通过 `dive_hud` 事件（`kind=annotate`）送给桌面端覆盖层。非 Dive 请求
+/// 不产生事件。
+pub(crate) fn emit_dive_hud_annotate(
+    context: &ToolContext<'_>,
+    shapes: &[AnnotateShape],
+    ttl_ms: u64,
+    norm: (i32, i32),
+    screen: (i32, i32),
+) {
+    if shapes.is_empty()
+        || !crate::services::dive::is_dive_request(context.request_config_overrides)
+    {
+        return;
+    }
+    let Some(emitter) = context.event_emitter.as_ref() else {
+        return;
+    };
+    emitter.emit(
+        "dive_hud",
+        annotate_event_payload(shapes, ttl_ms, norm, screen),
+    );
+}
+
+/// 构造 `dive_hud` 的 `annotate` 事件载荷（归一化坐标 + 归一化空间 + 屏幕尺寸）。
+pub(crate) fn annotate_event_payload(
+    shapes: &[AnnotateShape],
+    ttl_ms: u64,
+    norm: (i32, i32),
+    screen: (i32, i32),
+) -> Value {
+    let corners = |b: &BBox| {
+        let (x1, x2) = if b.x1 <= b.x2 {
+            (b.x1, b.x2)
+        } else {
+            (b.x2, b.x1)
+        };
+        let (y1, y2) = if b.y1 <= b.y2 {
+            (b.y1, b.y2)
+        } else {
+            (b.y2, b.y1)
+        };
+        json!([x1, y1, x2, y2])
+    };
+    let items: Vec<Value> = shapes
+        .iter()
+        .map(|shape| {
+            let mut item = json!({
+                "shape": shape.kind.as_str(),
+                "bbox": corners(&shape.bbox),
+            });
+            if let Some(to) = shape.to_bbox.as_ref() {
+                item["to_bbox"] = corners(to);
+            }
+            if let Some(label) = shape.label.as_ref() {
+                item["label"] = json!(label);
+            }
+            item
+        })
+        .collect();
+    json!({
+        "kind": "annotate",
+        "shapes": items,
+        "ttl_ms": ttl_ms,
+        "norm": [norm.0, norm.1],
+        "screen": [screen.0, screen.1],
+    })
 }
 
 pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
@@ -753,6 +935,45 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             "{} (normalized {norm_width}x{norm_height})",
             crate::i18n::prompt_t("tool.desktop_control.bbox_out_of_range")
         )));
+    }
+    for shape in &payload.shapes {
+        let out = shape.bbox.out_of_bounds(norm_width, norm_height)
+            || shape
+                .to_bbox
+                .as_ref()
+                .is_some_and(|target| target.out_of_bounds(norm_width, norm_height));
+        if out {
+            return Err(anyhow!(format!(
+                "{} (normalized {norm_width}x{norm_height})",
+                crate::i18n::prompt_t("tool.desktop_control.bbox_out_of_range")
+            )));
+        }
+    }
+    if payload.action == DesktopAction::Annotate {
+        emit_dive_hud_annotate(
+            context,
+            &payload.shapes,
+            payload.ttl_ms,
+            (norm_width, norm_height),
+            (screen_width, screen_height),
+        );
+        return Ok(build_model_tool_success(
+            "desktop_control",
+            "completed",
+            format!(
+                "Drew {} temporary annotation shape(s) on the desktop for {} ms.",
+                payload.shapes.len(),
+                payload.ttl_ms
+            ),
+            json!({
+                "action": payload.action_raw,
+                "action_applied": true,
+                "annotated": payload.shapes.len(),
+                "ttl_ms": payload.ttl_ms,
+                "normalized_width": norm_width,
+                "normalized_height": norm_height,
+            }),
+        ));
     }
     let screen_max_x = (screen_width - 1).max(0);
     let screen_max_y = (screen_height - 1).max(0);
@@ -879,6 +1100,8 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             smooth_move(to_cx, to_cy, drag_duration).await?;
             mouse_up(MouseButton::Left, to_cx, to_cy)?;
         }
+        // Handled above, before any screenshot or native input is involved.
+        DesktopAction::Annotate => {}
     }
 
     // Even an explicit wait may end while the application is still updating.
@@ -1082,6 +1305,7 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
         DesktopAction::Wait => &["bbox", "action", "delay_ms"],
         DesktopAction::MoveMouse => &["bbox", "action", "duration_ms"],
         DesktopAction::DragDrop => &["bbox", "action", "to_bbox", "duration_ms"],
+        DesktopAction::Annotate => &["action", "shapes", "ttl_ms"],
         DesktopAction::ScrollDown | DesktopAction::ScrollUp => &["bbox", "action", "scroll_steps"],
         _ => &["bbox", "action"],
     };
@@ -1104,7 +1328,18 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
         return Err(anyhow!("scroll_steps is outside its allowed range"));
     }
     let to_bbox = obj.get("to_bbox").map(parse_bbox).transpose()?;
+    let shapes = match action {
+        DesktopAction::Annotate => parse_annotate_shapes(obj)?,
+        _ => Vec::new(),
+    };
+    let ttl_ms = optional_u64_field(obj, "ttl_ms")?.unwrap_or(DEFAULT_ANNOTATE_TTL_MS);
+    if !(MIN_ANNOTATE_TTL_MS..=MAX_ANNOTATE_TTL_MS).contains(&ttl_ms) {
+        return Err(anyhow!("ttl_ms is outside its allowed range"));
+    }
     match action {
+        DesktopAction::Annotate if shapes.is_empty() => {
+            return Err(anyhow!("annotate requires at least one shape"));
+        }
         DesktopAction::PressKey if required_text(obj, "key").is_none() => {
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.key_required"
@@ -1120,7 +1355,10 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
                 "tool.desktop_control.to_bbox_required"
             )));
         }
-        DesktopAction::Wait | DesktopAction::PressKey | DesktopAction::TypeText => {}
+        DesktopAction::Wait
+        | DesktopAction::PressKey
+        | DesktopAction::TypeText
+        | DesktopAction::Annotate => {}
         _ if bbox.is_none() => {
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.bbox_required"
@@ -1144,7 +1382,71 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
         duration_ms,
         scroll_steps,
         to_bbox,
+        shapes,
+        ttl_ms,
     })
+}
+
+fn parse_annotate_shapes(obj: &serde_json::Map<String, Value>) -> Result<Vec<AnnotateShape>> {
+    let raw = obj
+        .get("shapes")
+        .ok_or_else(|| anyhow!("annotate requires shapes"))?
+        .as_array()
+        .ok_or_else(|| anyhow!("shapes must be an array"))?;
+    if raw.is_empty() || raw.len() > MAX_ANNOTATE_SHAPES {
+        return Err(anyhow!(
+            "shapes must contain 1..{MAX_ANNOTATE_SHAPES} items"
+        ));
+    }
+    let mut shapes = Vec::with_capacity(raw.len());
+    for item in raw {
+        let item = item
+            .as_object()
+            .ok_or_else(|| anyhow!("each shape must be an object"))?;
+        if let Some(extra) = item
+            .keys()
+            .find(|key| !matches!(key.as_str(), "shape" | "bbox" | "to_bbox" | "label"))
+        {
+            return Err(anyhow!(
+                "field '{extra}' is not valid for an annotate shape"
+            ));
+        }
+        let kind = item
+            .get("shape")
+            .and_then(Value::as_str)
+            .and_then(AnnotateShapeKind::from_raw)
+            .ok_or_else(|| anyhow!("shape must be rect, ellipse or arrow"))?;
+        let bbox = parse_bbox(
+            item.get("bbox")
+                .ok_or_else(|| anyhow!("each shape requires bbox"))?,
+        )?;
+        let to_bbox = item.get("to_bbox").map(parse_bbox).transpose()?;
+        if kind == AnnotateShapeKind::Arrow && to_bbox.is_none() {
+            return Err(anyhow!("arrow requires to_bbox"));
+        }
+        if kind != AnnotateShapeKind::Arrow && to_bbox.is_some() {
+            return Err(anyhow!("to_bbox is only valid for arrow"));
+        }
+        let label = item
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if label
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > MAX_ANNOTATE_LABEL_CHARS)
+        {
+            return Err(anyhow!("shape label is too long"));
+        }
+        shapes.push(AnnotateShape {
+            kind,
+            bbox,
+            to_bbox,
+            label,
+        });
+    }
+    Ok(shapes)
 }
 
 fn required_text<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -1207,7 +1509,7 @@ pub(crate) fn parse_bbox(value: &Value) -> Result<BBox> {
         _ => {
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.invalid_bbox"
-            )))
+            )));
         }
     };
     if arr.len() == 4 {
@@ -1547,7 +1849,12 @@ pub(crate) fn capture_screenshot_blocking(
             )
         })
         .collect();
-    mask_own_windows(&mut resized, norm_width as usize, norm_height as usize, &masks);
+    mask_own_windows(
+        &mut resized,
+        norm_width as usize,
+        norm_height as usize,
+        &masks,
+    );
     let png = encode_png(&resized, norm_width as u32, norm_height as u32)?;
     if png.len() as u64 > MAX_SCREENSHOT_BYTES {
         return Err(anyhow!(crate::i18n::prompt_t(
@@ -2010,10 +2317,10 @@ pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot 
             0,
         );
         let mut window = 0 as x11_dl::xlib::Window;
-        if let Some((bytes, format, items)) =
-            read_x11_property(xlib, display, root, active_atom, 0)
+        if let Some((bytes, format, items)) = read_x11_property(xlib, display, root, active_atom, 0)
         {
-            if format == 32 && items >= 1 && bytes.len() >= std::mem::size_of::<std::ffi::c_ulong>() {
+            if format == 32 && items >= 1 && bytes.len() >= std::mem::size_of::<std::ffi::c_ulong>()
+            {
                 window = *(bytes.as_ptr() as *const std::ffi::c_ulong) as x11_dl::xlib::Window;
             }
         }
@@ -2070,8 +2377,7 @@ pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot 
             if (xlib.XTranslateCoordinates)(display, window, root, 0, 0, &mut x, &mut y, &mut child)
                 != 0
             {
-                snapshot.window_rect =
-                    Some((x, y, attributes.width, attributes.height));
+                snapshot.window_rect = Some((x, y, attributes.width, attributes.height));
             }
         }
         Ok(snapshot)
@@ -2099,8 +2405,7 @@ pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot 
             let mut buffer = [0u16; 512];
             let len = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
             if len > 0 {
-                snapshot.window_title =
-                    Some(String::from_utf16_lossy(&buffer[..len as usize]));
+                snapshot.window_title = Some(String::from_utf16_lossy(&buffer[..len as usize]));
             }
             let mut rect: RECT = std::mem::zeroed();
             if GetWindowRect(hwnd, &mut rect) != 0 {
@@ -2125,9 +2430,9 @@ pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot 
 pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-        DIB_RGB_COLORS, HBITMAP, HDC, RGBQUAD, SRCCOPY,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
+        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
+        RGBQUAD, ReleaseDC, SRCCOPY, SelectObject,
     };
 
     let (width, height) = screen_metrics()?;
@@ -2507,7 +2812,7 @@ fn text_input_segments(text: &str) -> Vec<TextSegment> {
 #[cfg(windows)]
 pub(crate) fn send_unicode_text(text: &str) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+        INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
         VK_RETURN, VK_TAB,
     };
     let keyboard_input = |vk: u16, scan: u16, flags: u32| INPUT {
@@ -2975,7 +3280,7 @@ fn key_up(key: VkCode) -> Result<()> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod x11_text_input_tests {
-    use super::{text_input_segments, x11_unicode_keysym, TextSegment};
+    use super::{TextSegment, text_input_segments, x11_unicode_keysym};
 
     #[test]
     fn unicode_keysyms_follow_the_x11_convention() {
@@ -3120,7 +3425,7 @@ enum VkCode {
 #[cfg(windows)]
 fn send_key_event(key: VkCode, key_up: bool) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+        INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
         VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
     };
     let vk: u16 = match key {
@@ -3332,9 +3637,8 @@ enum MouseEvent {
 #[cfg(windows)]
 fn send_mouse_event(event: MouseEvent) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-        MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-        MOUSEINPUT,
+        INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+        MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
     };
     let flags = match event {
         MouseEvent::LeftDown => MOUSEEVENTF_LEFTDOWN,
@@ -3398,7 +3702,7 @@ fn send_mouse_event(_event: MouseEvent) -> Result<()> {
 #[cfg(windows)]
 fn send_mouse_wheel(steps: i32) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+        INPUT, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
     };
     let delta = steps * 120;
     let input = INPUT {
@@ -3475,8 +3779,18 @@ mod tests {
 
     #[test]
     fn own_window_mask_is_clipped_by_windows_above() {
-        let own = PixelRect { x: 0, y: 0, width: 100, height: 100 };
-        let above = PixelRect { x: 20, y: 20, width: 30, height: 30 };
+        let own = PixelRect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        };
+        let above = PixelRect {
+            x: 20,
+            y: 20,
+            width: 30,
+            height: 30,
+        };
         let pieces = subtract_pixel_rects(vec![own], &[above]);
         let area: i64 = pieces
             .iter()
@@ -3488,7 +3802,10 @@ mod tests {
                 && piece.x + piece.width > above.x
                 && piece.y < above.y + above.height
                 && piece.y + piece.height > above.y;
-            assert!(!intersects, "mask piece overlaps the window above: {piece:?}");
+            assert!(
+                !intersects,
+                "mask piece overlaps the window above: {piece:?}"
+            );
         }
     }
 
@@ -3587,18 +3904,22 @@ mod tests {
                 .unwrap_or_default(),
             "check desktop"
         );
-        assert!(content[1]
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .contains(&format!("[image_path:{}]", current_path.display())));
-        assert!(content[2]
-            .get("image_url")
-            .and_then(Value::as_object)
-            .and_then(|obj| obj.get("url"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .starts_with("data:image/png;base64,"));
+        assert!(
+            content[1]
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .contains(&format!("[image_path:{}]", current_path.display()))
+        );
+        assert!(
+            content[2]
+                .get("image_url")
+                .and_then(Value::as_object)
+                .and_then(|obj| obj.get("url"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .starts_with("data:image/png;base64,")
+        );
         let projection = crate::services::image_context::sent_inline_image_projection(
             std::slice::from_ref(&message),
         );
@@ -3629,6 +3950,106 @@ mod tests {
         .expect("parse desktop controller args");
         assert_eq!(payload.action_raw, "type_text");
         assert_eq!(payload.text.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn parse_desktop_control_args_accepts_annotate_shapes() {
+        let payload = parse_desktop_control_args(&json!({
+            "action": "annotate",
+            "ttl_ms": 5000,
+            "shapes": [
+                {"shape": "ellipse", "bbox": [10, 20, 200, 120], "label": "登录按钮"},
+                {"shape": "rect", "bbox": [300, 40]},
+                {"shape": "arrow", "bbox": [210, 70], "to_bbox": [290, 60], "label": "点这里"}
+            ]
+        }))
+        .expect("parse annotate args");
+        assert_eq!(payload.action, DesktopAction::Annotate);
+        assert_eq!(payload.ttl_ms, 5000);
+        assert_eq!(payload.shapes.len(), 3);
+        assert_eq!(payload.shapes[0].kind, AnnotateShapeKind::Ellipse);
+        assert_eq!(payload.shapes[0].label.as_deref(), Some("登录按钮"));
+        assert_eq!(payload.shapes[1].bbox.center(), (300, 40));
+        assert_eq!(payload.shapes[2].kind, AnnotateShapeKind::Arrow);
+        assert_eq!(
+            payload.shapes[2].to_bbox.expect("to_bbox").center(),
+            (290, 60)
+        );
+    }
+
+    #[test]
+    fn parse_desktop_control_args_validates_annotate_fields() {
+        let arrow_without_target = parse_desktop_control_args(&json!({
+            "action": "annotate",
+            "shapes": [{"shape": "arrow", "bbox": [10, 10, 20, 20]}]
+        }));
+        assert!(arrow_without_target.is_err());
+        let empty = parse_desktop_control_args(&json!({
+            "action": "annotate",
+            "shapes": []
+        }));
+        assert!(empty.is_err());
+        let bad_ttl = parse_desktop_control_args(&json!({
+            "action": "annotate",
+            "ttl_ms": 50,
+            "shapes": [{"shape": "rect", "bbox": [10, 10, 20, 20]}]
+        }));
+        assert!(bad_ttl.is_err());
+        let rect_with_target = parse_desktop_control_args(&json!({
+            "action": "annotate",
+            "shapes": [{"shape": "rect", "bbox": [10, 10, 20, 20], "to_bbox": [30, 30, 40, 40]}]
+        }));
+        assert!(rect_with_target.is_err());
+        let default_ttl = parse_desktop_control_args(&json!({
+            "action": "annotate",
+            "shapes": [{"shape": "circle", "bbox": [10, 10, 20, 20]}]
+        }))
+        .expect("default ttl");
+        assert_eq!(default_ttl.ttl_ms, DEFAULT_ANNOTATE_TTL_MS);
+        assert_eq!(default_ttl.shapes[0].kind, AnnotateShapeKind::Ellipse);
+    }
+
+    #[test]
+    fn annotate_event_payload_keeps_normalized_shapes() {
+        let shapes = vec![
+            AnnotateShape {
+                kind: AnnotateShapeKind::Ellipse,
+                bbox: BBox {
+                    x1: 120,
+                    y1: 80,
+                    x2: 40,
+                    y2: 20,
+                },
+                to_bbox: None,
+                label: Some("确定".to_string()),
+            },
+            AnnotateShape {
+                kind: AnnotateShapeKind::Arrow,
+                bbox: BBox {
+                    x1: 10,
+                    y1: 10,
+                    x2: 20,
+                    y2: 20,
+                },
+                to_bbox: Some(BBox {
+                    x1: 100,
+                    y1: 50,
+                    x2: 140,
+                    y2: 90,
+                }),
+                label: None,
+            },
+        ];
+        let payload = annotate_event_payload(&shapes, 8000, (1280, 720), (1920, 1080));
+        assert_eq!(payload["kind"], "annotate");
+        assert_eq!(payload["ttl_ms"], 8000);
+        assert_eq!(payload["norm"], json!([1280, 720]));
+        assert_eq!(payload["shapes"][0]["shape"], "ellipse");
+        assert_eq!(payload["shapes"][0]["bbox"], json!([40, 20, 120, 80]));
+        assert_eq!(payload["shapes"][0]["label"], "确定");
+        assert_eq!(payload["shapes"][1]["shape"], "arrow");
+        assert_eq!(payload["shapes"][1]["to_bbox"], json!([100, 50, 140, 90]));
+        assert!(payload["shapes"][1].get("label").is_none());
     }
 
     #[test]
@@ -3717,35 +4138,43 @@ mod tests {
     /// 该约束与归一化空间的具体尺寸无关。
     #[test]
     fn bbox_out_of_bounds_rejects_coordinates_past_the_current_extent() {
-        assert!(!BBox {
-            x1: 0,
-            y1: 0,
-            x2: 1000,
-            y2: 563
-        }
-        .out_of_bounds(1000, 563));
-        assert!(BBox {
-            x1: 0,
-            y1: 0,
-            x2: 1000,
-            y2: 564
-        }
-        .out_of_bounds(1000, 563));
-        assert!(BBox {
-            x1: 1001,
-            y1: 0,
-            x2: 1001,
-            y2: 0
-        }
-        .out_of_bounds(1000, 563));
+        assert!(
+            !BBox {
+                x1: 0,
+                y1: 0,
+                x2: 1000,
+                y2: 563
+            }
+            .out_of_bounds(1000, 563)
+        );
+        assert!(
+            BBox {
+                x1: 0,
+                y1: 0,
+                x2: 1000,
+                y2: 564
+            }
+            .out_of_bounds(1000, 563)
+        );
+        assert!(
+            BBox {
+                x1: 1001,
+                y1: 0,
+                x2: 1001,
+                y2: 0
+            }
+            .out_of_bounds(1000, 563)
+        );
         // 非默认尺寸的归一化空间同样适用。
-        assert!(BBox {
-            x1: 500,
-            y1: 700,
-            x2: 500,
-            y2: 700
-        }
-        .out_of_bounds(800, 600));
+        assert!(
+            BBox {
+                x1: 500,
+                y1: 700,
+                x2: 500,
+                y2: 700
+            }
+            .out_of_bounds(800, 600)
+        );
     }
 
     /// 归一化空间必须保留屏幕长宽比：16:9 桌面不能被压成正方形，
@@ -3832,10 +4261,12 @@ mod tests {
         // type_text targets the current focus when no bbox is given, so it no
         // longer forces a synthetic click on the text field.
         assert!(parse_desktop_control_args(&json!({"action": "type_text", "text": "hi"})).is_ok());
-        assert!(parse_desktop_control_args(
-            &json!({"action": "type_text", "bbox": [10, 20, 30, 40], "text": "hi"})
-        )
-        .is_ok());
+        assert!(
+            parse_desktop_control_args(
+                &json!({"action": "type_text", "bbox": [10, 20, 30, 40], "text": "hi"})
+            )
+            .is_ok()
+        );
         assert!(
             parse_desktop_control_args(&json!({"action": "scroll_down", "scroll_steps": 3}))
                 .is_err()
@@ -3845,9 +4276,11 @@ mod tests {
     #[test]
     fn desktop_schema_uses_action_variants() {
         let spec = desktop_control_tool_spec("en-US");
-        assert!(spec.input_schema["oneOf"]
-            .as_array()
-            .is_some_and(|items| items.len() >= 7));
+        assert!(
+            spec.input_schema["oneOf"]
+                .as_array()
+                .is_some_and(|items| items.len() >= 7)
+        );
         assert!(spec.input_schema["oneOf"][0]["additionalProperties"] == false);
         let type_text = spec.input_schema["oneOf"]
             .as_array()

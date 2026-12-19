@@ -1,9 +1,9 @@
-//! Dive 模式 HUD 覆盖层：显示目标引导框与点击波纹。
+//! Dive 模式 HUD 覆盖层：目标引导框、点击波纹与临时标注。
 //!
 //! `show()`/`hide()` 跟随 Dive 模式（输入条可见或任务执行中）。目标与点击
-//! 位置来自运行时 `dive_hud` 事件（归一化坐标 + 归一化空间 + 屏幕尺寸）。
-//! 非 Windows 平台使用全屏透明 Slint 窗口；Windows 使用原生分层窗口，避免
-//! 软件渲染窗口在 Win32 上不保留 alpha 通道的问题。
+//! 位置、模型要求的标注都来自运行时 `dive_hud` 事件（归一化坐标 + 归一化
+//! 空间 + 屏幕尺寸）。非 Windows 平台使用全屏透明 Slint 窗口；Windows 使用
+//! 原生分层窗口，避免软件渲染窗口在 Win32 上不保留 alpha 通道的问题。
 
 use serde_json::Value;
 use std::cell::Cell;
@@ -25,21 +25,159 @@ pub fn hide() {
     platform::hide();
 }
 
+/// 只清掉当前动作的引导框与波纹，保留模型标注直到 TTL 到期。
+pub fn clear_cue() {
+    platform::clear_cue();
+}
+
+/// 清掉全部覆盖内容（离开 Dive 或任务结束）。
 pub fn clear() {
     platform::clear();
 }
 
-pub fn apply_cue(data: &Value) {
-    platform::apply_cue(data);
+/// 分发 `dive_hud` 事件：`kind=annotate` 画临时标注，其余按动作提示处理。
+pub fn apply_event(data: &Value) {
+    match data.get("kind").and_then(Value::as_str).unwrap_or("cue") {
+        "annotate" => platform::apply_annotate(data),
+        _ => platform::apply_cue(data),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarkKind {
+    Rect,
+    Ellipse,
+    Arrow,
+}
+
+/// 一条已映射到物理屏幕像素的标注。
+/// 矩形/椭圆：`(x1,y1)-(x2,y2)` 为排序后的外接框；箭头：`(x1,y1)` 为起点，
+/// `(x2,y2)` 为箭头尖端。
+#[derive(Clone, Debug)]
+pub(crate) struct HudMark {
+    pub(crate) kind: MarkKind,
+    pub(crate) x1: i32,
+    pub(crate) y1: i32,
+    pub(crate) x2: i32,
+    pub(crate) y2: i32,
+    pub(crate) label: Option<String>,
+}
+
+const DEFAULT_TTL_MS: u64 = 12_000;
+const MIN_TTL_MS: u64 = 1_000;
+const MAX_TTL_MS: u64 = 30_000;
+
+fn parse_pair(data: &Value, key: &str) -> Option<[i64; 2]> {
+    let arr = data.get(key)?.as_array()?;
+    if arr.len() != 2 {
+        return None;
+    }
+    Some([arr[0].as_i64()?, arr[1].as_i64()?])
+}
+
+fn parse_bbox(value: &Value) -> Option<[i64; 4]> {
+    let arr = value.as_array()?;
+    match arr.len() {
+        2 => {
+            let x = arr[0].as_i64()?;
+            let y = arr[1].as_i64()?;
+            Some([x, y, x, y])
+        }
+        4 => Some([
+            arr[0].as_i64()?,
+            arr[1].as_i64()?,
+            arr[2].as_i64()?,
+            arr[3].as_i64()?,
+        ]),
+        _ => None,
+    }
+}
+
+/// 解析 `kind=annotate` 事件，把归一化坐标映射到物理屏幕像素。
+fn parse_annotate(data: &Value) -> Option<(Vec<HudMark>, u64)> {
+    let norm = parse_pair(data, "norm")?;
+    let screen = parse_pair(data, "screen")?;
+    if norm[0] <= 0 || norm[1] <= 0 || screen[0] <= 0 || screen[1] <= 0 {
+        return None;
+    }
+    let (nw, nh, sw, sh) = (norm[0], norm[1], screen[0], screen[1]);
+    let map_x = |v: i64| ((v * sw) / nw) as i32;
+    let map_y = |v: i64| ((v * sh) / nh) as i32;
+    let mut marks = Vec::new();
+    for shape in data.get("shapes")?.as_array()? {
+        let kind = match shape
+            .get("shape")
+            .and_then(Value::as_str)?
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "rect" | "box" | "rectangle" => MarkKind::Rect,
+            "ellipse" | "circle" | "oval" => MarkKind::Ellipse,
+            "arrow" => MarkKind::Arrow,
+            _ => continue,
+        };
+        let bbox = parse_bbox(shape.get("bbox")?)?;
+        let label = shape
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        if kind == MarkKind::Arrow {
+            let Some(to) = shape.get("to_bbox").and_then(parse_bbox) else {
+                continue;
+            };
+            let sx = map_x((bbox[0] + bbox[2]) / 2);
+            let sy = map_y((bbox[1] + bbox[3]) / 2);
+            let tx = map_x((to[0] + to[2]) / 2);
+            let ty = map_y((to[1] + to[3]) / 2);
+            if (tx - sx).abs() < 2 && (ty - sy).abs() < 2 {
+                continue;
+            }
+            marks.push(HudMark {
+                kind,
+                x1: sx,
+                y1: sy,
+                x2: tx,
+                y2: ty,
+                label,
+            });
+        } else {
+            let x1 = map_x(bbox[0].min(bbox[2]));
+            let x2 = map_x(bbox[0].max(bbox[2]));
+            let y1 = map_y(bbox[1].min(bbox[3]));
+            let y2 = map_y(bbox[1].max(bbox[3]));
+            marks.push(HudMark {
+                kind,
+                x1,
+                y1,
+                x2: x2.max(x1 + 1),
+                y2: y2.max(y1 + 1),
+                label,
+            });
+        }
+    }
+    if marks.is_empty() {
+        return None;
+    }
+    let ttl_ms = data
+        .get("ttl_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_TTL_MS)
+        .clamp(MIN_TTL_MS, MAX_TTL_MS);
+    Some((marks, ttl_ms))
 }
 
 #[cfg(not(windows))]
 mod platform {
-    use super::HUD_PENDING;
-    use crate::DiveHud;
+    use super::{HUD_PENDING, HudMark, MarkKind, parse_annotate};
+    use crate::{DiveHud, HudAnnotation};
     use serde_json::Value;
     use slint::winit_030::WinitWindowAccessor;
-    use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, Timer, TimerMode, WindowPosition};
+    use slint::{
+        ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, Timer, TimerMode, VecModel,
+        WindowPosition,
+    };
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -49,11 +187,16 @@ mod platform {
     struct State {
         hud: DiveHud,
         ripple_started: Rc<RefCell<Option<Instant>>>,
+        marks_deadline: Rc<RefCell<Option<Instant>>>,
         timer: Rc<Timer>,
     }
 
     thread_local! {
         static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    }
+
+    fn empty_annotations() -> ModelRc<HudAnnotation> {
+        ModelRc::new(VecModel::<HudAnnotation>::from(Vec::<HudAnnotation>::new()))
     }
 
     fn ensure() -> bool {
@@ -71,30 +214,40 @@ mod platform {
             true
         });
         let ripple_started: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
+        let marks_deadline: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
         let timer = Rc::new(Timer::default());
         let ripple_for_timer = Rc::clone(&ripple_started);
+        let deadline_for_timer = Rc::clone(&marks_deadline);
         let weak = hud.as_weak();
         timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(hud) = weak.upgrade() else { return };
-            let started = ripple_for_timer.borrow().clone();
-            let Some(started) = started else {
+            let started = *ripple_for_timer.borrow();
+            if let Some(started) = started {
+                let elapsed = started.elapsed().as_secs_f32() * 1000.0;
+                if elapsed >= RIPPLE_MS {
+                    hud.set_ripple_visible(false);
+                    *ripple_for_timer.borrow_mut() = None;
+                } else {
+                    let progress = elapsed / RIPPLE_MS;
+                    hud.set_ripple_radius((6.0 + 28.0 * progress) as f32);
+                    hud.set_ripple_opacity(((1.0 - progress) * 0.85) as f32);
+                }
+            } else {
                 hud.set_ripple_visible(false);
-                return;
-            };
-            let elapsed = started.elapsed().as_secs_f32() * 1000.0;
-            if elapsed >= RIPPLE_MS {
-                hud.set_ripple_visible(false);
-                *ripple_for_timer.borrow_mut() = None;
-                return;
             }
-            let progress = elapsed / RIPPLE_MS;
-            hud.set_ripple_radius((6.0 + 28.0 * progress) as f32);
-            hud.set_ripple_opacity(((1.0 - progress) * 0.85) as f32);
+            let expired = deadline_for_timer
+                .borrow()
+                .is_some_and(|deadline| Instant::now() >= deadline);
+            if expired {
+                *deadline_for_timer.borrow_mut() = None;
+                let _ = hud.set_annotations(empty_annotations());
+            }
         });
         STATE.with(|slot| {
             *slot.borrow_mut() = Some(State {
                 hud,
                 ripple_started,
+                marks_deadline,
                 timer,
             });
         });
@@ -111,12 +264,17 @@ mod platform {
             let window = state.hud.window();
             let _ = state.hud.show();
             let _ = window.with_winit_window(|native| {
-                if let Some(monitor) = native.primary_monitor().or_else(|| native.current_monitor()) {
+                if let Some(monitor) = native
+                    .primary_monitor()
+                    .or_else(|| native.current_monitor())
+                {
                     let pos = monitor.position();
                     let size = monitor.size();
                     native.set_outer_position(pos);
                     let _ = native.request_inner_size(size);
-                    window.set_position(WindowPosition::Physical(PhysicalPosition::new(pos.x, pos.y)));
+                    window.set_position(WindowPosition::Physical(PhysicalPosition::new(
+                        pos.x, pos.y,
+                    )));
                     window.set_size(PhysicalSize::new(size.width, size.height));
                 }
                 let _ = native.set_cursor_hittest(false);
@@ -135,13 +293,23 @@ mod platform {
         });
     }
 
-    pub(super) fn clear() {
+    pub(super) fn clear_cue() {
         STATE.with(|slot| {
             if let Some(state) = slot.borrow().as_ref() {
                 let _ = state.timer;
                 state.hud.set_guide_visible(false);
                 state.hud.set_ripple_visible(false);
                 *state.ripple_started.borrow_mut() = None;
+            }
+        });
+    }
+
+    pub(super) fn clear() {
+        clear_cue();
+        STATE.with(|slot| {
+            if let Some(state) = slot.borrow().as_ref() {
+                let _ = state.hud.set_annotations(empty_annotations());
+                *state.marks_deadline.borrow_mut() = None;
             }
         });
     }
@@ -169,23 +337,83 @@ mod platform {
             state.hud.set_guide_w((x2 - x1).max(1.0));
             state.hud.set_guide_h((y2 - y1).max(1.0));
             state.hud.set_guide_visible(true);
-            if data
-                .get("ripple")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                state
-                    .hud
-                    .set_ripple_x((x1 + x2) * 0.5);
-                state
-                    .hud
-                    .set_ripple_y((y1 + y2) * 0.5);
+            if data.get("ripple").and_then(Value::as_bool).unwrap_or(false) {
+                state.hud.set_ripple_x((x1 + x2) * 0.5);
+                state.hud.set_ripple_y((y1 + y2) * 0.5);
                 state.hud.set_ripple_radius(6.0);
                 state.hud.set_ripple_opacity(0.85);
                 state.hud.set_ripple_visible(true);
                 *state.ripple_started.borrow_mut() = Some(Instant::now());
             }
         });
+    }
+
+    pub(super) fn apply_annotate(data: &Value) {
+        if !ensure() {
+            return;
+        }
+        let Some((marks, ttl_ms)) = parse_annotate(data) else {
+            return;
+        };
+        STATE.with(|slot| {
+            let slot = slot.borrow();
+            let Some(state) = slot.as_ref() else { return };
+            let scale = state.hud.window().scale_factor().max(0.01) as f32;
+            let model: Vec<HudAnnotation> = marks
+                .iter()
+                .map(|mark| to_slint_annotation(mark, scale))
+                .collect();
+            let _ = state
+                .hud
+                .set_annotations(ModelRc::new(VecModel::from(model)));
+            *state.marks_deadline.borrow_mut() =
+                Some(Instant::now() + Duration::from_millis(ttl_ms));
+        });
+    }
+
+    fn to_slint_annotation(mark: &HudMark, scale: f32) -> HudAnnotation {
+        let x1 = mark.x1 as f32 / scale;
+        let y1 = mark.y1 as f32 / scale;
+        let x2 = mark.x2 as f32 / scale;
+        let y2 = mark.y2 as f32 / scale;
+        let mut annotation = HudAnnotation {
+            kind: match mark.kind {
+                MarkKind::Rect => 0,
+                MarkKind::Ellipse => 1,
+                MarkKind::Arrow => 2,
+            },
+            x1,
+            y1,
+            x2,
+            y2,
+            hx1: 0.0,
+            hy1: 0.0,
+            hx2: 0.0,
+            hy2: 0.0,
+            label: mark.label.clone().unwrap_or_default().into(),
+            label_x: 0.0,
+            label_y: 0.0,
+        };
+        if mark.kind == MarkKind::Arrow {
+            let (dx, dy) = (x2 - x1, y2 - y1);
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let (ux, uy) = (dx / len, dy / len);
+            let head = (len * 0.28).clamp(9.0, 22.0);
+            let spread = 0.42f32;
+            let (sin, cos) = spread.sin_cos();
+            let bx = -ux;
+            let by = -uy;
+            annotation.hx1 = x2 + (bx * cos - by * sin) * head;
+            annotation.hy1 = y2 + (bx * sin + by * cos) * head;
+            annotation.hx2 = x2 + (bx * cos + by * sin) * head;
+            annotation.hy2 = y2 + (bx * sin - by * cos) * head;
+            annotation.label_x = ((x1 + x2) * 0.5).max(4.0);
+            annotation.label_y = (y1.min(y2) - 28.0).max(2.0);
+        } else {
+            annotation.label_x = x1;
+            annotation.label_y = if y1 >= 28.0 { y1 - 28.0 } else { y2 + 6.0 };
+        }
+        annotation
     }
 
     /// 解析归一化目标框、归一化空间与物理屏幕尺寸。
@@ -203,14 +431,8 @@ mod platform {
         if norm.len() != 2 || screen.len() != 2 {
             return None;
         }
-        let norm = [
-            norm[0].as_i64()? as i32,
-            norm[1].as_i64()? as i32,
-        ];
-        let screen = [
-            screen[0].as_i64()? as i32,
-            screen[1].as_i64()? as i32,
-        ];
+        let norm = [norm[0].as_i64()? as i32, norm[1].as_i64()? as i32];
+        let screen = [screen[0].as_i64()? as i32, screen[1].as_i64()? as i32];
         if norm[0] <= 0 || norm[1] <= 0 || screen[0] <= 0 || screen[1] <= 0 {
             return None;
         }
@@ -220,6 +442,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use super::{HudMark, parse_annotate};
     use serde_json::Value;
 
     pub(super) fn show() {
@@ -234,11 +457,22 @@ mod platform {
         win32::send(HudCommand::Clear);
     }
 
+    pub(super) fn clear_cue() {
+        win32::send(HudCommand::ClearCue);
+    }
+
     pub(super) fn apply_cue(data: &Value) {
         let Some(cue) = parse_cue(data) else {
             return;
         };
         win32::send(HudCommand::Cue(cue));
+    }
+
+    pub(super) fn apply_annotate(data: &Value) {
+        let Some((marks, ttl_ms)) = parse_annotate(data) else {
+            return;
+        };
+        win32::send(HudCommand::Annotate { marks, ttl_ms });
     }
 
     /// 物理像素坐标的 HUD 提示。
@@ -279,10 +513,7 @@ mod platform {
             y1: map_y(values[1]),
             x2: map_x(values[2]),
             y2: map_y(values[3]),
-            ripple: data
-                .get("ripple")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            ripple: data.get("ripple").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 
@@ -291,8 +522,71 @@ mod platform {
         Show,
         Hide,
         Clear,
+        ClearCue,
         Cue(Cue),
+        Annotate { marks: Vec<HudMark>, ttl_ms: u64 },
     }
 
     mod win32;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_annotate_event_into_screen_pixels() {
+        let data = json!({
+            "kind": "annotate",
+            "ttl_ms": 5000,
+            "norm": [1280, 720],
+            "screen": [1920, 1080],
+            "shapes": [
+                {"shape": "ellipse", "bbox": [640, 360, 320, 180], "label": " 这里 "},
+                {"shape": "arrow", "bbox": [10, 20], "to_bbox": [100, 60, 140, 100]}
+            ]
+        });
+        let (marks, ttl) = parse_annotate(&data).expect("parse annotate");
+        assert_eq!(ttl, 5000);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].kind, MarkKind::Ellipse);
+        assert_eq!((marks[0].x1, marks[0].y1), (480, 270));
+        assert_eq!((marks[0].x2, marks[0].y2), (960, 540));
+        assert_eq!(marks[0].label.as_deref(), Some("这里"));
+        assert_eq!(marks[1].kind, MarkKind::Arrow);
+        assert_eq!((marks[1].x1, marks[1].y1), (15, 30));
+        assert_eq!((marks[1].x2, marks[1].y2), (180, 120));
+    }
+
+    #[test]
+    fn annotate_ttl_defaults_and_clamps() {
+        let base = json!({
+            "kind": "annotate",
+            "norm": [100, 100],
+            "screen": [100, 100],
+            "shapes": [{"shape": "rect", "bbox": [1, 1, 10, 10]}]
+        });
+        let (_, ttl) = parse_annotate(&base).expect("default ttl");
+        assert_eq!(ttl, DEFAULT_TTL_MS);
+        let mut too_big = base.clone();
+        too_big["ttl_ms"] = json!(999_999);
+        let (_, ttl) = parse_annotate(&too_big).expect("clamped ttl");
+        assert_eq!(ttl, MAX_TTL_MS);
+        let mut too_small = base;
+        too_small["ttl_ms"] = json!(1);
+        let (_, ttl) = parse_annotate(&too_small).expect("clamped ttl");
+        assert_eq!(ttl, MIN_TTL_MS);
+    }
+
+    #[test]
+    fn annotate_without_valid_shapes_is_ignored() {
+        let data = json!({
+            "kind": "annotate",
+            "norm": [100, 100],
+            "screen": [100, 100],
+            "shapes": [{"shape": "arrow", "bbox": [1, 1, 10, 10]}]
+        });
+        assert!(parse_annotate(&data).is_none());
+    }
 }
