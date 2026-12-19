@@ -132,6 +132,7 @@ fn running_thread_reopens_while_its_execution_lock_is_live() {
             content: "new message".into(),
             client_message_id: None,
             reasoning_effort: None,
+            dive: false,
             inquiry_turn_id: None,
             attachments: Vec::new(),
         };

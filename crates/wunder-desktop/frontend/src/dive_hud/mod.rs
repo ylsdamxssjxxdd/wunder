@@ -294,9 +294,5 @@ mod platform {
         Cue(Cue),
     }
 
-    pub(super) fn command(command: HudCommand) {
-        win32::send(command);
-    }
-
     mod win32;
 }

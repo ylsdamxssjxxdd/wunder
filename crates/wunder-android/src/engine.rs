@@ -9412,6 +9412,7 @@ fn start_stream_with_id(
         content: text.clone(),
         client_message_id,
         reasoning_effort: None,
+        dive: false,
         inquiry_turn_id,
         attachments: Vec::new(),
     };
