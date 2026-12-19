@@ -28,7 +28,7 @@ const SETTINGS_CATEGORY_LABELS: &[&[&str]] = &[
     &["渠道设置", "渠道", "channels"],
     &["归档线程", "归档", "archived"],
     &["数据与恢复", "备份", "恢复", "崩溃日志", "data recovery backup restore crash"],
-    &["自动化", "dive", "输入条", "语音", "热键", "automation 实验"],
+    &["堕落", "堕落模式", "自动化", "dive", "corrupt", "输入条", "语音", "热键", "automation", "角色", "brain", "speech", "decide", "motor", "verify", "全双工", "full-duplex", "语音播报", "tts", "hud"],
 ];
 
 /// How many categories the navigation defines. The shell's initial flag list has
@@ -85,5 +85,14 @@ mod tests {
     #[test]
     fn category_count_matches_the_navigation() {
         assert_eq!(SETTINGS_CATEGORY_COUNT, 14);
+    }
+
+    #[test]
+    fn corrupt_mode_is_searchable_by_new_and_old_names() {
+        for query in ["堕落", "堕落模式", "corrupt", "自动化", "dive"] {
+            let flags = category_flags(query);
+            assert!(flags[13], "{query} should match the Corrupt settings category");
+            assert_eq!(flags.iter().filter(|flag| **flag).count(), 1);
+        }
     }
 }

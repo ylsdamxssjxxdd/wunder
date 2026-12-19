@@ -1533,11 +1533,30 @@ pub struct AutomationConfig {
     /// 全局热键，例如 `Ctrl+Shift+Space`。
     #[serde(default = "default_automation_hotkey")]
     pub hotkey: String,
+    /// `brain` 角色：Dive 线程使用的 LLM 模型键；空 = 继承线程/默认模型。
+    #[serde(default)]
+    pub brain_model: String,
+    /// `speech` 角色：语音识别模型键；空 = 自动选默认 ASR，`disabled` = 关闭语音。
+    #[serde(default)]
+    pub speech_model: String,
+    /// `decide` 角色的执行模式：`standard` / `confirm_all` / `dry_run`。
+    /// 空值沿用旧配置的 `confirm_every_step` 兼容语义。
+    #[serde(default)]
+    pub execution_mode: String,
     /// 语音转写完成后自动提交任务（关闭时只放回输入框）。
     #[serde(default = "default_automation_true")]
     #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
     pub voice_auto_submit: bool,
-    /// 每个桌面动作都先请求确认（默认只按工具审批策略确认）。
+    /// 全双工语音：Dive 模式期间持续监听，任务执行与播报期间也可开口打断。
+    #[serde(default = "default_automation_true")]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub full_duplex: bool,
+    /// 任务完成后用默认 TTS 模型朗读回复（需要已配置 TTS 模型）。
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub voice_reply: bool,
+    /// 旧版「每个动作都确认」开关；新配置以 `execution_mode = "confirm_all"` 为准，
+    /// 保留字段只为兼容既有 `wunder.yaml`。
     #[serde(default)]
     #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
     pub confirm_every_step: bool,
@@ -1586,7 +1605,12 @@ impl Default for AutomationConfig {
         Self {
             enabled: false,
             hotkey: default_automation_hotkey(),
+            brain_model: String::new(),
+            speech_model: String::new(),
+            execution_mode: String::new(),
             voice_auto_submit: true,
+            full_duplex: true,
+            voice_reply: false,
             confirm_every_step: false,
             pause_on_user_input: true,
             hide_bar_while_running: true,
@@ -1603,6 +1627,29 @@ impl Default for AutomationConfig {
             watch_max_ms: default_automation_watch_max_ms(),
             watch_max_clicks: default_automation_watch_max_clicks(),
         }
+    }
+}
+
+impl AutomationConfig {
+    /// 生效的执行模式（decide 本地规则）。新字段优先；旧配置只有
+    /// `confirm_every_step = true` 时等价于 `confirm_all`。
+    pub fn effective_execution_mode(&self) -> &'static str {
+        match self.execution_mode.trim().to_ascii_lowercase().as_str() {
+            "confirm_all" | "confirm-all" => "confirm_all",
+            "dry_run" | "dry-run" => "dry_run",
+            "" if self.confirm_every_step => "confirm_all",
+            _ => "standard",
+        }
+    }
+
+    /// Dive confirm_all 是否要求每次桌面动作先审批。
+    pub fn requires_step_approval(&self) -> bool {
+        self.effective_execution_mode() == "confirm_all"
+    }
+
+    /// Dive dry_run 是否只规划、不触碰真实桌面。
+    pub fn is_dry_run(&self) -> bool {
+        self.effective_execution_mode() == "dry_run"
     }
 }
 
@@ -4116,6 +4163,22 @@ storage:
             llm.subagent_capability(Some("beta")).child_model_key(),
             Some("gamma")
         );
+    }
+
+    #[test]
+    fn automation_voice_flags_default_and_override() {
+        let defaults = AutomationConfig::default();
+        assert!(defaults.full_duplex);
+        assert!(!defaults.voice_reply);
+        // Older configs without the new keys keep full-duplex on.
+        let parsed: AutomationConfig = serde_json::from_str("{}").expect("defaults");
+        assert!(parsed.full_duplex);
+        assert!(!parsed.voice_reply);
+        let parsed: AutomationConfig =
+            serde_json::from_str(r#"{"full_duplex": false, "voice_reply": true}"#)
+                .expect("override");
+        assert!(!parsed.full_duplex);
+        assert!(parsed.voice_reply);
     }
 
     #[test]

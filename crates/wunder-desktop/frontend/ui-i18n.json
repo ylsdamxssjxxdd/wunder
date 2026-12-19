@@ -491,23 +491,23 @@
  },
  {
   "key": "stc_automation",
-  "zh": "自动化",
-  "en": "Automation"
+  "zh": "堕落",
+  "en": "Corrupt"
  },
  {
   "key": "stc_automation_note",
-  "zh": "Dive 桌面快操：输入条、语音与批量执行",
-  "en": "Dive quick desktop control: input bar, voice and batch runs"
+  "zh": "堕落模式：输入条、语音与批量执行",
+  "en": "Corrupt mode: input bar, voice and batch runs"
  },
  {
   "key": "st_auto_title",
-  "zh": "Dive 桌面快操（实验）",
-  "en": "Dive quick control (experimental)"
+  "zh": "堕落模式（实验）",
+  "en": "Corrupt mode (experimental)"
  },
  {
   "key": "st_auto_enable",
-  "zh": "开启自动化模式",
-  "en": "Enable automation mode"
+  "zh": "开启堕落模式",
+  "en": "Enable Corrupt mode"
  },
  {
   "key": "st_auto_enable_note",
@@ -540,6 +540,61 @@
   "en": "Not running"
  },
  {
+  "key": "st_auto_roles_title",
+  "zh": "角色路由",
+  "en": "Role routing"
+ },
+ {
+  "key": "st_auto_roles_note",
+  "zh": "对齐 DeskDive：brain 规划、speech 语音、decide 判定、motor 定位、verify 校验；每项可选已配置模型或内置模式",
+  "en": "Aligned with DeskDive: brain plans, speech listens, decide guards, motor locates, verify checks; each role picks a configured model or a built-in mode"
+ },
+ {
+  "key": "st_auto_role_brain",
+  "zh": "brain · 规划模型",
+  "en": "brain · planner model"
+ },
+ {
+  "key": "st_auto_role_brain_default",
+  "zh": "继承当前线程模型",
+  "en": "Inherit thread model"
+ },
+ {
+  "key": "st_auto_role_speech",
+  "zh": "speech · 语音识别模型",
+  "en": "speech · speech recognition model"
+ },
+ {
+  "key": "st_auto_role_speech_auto",
+  "zh": "自动（默认 ASR）",
+  "en": "Auto (default ASR)"
+ },
+ {
+  "key": "st_auto_role_speech_disabled",
+  "zh": "禁用语音",
+  "en": "Disable voice"
+ },
+ {
+  "key": "st_auto_role_decide",
+  "zh": "decide · 判定与执行模式（本地规则）",
+  "en": "decide · guardrails and execution mode (local)"
+ },
+ {
+  "key": "st_auto_exec_standard",
+  "zh": "standard · 本地规则，风险动作确认",
+  "en": "standard · local rules, confirm risky steps"
+ },
+ {
+  "key": "st_auto_exec_confirm_all",
+  "zh": "confirm_all · 每步都确认",
+  "en": "confirm_all · confirm every step"
+ },
+ {
+  "key": "st_auto_exec_dry_run",
+  "zh": "dry_run · 只规划不执行",
+  "en": "dry_run · plan only, never act"
+ },
+ {
   "key": "st_auto_behavior_title",
   "zh": "交互与确认",
   "en": "Interaction and confirmation"
@@ -555,14 +610,24 @@
   "en": "When off, transcripts go back into the input box and wait for manual send"
  },
  {
-  "key": "st_auto_confirm_every",
-  "zh": "每个桌面动作都先确认",
-  "en": "Confirm every desktop step"
+  "key": "st_auto_full_duplex",
+  "zh": "全双工语音（持续监听与打断）",
+  "en": "Full-duplex voice (continuous listening and barge-in)"
  },
  {
-  "key": "st_auto_confirm_every_note",
-  "zh": "开启后桌面控制、计划与循环点击都需要逐次审批",
-  "en": "Requires approval for every step of desktop control, plans and click loops"
+  "key": "st_auto_full_duplex_note",
+  "zh": "堕落模式期间持续监听：任务执行或语音播报时直接开口即可打断并切换到新指令",
+  "en": "Listens continuously during Corrupt; speak while a task runs or while a reply plays to interrupt and switch"
+ },
+ {
+  "key": "st_auto_voice_reply",
+  "zh": "语音播报回复",
+  "en": "Speak replies aloud"
+ },
+ {
+  "key": "st_auto_voice_reply_note",
+  "zh": "任务完成后用 设置 → 模型 中的默认 TTS 模型朗读回复（需已配置 TTS 模型）",
+  "en": "Reads the final reply aloud with the default TTS model from Settings → Models (a TTS model must be configured)"
  },
  {
   "key": "st_auto_pause_input",
@@ -616,13 +681,13 @@
  },
  {
   "key": "st_auto_locator_title",
-  "zh": "界面定位模型（可选）",
-  "en": "GUI locator model (optional)"
+  "zh": "motor · 界面定位（可选）",
+  "en": "motor · GUI locator (optional)"
  },
  {
   "key": "st_auto_locator_note",
-  "zh": "OpenAI 兼容视觉端点，用于桌面定位与循环点击；留空则这两个工具不可见",
-  "en": "OpenAI-compatible vision endpoint for desktop locate and click loops; leave blank to hide those tools"
+  "zh": "留空 = direct（模型直接给坐标）；填写 OpenAI 兼容视觉端点后启用桌面定位与循环点击",
+  "en": "Blank = direct (the model supplies coordinates); set an OpenAI-compatible vision endpoint to enable desktop locate and click loops"
  },
  {
   "key": "st_auto_locator_url",
@@ -656,13 +721,13 @@
  },
  {
   "key": "st_auto_ocr_title",
-  "zh": "OCR 校验端点（可选）",
-  "en": "OCR verification endpoint (optional)"
+  "zh": "verify · 校验端点（可选）",
+  "en": "verify · verification endpoint (optional)"
  },
  {
   "key": "st_auto_ocr_note",
-  "zh": "OpenAI 兼容视觉端点；配置后桌面计划的 expect_text 校验可用",
-  "en": "OpenAI-compatible vision endpoint; enables expect_text checks in desktop plans"
+  "zh": "内置 os 校验：窗口标题/焦点与像素变化；配置 OCR 端点后额外支持 expect_text 文字校验",
+  "en": "Built-in os checks: window title/focus and pixel changes; an OCR endpoint adds expect_text verification"
  },
  {
   "key": "st_auto_bench_title",
@@ -696,8 +761,8 @@
  },
  {
   "key": "st_auto_save",
-  "zh": "保存自动化设置",
-  "en": "Save automation settings"
+  "zh": "保存堕落设置",
+  "en": "Save Corrupt settings"
  },
  {
   "key": "st_auto_footer",
@@ -726,8 +791,8 @@
  },
  {
   "key": "dive_quit",
-  "zh": "退出 Dive",
-  "en": "Exit Dive"
+  "zh": "退出堕落",
+  "en": "Exit Corrupt"
  },
  {
   "key": "dive_stop",
@@ -791,8 +856,8 @@
  },
  {
   "key": "dive_disabled",
-  "zh": "自动化模式未开启，请先在 设置 → 自动化 中启用",
-  "en": "Automation mode is off; enable it in Settings → Automation"
+  "zh": "堕落模式未开启，请先在 设置 → 堕落 中启用",
+  "en": "Corrupt mode is off; enable it in Settings → Corrupt"
  },
  {
   "key": "dive_no_vision",
@@ -801,8 +866,8 @@
  },
  {
   "key": "tr_dive",
-  "zh": "Dive 实验",
-  "en": "Dive"
+  "zh": "堕落模式",
+  "en": "Corrupt"
  },
  {
   "key": "cloud_agent_hint",

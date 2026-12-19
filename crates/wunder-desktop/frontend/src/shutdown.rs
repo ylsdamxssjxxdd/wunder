@@ -11,6 +11,9 @@ pub fn request_exit() {
         // 托盘菜单回调仍持有组件强引用，同步 take 不会立刻触发 Drop/NIM_DELETE。
         // 到下一轮事件循环时 TrackPopupMenu 与回调均已返回，再注销并结束进程。
         slint::Timer::single_shot(std::time::Duration::ZERO, || {
+            // Windows 以 TerminateProcess 结束，不会执行析构；先恢复 Dive 的
+            // 系统光标替换，避免退出后桌面上残留十字准星。
+            crate::dive_cursor::restore();
             crate::tray::uninstall();
             crate::hotkey::stop();
             unsafe {
@@ -33,6 +36,7 @@ pub fn request_exit() {
 /// 显式注销托盘图标与全局热键，再停止事件循环。
 #[cfg(not(windows))]
 fn graceful_exit() {
+    crate::dive_cursor::restore();
     crate::tray::uninstall();
     crate::hotkey::stop();
     let _ = slint::quit_event_loop();

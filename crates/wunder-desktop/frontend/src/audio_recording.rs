@@ -72,8 +72,7 @@ fn record(stop: Arc<AtomicBool>, silence_ms: u64) -> Result<RecordedAudio, Strin
     }
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
-fn pcm_to_wav(pcm: &[u8], sample_rate: u32, channels: u16, bits_per_sample: u16) -> Vec<u8> {
+pub(crate) fn pcm_to_wav(pcm: &[u8], sample_rate: u32, channels: u16, bits_per_sample: u16) -> Vec<u8> {
     let byte_rate = sample_rate * u32::from(channels) * u32::from(bits_per_sample) / 8;
     let block_align = channels * bits_per_sample / 8;
     let data_len = pcm.len().min(u32::MAX as usize) as u32;

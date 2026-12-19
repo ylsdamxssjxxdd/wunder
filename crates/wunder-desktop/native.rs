@@ -2707,7 +2707,10 @@ impl NativeDesktop {
 
     pub fn has_asr_model(&self) -> bool {
         let config = self.runtime.block_on(self.state().config_store.get());
-        wunder_server::multimodal_models::resolve_asr_model(&config, None).is_some()
+        let Ok(requested) = wunder_server::dive::speech_model_request(&config) else {
+            return false;
+        };
+        wunder_server::multimodal_models::resolve_asr_model(&config, requested.as_deref()).is_some()
     }
 
     /// Transcribe an in-memory recording through the shared multimodal runtime.
@@ -2723,6 +2726,8 @@ impl NativeDesktop {
             return Err(anyhow!("录音为空"));
         }
         let config = self.runtime.block_on(self.state().config_store.get());
+        let requested = wunder_server::dive::speech_model_request(&config)
+            .map_err(|_| anyhow!("堕落模式语音识别已禁用（设置 → 堕落 → speech）"))?;
         let response =
             self.runtime
                 .block_on(wunder_server::multimodal_models::transcribe_audio(
@@ -2731,7 +2736,7 @@ impl NativeDesktop {
                         audio_bytes: Bytes::from(audio_bytes),
                         filename,
                         content_type,
-                        model_name: None,
+                        model_name: requested,
                         language: None,
                         prompt: None,
                         response_format: None,
@@ -2743,6 +2748,41 @@ impl NativeDesktop {
             return Err(anyhow!("语音识别没有返回文字"));
         }
         Ok(text)
+    }
+
+    /// Dive 是否配置了可用的默认 TTS 模型（设置 → 模型 中的默认 tts 或首个 tts）。
+    pub fn has_tts_model(&self) -> bool {
+        let config = self.runtime.block_on(self.state().config_store.get());
+        wunder_server::multimodal_models::resolve_tts_model(&config, None).is_some()
+    }
+
+    /// 用默认 TTS 模型合成 WAV 音频字节，供 Dive 全双工语音播报。
+    pub fn synthesize_speech(&self, text: String) -> Result<Vec<u8>> {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return Err(anyhow!("播报文本为空"));
+        }
+        let config = self.runtime.block_on(self.state().config_store.get());
+        let response = self
+            .runtime
+            .block_on(wunder_server::multimodal_models::synthesize_speech(
+                &config,
+                wunder_server::multimodal_models::SpeechSynthesisRequest {
+                    text,
+                    model_name: None,
+                    voice: None,
+                    instructions: None,
+                    response_format: Some("wav".to_string()),
+                    speed: None,
+                    ref_audio: None,
+                    ref_text: None,
+                    model_specific_params: None,
+                },
+            ))?;
+        if response.bytes.is_empty() {
+            return Err(anyhow!("语音合成没有返回音频"));
+        }
+        Ok(response.bytes.to_vec())
     }
 }
 

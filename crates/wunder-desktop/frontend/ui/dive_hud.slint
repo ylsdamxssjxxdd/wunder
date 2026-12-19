@@ -1,0 +1,47 @@
+// Dive 模式 HUD 覆盖层：全屏透明窗口，只画目标引导框与点击波纹。
+// Rust 侧通过 `dive_hud.rs` 驱动，非 Windows 平台使用这个 Slint 窗口；
+// Windows 使用原生分层窗口（见 `dive_hud/win32.rs`）。
+
+export component DiveHud inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    title: "Corrupt HUD";
+
+    in-out property <bool> guide-visible: false;
+    in-out property <length> guide-x: 0px;
+    in-out property <length> guide-y: 0px;
+    in-out property <length> guide-w: 0px;
+    in-out property <length> guide-h: 0px;
+
+    in-out property <bool> ripple-visible: false;
+    in-out property <length> ripple-x: 0px;
+    in-out property <length> ripple-y: 0px;
+    in-out property <length> ripple-radius: 0px;
+    in-out property <float> ripple-opacity: 0.0;
+
+    Rectangle {
+        x: root.guide-x;
+        y: root.guide-y;
+        width: root.guide-w;
+        height: root.guide-h;
+        visible: root.guide-visible;
+        border-width: 2px;
+        border-color: #38BDF8;
+        border-radius: 5px;
+        background: #38BDF81A;
+    }
+
+    Rectangle {
+        x: root.ripple-x - root.ripple-radius;
+        y: root.ripple-y - root.ripple-radius;
+        width: root.ripple-radius * 2;
+        height: root.ripple-radius * 2;
+        visible: root.ripple-visible && root.ripple-radius > 0px;
+        border-width: 2px;
+        border-color: #38BDF8;
+        border-radius: root.ripple-radius;
+        background: transparent;
+        opacity: root.ripple-opacity;
+    }
+}

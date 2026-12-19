@@ -67,6 +67,7 @@ export { TrayNotice } from "tray-notice.slint";
 export { CompletionNotice } from "completion-notice.slint";
 export { PetOverlay } from "pet-overlay.slint";
 export { DiveBar } from "dive_bar.slint";
+export { DiveHud } from "dive_hud.slint";
 export { HelpWindow } from "help_window.slint";
 export { ScreenshotOverlay, CaptureRegion } from "screenshot_overlay.slint";
 
@@ -766,8 +767,16 @@ export component MainWindow inherits Window {
     // ---- 自动化（Dive 桌面快操）设置投影 ----
     in-out property <bool> automation-enabled: false;
     in-out property <string> automation-hotkey: "Ctrl+Shift+Space";
+    in-out property <string> automation-brain-model;
+    in-out property <string> automation-speech-model;
+    in-out property <string> automation-execution-mode: "standard";
+    in-out property <[string]> automation-brain-model-labels: [];
+    in-out property <[string]> automation-brain-model-values: [];
+    in-out property <[string]> automation-speech-model-labels: [];
+    in-out property <[string]> automation-speech-model-values: [];
     in-out property <bool> automation-voice-auto-submit: true;
-    in-out property <bool> automation-confirm-every-step: false;
+    in-out property <bool> automation-full-duplex: true;
+    in-out property <bool> automation-voice-reply: false;
     in-out property <bool> automation-pause-on-user-input: true;
     in-out property <bool> automation-hide-bar: true;
     in-out property <string> automation-max-model-calls: "40";
@@ -2464,8 +2473,16 @@ export component MainWindow inherits Window {
         // ---- 自动化（Dive）----
         automation-enabled <=> root.automation-enabled;
         automation-hotkey <=> root.automation-hotkey;
+        automation-brain-model <=> root.automation-brain-model;
+        automation-speech-model <=> root.automation-speech-model;
+        automation-execution-mode <=> root.automation-execution-mode;
+        automation-brain-model-labels: root.automation-brain-model-labels;
+        automation-brain-model-values: root.automation-brain-model-values;
+        automation-speech-model-labels: root.automation-speech-model-labels;
+        automation-speech-model-values: root.automation-speech-model-values;
         automation-voice-auto-submit <=> root.automation-voice-auto-submit;
-        automation-confirm-every-step <=> root.automation-confirm-every-step;
+        automation-full-duplex <=> root.automation-full-duplex;
+        automation-voice-reply <=> root.automation-voice-reply;
         automation-pause-on-user-input <=> root.automation-pause-on-user-input;
         automation-hide-bar <=> root.automation-hide-bar;
         automation-max-model-calls <=> root.automation-max-model-calls;

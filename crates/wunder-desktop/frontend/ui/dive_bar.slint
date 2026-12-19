@@ -9,7 +9,7 @@ export component DiveBar inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
-    title: "Dive";
+    title: "Corrupt";
 
     in-out property <string> draft: "";
     in-out property <string> phase: "idle";
@@ -21,6 +21,9 @@ export component DiveBar inherits Window {
     in-out property <bool> approval-visible: false;
     in-out property <int> elapsed-seconds: 0;
     in-out property <bool> recording: false;
+    // 全双工：持续监听期间允许在任务执行中输入/用语音打断。
+    in-out property <bool> full-duplex: false;
+    in-out property <bool> voice-paused: false;
 
     callback submit(string);
     callback toggle-mic();
@@ -118,7 +121,9 @@ export component DiveBar inherits Window {
                             font-size: Theme.font-sm;
                             color: Theme.text;
                             vertical-alignment: center;
-                            enabled: root.phase != "running" && root.phase != "listening" && root.phase != "transcribing";
+                            enabled: root.phase != "listening"
+                                && root.phase != "transcribing"
+                                && (root.phase != "running" || root.full-duplex);
                             // 回车走 Slint 的 accepted；key-pressed 返回 reject
                             // 会拦掉字符输入，因此 Esc 交由窗口级处理。
                             accepted => { root.submit(root.draft); }
@@ -131,8 +136,8 @@ export component DiveBar inherits Window {
                     height: 34px;
                     icon: @image-url("../assets/icons/lc-mic.svg");
                     label: root.recording ? I18n.dive_stop : I18n.dive_mic;
-                    enabled: root.phase != "running" && root.phase != "transcribing";
-                    pulse: root.recording;
+                    enabled: (root.phase != "running" && root.phase != "transcribing") || root.full-duplex;
+                    pulse: root.recording || (root.full-duplex && !root.voice-paused);
                     clicked => { root.toggle-mic(); }
                 }
                 Action {
@@ -141,7 +146,7 @@ export component DiveBar inherits Window {
                     show-label: true;
                     primary: true;
                     label: I18n.dive_send;
-                    enabled: root.phase != "running" && root.draft != "";
+                    enabled: root.draft != "" && (root.phase != "running" || root.full-duplex);
                     clicked => { root.submit(root.draft); }
                 }
                 Action {

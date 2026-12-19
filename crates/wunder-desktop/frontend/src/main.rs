@@ -2,7 +2,11 @@
 
 slint::include_modules!();
 mod agent_editor;
+mod alsa_devices;
 mod audio_recording;
+mod audio_playback;
+mod audio_stream;
+mod voice_duplex;
 pub(crate) mod avatar_assets;
 mod avatar_ui;
 mod backup_ui;
@@ -66,6 +70,8 @@ mod shutdown;
 mod sidebar_context;
 mod single_instance;
 mod dive;
+mod dive_cursor;
+mod dive_hud;
 mod smoke;
 mod subagent_detail;
 mod subagent_dock;
@@ -1491,13 +1497,36 @@ fn install_slint_platform() -> Result<(), Box<dyn std::error::Error>> {
                     // Dive 输入条：无边框、置顶（窗口自身属性）、不进任务栏。
                     // 与提示窗不同，输入条需要正常获得键盘焦点以便直接打字。
                     let attributes = attributes
-                        .with_title("Dive")
+                        .with_title("Corrupt")
                         .with_decorations(false)
                         .with_resizable(false);
                     #[cfg(windows)]
                     {
                         use winit::platform::windows::WindowAttributesExtWindows as _;
                         return attributes.with_skip_taskbar(true);
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        use winit::platform::x11::WindowAttributesExtX11 as _;
+                        return attributes
+                            .with_x11_window_type(vec![winit::platform::x11::WindowType::Utility]);
+                    }
+                    #[cfg(not(any(windows, target_os = "linux")))]
+                    return attributes;
+                }
+                if crate::dive_hud::take_hud_window() {
+                    // Dive HUD 覆盖层：全屏透明、置顶、不激活、不进任务栏。
+                    let attributes = attributes
+                        .with_title("Corrupt HUD")
+                        .with_decorations(false)
+                        .with_active(false)
+                        .with_resizable(false);
+                    #[cfg(windows)]
+                    {
+                        use winit::platform::windows::WindowAttributesExtWindows as _;
+                        return attributes
+                            .with_skip_taskbar(true)
+                            .with_no_activate(true);
                     }
                     #[cfg(target_os = "linux")]
                     {

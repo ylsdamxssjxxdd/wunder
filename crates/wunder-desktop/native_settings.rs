@@ -102,8 +102,12 @@ pub struct DesktopSettings {
 pub struct AutomationSettings {
     pub enabled: bool,
     pub hotkey: String,
+    pub brain_model: String,
+    pub speech_model: String,
+    pub execution_mode: String,
     pub voice_auto_submit: bool,
-    pub confirm_every_step: bool,
+    pub full_duplex: bool,
+    pub voice_reply: bool,
     pub pause_on_user_input: bool,
     pub hide_bar_while_running: bool,
     pub max_model_calls: usize,
@@ -125,8 +129,12 @@ pub struct AutomationSettings {
 pub struct AutomationEdit<'a> {
     pub enabled: bool,
     pub hotkey: &'a str,
+    pub brain_model: &'a str,
+    pub speech_model: &'a str,
+    pub execution_mode: &'a str,
     pub voice_auto_submit: bool,
-    pub confirm_every_step: bool,
+    pub full_duplex: bool,
+    pub voice_reply: bool,
     pub pause_on_user_input: bool,
     pub hide_bar_while_running: bool,
     pub max_model_calls: &'a str,
@@ -1118,6 +1126,14 @@ impl NativeDesktop {
         let locator_model = edit.locator_model.trim().to_string();
         let ocr_base_url = edit.ocr_base_url.trim().trim_end_matches('/').to_string();
         let ocr_model = edit.ocr_model.trim().to_string();
+        let brain_model = edit.brain_model.trim().to_string();
+        let speech_model = edit.speech_model.trim().to_string();
+        let execution_mode = match edit.execution_mode.trim().to_ascii_lowercase().as_str() {
+            "standard" => "standard",
+            "confirm_all" | "confirm-all" => "confirm_all",
+            "dry_run" | "dry-run" => "dry_run",
+            other => bail!("无效的执行模式：{other}（支持 standard / confirm_all / dry_run）"),
+        };
         if !locator_base_url.is_empty() && !(locator_base_url.starts_with("http://") || locator_base_url.starts_with("https://")) {
             bail!("定位端点必须以 http:// 或 https:// 开头");
         }
@@ -1125,11 +1141,36 @@ impl NativeDesktop {
             bail!("OCR 端点必须以 http:// 或 https:// 开头");
         }
         self.update_settings(|config, _settings| {
+            if !brain_model.is_empty() {
+                let valid = config
+                    .llm
+                    .models
+                    .get(&brain_model)
+                    .is_some_and(|model| wunder_server::llm::is_llm_model(model));
+                if !valid {
+                    bail!("brain 模型不存在或不是对话模型：{brain_model}");
+                }
+            }
+            if !speech_model.is_empty() && !speech_model.eq_ignore_ascii_case("disabled") {
+                let valid = config
+                    .llm
+                    .models
+                    .get(&speech_model)
+                    .is_some_and(|model| wunder_server::llm::is_asr_model(model));
+                if !valid {
+                    bail!("speech 模型不存在或不是语音识别模型：{speech_model}");
+                }
+            }
             let automation = &mut config.tools.automation;
             automation.enabled = edit.enabled;
             automation.hotkey = hotkey;
+            automation.brain_model = brain_model;
+            automation.speech_model = speech_model;
+            automation.execution_mode = execution_mode.to_string();
+            automation.confirm_every_step = execution_mode == "confirm_all";
             automation.voice_auto_submit = edit.voice_auto_submit;
-            automation.confirm_every_step = edit.confirm_every_step;
+            automation.full_duplex = edit.full_duplex;
+            automation.voice_reply = edit.voice_reply;
             automation.pause_on_user_input = edit.pause_on_user_input;
             automation.hide_bar_while_running = edit.hide_bar_while_running;
             automation.max_model_calls = max_model_calls;
@@ -1818,8 +1859,12 @@ fn project_automation(config: &wunder_server::config::AutomationConfig) -> Autom
     AutomationSettings {
         enabled: config.enabled,
         hotkey: config.hotkey.clone(),
+        brain_model: config.brain_model.clone(),
+        speech_model: config.speech_model.clone(),
+        execution_mode: config.effective_execution_mode().to_string(),
         voice_auto_submit: config.voice_auto_submit,
-        confirm_every_step: config.confirm_every_step,
+        full_duplex: config.full_duplex,
+        voice_reply: config.voice_reply,
         pause_on_user_input: config.pause_on_user_input,
         hide_bar_while_running: config.hide_bar_while_running,
         max_model_calls: config.max_model_calls,

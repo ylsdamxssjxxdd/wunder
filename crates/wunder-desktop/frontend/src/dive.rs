@@ -6,7 +6,7 @@
 //! （`AutomationSettings`），由设置页「自动化」分类保存。
 
 use crate::{MainWindow, DiveBar};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +43,12 @@ struct State {
     approval_id: String,
     started: Instant,
     voice: Option<Voice>,
+    duplex: Option<crate::voice_duplex::DuplexVoice>,
+    duplex_failed: bool,
+    duplex_retry_at: Option<Instant>,
+    voice_paused: bool,
+    playback: Option<crate::audio_playback::Playback>,
+    tts_rx: Option<Receiver<Result<Vec<u8>, String>>>,
     last_escape: Option<Instant>,
     #[allow(dead_code)]
     poll: Rc<slint::Timer>,
@@ -70,8 +76,12 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         settings: AutomationSettings {
             enabled: false,
             hotkey: "Ctrl+Shift+Space".into(),
+            brain_model: String::new(),
+            speech_model: String::new(),
+            execution_mode: "standard".into(),
             voice_auto_submit: true,
-            confirm_every_step: false,
+            full_duplex: true,
+            voice_reply: false,
             pause_on_user_input: true,
             hide_bar_while_running: true,
             max_model_calls: 40,
@@ -95,6 +105,12 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         approval_id: String::new(),
         started: Instant::now(),
         voice: None,
+        duplex: None,
+        duplex_failed: false,
+        duplex_retry_at: None,
+        voice_paused: false,
+        playback: None,
+        tts_rx: None,
         last_escape: None,
         poll: poll.clone(),
         status: String::new(),
@@ -143,11 +159,11 @@ fn run_bench(app: &MainWindow) {
             match result {
                 Ok(view) => {
                     app.set_automation_bench_result(view.summary_text.into());
-                    app.set_status("Dive 自测已完成".into());
+                    app.set_status("堕落自测已完成".into());
                 }
                 Err(error) => {
                     app.set_automation_bench_result(format!("自测失败：{error}").into());
-                    app.set_status(format!("Dive 自测失败：{error}").into());
+                    app.set_status(format!("堕落自测失败：{error}").into());
                 }
             }
         });
@@ -160,8 +176,12 @@ fn save_automation(app: &MainWindow) {
     let api = state.borrow().api.clone();
     let enabled = app.get_automation_enabled();
     let hotkey = app.get_automation_hotkey().to_string();
+    let brain_model = app.get_automation_brain_model().to_string();
+    let speech_model = app.get_automation_speech_model().to_string();
+    let execution_mode = app.get_automation_execution_mode().to_string();
     let voice_auto_submit = app.get_automation_voice_auto_submit();
-    let confirm_every_step = app.get_automation_confirm_every_step();
+    let full_duplex = app.get_automation_full_duplex();
+    let voice_reply = app.get_automation_voice_reply();
     let pause_on_user_input = app.get_automation_pause_on_user_input();
     let hide_bar = app.get_automation_hide_bar();
     let max_model_calls = app.get_automation_max_model_calls().to_string();
@@ -181,8 +201,12 @@ fn save_automation(app: &MainWindow) {
         let edit = wunder_desktop::AutomationEdit {
             enabled,
             hotkey: &hotkey,
+            brain_model: &brain_model,
+            speech_model: &speech_model,
+            execution_mode: &execution_mode,
             voice_auto_submit,
-            confirm_every_step,
+            full_duplex,
+            voice_reply,
             pause_on_user_input,
             hide_bar_while_running: hide_bar,
             max_model_calls: &max_model_calls,
@@ -204,11 +228,11 @@ fn save_automation(app: &MainWindow) {
         let _ = weak.upgrade_in_event_loop(move |app| match result {
             Ok(settings) => {
                 crate::native_pages::apply_settings(&app, settings);
-                app.set_status("自动化设置已保存".into());
+                app.set_status("堕落设置已保存".into());
             }
             Err(error) => {
                 app.set_automation_status(format!("保存失败：{error}").into());
-                app.set_status(format!("自动化设置保存失败：{error}").into());
+                app.set_status(format!("堕落设置保存失败：{error}").into());
             }
         });
     });
@@ -218,8 +242,12 @@ fn save_automation(app: &MainWindow) {
 pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_enabled(automation.enabled);
     app.set_automation_hotkey(automation.hotkey.clone().into());
+    app.set_automation_brain_model(automation.brain_model.clone().into());
+    app.set_automation_speech_model(automation.speech_model.clone().into());
+    app.set_automation_execution_mode(automation.execution_mode.clone().into());
     app.set_automation_voice_auto_submit(automation.voice_auto_submit);
-    app.set_automation_confirm_every_step(automation.confirm_every_step);
+    app.set_automation_full_duplex(automation.full_duplex);
+    app.set_automation_voice_reply(automation.voice_reply);
     app.set_automation_pause_on_user_input(automation.pause_on_user_input);
     app.set_automation_hide_bar(automation.hide_bar_while_running);
     app.set_automation_max_model_calls(automation.max_model_calls.to_string().into());
@@ -238,7 +266,51 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_watch_max_clicks(automation.watch_max_clicks.to_string().into());
     let Some(state) = state() else { return };
     state.borrow_mut().settings = automation.clone();
+    state.borrow_mut().duplex_failed = false;
+    state.borrow_mut().duplex_retry_at = None;
+    if !automation.full_duplex
+        || state
+            .borrow()
+            .settings
+            .speech_model
+            .eq_ignore_ascii_case("disabled")
+    {
+        state.borrow_mut().voice_paused = false;
+    }
+    project(&state.borrow());
     refresh_hotkey(app, &state, automation);
+}
+
+/// 把角色路由的模型下拉选项投影到界面：brain 来自 LLM 模型，speech 来自
+/// ASR 模型，并在首项保留「继承默认 / 自动 / 禁用」等内置模式。
+pub fn refresh_role_options(app: &MainWindow) {
+    let i18n = app.global::<crate::I18n>();
+    let brain_default = i18n.get_st_auto_role_brain_default().to_string();
+    let speech_auto = i18n.get_st_auto_role_speech_auto().to_string();
+    let speech_disabled = i18n.get_st_auto_role_speech_disabled().to_string();
+    let mut brain_labels: Vec<slint::SharedString> = vec![brain_default.into()];
+    let mut brain_values: Vec<slint::SharedString> = vec![String::new().into()];
+    let mut speech_labels: Vec<slint::SharedString> =
+        vec![speech_auto.into(), speech_disabled.into()];
+    let mut speech_values: Vec<slint::SharedString> =
+        vec![String::new().into(), "disabled".into()];
+    for item in app.get_models().iter() {
+        if item.disabled {
+            continue;
+        }
+        let key = item.key.to_string();
+        if item.model_type.eq_ignore_ascii_case("llm") {
+            brain_labels.push(key.clone().into());
+            brain_values.push(key.into());
+        } else if item.model_type.eq_ignore_ascii_case("asr") {
+            speech_labels.push(key.clone().into());
+            speech_values.push(key.into());
+        }
+    }
+    app.set_automation_brain_model_labels(crate::native_pages::model_from(brain_labels));
+    app.set_automation_brain_model_values(crate::native_pages::model_from(brain_values));
+    app.set_automation_speech_model_labels(crate::native_pages::model_from(speech_labels));
+    app.set_automation_speech_model_values(crate::native_pages::model_from(speech_values));
 }
 
 fn refresh_hotkey(app: &MainWindow, state: &Rc<RefCell<State>>, automation: &AutomationSettings) {
@@ -278,7 +350,7 @@ pub fn toggle_from_entry(app: &MainWindow) {
     let Some(state) = state() else { return };
     let enabled = state.borrow().settings.enabled;
     if !enabled {
-        app.set_status("请先在 设置 → 自动化 中开启自动化模式".into());
+        app.set_status("请先在 设置 → 堕落 中开启堕落模式".into());
         app.set_settings_open(true);
         app.set_settings_home(false);
         app.set_settings_active_panel(17);
@@ -294,7 +366,7 @@ pub fn toggle_from_entry(app: &MainWindow) {
 fn start_from_settings(app: &MainWindow) {
     let Some(state) = state() else { return };
     if !state.borrow().settings.enabled {
-        app.set_status("请先开启自动化模式".into());
+        app.set_status("请先开启堕落模式".into());
         return;
     }
     if let Some(main) = state.borrow().main.upgrade() {
@@ -332,6 +404,11 @@ fn show_bar(app: &MainWindow, state: &Rc<RefCell<State>>, _from_hotkey: bool) {
         });
     }
     state.borrow_mut().bar_visible = true;
+    state.borrow_mut().duplex_failed = false;
+    state.borrow_mut().duplex_retry_at = None;
+    state.borrow_mut().voice_paused = false;
+    project(&state.borrow());
+    sync_dive_cursor(state);
     if !state.borrow().bar_placed {
         state.borrow_mut().bar_placed = true;
         let weak = bar.as_weak();
@@ -358,6 +435,13 @@ fn hide_bar(state: &Rc<RefCell<State>>) {
         let _ = bar.hide();
     }
     state.borrow_mut().bar_visible = false;
+    if !state.borrow().running {
+        let duplex = state.borrow_mut().duplex.take();
+        if let Some(mut duplex) = duplex {
+            duplex.stop();
+        }
+    }
+    sync_dive_cursor(state);
 }
 
 fn place_top_center(bar: &DiveBar) {
@@ -401,6 +485,51 @@ pub(crate) fn take_bar_window() -> bool {
 fn project(state: &State) {
     let Some(bar) = state.bar.as_ref() else { return };
     bar.set_status_text(state.status.clone().into());
+    bar.set_full_duplex(state.settings.full_duplex);
+    bar.set_voice_paused(state.voice_paused);
+}
+
+/// Dive 模式是否应显示自定义指针：输入条可见或任务执行中都算在 Dive 模式内。
+fn dive_cursor_active(bar_visible: bool, running: bool) -> bool {
+    bar_visible || running
+}
+
+/// 全双工持续监听条件：开关打开、处在 Dive 模式且未手动暂停。
+fn duplex_monitor_enabled(
+    bar_visible: bool,
+    running: bool,
+    full_duplex: bool,
+    paused: bool,
+) -> bool {
+    full_duplex && (bar_visible || running) && !paused
+}
+
+/// 与 `dive_bar.slint` 保持一致：全双工下任务执行中仍可输入/发送以改口，
+/// 半双工下执行期间禁用输入。
+#[cfg(test)]
+fn dive_input_enabled(phase: &str, full_duplex: bool) -> bool {
+    phase != "listening"
+        && phase != "transcribing"
+        && (phase != "running" || full_duplex)
+}
+
+/// 与 `dive_bar.slint` 保持一致：全双工下任务执行中仍可用麦克风暂停/恢复监听。
+#[cfg(test)]
+fn dive_mic_enabled(phase: &str, full_duplex: bool) -> bool {
+    full_duplex || (phase != "running" && phase != "transcribing")
+}
+
+fn sync_dive_cursor(state: &Rc<RefCell<State>>) {
+    let active = {
+        let s = state.borrow();
+        dive_cursor_active(s.bar_visible, s.running)
+    };
+    crate::dive_cursor::set_active(active);
+    if active {
+        crate::dive_hud::show();
+    } else {
+        crate::dive_hud::hide();
+    }
 }
 
 fn wire_bar(bar: &DiveBar, state: &Rc<RefCell<State>>) {
@@ -429,9 +558,13 @@ fn wire_bar(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     let state_ref = state.clone();
     bar.on_quit_dive(move || {
         let Some(bar) = state_ref.borrow().bar.as_ref().map(|b| b.clone_strong()) else { return };
-        stop_current(&bar, &state_ref, "已退出 Dive");
+        stop_current(&bar, &state_ref, "已退出堕落");
         if let Some(voice) = state_ref.borrow_mut().voice.take() {
             voice.stop.store(true, Ordering::Release);
+        }
+        let duplex = state_ref.borrow_mut().duplex.take();
+        if let Some(mut duplex) = duplex {
+            duplex.stop();
         }
         hide_bar(&state_ref);
         if let Some(main) = state_ref.borrow().main.upgrade() {
@@ -530,9 +663,14 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
     };
     if !enabled {
         set_phase(bar, "idle");
-        set_status(bar, "自动化模式未开启，请先在 设置 → 自动化 中启用");
+        set_status(bar, "堕落模式未开启，请先在 设置 → 堕落 中启用");
         return;
     }
+    let playback = state.borrow_mut().playback.take();
+    if let Some(mut playback) = playback {
+        playback.stop();
+    }
+    state.borrow_mut().tts_rx = None;
     let existing_session = state.borrow().session_id.clone();
     let session = match existing_session {
         Some(id) => id,
@@ -543,7 +681,7 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
             }
             Err(error) => {
                 set_phase(bar, "error");
-                set_status(bar, format!("无法创建 Dive 线程：{error}"));
+                set_status(bar, format!("无法创建堕落线程：{error}"));
                 return;
             }
         },
@@ -577,6 +715,7 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
             bar.set_elapsed_seconds(0);
             set_phase(bar, "running");
             set_status(bar, "执行中…");
+            sync_dive_cursor(state);
             let hide = state.borrow().settings.hide_bar_while_running;
             if hide {
                 hide_bar(state);
@@ -616,12 +755,19 @@ fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
         voice.stop.store(true, Ordering::Release);
         bar.set_recording(false);
     }
+    let playback = state.borrow_mut().playback.take();
+    if let Some(mut playback) = playback {
+        playback.stop();
+    }
+    state.borrow_mut().tts_rx = None;
+    crate::dive_hud::clear();
     bar.set_approval_visible(false);
     bar.set_step_text("".into());
     if was_running || bar.get_phase() != "idle" {
         set_phase(bar, "idle");
         set_status(bar, message);
     }
+    sync_dive_cursor(state);
 }
 
 fn decide_approval(bar: &DiveBar, state: &Rc<RefCell<State>>, decision: &str) {
@@ -651,6 +797,31 @@ fn decide_approval(bar: &DiveBar, state: &Rc<RefCell<State>>, decision: &str) {
 }
 
 fn toggle_mic(bar: &DiveBar, state: &Rc<RefCell<State>>) {
+    if state.borrow().settings.full_duplex {
+        let paused = !state.borrow().voice_paused;
+        state.borrow_mut().voice_paused = paused;
+        if paused {
+            // 暂停时释放麦克风设备；恢复后由 tick 重新打开。
+            let duplex = state.borrow_mut().duplex.take();
+            if let Some(mut duplex) = duplex {
+                duplex.stop();
+            }
+        }
+        bar.set_recording(false);
+        bar.set_voice_paused(paused);
+        if !state.borrow().running {
+            set_phase(bar, "idle");
+        }
+        set_status(
+            bar,
+            if paused {
+                "已暂停持续语音监听"
+            } else {
+                "持续监听中…"
+            },
+        );
+        return;
+    }
     if state.borrow().voice.is_some() {
         if let Some(voice) = state.borrow().voice.as_ref() {
             voice.stop.store(true, Ordering::Release);
@@ -663,6 +834,16 @@ fn toggle_mic(bar: &DiveBar, state: &Rc<RefCell<State>>) {
         return;
     }
     let api = state.borrow().api.clone();
+    if state
+        .borrow()
+        .settings
+        .speech_model
+        .eq_ignore_ascii_case("disabled")
+    {
+        set_phase(bar, "idle");
+        set_status(bar, "语音识别已禁用（设置 → 堕落 → speech）");
+        return;
+    }
     if !api.has_asr_model() {
         set_phase(bar, "idle");
         set_status(bar, "未配置语音识别模型，请先在 设置 → 模型 中添加");
@@ -774,7 +955,12 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
             let limit = s.settings.max_model_calls.max(1);
             return s.tool_calls > limit;
         }
-        "tool_result" => {}
+        "tool_result" => {
+            crate::dive_hud::clear();
+        }
+        "dive_hud" => {
+            crate::dive_hud::apply_cue(data);
+        }
         "llm_output_delta" => {
             let delta = data
                 .get("delta")
@@ -837,9 +1023,195 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
     false
 }
 
+fn queue_tts(state: &Rc<RefCell<State>>) {
+    let (enabled, text, api) = {
+        let s = state.borrow();
+        let text: String = s.answer.trim().chars().take(600).collect();
+        (s.settings.voice_reply, text, s.api.clone())
+    };
+    if !enabled || text.trim().is_empty() || !api.has_tts_model() {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.borrow_mut().tts_rx = Some(rx);
+    std::thread::spawn(move || {
+        let result = api.synthesize_speech(text).map_err(|error| error.to_string());
+        let _ = tx.send(result);
+    });
+}
+
+fn tick_tts(bar: &DiveBar, state: &Rc<RefCell<State>>) {
+    let result = {
+        let s = state.borrow();
+        let Some(rx) = s.tts_rx.as_ref() else { return };
+        match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("语音合成线程已退出".to_string()))
+            }
+        }
+    };
+    let Some(result) = result else { return };
+    state.borrow_mut().tts_rx = None;
+    match result {
+        Ok(bytes) => match crate::audio_playback::play_wav(bytes) {
+            Ok(playback) => state.borrow_mut().playback = Some(playback),
+            Err(error) => set_status(bar, format!("语音播报失败：{error}")),
+        },
+        Err(error) => set_status(bar, format!("语音合成失败：{error}")),
+    }
+}
+
+fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
+    let (bar_visible, running, full_duplex, paused) = {
+        let s = state.borrow();
+        (
+            s.bar_visible,
+            s.running,
+            s.settings.full_duplex,
+            s.voice_paused,
+        )
+    };
+    bar.set_full_duplex(full_duplex);
+    bar.set_voice_paused(paused);
+    if !duplex_monitor_enabled(bar_visible, running, full_duplex, paused) {
+        let duplex = state.borrow_mut().duplex.take();
+        if let Some(mut duplex) = duplex {
+            duplex.stop();
+        }
+        return;
+    }
+    let dead = state
+        .borrow()
+        .duplex
+        .as_ref()
+        .is_some_and(|voice| !voice.is_alive());
+    if dead {
+        let duplex = state.borrow_mut().duplex.take();
+        if let Some(mut duplex) = duplex {
+            duplex.stop();
+        }
+        let mut s = state.borrow_mut();
+        s.duplex_failed = true;
+        s.duplex_retry_at = Some(Instant::now() + Duration::from_secs(3));
+        drop(s);
+        set_status(bar, "语音监听已中断，正在重试…");
+    }
+    if state.borrow().duplex.is_none() {
+        if state.borrow().duplex_failed {
+            let retry = state.borrow().duplex_retry_at;
+            if retry.is_none_or(|at| Instant::now() < at) {
+                return;
+            }
+            state.borrow_mut().duplex_failed = false;
+            state.borrow_mut().duplex_retry_at = None;
+        }
+        let (api, speech_disabled) = {
+            let s = state.borrow();
+            (
+                s.api.clone(),
+                s.settings.speech_model.eq_ignore_ascii_case("disabled"),
+            )
+        };
+        if speech_disabled || !api.has_asr_model() {
+            let mut s = state.borrow_mut();
+            s.duplex_failed = true;
+            s.duplex_retry_at = None;
+            drop(s);
+            set_status(
+                bar,
+                if speech_disabled {
+                    "语音识别已禁用（设置 → 堕落 → speech）"
+                } else {
+                    "未配置语音识别模型，请先在 设置 → 模型 中添加"
+                },
+            );
+            return;
+        }
+        match crate::voice_duplex::DuplexVoice::start(api) {
+            Ok(voice) => {
+                state.borrow_mut().duplex = Some(voice);
+                set_status(bar, "持续监听中…");
+            }
+            Err(error) => {
+                let mut s = state.borrow_mut();
+                s.duplex_failed = true;
+                s.duplex_retry_at = Some(Instant::now() + Duration::from_secs(3));
+                drop(s);
+                set_status(bar, format!("语音监听启动失败：{error}"));
+                return;
+            }
+        }
+    }
+    let playback = {
+        let s = state.borrow();
+        s.playback
+            .as_ref()
+            .map(|p| (p.is_playing(), p.level()))
+    };
+    let events = {
+        let mut s = state.borrow_mut();
+        let Some(voice) = s.duplex.as_mut() else { return };
+        voice.poll(playback, false)
+    };
+    for event in events {
+        match event {
+            crate::voice_duplex::DuplexEvent::SpeechOnset => {
+                let playback = state.borrow_mut().playback.take();
+                if let Some(mut playback) = playback {
+                    playback.stop();
+                }
+                // 输入条被自动收起时先召回：持续监听与随后的转写都依赖
+                // Dive 模式保持激活（bar_visible || running）。
+                if !state.borrow().bar_visible {
+                    let main = state.borrow().main.clone();
+                    if let Some(main) = main.upgrade() {
+                        show_bar(&main, state, false);
+                    }
+                }
+                if state.borrow().running {
+                    stop_current(bar, state, "检测到语音，已停止当前任务");
+                    set_status(bar, "正在聆听…");
+                } else {
+                    set_status(bar, "正在聆听…");
+                }
+            }
+            crate::voice_duplex::DuplexEvent::Text(text) => {
+                let trimmed = text.trim().to_string();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                bar.set_draft(trimmed.clone().into());
+                let auto = state.borrow().settings.voice_auto_submit && should_auto_submit(&trimmed);
+                if auto {
+                    if state.borrow().running {
+                        stop_current(bar, state, "正在切换新指令…");
+                    }
+                    start_task(bar, state, trimmed);
+                } else {
+                    set_status(bar, "语音已转写到输入框，可编辑后发送");
+                }
+            }
+            crate::voice_duplex::DuplexEvent::Error(error) => {
+                set_status(bar, format!("语音识别失败：{error}"));
+            }
+        }
+    }
+}
+
 fn tick(state: &Rc<RefCell<State>>) {
     let bar = state.borrow().bar.as_ref().map(|bar| bar.clone_strong());
     let Some(bar) = bar else { return };
+    tick_tts(&bar, state);
+    let playback_done = {
+        let s = state.borrow();
+        s.tts_rx.is_none() && s.playback.as_ref().is_some_and(|p| !p.is_playing())
+    };
+    if playback_done {
+        let _ = state.borrow_mut().playback.take();
+    }
+    tick_duplex(&bar, state);
     let voice_result = state.borrow().voice.as_ref().and_then(|voice| match voice.rx.try_recv() {
         Ok(result) => Some(result),
         Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -913,18 +1285,21 @@ fn tick(state: &Rc<RefCell<State>>) {
                         summary
                     },
                 );
+                queue_tts(state);
             }
             Err(error) => {
                 set_phase(&bar, "error");
                 set_status(&bar, format!("执行失败：{error}"));
             }
         }
+        crate::dive_hud::clear();
         if !state.borrow().bar_visible {
             let main = state.borrow().main.clone();
             if let Some(main) = main.upgrade() {
                 show_bar(&main, state, false);
             }
         }
+        sync_dive_cursor(state);
     }
     if state.borrow().running {
         let elapsed = state.borrow().started.elapsed().as_secs() as i32;
@@ -937,6 +1312,35 @@ mod tests {
     #[test]
     fn dive_requests_disable_thinking() {
         assert_eq!(super::dive_reasoning_effort(), Some("none".to_string()));
+    }
+
+    #[test]
+    fn dive_cursor_tracks_bar_visibility_and_running_task() {
+        assert!(!super::dive_cursor_active(false, false));
+        assert!(super::dive_cursor_active(true, false));
+        assert!(super::dive_cursor_active(false, true));
+        assert!(super::dive_cursor_active(true, true));
+    }
+
+    #[test]
+    fn full_duplex_keeps_listening_and_allows_barge_in_while_running() {
+        use super::{dive_input_enabled, dive_mic_enabled, duplex_monitor_enabled};
+        // 全双工：输入条可见或任务执行中都持续监听，除非手动暂停。
+        assert!(duplex_monitor_enabled(true, false, true, false));
+        assert!(duplex_monitor_enabled(false, true, true, false));
+        assert!(!duplex_monitor_enabled(false, true, true, true));
+        // 执行中仍可输入改口、点击麦克风暂停/恢复。
+        assert!(dive_input_enabled("running", true));
+        assert!(dive_mic_enabled("running", true));
+        // 非全双工（半双工）：执行期间禁用输入与麦克风。
+        assert!(!duplex_monitor_enabled(true, true, false, false));
+        assert!(!dive_input_enabled("running", false));
+        assert!(!dive_mic_enabled("running", false));
+        assert!(dive_input_enabled("idle", false));
+        assert!(dive_mic_enabled("idle", false));
+        // 半双工一次性录音的聆听/识别阶段仍禁用输入。
+        assert!(!dive_input_enabled("listening", false));
+        assert!(!dive_input_enabled("transcribing", false));
     }
 
     use super::should_auto_submit;

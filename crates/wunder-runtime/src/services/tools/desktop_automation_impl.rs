@@ -552,6 +552,37 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
     let control = context.config.tools.desktop_control.clone();
     let automation = context.config.tools.automation.clone();
     let steps = parse_plan_steps(args, automation.max_plan_steps)?;
+    if automation.is_dry_run() {
+        let planned: Vec<Value> = steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                json!({
+                    "index": index,
+                    "action": step.action.action_raw,
+                    "requires_change": step.requires_change,
+                    "expect_title": step.expect_title,
+                    "expect_window_change": step.expect_window_change,
+                    "expect_text": step.expect_text,
+                })
+            })
+            .collect();
+        return Ok(build_model_tool_success(
+            "desktop_plan",
+            "dry_run",
+            format!(
+                "Dry run: planned {} desktop steps; nothing was executed.",
+                steps.len()
+            ),
+            json!({
+                "dry_run": true,
+                "executed_steps": 0,
+                "total_steps": steps.len(),
+                "stop_reason": "dry_run",
+                "planned_steps": planned,
+            }),
+        ));
+    }
     let screen = ScreenContext::detect(&control)?;
     let started_at = Instant::now();
     let mut watch = UserWatch::new(automation.pause_on_user_input);
@@ -617,6 +648,14 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
             }
         }
         let step_started = Instant::now();
+        dc::emit_dive_hud_cue(
+            context,
+            &step.action.action_raw,
+            step.action.bbox.as_ref(),
+            step.action.to_bbox.as_ref(),
+            screen.normalized(),
+            screen.screen_size(),
+        );
         if let Err(error) = execute_action(&step.action, &screen).await {
             stop_reason = "action_failed";
             failed_step = Some(index);
@@ -1152,6 +1191,25 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
             )));
         }
     }
+    if automation.is_dry_run() {
+        return Ok(build_model_tool_success(
+            "desktop_watch_click",
+            "dry_run",
+            format!(
+                "Dry run: would repeatedly click '{}' up to {} times; nothing was clicked.",
+                description, max_clicks
+            ),
+            json!({
+                "dry_run": true,
+                "description": description,
+                "clicks": 0,
+                "max_clicks": max_clicks,
+                "max_ms": max_ms,
+                "interval_ms": interval_ms,
+                "stop_reason": "dry_run",
+            }),
+        ));
+    }
     let started_at = Instant::now();
     let mut watch = UserWatch::new(automation.pause_on_user_input);
     let mut clicks = 0usize;
@@ -1214,6 +1272,20 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
             }
         };
         let (cx, cy) = screen.to_screen(point);
+        let hud_box = region.unwrap_or(dc::BBox {
+            x1: point.0 - 40,
+            y1: point.1 - 40,
+            x2: point.0 + 40,
+            y2: point.1 + 40,
+        });
+        dc::emit_dive_hud_cue(
+            context,
+            "left_click",
+            Some(&hud_box),
+            None,
+            screen.normalized(),
+            screen.screen_size(),
+        );
         if let Err(error) = dc::mouse_click(dc::MouseButton::Left, cx, cy) {
             stop_reason = "action_failed";
             last_error = Some(error.to_string());

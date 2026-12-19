@@ -649,9 +649,75 @@ pub fn desktop_tools_enabled(config: &Config) -> bool {
         && config.tools.desktop_control.enabled
 }
 
+/// Dive 模式下的 HUD 反馈：在动作真正执行前把归一化目标框与点击标记
+/// 通过事件流送给桌面端覆盖层（`dive_hud` 事件）。非 Dive 请求不产生事件。
+pub(crate) fn emit_dive_hud_cue(
+    context: &ToolContext<'_>,
+    action: &str,
+    bbox: Option<&BBox>,
+    to_bbox: Option<&BBox>,
+    norm: (i32, i32),
+    screen: (i32, i32),
+) {
+    if !crate::services::dive::is_dive_request(context.request_config_overrides) {
+        return;
+    }
+    let Some(emitter) = context.event_emitter.as_ref() else {
+        return;
+    };
+    let corners = |b: &BBox| {
+        let (x1, x2) = if b.x1 <= b.x2 {
+            (b.x1, b.x2)
+        } else {
+            (b.x2, b.x1)
+        };
+        let (y1, y2) = if b.y1 <= b.y2 {
+            (b.y1, b.y2)
+        } else {
+            (b.y2, b.y1)
+        };
+        json!([x1, y1, x2, y2])
+    };
+    let Some(bbox_json) = bbox.map(corners) else {
+        return;
+    };
+    let ripple = matches!(
+        action,
+        "left_click" | "left_double_click" | "right_click" | "middle_click" | "type_text"
+            | "drag_drop"
+    );
+    let mut data = json!({
+        "kind": "cue",
+        "action": action,
+        "bbox": bbox_json,
+        "ripple": ripple,
+        "norm": [norm.0, norm.1],
+        "screen": [screen.0, screen.1],
+    });
+    if let Some(to) = to_bbox {
+        data["to_bbox"] = corners(to);
+    }
+    emitter.emit("dive_hud", data);
+}
+
 pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
     ensure_desktop_enabled(context.config)?;
     let payload = parse_desktop_control_args(args)?;
+    if context.config.tools.automation.is_dry_run() {
+        return Ok(build_model_tool_success(
+            "desktop_control",
+            "dry_run",
+            format!(
+                "Dry run: would perform desktop action {}. No input was sent.",
+                payload.action_raw
+            ),
+            json!({
+                "action": payload.action_raw,
+                "action_applied": false,
+                "dry_run": true,
+            }),
+        ));
+    }
     let started_at = Instant::now();
     let config = context.config.tools.desktop_control.clone();
 
@@ -702,6 +768,16 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
     };
     let wait_action = matches!(payload.action, DesktopAction::Wait);
     let wait_ms = payload.delay_ms.min(MAX_WAIT_MS);
+    if !wait_action {
+        emit_dive_hud_cue(
+            context,
+            &payload.action_raw,
+            payload.bbox.as_ref(),
+            payload.to_bbox.as_ref(),
+            (norm_width, norm_height),
+            (screen_width, screen_height),
+        );
+    }
     if wait_action {
         if wait_ms > 0 {
             sleep(Duration::from_millis(wait_ms)).await;

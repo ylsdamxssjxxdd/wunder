@@ -640,8 +640,17 @@ pub(crate) async fn build_chat_request(
     let agent_approval_mode = agent_record
         .as_ref()
         .map(|record| normalize_agent_approval_mode(Some(record.approval_mode.as_str())));
-    let resolved_approval_mode = request_approval_mode.or(agent_approval_mode);
     let config = state.config_store.get().await;
+    let dive_approval_mode = if dive_mode && config.tools.automation.requires_step_approval() {
+        // Dive 的 confirm_all（decide 本地规则）强制每次桌面控制动作走审批；
+        // 标准模式下继续沿用智能体自身的审批策略。
+        Some("suggest".to_string())
+    } else {
+        None
+    };
+    let resolved_approval_mode = request_approval_mode
+        .or(dive_approval_mode)
+        .or(agent_approval_mode);
     let session_model_override = state
         .workspace
         .load_session_model_override(&user.user_id, &session_id);
@@ -650,6 +659,11 @@ pub(crate) async fn build_chat_request(
         agent_record.as_ref(),
         session_model_override.as_deref(),
     );
+    let selected_model_name = if dive_mode {
+        crate::services::dive::selected_brain_model(&config, selected_model_name)
+    } else {
+        selected_model_name
+    };
     let mut config_override_map = serde_json::Map::new();
     let mut selected_model_overrides = serde_json::Map::new();
     if let Some(mode) = tool_call_mode {

@@ -1498,6 +1498,7 @@ pub(crate) fn apply_settings(app: &MainWindow, settings: DesktopSettings) {
         app,
         settings.models.into_iter().map(to_model_card).collect(),
     );
+    crate::dive::refresh_role_options(&app);
     if !crate::model_editor::has_unsaved(app)
         || !app.get_models().iter().any(|model| model.key == selected)
     {
