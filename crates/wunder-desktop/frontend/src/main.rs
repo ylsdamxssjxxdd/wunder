@@ -2,6 +2,7 @@
 
 slint::include_modules!();
 mod agent_editor;
+#[cfg(target_os = "linux")]
 mod alsa_devices;
 mod audio_recording;
 mod audio_playback;

@@ -200,7 +200,7 @@ mod platform {
                 }
                 let vk = key_to_vk(hotkey.key);
                 const ID: i32 = 0x534B;
-                let ok = unsafe { RegisterHotKey(std::ptr::null_mut(), ID, modifiers, vk) };
+                let ok = unsafe { RegisterHotKey(0, ID, modifiers, vk) };
                 if ok == 0 {
                     let _ = ready_tx.send(Err("RegisterHotKey failed (hotkey may be in use)".into()));
                     return;
@@ -211,7 +211,7 @@ mod platform {
                         break;
                     }
                     let mut message: MSG = unsafe { std::mem::zeroed() };
-                    let has = unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) };
+                    let has = unsafe { PeekMessageW(&mut message, 0, 0, 0, PM_REMOVE) };
                     if has != 0 {
                         if message.message == WM_HOTKEY && message.wParam == ID as usize {
                             handler();
@@ -220,7 +220,7 @@ mod platform {
                         std::thread::sleep(std::time::Duration::from_millis(20));
                     }
                 }
-                unsafe { UnregisterHotKey(std::ptr::null_mut(), ID) };
+                unsafe { UnregisterHotKey(0, ID) };
             })
             .map_err(|error| error.to_string())?;
         ready_rx

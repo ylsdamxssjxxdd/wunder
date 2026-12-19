@@ -211,7 +211,7 @@ mod x11 {
             let source = (xlib.XCreatePixmapFromBitmapData)(
                 display,
                 root,
-                core.as_mut_ptr() as *mut i8,
+                core.as_mut_ptr() as *mut std::os::raw::c_char,
                 width,
                 height,
                 1,
@@ -221,7 +221,7 @@ mod x11 {
             let mask = (xlib.XCreatePixmapFromBitmapData)(
                 display,
                 root,
-                shape.as_mut_ptr() as *mut i8,
+                shape.as_mut_ptr() as *mut std::os::raw::c_char,
                 width,
                 height,
                 1,
