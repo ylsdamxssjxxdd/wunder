@@ -767,6 +767,91 @@ async fn finish_request_success_honours_turn_cancelled_before_commit() {
     );
 }
 
+// 堕落模式只接受工具调用：模型一开始输出正文就断流结束本轮，不等待后续
+// 文本，也不因空回答进入重试/报错路径；本轮必须正常落为 completed 且回答为空。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dive_mode_ends_immediately_when_model_starts_text() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(_request): Json<Value>| {
+            let index = counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                // 第一轮只返回正文（未完流），断流后不允许出现第二次请求。
+                if index > 0 {
+                    return "data: {\"choices\":[{\"delta\":{\"content\":\"extra\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+                }
+                "data: {\"choices\":[{\"delta\":{\"content\":\"无需回复的正文\"}}]}\n\n".to_string()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.server.mode = "cli".into();
+    config.storage.backend = "sqlite".into();
+    config.storage.data_root = root.path().join("data").to_string_lossy().into_owned();
+    config.workspace.root = root.path().join("workspace").to_string_lossy().into_owned();
+    config.llm.default = "fixture-model".into();
+    config.llm.models.insert(
+        "fixture-model".into(),
+        LlmModelConfig {
+            provider: Some("openai_compatible".into()),
+            model: Some("fixture-model".into()),
+            base_url: Some(format!("http://{address}/v1")),
+            max_rounds: Some(4),
+            max_context: Some(131072),
+            stream: Some(true),
+            tool_call_mode: Some("function_call".into()),
+            ..Default::default()
+        },
+    );
+    let store = ConfigStore::new(root.path().join("config.yaml"));
+    store.update(|current| *current = config.clone()).await.unwrap();
+    let state = AppState::new_with_options(
+        store,
+        config,
+        AppStateInitOptions::cli_default().with_start_thread_runtime(false),
+    )
+    .unwrap();
+    let mut request: WunderRequest = serde_json::from_value(json!({
+        "user_id": "fixture-user",
+        "session_id": "fixture-dive-thread",
+        "question": "fixture input",
+        "stream": true,
+        "config_overrides": {"__dive_mode": true}
+    }))
+    .unwrap();
+    request.is_admin = true;
+    let stream = state.kernel.orchestrator.stream(request).await.unwrap();
+    tokio::pin!(stream);
+    let mut final_answer = None;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect("dive turn must finish without waiting for stream end")
+    {
+        let event = event.unwrap();
+        if event.event == "final" {
+            final_answer = event
+                .data
+                .pointer("/data/answer")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+    }
+    assert_eq!(final_answer.as_deref(), Some(""));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let turn = state
+        .storage
+        .list_thread_turns("fixture-user", "fixture-dive-thread", None, 12)
+        .unwrap();
+    assert_eq!(turn[0]["status"], "completed");
+    server.abort();
+}
+
 // D1 修复点（前置闸形态）：停止已受理、取消可见时，finish_request_success
 // 在进入完成提交前直接返回 CANCELLED。
 #[tokio::test]

@@ -1264,7 +1264,10 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
         inquiry_turn_id: None,
         attachments: Vec::new(),
     };
-    let mut session = match state.borrow().session_id.clone() {
+    // 先把旧线程 ID 拷出来再进入 match：match 的临时借用会活到分支结束，
+    // 若在分支里调用 create_dive_session 再借用 state 会触发 RefCell panic。
+    let existing_session = { let s = state.borrow(); s.session_id.clone() };
+    let mut session = match existing_session {
         Some(id) => id,
         None => match create_dive_session(state) {
             Ok(id) => id,
