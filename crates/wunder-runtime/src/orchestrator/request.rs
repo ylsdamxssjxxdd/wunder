@@ -251,6 +251,13 @@ impl Orchestrator {
         self.workspace.scoped_user_id(user_id, agent_id)
     }
 
+    fn dive_mode_prepared(&self, prepared: &PreparedRequest) -> bool {
+        crate::services::dive::is_dive_request(prepared.config_overrides.as_ref())
+            || self
+                .workspace
+                .load_session_dive_mode(&prepared.user_id, &prepared.session_id)
+    }
+
     pub async fn run(&self, request: WunderRequest) -> Result<WunderResponse> {
         let prepared = self.prepare_request(request).await?;
         let language = prepared.language.clone();
@@ -264,6 +271,11 @@ impl Orchestrator {
             prepared.client_message_id.clone(),
         )
         .with_committer(self.committer.clone());
+        let emitter = if self.dive_mode_prepared(&prepared) {
+            emitter.without_text_output()
+        } else {
+            emitter
+        };
         emitter.bind_turn(
             &prepared.thread_turn_id.expect("accepted turn").to_string(),
             prepared.thread_user_round.expect("accepted round"),
@@ -312,6 +324,11 @@ impl Orchestrator {
         );
         let emitter = if suppress_item_deltas {
             emitter.without_item_deltas()
+        } else {
+            emitter
+        };
+        let emitter = if self.dive_mode_prepared(&prepared) {
+            emitter.without_text_output()
         } else {
             emitter
         }

@@ -1,4 +1,5 @@
 use super::{ToolContext, build_model_tool_success};
+use super::desktop_frame_gate;
 use crate::config::{Config, DesktopControlConfig};
 use crate::core::blocking;
 use crate::schemas::ToolSpec;
@@ -13,6 +14,8 @@ use std::time::Instant;
 use tokio::fs;
 use tokio::time::{Duration, sleep};
 use tracing::warn;
+
+mod desktop_zoom;
 
 pub const TOOL_DESKTOP_CONTROL: &str = "桌面控制";
 pub const TOOL_DESKTOP_CONTROL_ALIAS: &str = "desktop_control";
@@ -159,7 +162,8 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
                 "move_mouse",
                 "drag_drop",
                 "annotate",
-                "clear_annotations"
+                "clear_annotations",
+                "zoom"
             ],
             "description": t("tool.spec.desktop_control.args.action")
         },
@@ -285,6 +289,8 @@ pub(crate) enum DesktopAction {
     DragDrop,
     Annotate,
     ClearAnnotations,
+    /// 把最新截图的一块区域放大并叠加坐标刻度，只观察不发送输入。
+    Zoom,
 }
 
 impl DesktopAction {
@@ -309,6 +315,7 @@ impl DesktopAction {
             "drag_drop" => Some(Self::DragDrop),
             "annotate" => Some(Self::Annotate),
             "clear_annotations" => Some(Self::ClearAnnotations),
+            "zoom" => Some(Self::Zoom),
             _ => None,
         }
     }
@@ -336,6 +343,7 @@ const DESKTOP_ACTION_NAMES: &[&str] = &[
     "drag_drop",
     "annotate",
     "clear_annotations",
+    "zoom",
 ];
 
 /// Top-level fields each action accepts. Single source of truth for both
@@ -1310,6 +1318,112 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             }),
         ));
     }
+    // zoom 只观察不发送输入：放大最新截图的一块区域并叠加原截图像素刻度，
+    // 小目标在放大图里量出精确像素 bbox 后，再用同一个坐标系去点击。
+    if payload.action == DesktopAction::Zoom {
+        let norm = (norm_width, norm_height);
+        let (full, settled_ms, stable, change_ratio) = capture_stable_screenshot(
+            &config,
+            false,
+            Some((screen_width, screen_height)),
+            norm,
+        )
+        .await?;
+        let bbox = payload.bbox.as_ref().ok_or_else(|| {
+            anyhow!(crate::i18n::prompt_t(
+                "tool.desktop_control.bbox_required"
+            ))
+        })?;
+        let plan = desktop_zoom::plan_zoom(bbox, norm_width, norm_height)?;
+        let full_path = full.path.clone();
+        let temp_dir = resolve_temp_dir()?.join("desktop_control");
+        let zoom_file = blocking::run_cpu(
+            "desktop_zoom_render",
+            move || -> Result<(PathBuf, usize)> {
+                let source = image::open(&full_path)
+                    .map_err(|err| anyhow!(format!("open screenshot failed: {err}")))?
+                    .to_rgba8();
+                let rgba = desktop_zoom::render_zoom_rgba(&source, &plan)?;
+                let png = encode_png(&rgba, plan.out_width, plan.out_height)?;
+                let path = crate::services::workspace_temp::write_sequenced_file(
+                    &temp_dir,
+                    "desktop_shot_",
+                    "png",
+                    &png,
+                )
+                .map_err(|err| anyhow!(format!("write screenshot failed: {err}")))?;
+                Ok((path, png.len()))
+            },
+        )
+        .await?;
+        let _ = fs::remove_file(&full.path).await;
+        let (zoom_path, size_bytes) = zoom_file;
+        let filename = zoom_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| anyhow!("write screenshot failed: invalid name"))?
+            .to_string();
+        let download_url = format!("/wunder/temp_dir/download?filename=desktop_control/{filename}");
+        let screenshot = DesktopScreenshot {
+            path: zoom_path,
+            download_url,
+            norm_width,
+            norm_height,
+            size_bytes,
+            signature: full.signature,
+        };
+        cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
+        persist_screenshot_to_user_container(context, &screenshot).await;
+        let followup_prompt = crate::i18n::prompt_t_with_params(
+            "tool.desktop_control.followup_prompt_zoom",
+            &std::collections::HashMap::from([
+                ("screen_w".to_string(), norm_width.to_string()),
+                ("screen_h".to_string(), norm_height.to_string()),
+                ("x1".to_string(), plan.x1.to_string()),
+                ("y1".to_string(), plan.y1.to_string()),
+                ("x2".to_string(), plan.x2.to_string()),
+                ("y2".to_string(), plan.y2.to_string()),
+                ("scale".to_string(), plan.scale.to_string()),
+                ("out_w".to_string(), plan.out_width.to_string()),
+                ("out_h".to_string(), plan.out_height.to_string()),
+            ]),
+        );
+        let mut data = json!({
+            "action": payload.action_raw,
+            "action_applied": true,
+            "observation_stable": stable,
+            "observation_settled_ms": settled_ms,
+            "normalized_width": norm_width,
+            "normalized_height": norm_height,
+            "zoom": {
+                "region": [plan.x1, plan.y1, plan.x2, plan.y2],
+                "scale": plan.scale,
+                "grid_step": plan.grid_step,
+                "image_size": [plan.out_width, plan.out_height],
+                "ruler_margins": [desktop_zoom::RULER_LEFT, desktop_zoom::RULER_TOP],
+            },
+            "screenshot_path": screenshot.path.to_string_lossy().to_string(),
+            "screenshot_artifact": {
+                "id": screenshot.download_url,
+                "mime": "image/png",
+                "bytes": screenshot.size_bytes,
+            },
+            "followup_prompt": followup_prompt,
+        });
+        if !stable {
+            data["observation_change_ratio"] =
+                json!((change_ratio * 1000.0).round() / 1000.0);
+        }
+        return Ok(build_model_tool_success(
+            "desktop_control",
+            "completed",
+            format!(
+                "Zoomed region x {}..{}, y {}..{} by {}x (image {}x{}); read the target bbox from the ruler.",
+                plan.x1, plan.x2, plan.y1, plan.y2, plan.scale, plan.out_width, plan.out_height
+            ),
+            data,
+        ));
+    }
     let screen_max_x = (screen_width - 1).max(0);
     let screen_max_y = (screen_height - 1).max(0);
     let (cx, cy) = match payload.bbox.as_ref() {
@@ -1435,6 +1549,8 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
         }
         // Handled above, before any screenshot or native input is involved.
         DesktopAction::Annotate | DesktopAction::ClearAnnotations => {}
+        // Handled above: zoom returns a magnified crop and never reaches input.
+        DesktopAction::Zoom => {}
     }
 
     // Even an explicit wait may end while the application is still updating.
@@ -1470,29 +1586,70 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
         }
     };
     let elapsed_ms = started_at.elapsed().as_millis() as u64;
-    let (summary, prompt) = match screenshot.as_ref() {
-        Some(_) => {
-            let prompt_key = if !observation_stable {
-                "tool.desktop_control.followup_prompt_unsettled"
-            } else if wait_action {
-                "tool.desktop_control.followup_prompt_wait"
-            } else {
-                "tool.desktop_control.followup_prompt"
-            };
-            let summary = if wait_action {
-                format!("Waited {wait_ms}ms and captured a desktop screenshot.")
-            } else {
-                format!("Completed desktop action {}.", payload.action_raw)
-            };
-            (summary, crate::i18n::prompt_t(prompt_key))
+    // 变化帧门控：与上一张已发给模型的截图比较。输入类动作即便画面差异很小
+    // 也可能改变控件状态（勾选框、开关、焦点），不能对模型说“没变”，所以
+    // 一律附上新截图；纯观察的 wait 在画面未变时省掉附图，只报告
+    // observation_id 与 frame_unchanged，避免在长会话里堆积重复截图。
+    let gate_os = active_window_snapshot();
+    let mut observation_id: Option<u64> = None;
+    let mut frame_unchanged = false;
+    let mut change_reason: Option<String> = None;
+    let mut dirty_rect_px: Option<[i32; 4]> = None;
+    if let Some(shot) = screenshot.as_ref() {
+        let delta = desktop_frame_gate::observe(&context.session_id, &shot.signature, &gate_os);
+        change_reason = Some(delta.reason.as_str().to_string());
+        dirty_rect_px = delta
+            .dirty_rect
+            .map(|rect| scale_dirty_rect(rect, norm_width, norm_height));
+        let (attach, id) =
+            observation_attachment(wait_action, delta.send_frame, delta.observation_id);
+        observation_id = Some(id);
+        if attach {
+            // 输入类动作持续附图时，门控编号也要随实际附图递增，保持
+            // observation_id 与模型见过的帧一一对应。
+            desktop_frame_gate::mark_sent(&context.session_id, id, &shot.signature, &gate_os);
+        } else {
+            frame_unchanged = true;
+            // 未变化的帧既不入上下文也不留在临时目录。
+            let _ = fs::remove_file(&shot.path).await;
         }
-        None => (
-            format!(
-                "Desktop action {} was applied, but the screenshot failed.",
-                payload.action_raw
+    }
+    let (summary, prompt) = if frame_unchanged {
+        (
+            format!("Waited {wait_ms}ms: the screen is unchanged."),
+            crate::i18n::prompt_t_with_params(
+                "tool.desktop_control.frame_unchanged",
+                &std::collections::HashMap::from([(
+                    "observation_id".to_string(),
+                    observation_id.unwrap_or(0).to_string(),
+                )]),
             ),
-            crate::i18n::prompt_t("tool.desktop_control.followup_prompt_no_frame"),
-        ),
+        )
+    } else {
+        match screenshot.as_ref() {
+            Some(_) => {
+                let prompt_key = if !observation_stable {
+                    "tool.desktop_control.followup_prompt_unsettled"
+                } else if wait_action {
+                    "tool.desktop_control.followup_prompt_wait"
+                } else {
+                    "tool.desktop_control.followup_prompt"
+                };
+                let summary = if wait_action {
+                    format!("Waited {wait_ms}ms and captured a desktop screenshot.")
+                } else {
+                    format!("Completed desktop action {}.", payload.action_raw)
+                };
+                (summary, crate::i18n::prompt_t(prompt_key))
+            }
+            None => (
+                format!(
+                    "Desktop action {} was applied, but the screenshot failed.",
+                    payload.action_raw
+                ),
+                crate::i18n::prompt_t("tool.desktop_control.followup_prompt_no_frame"),
+            ),
+        }
     };
     let mut data = json!({
         "action": payload.action_raw,
@@ -1503,6 +1660,18 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
         "normalized_height": norm_height,
         "elapsed_ms": elapsed_ms,
     });
+    if let Some(id) = observation_id {
+        data["observation_id"] = json!(id);
+    }
+    if let Some(reason) = change_reason {
+        data["change_reason"] = json!(reason);
+    }
+    if frame_unchanged {
+        data["frame_unchanged"] = json!(true);
+    }
+    if let Some(rect) = dirty_rect_px {
+        data["dirty_rect"] = json!(rect);
+    }
     if !observation_stable {
         // Tell the model how much actually moved: a caret flicker and a busy
         // progress bar both land here, but only one of them is worth a retry.
@@ -1515,24 +1684,30 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
         // this tool result: the recovery instruction has to travel inside it.
         data["next_step"] = json!(prompt);
     }
-    if let Some(screenshot) = screenshot.as_ref() {
-        // Intermediate stability probes have already been discarded. The model
-        // receives only this latest post-action frame: the preceding frame
-        // doubles vision context while making ordinary visual differences look
-        // like an unconfirmed action result.
-        cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
-        persist_screenshot_to_user_container(context, screenshot).await;
-        data["screenshot_path"] = json!(screenshot.path.to_string_lossy().to_string());
-        data["screenshot_artifact"] = json!({
-            "id": screenshot.download_url,
-            "mime": "image/png",
-            "bytes": screenshot.size_bytes,
-        });
-        data["followup_prompt"] = json!(build_followup_prompt(
-            prompt.clone(),
-            screenshot.norm_width,
-            screenshot.norm_height,
-        ));
+    if frame_unchanged {
+        // 没有附图就没有 follow-up 消息，未变化的说明要随工具结果一起带给模型。
+        data["next_step"] = json!(prompt);
+    }
+    if !frame_unchanged {
+        if let Some(screenshot) = screenshot.as_ref() {
+            // Intermediate stability probes have already been discarded. The
+            // model receives only this latest post-action frame: the preceding
+            // frame doubles vision context while making ordinary visual
+            // differences look like an unconfirmed action result.
+            cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
+            persist_screenshot_to_user_container(context, screenshot).await;
+            data["screenshot_path"] = json!(screenshot.path.to_string_lossy().to_string());
+            data["screenshot_artifact"] = json!({
+                "id": screenshot.download_url,
+                "mime": "image/png",
+                "bytes": screenshot.size_bytes,
+            });
+            data["followup_prompt"] = json!(build_followup_prompt(
+                prompt.clone(),
+                screenshot.norm_width,
+                screenshot.norm_height,
+            ));
+        }
     }
     Ok(build_model_tool_success(
         "desktop_control",
@@ -1883,10 +2058,37 @@ fn ensure_desktop_enabled(config: &Config) -> Result<()> {
     )))
 }
 
+/// 决定本次观测是否附图：发送输入的动作始终附图（像素差异很小也可能是
+/// 勾选框、开关等控件状态变化）；纯观察的 wait 在门控判定未变化时省掉
+/// 附图，并把同一 observation_id 继续交给模型引用旧截图。
+pub(crate) fn observation_attachment(
+    wait_action: bool,
+    send_frame: bool,
+    observation_id: u64,
+) -> (bool, u64) {
+    match (wait_action, send_frame) {
+        (_, true) => (true, observation_id),
+        (true, false) => (false, observation_id),
+        (false, false) => (true, observation_id + 1),
+    }
+}
+
+/// 变化帧门控输出的脏矩形是 0..10000 归一化坐标；模型的 bbox 契约是截图
+/// 像素坐标，这里统一换算到最新截图的像素网格，避免同一结果里混用两套坐标。
+pub(crate) fn scale_dirty_rect(rect: [i32; 4], norm_width: i32, norm_height: i32) -> [i32; 4] {
+    let scale = |value: i32, extent: i32| value.clamp(0, 10_000) * extent.max(0) / 10_000;
+    [
+        scale(rect[0], norm_width),
+        scale(rect[1], norm_height),
+        scale(rect[2], norm_width),
+        scale(rect[3], norm_height),
+    ]
+}
+
 pub(crate) fn build_followup_prompt(base: String, norm_width: i32, norm_height: i32) -> String {
     if norm_width > 0 && norm_height > 0 {
         format!(
-            "{base} The attached screenshot is exactly {norm_width}x{norm_height} pixels. Locate targets on a 0-1000 grid, then convert to this screenshot's pixels: x_px = x/1000*{norm_width}, y_px = y/1000*{norm_height}; pass the pixel bbox, never raw 0-1000 values."
+            "{base} The attached screenshot is exactly {norm_width}x{norm_height} pixels. Locate targets on a 0-1000 grid, then convert to this screenshot's pixels: x_px = x/1000*{norm_width}, y_px = y/1000*{norm_height}; pass the pixel bbox, never raw 0-1000 values. For a small target (roughly under 40 px, such as a tray icon or toolbar button), call action=zoom with a rough bbox first and read the exact pixel box off the zoomed ruler instead of guessing from the full frame."
         )
     } else {
         base
@@ -4998,6 +5200,24 @@ mod tests {
     }
 
     #[test]
+    fn zoom_requires_a_region_and_accepts_only_bbox() {
+        let payload = parse_desktop_control_args(&json!({
+            "action": "zoom",
+            "bbox": [1580, 0, 1620, 28]
+        }))
+        .expect("parse zoom");
+        assert_eq!(payload.action, DesktopAction::Zoom);
+        assert_eq!(payload.bbox.expect("bbox").center(), (1600, 14));
+        assert!(parse_desktop_control_args(&json!({"action": "zoom"})).is_err());
+        assert!(parse_desktop_control_args(&json!({
+            "action": "zoom",
+            "bbox": [1580, 0, 1620, 28],
+            "delay_ms": 100
+        }))
+        .is_err());
+    }
+
+    #[test]
     fn parse_desktop_control_args_recovers_stringified_bbox_array() {
         let payload = parse_desktop_control_args(&json!({
             "bbox": "[50, 75]",
@@ -5138,6 +5358,37 @@ mod tests {
         assert_eq!(fit_normalized_size(-8, 600, 1000, 1000), (1000, 1000));
     }
 
+    #[test]
+    fn only_unchanged_wait_skips_the_attached_screenshot() {
+        // 等待且画面未变：不附图，沿用原 observation_id 引用旧截图。
+        assert_eq!(observation_attachment(true, false, 3), (false, 3));
+        // 等待但画面变了：附图并使用新的 observation_id。
+        assert_eq!(observation_attachment(true, true, 4), (true, 4));
+        // 输入动作即使门控说未变也必须附图（微小差异也可能是控件状态变化），
+        // 编号随实际附图递增。
+        assert_eq!(observation_attachment(false, false, 4), (true, 5));
+        assert_eq!(observation_attachment(false, true, 5), (true, 5));
+    }
+
+    /// 变化帧门控的脏矩形（0..10000 归一化）交给模型前必须换算成截图
+    /// 像素坐标，和 bbox 用同一套坐标系。
+    #[test]
+    fn dirty_rect_scales_to_screenshot_pixels() {
+        assert_eq!(
+            scale_dirty_rect([0, 0, 10_000, 10_000], 1920, 1080),
+            [0, 0, 1920, 1080]
+        );
+        assert_eq!(
+            scale_dirty_rect([1000, 2000, 3000, 4000], 1920, 1080),
+            [192, 216, 576, 432]
+        );
+        // 越界值钳回 0..10000，不会产出负坐标或超出截图。
+        assert_eq!(
+            scale_dirty_rect([-50, 9000, 20_000, 12_000], 1000, 500),
+            [0, 450, 1000, 500]
+        );
+    }
+
     /// 1080p 桌面使用截图原生像素即坐标（1:1），大屏才等比缩小，小屏不放大；
     /// 坐标映射必须在首尾像素上精确对齐，避免 24px 小图标累积偏移。
     #[test]
@@ -5254,7 +5505,7 @@ mod tests {
         let actions = properties["action"]["enum"]
             .as_array()
             .expect("action enum");
-        assert_eq!(actions.len(), 19);
+        assert_eq!(actions.len(), 20);
         for action in [
             "left_click",
             "scroll_down",
@@ -5265,6 +5516,7 @@ mod tests {
             "drag_drop",
             "annotate",
             "clear_annotations",
+            "zoom",
         ] {
             assert!(actions.iter().any(|value| value == action), "{action}");
         }

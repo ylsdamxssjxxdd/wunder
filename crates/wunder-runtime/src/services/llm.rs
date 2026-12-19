@@ -590,6 +590,25 @@ enum StreamAttempt {
         partial_reasoning: String,
         usage: Option<TokenUsage>,
     },
+    /// Dive 模式只接受工具调用：流里一出现正文增量就主动断开连接并结束本轮。
+    TextAborted {
+        usage: Option<TokenUsage>,
+    },
+}
+
+/// Dive 模式遇到正文增量主动断流后的空响应：不含正文也不含工具调用，
+/// 上层据空工具调用直接结束本轮并进入待命。
+fn text_aborted_response(usage: Option<TokenUsage>) -> LlmResponse {
+    LlmResponse {
+        finish_reason: Some("text_aborted".to_string()),
+        content: String::new(),
+        reasoning: String::new(),
+        usage,
+        tool_calls: None,
+        anthropic_thinking_blocks: None,
+        responses_reasoning: None,
+        recovery: None,
+    }
 }
 
 /// 服务端把整个输出预算耗在思考上、正文为空的信号；恢复重发可以补救，
@@ -1611,7 +1630,51 @@ impl LlmClient {
         &self,
         messages: &[ChatMessage],
         tools: Option<&[Value]>,
+        on_delta: F,
+    ) -> Result<LlmResponse>
+    where
+        F: FnMut(String, String) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        self.stream_complete_with_callback_inner(messages, tools, on_delta, false)
+            .await
+    }
+
+    /// Dive 模式专用：流式正文一出现就断开连接返回空响应，不等待剩余正文
+    /// 生成，立即让上层进入待命。
+    pub async fn stream_complete_with_callback_abort_on_text<F, Fut>(
+        &self,
+        messages: &[ChatMessage],
+        on_delta: F,
+    ) -> Result<LlmResponse>
+    where
+        F: FnMut(String, String) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        self.stream_complete_with_callback_with_tools_abort_on_text(messages, None, on_delta)
+            .await
+    }
+
+    pub async fn stream_complete_with_callback_with_tools_abort_on_text<F, Fut>(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&[Value]>,
+        on_delta: F,
+    ) -> Result<LlmResponse>
+    where
+        F: FnMut(String, String) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        self.stream_complete_with_callback_inner(messages, tools, on_delta, true)
+            .await
+    }
+
+    async fn stream_complete_with_callback_inner<F, Fut>(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&[Value]>,
         mut on_delta: F,
+        abort_on_text: bool,
     ) -> Result<LlmResponse>
     where
         F: FnMut(String, String) -> Fut,
@@ -1622,9 +1685,17 @@ impl LlmClient {
         // 签名思考块，而不是在本地遮蔽增量、干等提供方把剩余思考跑完。
         let budget_tokens = explicit_thinking_token_budget(&self.config);
         let first = self
-            .stream_attempt(messages, tools, &mut on_delta, budget_tokens, true)
+            .stream_attempt(
+                messages,
+                tools,
+                &mut on_delta,
+                budget_tokens,
+                true,
+                abort_on_text,
+            )
             .await?;
         let (partial_reasoning, base_response, base_usage) = match first {
+            StreamAttempt::TextAborted { usage } => return Ok(text_aborted_response(usage)),
             StreamAttempt::Completed(response) => {
                 if !reasoning_consumed_entire_response(&response) {
                     return Ok(response);
@@ -1666,7 +1737,14 @@ impl LlmClient {
             }
         };
         match resend_client
-            .stream_attempt(messages, tools, &mut on_delta, resend_budget, false)
+            .stream_attempt(
+                messages,
+                tools,
+                &mut on_delta,
+                resend_budget,
+                false,
+                abort_on_text,
+            )
             .await
         {
             Ok(StreamAttempt::Completed(response)) => Ok(merge_reasoning_capped_response(
@@ -1675,6 +1753,7 @@ impl LlmClient {
                 response,
                 resend_budget,
             )),
+            Ok(StreamAttempt::TextAborted { usage }) => Ok(text_aborted_response(usage)),
             Ok(StreamAttempt::BudgetAborted { .. }) => {
                 unreachable!("mask-mode attempt never aborts on the thinking budget")
             }
@@ -1691,7 +1770,14 @@ impl LlmClient {
                     self.clone()
                 };
                 let fallback = fallback_client
-                    .stream_attempt(messages, tools, &mut on_delta, budget_tokens, false)
+                    .stream_attempt(
+                        messages,
+                        tools,
+                        &mut on_delta,
+                        budget_tokens,
+                        false,
+                        abort_on_text,
+                    )
                     .await?;
                 match fallback {
                     StreamAttempt::Completed(response) => Ok(merge_reasoning_capped_response(
@@ -1700,6 +1786,7 @@ impl LlmClient {
                         response,
                         budget_tokens,
                     )),
+                    StreamAttempt::TextAborted { usage } => Ok(text_aborted_response(usage)),
                     StreamAttempt::BudgetAborted { .. } => {
                         unreachable!("mask-mode attempt never aborts on the thinking budget")
                     }
@@ -1718,6 +1805,7 @@ impl LlmClient {
         on_delta: &mut F,
         budget_tokens: Option<u32>,
         abort_on_budget: bool,
+        abort_on_text: bool,
     ) -> Result<StreamAttempt>
     where
         F: FnMut(String, String) -> Fut,
@@ -1754,6 +1842,7 @@ impl LlmClient {
                         on_delta,
                         budget_tokens,
                         abort_on_budget,
+                        abort_on_text,
                     ))
                     .await;
                 }
@@ -1767,6 +1856,7 @@ impl LlmClient {
                                 on_delta,
                                 budget_tokens,
                                 abort_on_budget,
+                                abort_on_text,
                             ),
                     )
                     .await;
@@ -1783,6 +1873,7 @@ impl LlmClient {
                         on_delta,
                         budget_tokens,
                         abort_on_budget,
+                        abort_on_text,
                     ))
                     .await;
                 }
@@ -1811,11 +1902,21 @@ impl LlmClient {
             }
             // 思考预算包装层：按增量遮蔽超限思考；断流模式在触顶时向回调注入
             // 提示并置位触发标志，外层读取循环随即丢弃响应流、关闭连接。
+            // Dive 模式额外开启正文断流：收到第一条正文增量就断开连接并结束。
             let tripped = Arc::new(AtomicBool::new(false));
+            let text_tripped = Arc::new(AtomicBool::new(false));
             let mut remaining_tokens = budget_tokens.map(|budget| budget as usize);
             let mut on_budget_delta = {
                 let tripped = Arc::clone(&tripped);
-                move |delta: String, reasoning_delta: String| {
+                let text_tripped = Arc::clone(&text_tripped);
+                move |mut delta: String, mut reasoning_delta: String| {
+                    // 仅空白增量（部分网关的占位换行）不算正文，避免误杀随后到达的工具调用。
+                    let aborting = abort_on_text && !delta.trim().is_empty();
+                    if aborting {
+                        text_tripped.store(true, Ordering::Relaxed);
+                        delta.clear();
+                        reasoning_delta.clear();
+                    }
                     let mut pass_reasoning = reasoning_delta;
                     let mut notice = false;
                     if let Some(remaining) = remaining_tokens.as_mut() {
@@ -1883,6 +1984,9 @@ impl LlmClient {
                         saw_done = true;
                         break;
                     }
+                    if text_tripped.load(Ordering::Relaxed) {
+                        break 'read;
+                    }
                     if tripped.load(Ordering::Relaxed) {
                         break 'read;
                     }
@@ -1891,6 +1995,11 @@ impl LlmClient {
                 if saw_done {
                     break;
                 }
+            }
+
+            if text_tripped.load(Ordering::Relaxed) {
+                // Dive：正文一出现就丢弃响应流关闭连接，不再等待剩余正文。
+                return Ok(StreamAttempt::TextAborted { usage });
             }
 
             if tripped.load(Ordering::Relaxed) && !saw_done {
@@ -1923,6 +2032,12 @@ impl LlmClient {
                     saw_done = true;
                     break;
                 }
+                if text_tripped.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            if text_tripped.load(Ordering::Relaxed) {
+                return Ok(StreamAttempt::TextAborted { usage });
             }
             if tripped.load(Ordering::Relaxed) && !saw_done {
                 return Ok(StreamAttempt::BudgetAborted {
@@ -1946,6 +2061,9 @@ impl LlmClient {
                 .await?
             {
                 saw_done = true;
+            }
+            if text_tripped.load(Ordering::Relaxed) {
+                return Ok(StreamAttempt::TextAborted { usage });
             }
 
             let tool_calls = finalize_stream_tool_calls(&tool_calls_accumulator);
@@ -4892,6 +5010,90 @@ mod tests {
 
         assert_eq!(response.content, "tail");
         assert!(response.reasoning.is_empty());
+    }
+
+    #[tokio::test]
+    async fn abort_on_text_returns_empty_response_without_waiting_for_stream_end() {
+        use axum::body::Body;
+        use axum::http::StatusCode;
+        use axum::response::Response;
+        use axum::routing::post;
+        use axum::Router;
+        use bytes::Bytes;
+        use futures::stream;
+        use tokio::net::TcpListener;
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                let first = Ok::<_, std::convert::Infallible>(Bytes::from_static(
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"\xe6\x88\x91\xe6\x9d\xa5\xe5\xb8\xae\xe4\xbd\xa0\"}}]}\n\n",
+                ));
+                // 模拟提供方仍在生成后续正文：断流后绝不能继续等待。
+                let body = stream::iter(vec![first]).chain(stream::pending());
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(body))
+                    .expect("build sse response")
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve test app");
+        });
+        let config = LlmModelConfig {
+            enable: Some(true),
+            provider: Some("openai_compatible".to_string()),
+            base_url: Some(format!("http://{addr}/v1")),
+            api_key: Some("test-key".to_string()),
+            model: Some("test-model".to_string()),
+            stream: Some(true),
+            model_type: Some("llm".to_string()),
+            ..Default::default()
+        };
+        let client = LlmClient::new(Client::new(), config);
+        let messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: Value::String("hello".to_string()),
+            reasoning_content: None,
+            anthropic_thinking_blocks: None,
+            responses_reasoning: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }];
+        let deltas = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let deltas_for_callback = std::sync::Arc::clone(&deltas);
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.stream_complete_with_callback_abort_on_text(
+                &messages,
+                move |delta, reasoning| {
+                    let deltas = std::sync::Arc::clone(&deltas_for_callback);
+                    async move {
+                        deltas
+                            .lock()
+                            .expect("lock deltas")
+                            .push((delta, reasoning));
+                        Ok(())
+                    }
+                },
+            ),
+        )
+        .await
+        .expect("abort on text must not wait for the rest of the stream")
+        .expect("aborted stream response");
+        assert_eq!(response.finish_reason.as_deref(), Some("text_aborted"));
+        assert!(response.content.is_empty());
+        assert!(response.tool_calls.is_none());
+        assert!(deltas
+            .lock()
+            .expect("lock deltas")
+            .iter()
+            .all(|(delta, reasoning)| delta.is_empty() && reasoning.is_empty()));
     }
 
     #[tokio::test]

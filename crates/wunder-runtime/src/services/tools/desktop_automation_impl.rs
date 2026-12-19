@@ -452,6 +452,11 @@ fn parse_plan_steps(args: &Value, max_steps: usize) -> Result<Vec<PlanStep>> {
             .unwrap_or(false);
         let clean = Value::Object(object);
         let action = dc::parse_desktop_control_args(&clean)?;
+        if action.action == dc::DesktopAction::Zoom {
+            return Err(anyhow!(
+                "zoom cannot run inside a desktop_plan step; call desktop_control action=zoom first, then pass the measured bbox to the plan"
+            ));
+        }
         parsed.push(PlanStep {
             action,
             requires_change,
@@ -536,7 +541,7 @@ async fn execute_action(
         }
         // Plan steps could carry annotate too; the overlay event is emitted by
         // the plan loop before execution, so the action itself is a no-op.
-        dc::DesktopAction::Annotate | dc::DesktopAction::ClearAnnotations => Ok(()),
+        dc::DesktopAction::Annotate | dc::DesktopAction::ClearAnnotations | dc::DesktopAction::Zoom => Ok(()),
     }
 }
 
@@ -792,7 +797,9 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
             "verify": Value::Object(verify_note),
         });
         if let Some(rect) = delta.dirty_rect {
-            result["dirty_rect"] = json!(rect);
+            // 门控脏矩形是 0..10000 归一化坐标，转成截图像素坐标再交给模型。
+            let (norm_w, norm_h) = screen.normalized();
+            result["dirty_rect"] = json!(dc::scale_dirty_rect(rect, norm_w, norm_h));
         }
         step_results.push(result);
         last_fingerprint = Some(fingerprint);

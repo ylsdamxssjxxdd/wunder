@@ -87,7 +87,7 @@ mod disabled {
                         "left_hold", "right_hold", "middle_hold", "left_release",
                         "right_release", "middle_release", "scroll_down", "scroll_up",
                         "press_key", "type_text", "wait", "move_mouse", "drag_drop",
-                        "annotate", "clear_annotations"
+                        "annotate", "clear_annotations", "zoom"
                     ],
                     "description": t("tool.spec.desktop_control.args.action")
                 },

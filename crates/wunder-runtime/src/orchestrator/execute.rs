@@ -1587,6 +1587,16 @@ impl Orchestrator {
                     ));
                 }
                 if planned_calls.is_empty() {
+                    if dive_mode {
+                        // Dive only accepts tool calls. A round with no tool
+                        // call means "nothing more to operate": end the turn
+                        // right here, drop any assistant prose, and skip both
+                        // the empty-output recovery request and final-answer
+                        // persistence.
+                        answer.clear();
+                        stop_reason = Some("model_response".to_string());
+                        break;
+                    }
                     if prepared.skip_tool_calls {
                         answer = content.trim().to_string();
                     } else {
@@ -1675,7 +1685,13 @@ impl Orchestrator {
                     break;
                 }
 
-                let assistant_content = content.clone();
+                // Dive 不接收正文：带工具调用的回合也把助手文本从历史与投影里丢掉，
+                // 只保留工具调用本身，后续请求不再被无意义旁白污染。
+                let assistant_content = if dive_mode {
+                    String::new()
+                } else {
+                    content.clone()
+                };
                 let assistant_reasoning = reasoning.clone();
                 let assistant_history = build_assistant_history_snapshot(
                     tool_calls_payload.as_ref(),
@@ -2842,7 +2858,7 @@ impl Orchestrator {
                 }
             }
 
-            if answer.is_empty() {
+            if answer.is_empty() && !dive_mode {
                 if let Some((content, _)) = last_response.as_ref() {
                     answer = self.resolve_final_answer(content);
                     if !answer.trim().is_empty() {
@@ -2858,12 +2874,14 @@ impl Orchestrator {
                 }
             }
             if reached_max_rounds {
-                answer = build_max_rounds_user_guidance(max_rounds);
+                if !dive_mode {
+                    answer = build_max_rounds_user_guidance(max_rounds);
+                }
                 if stop_reason.is_none() {
                     stop_reason = Some("max_rounds".to_string());
                 }
             }
-            if answer.is_empty() {
+            if answer.is_empty() && !dive_mode {
                 return Err(empty_output_guard.exhausted_error());
             }
 

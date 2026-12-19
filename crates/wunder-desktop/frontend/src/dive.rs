@@ -1778,28 +1778,8 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
         "dive_hud" => {
             crate::dive_hud::apply_event(data);
         }
-        "llm_output_delta" => {
-            let delta = data
-                .get("delta")
-                .or_else(|| data.get("content"))
-                .and_then(|value| value.as_str())
-                .unwrap_or("");
-            if !delta.is_empty() {
-                let mut s = state.borrow_mut();
-                s.answer.push_str(delta);
-                if s.answer.chars().count() > 8000 {
-                    let tail: String = s.answer.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
-                    s.answer = tail;
-                }
-            }
-        }
-        "llm_output" => {
-            if let Some(content) = data.get("content").and_then(|value| value.as_str()) {
-                if !content.trim().is_empty() {
-                    state.borrow_mut().answer = content.to_string();
-                }
-            }
-        }
+        // 堕落模式只接受工具调用，模型正文一律不接收：不累计、不展示、不播报。
+        "llm_output_delta" | "llm_output" => {}
         "approval_request" => {
             let id = data.get("approval_id").and_then(|value| value.as_str()).unwrap_or("");
             if !id.is_empty() {

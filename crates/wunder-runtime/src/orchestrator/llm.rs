@@ -1297,11 +1297,33 @@ impl Orchestrator {
                     }
                 };
                 let fut = async {
+                    // Dive 只接受工具调用：文本协议以外的模型一旦开始输出
+                    // 正文就立即断流结束本轮，不再等剩余正文生成。
+                    let abort_on_text = emitter.suppresses_text_output()
+                        && crate::llm::resolve_tool_call_mode(&effective_config)
+                            != ToolCallMode::ToolCall;
                     if tools.is_some() {
+                        if abort_on_text {
+                            client
+                                .stream_complete_with_callback_with_tools_abort_on_text(
+                                    &chat_messages.messages,
+                                    tools,
+                                    on_delta,
+                                )
+                                .await
+                        } else {
+                            client
+                                .stream_complete_with_callback_with_tools(
+                                    &chat_messages.messages,
+                                    tools,
+                                    on_delta,
+                                )
+                                .await
+                        }
+                    } else if abort_on_text {
                         client
-                            .stream_complete_with_callback_with_tools(
+                            .stream_complete_with_callback_abort_on_text(
                                 &chat_messages.messages,
-                                tools,
                                 on_delta,
                             )
                             .await
