@@ -210,8 +210,10 @@ fn record_windows(stop: Arc<AtomicBool>, silence_ms: u64) -> Result<Vec<u8>, Str
         if pcm.len() >= max_bytes {
             break;
         }
+        // 只清除完成标志，保留 WHDR_PREPARED；清零整个 dwFlags 会让
+        // 下一次 waveInAddBuffer 以 WAVERR_UNPREPARED(34) 失败。
         header.dwBytesRecorded = 0;
-        header.dwFlags = 0;
+        header.dwFlags &= !WHDR_DONE;
         let result = unsafe { waveInAddBuffer(wave, &mut header, header_size) };
         if result != MMSYSERR_NOERROR {
             cleanup(wave, event, &mut header);
