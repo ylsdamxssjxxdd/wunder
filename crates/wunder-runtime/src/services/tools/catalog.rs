@@ -2803,13 +2803,18 @@ mod tests {
             // 的入口，否则列表与详情只能显示占位标题，故上调到 21.7k。
             // 注意：阈值只是护栏。下一次再想上调时，先确认新增文字能否用更短的表述
             // 达到同样效果——这段目录是每个首轮请求的固定成本，也决定前缀缓存的上限。
+            // 桌面计划（desktop_plan）作为单次多步执行入口，需要暴露同屏动作的
+            // 完整字段与边界说明，规格到 3.65k；它是减少往返轮次的确定性信息，
+            // 单个工具上限相应放宽到 4k。
             let largest = rows.first().map(|row| row.0).unwrap_or(0);
             assert!(
-                largest < 2_500,
+                largest < 4_000,
                 "largest model-facing tool spec is {largest} chars in {language}"
             );
+            // 桌面计划（desktop_plan）新增约 1.4k，目录总量到 23.16k，故把默认
+            // 目录预算从 21.7k 上调到 23.5k；它换来的是同屏多步一次完成。
             assert!(
-                total - audio_chars < 21_700,
+                total - audio_chars < 23_500,
                 "default model-facing tool catalogue grew to {} chars in {language}",
                 total - audio_chars
             );
@@ -2958,29 +2963,27 @@ mod tests {
     }
 
     #[test]
-    fn shared_action_definitions_reduce_goal_and_desktop_schema_bytes() {
+    fn desktop_shared_action_definitions_reduce_schema_bytes() {
         let specs = builtin_tool_specs_with_language("en-US");
-        for name in ["goal", "桌面控制"] {
-            let schema = &specs
-                .iter()
-                .find(|spec| spec.name == name)
-                .unwrap_or_else(|| panic!("missing {name} schema"))
-                .input_schema;
-            let compact_bytes = serde_json::to_vec(schema)
-                .expect("serialize compact schema")
-                .len();
-            let expanded_bytes = serde_json::to_vec(&inline_local_definitions(schema))
-                .expect("serialize expanded schema")
-                .len();
-            eprintln!(
-                "{name} schema bytes: compact={compact_bytes}, expanded={expanded_bytes}, saved={}",
-                expanded_bytes.saturating_sub(compact_bytes)
-            );
-            assert!(
-                compact_bytes < expanded_bytes,
-                "{name}: $defs schema should be smaller (compact={compact_bytes}, expanded={expanded_bytes})"
-            );
-        }
+        let schema = &specs
+            .iter()
+            .find(|spec| spec.name == "桌面控制")
+            .expect("missing 桌面控制 schema")
+            .input_schema;
+        let compact_bytes = serde_json::to_vec(schema)
+            .expect("serialize compact schema")
+            .len();
+        let expanded_bytes = serde_json::to_vec(&inline_local_definitions(schema))
+            .expect("serialize expanded schema")
+            .len();
+        eprintln!(
+            "桌面控制 schema bytes: compact={compact_bytes}, expanded={expanded_bytes}, saved={}",
+            expanded_bytes.saturating_sub(compact_bytes)
+        );
+        assert!(
+            compact_bytes < expanded_bytes,
+            "桌面控制: $defs schema should be smaller (compact={compact_bytes}, expanded={expanded_bytes})"
+        );
     }
 
     #[test]
@@ -3885,22 +3888,24 @@ mod tests {
     }
 
     #[test]
-    fn desktop_control_schema_uses_strict_action_variants() {
+    fn desktop_control_schema_is_a_flat_action_object() {
         let spec = builtin_tool_specs_with_language("zh-CN")
             .into_iter()
             .find(|spec| spec.name == "桌面控制")
             .expect("desktop control spec");
-        let variants = spec.input_schema["oneOf"]
+        let schema = &spec.input_schema;
+        assert!(schema["oneOf"].is_null());
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["action"]));
+        let actions = schema["properties"]["action"]["enum"]
             .as_array()
-            .expect("action variants");
-        assert_eq!(variants.len(), 8);
-        let type_text = variants
-            .iter()
-            .find(|item| item["properties"]["action"]["const"] == "type_text")
-            .expect("type text variant");
-        assert_eq!(type_text["additionalProperties"], false);
-        assert!(type_text["properties"]["text"].is_object());
-        assert!(type_text["properties"]["to_bbox"].is_null());
+            .expect("action enum");
+        assert!(actions.iter().any(|value| value == "type_text"));
+        assert!(actions.iter().any(|value| value == "annotate"));
+        let properties = schema["properties"].as_object().expect("properties");
+        assert!(properties["text"].is_object());
+        assert!(properties["to_bbox"].is_object());
+        assert!(properties.get("action").is_some());
     }
 
     #[test]

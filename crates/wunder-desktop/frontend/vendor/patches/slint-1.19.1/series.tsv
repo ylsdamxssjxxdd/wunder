@@ -24,6 +24,8 @@ i-slint-core	i-slint-core/0010-partial_renderer.patch	partial_renderer.rs	modifi
 i-slint-core	i-slint-core/0011-text_selection.patch	text_selection.rs	added
 i-slint-core	i-slint-core/0012-textlayout-sharedparley.patch	textlayout/sharedparley.rs	modified
 i-slint-core	i-slint-core/0013-window.patch	window.rs	modified
+i-slint-core	i-slint-core/0014-system_tray-windows.patch	items/system_tray/windows.rs	modified
+i-slint-core	i-slint-core/0015-system_tray-ksni.patch	items/system_tray/ksni.rs	modified
 i-slint-renderer-software	i-slint-renderer-software/0001-api.patch	api.rs	modified
 i-slint-renderer-software	i-slint-renderer-software/0002-draw_functions.patch	draw_functions.rs	modified
 i-slint-renderer-software	i-slint-renderer-software/0003-fonts.patch	fonts.rs	modified

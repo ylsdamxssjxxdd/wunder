@@ -336,7 +336,7 @@ const SURFACE_RULES: &[SurfaceRule] = &[
             "move_mouse",
             "drag_drop",
         ],
-        drop_fields: &[],
+        drop_fields: &["duration_ms", "to_bbox"],
     },
     SurfaceRule {
         tool: "手机控制",
@@ -346,7 +346,7 @@ const SURFACE_RULES: &[SurfaceRule] = &[
     },
     SurfaceRule {
         tool: "goal",
-        brief_en: "Track the task goal. get reads it; edit/pause/resume/complete/blocked need goal_id + revision from get. Only the user starts a goal; never create one.",
+        brief_en: "Track the task goal. get reads it; edit needs goal_id + revision + objective (optional max_goal_rounds); pause/resume/complete need goal_id + revision; blocked needs goal_id + revision + blocked_reason. Only the user starts a goal; never create one.",
         drop_actions: &[],
         drop_fields: &[],
     },
@@ -752,6 +752,46 @@ mod tests {
     }
 
     #[test]
+    fn desktop_control_prompt_surface_stays_flat_and_hides_dropped_fields() {
+        let spec = crate::tools::catalog::builtin_tool_specs_with_language("en-US")
+            .into_iter()
+            .find(|spec| spec.name == "桌面控制")
+            .expect("desktop control spec");
+        let projected = prompt_tool_spec(&spec);
+        let schema = &projected.input_schema;
+        assert!(schema.get("oneOf").is_none());
+        assert_eq!(schema["required"], json!(["action"]));
+        let properties = schema["properties"].as_object().expect("properties");
+        assert!(properties["action"]["enum"].is_array());
+        assert!(properties.get("bbox").is_some());
+        assert!(properties.get("text").is_some());
+        assert!(!properties.contains_key("duration_ms"));
+        assert!(!properties.contains_key("to_bbox"));
+        let actions = properties["action"]["enum"].as_array().expect("actions");
+        assert!(!actions.iter().any(|value| value == "drag_drop"));
+        assert!(actions.iter().any(|value| value == "annotate"));
+    }
+
+    #[test]
+    fn goal_prompt_surface_stays_flat_and_keeps_required_field_hints() {
+        let spec = crate::services::goal::goal_tool_specs()
+            .into_iter()
+            .next()
+            .expect("goal spec");
+        let projected = prompt_tool_spec(&spec);
+        let schema = &projected.input_schema;
+        assert!(schema.get("oneOf").is_none());
+        assert_eq!(schema["required"], json!(["action"]));
+        let actions = schema["properties"]["action"]["enum"]
+            .as_array()
+            .expect("action enum");
+        assert_eq!(actions.len(), 6);
+        assert!(!actions.iter().any(|value| value == "create"));
+        assert!(projected.description.contains("goal_id"));
+        assert!(projected.description.contains("blocked_reason"));
+    }
+
+    #[test]
     fn briefs_stay_within_a_bounded_length() {
         for rule in SURFACE_RULES {
             if rule.tool == "执行命令" {
@@ -762,8 +802,10 @@ mod tests {
                 "{} lacks an English brief",
                 rule.tool
             );
+            // 桌面控制补充 annotate 等说明后 brief 到 503 chars；这些是模型正确
+            // 调用桌面输入与标注所需的确定性信息，上限相应放宽到 520。
             assert!(
-                rule.brief_en.chars().count() <= 420,
+                rule.brief_en.chars().count() <= 520,
                 "{} English brief grew to {} chars",
                 rule.tool,
                 rule.brief_en.chars().count()

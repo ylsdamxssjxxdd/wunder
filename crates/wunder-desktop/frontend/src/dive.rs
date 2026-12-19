@@ -53,6 +53,11 @@ struct State {
     poll: Rc<slint::Timer>,
     /// 设置页「运行日志」只读投影：有界的最近执行记录（新的在后）。
     logs: Vec<DiveLogRow>,
+    /// Dive 会话当前上下文占用与模型窗口容量（token），用于信息条百分比。
+    context_used: Option<f64>,
+    context_capacity: Option<f64>,
+    /// Dive 会话累计消耗的额度（模型请求次数）。
+    credits: i64,
 }
 
 fn state() -> Option<Rc<RefCell<State>>> {
@@ -112,6 +117,9 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         last_escape: None,
         poll: poll.clone(),
         logs: Vec::new(),
+        context_used: None,
+        context_capacity: None,
+        credits: 0,
     }));
     {
         let state_ref = new_state.clone();
@@ -164,6 +172,8 @@ fn publish_logs(state: &Rc<RefCell<State>>) {
     if let Some(app) = main.upgrade() {
         app.set_dive_logs(ModelRc::new(VecModel::from(rows)));
     }
+    // 顶部输入条跟随最新一条日志一起刷新。
+    project(&state.borrow());
 }
 
 /// 将日志正文压成单行：连续空白/换行折叠为一个空格，界面再按宽度省略。
@@ -324,6 +334,7 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_watch_max_ms(automation.watch_max_ms.to_string().into());
     app.set_automation_watch_max_clicks(automation.watch_max_clicks.to_string().into());
     let Some(state) = state() else { return };
+    let was_enabled = state.borrow().settings.enabled;
     state.borrow_mut().settings = automation.clone();
     state.borrow_mut().duplex_failed = false;
     state.borrow_mut().duplex_retry_at = None;
@@ -337,7 +348,13 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
         state.borrow_mut().voice_paused = false;
     }
     project(&state.borrow());
+    sync_tray_state(&state);
     refresh_hotkey(app, &state, automation);
+    // 首次载入时如果已是堕落模式，或用户在设置页刚刚开启总开关，
+    // 都直接呼出顶部输入条，不必再点一次「启动输入条」。
+    if automation.enabled && !was_enabled && !state.borrow().bar_visible {
+        show_bar(app, &state, false);
+    }
 }
 
 /// 把角色路由的模型下拉选项投影到界面：brain 来自 LLM 模型，speech 来自
@@ -422,6 +439,19 @@ pub fn toggle_from_entry(app: &MainWindow) {
     }
 }
 
+/// 托盘状态项点击：处于堕落模式时直接退出，否则什么都不做（菜单项已置灰）。
+pub fn exit_from_tray(app: &MainWindow) {
+    let Some(state) = state() else { return };
+    if !state.borrow().settings.enabled {
+        return;
+    }
+    if let Some(bar) = state.borrow().bar.as_ref().map(|bar| bar.clone_strong()) {
+        // 与输入条 × 一致：先停掉正在执行的任务/语音，再关总开关。
+        stop_current(&bar, &state, "");
+    }
+    exit_dive_mode(Some(app.clone_strong()), &state);
+}
+
 /// 退出堕落：× 按钮会停掉语音/输入条并把持久化总开关关掉（设置页若开着
 /// 会同步看到开关关闭）；否则设置页仍显示开启、热键也还能把输入条唤回来。
 fn exit_dive_mode(app: Option<MainWindow>, state: &Rc<RefCell<State>>) {
@@ -440,6 +470,7 @@ fn exit_dive_mode(app: Option<MainWindow>, state: &Rc<RefCell<State>>) {
         s.hotkey = None;
         s.hotkey_name.clear();
     }
+    sync_tray_state(state);
     let weak_app = app.as_ref().map(|main| main.as_weak());
     if let Some(main) = app.as_ref() {
         main.set_automation_enabled(false);
@@ -702,9 +733,49 @@ fn shape_bar(bar: &DiveBar) {
 
 fn install_bar_shape_tracking(bar: &DiveBar) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+    use std::cell::Cell;
+    use std::rc::Rc;
     let weak = bar.as_weak();
-    bar.window().on_winit_window_event(move |_window, event| {
+    let over_close_button = Rc::new(Cell::new(false));
+    bar.window().on_winit_window_event(move |window, event| {
         match event {
+            // 输入条未激活时，第一次点击只会用来激活窗口，× 要按两下才生效。
+            // 指针移到右侧关闭按钮上就先把窗口激活，随后的点击直接落到按钮上。
+            winit::event::WindowEvent::CursorMoved { position, .. } => {
+                let scale = window.scale_factor().max(0.001) as f64;
+                let logical_width = window.size().width as f64 / scale;
+                let logical_x = position.x / scale;
+                let logical_y = position.y / scale;
+                // 关闭按钮在右侧：内容区右内边距 10px + 按钮宽 30px，留 6px 余量。
+                let in_close = logical_x >= logical_width - 46.0 && logical_y <= 56.0;
+                if in_close && !over_close_button.replace(true) {
+                    let focused = window
+                        .with_winit_window(|native| native.has_focus())
+                        .unwrap_or(true);
+                    if !focused {
+                        let _ = crate::native_window::restore_and_focus(window);
+                    }
+                } else if !in_close {
+                    over_close_button.set(false);
+                }
+            }
+            winit::event::WindowEvent::CursorLeft { .. } => {
+                over_close_button.set(false);
+            }
+            winit::event::WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                button: winit::event::MouseButton::Left,
+                ..
+            } => {
+                // 输入条重新获得激活后的第一次点击，Slint 的 TouchArea 可能
+                // 只更新焦点而不会触发 clicked；按下时若指针就在 × 上，直接
+                // 走同一条退出流程，保证一下就能关闭堕落模式。
+                if over_close_button.get() {
+                    if let Some(bar) = weak.upgrade() {
+                        bar.invoke_quit_dive();
+                    }
+                }
+            }
             // 状态行/结果卡/确认区出现或消失都会改变窗口高度；region 必须
             // 跟随新的客户区大小，否则圆角只裁到旧轮廓。
             winit::event::WindowEvent::Resized(_) => {
@@ -764,6 +835,108 @@ fn project(state: &State) {
     let Some(bar) = state.bar.as_ref() else { return };
     bar.set_full_duplex(state.settings.full_duplex);
     bar.set_voice_paused(state.voice_paused);
+    bar.set_context_percent(context_percent_text(state).into());
+    bar.set_context_usage(context_usage_ratio(state));
+    bar.set_credits_text(if state.credits > 0 {
+        crate::subagent_dock::format_compact_count(state.credits).into()
+    } else {
+        "".into()
+    });
+    match state.logs.last() {
+        Some(row) => {
+            bar.set_log_visible(true);
+            bar.set_last_log(DiveLogRow {
+                time: row.time.clone(),
+                kind: row.kind.clone(),
+                tone: row.tone,
+                text: row.text.clone(),
+            });
+        }
+        None => bar.set_log_visible(false),
+    }
+}
+
+/// 信息条上的上下文占用百分比；未知时为空串（不显示）。
+fn context_percent_text(state: &State) -> String {
+    match (state.context_used, state.context_capacity) {
+        (Some(used), Some(capacity)) if capacity > 0.0 && used >= 0.0 => {
+            let ratio = (used / capacity).clamp(0.0, 1.0);
+            format!("{}%", (ratio * 100.0).round() as i64)
+        }
+        _ => String::new(),
+    }
+}
+
+fn context_usage_ratio(state: &State) -> f32 {
+    match (state.context_used, state.context_capacity) {
+        (Some(used), Some(capacity)) if capacity > 0.0 && used >= 0.0 => {
+            (used / capacity).clamp(0.0, 1.0) as f32
+        }
+        _ => 0.0,
+    }
+}
+
+/// 额度消耗的推进方式：会话累计值（优先）或单次请求累加。
+#[derive(Debug, PartialEq, Eq)]
+enum CreditUpdate {
+    SessionTotal(i64),
+    Increment(i64),
+}
+
+fn parse_credit_update(event: &serde_json::Value) -> Option<CreditUpdate> {
+    let kind = event.get("event").and_then(|value| value.as_str())?;
+    if kind != "model_request_usage" {
+        return None;
+    }
+    let envelope = event.get("data").unwrap_or(event);
+    let data = envelope.get("data").unwrap_or(envelope);
+    if let Some(total) = data
+        .get("session_request_count")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|value| *value >= 0)
+    {
+        return Some(CreditUpdate::SessionTotal(total));
+    }
+    data.get("request_count")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|value| *value > 0)
+        .map(CreditUpdate::Increment)
+}
+
+/// 从聊天事件里提取 Dive 会话的上下文占用与额度消耗。
+/// 上下文优先读 `context_usage`/`llm_output`/`final` 携带的占用与 max_context；
+/// 额度按 `model_request_usage` 的会话累计请求数（或逐次累加）统计。
+fn update_session_metrics(state: &Rc<RefCell<State>>, event: &serde_json::Value) -> bool {
+    let mut changed = false;
+    let usage = wunder_desktop::NativeContextUsage::from_value(event);
+    let credit = parse_credit_update(event);
+    let mut s = state.borrow_mut();
+    if let Some(used) = usage.used {
+        if s.context_used != Some(used) {
+            s.context_used = Some(used);
+            changed = true;
+        }
+    }
+    if let Some(capacity) = usage.capacity {
+        if s.context_capacity != Some(capacity) {
+            s.context_capacity = Some(capacity);
+            changed = true;
+        }
+    }
+    match credit {
+        Some(CreditUpdate::SessionTotal(total)) => {
+            if total > s.credits {
+                s.credits = total;
+                changed = true;
+            }
+        }
+        Some(CreditUpdate::Increment(count)) => {
+            s.credits += count;
+            changed = true;
+        }
+        None => {}
+    }
+    changed
 }
 
 /// Dive 模式是否应显示自定义指针：输入条可见或任务执行中都算在 Dive 模式内。
@@ -807,6 +980,34 @@ fn sync_dive_cursor(state: &Rc<RefCell<State>>) {
     } else {
         crate::dive_hud::hide();
     }
+    sync_tray_state(state);
+}
+
+/// 托盘状态项取值：0 未开启（灰）、1 已开启（绿）、2 执行中（橙）。
+fn dive_tray_state(enabled: bool, running: bool) -> i32 {
+    if !enabled {
+        0
+    } else if running {
+        2
+    } else {
+        1
+    }
+}
+
+fn sync_tray_state(state: &Rc<RefCell<State>>) {
+    let value = {
+        let s = state.borrow();
+        dive_tray_state(s.settings.enabled, s.running)
+    };
+    crate::tray::set_dive_state(value);
+}
+
+/// 供托盘安装时读取当前状态（尚未载入设置时为未开启）。
+pub fn tray_state() -> i32 {
+    state().map_or(0, |state| {
+        let s = state.borrow();
+        dive_tray_state(s.settings.enabled, s.running)
+    })
 }
 
 fn wire_bar(bar: &DiveBar, state: &Rc<RefCell<State>>) {
@@ -829,11 +1030,10 @@ fn wire_bar(bar: &DiveBar, state: &Rc<RefCell<State>>) {
         stop_current(&bar, &state_ref, "已停止");
     });
     let state_ref = state.clone();
-    bar.on_hide_bar(move || {
-        hide_bar(&state_ref);
-    });
-    let state_ref = state.clone();
     bar.on_quit_dive(move || {
+        if !state_ref.borrow().bar_visible {
+            return;
+        }
         let Some(bar) = state_ref.borrow().bar.as_ref().map(|b| b.clone_strong()) else { return };
         // 状态日志由 exit_dive_mode 统一写一条，这里不再重复记「已退出堕落」。
         stop_current(&bar, &state_ref, "");
@@ -999,7 +1199,14 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
         Err(error) => {
             let message = error.to_string();
             if message.contains("THREAD_IN_USE") || message.contains("会话") {
-                state.borrow_mut().session_id = None;
+                let mut s = state.borrow_mut();
+                s.session_id = None;
+                // 会话已换新：清掉旧会话的上下文与额度读数，等新事件回填。
+                s.context_used = None;
+                s.context_capacity = None;
+                s.credits = 0;
+                drop(s);
+                project(&state.borrow());
             }
             set_phase(bar, "error");
             set_status(bar, format!("发送失败：{message}"));
@@ -1727,6 +1934,9 @@ fn tick(state: &Rc<RefCell<State>>) {
     for event in events {
         match event {
             NativeChatEvent::Event(event) => {
+                if update_session_metrics(state, &event) {
+                    project(&state.borrow());
+                }
                 if handle_event(&bar, state, &event) {
                     hit_limit = true;
                     break;
@@ -1796,6 +2006,65 @@ mod tests {
         assert!(super::dive_cursor_active(true, false));
         assert!(super::dive_cursor_active(false, true));
         assert!(super::dive_cursor_active(true, true));
+    }
+
+    #[test]
+    fn tray_state_matches_dive_mode_and_running_task() {
+        assert_eq!(super::dive_tray_state(false, false), 0);
+        assert_eq!(super::dive_tray_state(false, true), 0);
+        assert_eq!(super::dive_tray_state(true, false), 1);
+        assert_eq!(super::dive_tray_state(true, true), 2);
+    }
+
+    #[test]
+    fn session_metrics_read_context_usage_and_session_credits() {
+        use serde_json::json;
+        // 桌面流里 context_usage 带两层信封：占用与 max_context 都要能读到。
+        let context = json!({
+            "event": "context_usage",
+            "data": {
+                "session_id": "s",
+                "data": {
+                    "context_tokens": 0,
+                    "context_occupancy_tokens": 24000,
+                    "max_context": 96000
+                }
+            }
+        });
+        let usage = wunder_desktop::NativeContextUsage::from_value(&context);
+        assert_eq!(usage.used, Some(24000.0));
+        assert_eq!(usage.capacity, Some(96000.0));
+
+        // 额度消耗优先取会话累计请求数，缺失时才按单次请求累加。
+        let first = json!({
+            "event": "model_request_usage",
+            "data": {
+                "session_id": "s",
+                "data": {"request_count": 1, "session_request_count": 1}
+            }
+        });
+        assert_eq!(
+            super::parse_credit_update(&first),
+            Some(super::CreditUpdate::SessionTotal(1))
+        );
+        let second = json!({
+            "event": "model_request_usage",
+            "data": {"session_id": "s", "data": {"session_request_count": 3}}
+        });
+        assert_eq!(
+            super::parse_credit_update(&second),
+            Some(super::CreditUpdate::SessionTotal(3))
+        );
+        let fallback = json!({
+            "event": "model_request_usage",
+            "data": {"session_id": "s", "data": {"request_count": 1}}
+        });
+        assert_eq!(
+            super::parse_credit_update(&fallback),
+            Some(super::CreditUpdate::Increment(1))
+        );
+        let other = json!({"event": "llm_output_delta", "data": {"delta": "x"}});
+        assert_eq!(super::parse_credit_update(&other), None);
     }
 
     #[test]

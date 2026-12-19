@@ -805,11 +805,6 @@
   "en": "Send"
  },
  {
-  "key": "dive_hide",
-  "zh": "隐藏",
-  "en": "Hide"
- },
- {
   "key": "dive_quit",
   "zh": "退出堕落",
   "en": "Exit Corrupt"
@@ -885,9 +880,19 @@
   "en": "The default model does not declare vision support; switch models or enable it"
  },
  {
-  "key": "tr_dive",
-  "zh": "堕落模式",
-  "en": "Corrupt"
+  "key": "tr_dive_off",
+  "zh": "堕落模式：未开启",
+  "en": "Corrupt mode: off"
+ },
+ {
+  "key": "tr_dive_on",
+  "zh": "堕落模式：已开启",
+  "en": "Corrupt mode: on"
+ },
+ {
+  "key": "tr_dive_running",
+  "zh": "堕落模式：执行中",
+  "en": "Corrupt mode: running"
  },
  {
   "key": "cloud_agent_hint",

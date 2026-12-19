@@ -40,63 +40,75 @@ mod disabled {
     }
 
     pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
-        let description =
-            crate::i18n::t_in_language("tool.spec.desktop_control.description", language);
+        let t = |key: &str| crate::i18n::t_in_language(key, language);
+        let description = t("tool.spec.desktop_control.description");
         let bbox = json!({
             "type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 10000},
             "anyOf": [
                 {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 10000}, "minItems": 2, "maxItems": 2},
                 {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 10000}, "minItems": 4, "maxItems": 4}
-            ]
+            ],
+            "description": t("tool.spec.desktop_control.args.bbox")
         });
-        let branch = |action: Value,
-                      mut properties: serde_json::Map<String, Value>,
-                      required: &[&str]| {
-            properties.insert("action".to_string(), action);
-            json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
-        };
         let reference = |name: &str| json!({"$ref": format!("#/$defs/{name}")});
-        let base = || {
-            let mut properties = serde_json::Map::new();
-            properties.insert("bbox".to_string(), reference("bbox"));
-            properties
-        };
-        let mut scroll = base();
-        scroll.insert("scroll_steps".to_string(), reference("scroll_steps"));
-        let mut press = base();
-        press.insert("key".to_string(), reference("key"));
-        let mut typing = base();
-        typing.insert("text".to_string(), reference("text"));
-        let mut wait = base();
-        wait.insert("delay_ms".to_string(), reference("delay_ms"));
-        let mut move_mouse = base();
-        move_mouse.insert("duration_ms".to_string(), reference("duration_ms"));
-        let mut drag = base();
-        drag.insert("to_bbox".to_string(), reference("bbox"));
-        drag.insert("duration_ms".to_string(), reference("duration_ms"));
-        let mut annotate = serde_json::Map::new();
-        annotate.insert("shapes".to_string(), reference("shapes"));
-        annotate.insert("ttl_ms".to_string(), reference("ttl_ms"));
+        // Same flat action object as the live backend: one root properties map
+        // plus required=["action"], never a top-level oneOf.
+        let input_schema = json!({
+            "type": "object",
+            "$defs": {
+                "bbox": bbox,
+                "scroll_steps": {"type": "integer", "minimum": 1, "maximum": 100, "description": t("tool.spec.desktop_control.args.scroll_steps")},
+                "key": {"type": "string", "minLength": 1, "maxLength": 128, "description": t("tool.spec.desktop_control.args.key")},
+                "text": {"type": "string", "minLength": 1, "maxLength": 16384, "description": t("tool.spec.desktop_control.args.text")},
+                "delay_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "description": t("tool.spec.desktop_control.args.delay_ms")},
+                "duration_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "description": t("tool.spec.desktop_control.args.duration_ms")},
+                "shapes": {
+                    "type": "array", "minItems": 1, "maxItems": 12,
+                    "description": t("tool.spec.desktop_control.args.shapes"),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "shape": {"enum": ["rect", "ellipse", "arrow"], "description": t("tool.spec.desktop_control.args.shape")},
+                            "bbox": reference("bbox"),
+                            "to_bbox": reference("bbox"),
+                            "label": {"type": "string", "minLength": 1, "maxLength": 60, "description": t("tool.spec.desktop_control.args.label")}
+                        },
+                        "required": ["shape", "bbox"],
+                        "additionalProperties": false
+                    }
+                },
+                "ttl_ms": {"type": "integer", "minimum": 1000, "maximum": 30000, "description": t("tool.spec.desktop_control.args.ttl_ms")}
+            },
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "left_click", "left_double_click", "right_click", "middle_click",
+                        "left_hold", "right_hold", "middle_hold", "left_release",
+                        "right_release", "middle_release", "scroll_down", "scroll_up",
+                        "press_key", "type_text", "wait", "move_mouse", "drag_drop",
+                        "annotate", "clear_annotations"
+                    ],
+                    "description": t("tool.spec.desktop_control.args.action")
+                },
+                "bbox": reference("bbox"),
+                "key": reference("key"),
+                "text": reference("text"),
+                "delay_ms": reference("delay_ms"),
+                "duration_ms": reference("duration_ms"),
+                "scroll_steps": reference("scroll_steps"),
+                "to_bbox": reference("bbox"),
+                "shapes": reference("shapes"),
+                "ttl_ms": reference("ttl_ms")
+            },
+            "required": ["action"],
+            "additionalProperties": false
+        });
         ToolSpec {
             name: TOOL_DESKTOP_CONTROL.to_string(),
             title: None,
             description,
-            input_schema: json!({"type":"object","$defs":{
-                "bbox": bbox, "scroll_steps":{"type":"integer","minimum":1,"maximum":100},
-                "key":{"type":"string","minLength":1,"maxLength":128}, "text":{"type":"string","minLength":1,"maxLength":16384},
-                "delay_ms":{"type":"integer","minimum":0,"maximum":30000}, "duration_ms":{"type":"integer","minimum":0,"maximum":30000},
-                "shapes":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"object","properties":{"shape":{"enum":["rect","ellipse","arrow"]},"bbox":reference("bbox"),"to_bbox":reference("bbox"),"label":{"type":"string","minLength":1,"maxLength":60}},"required":["shape","bbox"],"additionalProperties":false}},
-                "ttl_ms":{"type":"integer","minimum":1000,"maximum":30000}
-            },"oneOf":[
-                branch(json!({"enum":["left_click","left_double_click","right_click","middle_click","left_hold","right_hold","middle_hold","left_release","right_release","middle_release"]}), base(), &["action","bbox"]),
-                branch(json!({"enum":["scroll_down","scroll_up"]}), scroll, &["action","bbox"]),
-                branch(json!({"const":"press_key"}), press, &["action","bbox","key"]),
-                branch(json!({"const":"type_text"}), typing, &["action","text"]),
-                branch(json!({"const":"wait"}), wait, &["action","bbox"]),
-                branch(json!({"const":"move_mouse"}), move_mouse, &["action","bbox"]),
-                branch(json!({"const":"drag_drop"}), drag, &["action","bbox","to_bbox"]),
-                branch(json!({"const":"annotate"}), annotate, &["action","shapes"])
-            ]}),
+            input_schema,
         }
     }
 

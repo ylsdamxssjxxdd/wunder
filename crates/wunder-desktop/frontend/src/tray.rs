@@ -62,9 +62,9 @@ pub fn install(app: &MainWindow) {
         }
     });
     let weak = app.as_weak();
-    tray.on_dive_requested(move || {
+    tray.on_dive_exit_requested(move || {
         if let Some(app) = weak.upgrade() {
-            crate::dive::toggle_from_entry(&app);
+            crate::dive::exit_from_tray(&app);
         }
     });
     let weak = app.as_weak();
@@ -102,6 +102,7 @@ pub fn install(app: &MainWindow) {
         crate::shutdown::request_exit();
     });
     TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
+    set_dive_state(crate::dive::tray_state());
 }
 
 /// Match the tray HICON to the shell's notification-area metric. Handing
@@ -200,6 +201,15 @@ pub fn announce(message: &str) {
     slint::Timer::single_shot(std::time::Duration::from_secs(6), move || {
         if let Some(tray) = weak.upgrade() {
             tray.set_tray_tooltip(DEFAULT_TOOLTIP.into());
+        }
+    });
+}
+
+/// 更新托盘菜单里的堕落模式状态项：0 未开启（灰）、1 已开启（绿）、2 执行中（橙）。
+pub fn set_dive_state(state: i32) {
+    TRAY.with(|slot| {
+        if let Some(tray) = slot.borrow().as_ref() {
+            tray.set_dive_state(state);
         }
     });
 }

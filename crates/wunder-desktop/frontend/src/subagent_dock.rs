@@ -219,7 +219,7 @@ fn duration_text(card: &NativeSubagentCard, now_s: f64) -> String {
 }
 
 /// 与云端 `formatCompactCount` 同形：`7` / `1.2k` / `3m`。
-fn format_compact_count(value: i64) -> String {
+pub(crate) fn format_compact_count(value: i64) -> String {
     let count = value.max(0);
     if count < 1_000 {
         return count.to_string();

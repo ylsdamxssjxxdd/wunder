@@ -27,8 +27,8 @@ const MAX_NORMALIZED_COORD: i32 = 10_000;
 const MAX_ANNOTATE_SHAPES: usize = 12;
 const MAX_ANNOTATE_LABEL_CHARS: usize = 60;
 const MIN_ANNOTATE_TTL_MS: u64 = 1_000;
-const MAX_ANNOTATE_TTL_MS: u64 = 30_000;
-const DEFAULT_ANNOTATE_TTL_MS: u64 = 12_000;
+const MAX_ANNOTATE_TTL_MS: u64 = 60_000;
+const DEFAULT_ANNOTATE_TTL_MS: u64 = 20_000;
 const MAX_SCREENSHOT_BYTES: u64 = 8 * 1024 * 1024;
 // Give native menus and window state time to settle before the observation
 // screenshot. The first delay is deliberately bounded; we then compare a
@@ -40,18 +40,13 @@ const OBSERVATION_PROBE_INTERVAL_MS: u64 = 120;
 const OBSERVATION_QUIET_WINDOW_MS: u64 = 320;
 const MAX_OBSERVATION_PROBES: usize = 10;
 const MAX_OBSERVATION_DURATION_MS: u64 = 2_000;
-fn strict_desktop_action_schema(properties: Value, required: &[&str]) -> Value {
-    json!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-        "additionalProperties": false,
-    })
-}
-
-/// One strict action surface for model calls. Each `oneOf` branch exposes only
-/// the fields meaningful to its action group; direct callers are checked again
-/// by [`parse_desktop_control_args`] before native input is sent.
+/// One flat action object for model calls. Shared field types live in `$defs`
+/// so every parameter is declared once with its description instead of being
+/// repeated across nine `oneOf` branches. Keeping the root flat (instead of a
+/// top-level `oneOf` with no root `properties`) is what schema-constrained tool
+/// decoders need to emit real arguments rather than an empty `{}`.
+/// Action-specific requirements and allowed fields are enforced again by
+/// [`parse_desktop_control_args`] before native input is sent.
 pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
     let t = |key: &str| crate::i18n::t_in_language(key, language);
     let bbox = json!({
@@ -63,18 +58,6 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
         ],
         "description": t("tool.spec.desktop_control.args.bbox")
     });
-    let pointer_actions = json!([
-        "left_click",
-        "left_double_click",
-        "right_click",
-        "middle_click",
-        "left_hold",
-        "right_hold",
-        "middle_hold",
-        "left_release",
-        "right_release",
-        "middle_release"
-    ]);
     let mut defs = serde_json::Map::new();
     defs.insert("bbox".to_string(), bbox);
     defs.insert(
@@ -148,50 +131,59 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
         }),
     );
     let reference = |name: &str| json!({"$ref": format!("#/$defs/{name}")});
-    let input_branch =
-        |action: Value, mut fields: serde_json::Map<String, Value>, required: &[&str]| {
-            fields.insert("action".to_string(), action);
-            strict_desktop_action_schema(Value::Object(fields), required)
-        };
-    let base = || {
-        let mut fields = serde_json::Map::new();
-        fields.insert("bbox".to_string(), reference("bbox"));
-        fields
-    };
-    let mut scroll = base();
-    scroll.insert("scroll_steps".to_string(), reference("scroll_steps"));
-    let mut press = base();
-    press.insert("key".to_string(), reference("key"));
-    // bbox stays available but optional: omitting it types into whatever
-    // control already has focus, without a synthetic click that can move the
-    // caret, select existing text or dismiss a menu.
-    let mut typing = base();
-    typing.insert("text".to_string(), reference("text"));
-    let mut wait = base();
-    wait.insert("delay_ms".to_string(), reference("delay_ms"));
-    let mut move_mouse = base();
-    move_mouse.insert("duration_ms".to_string(), reference("duration_ms"));
-    let mut drag = base();
-    drag.insert("to_bbox".to_string(), reference("bbox"));
-    drag.insert("duration_ms".to_string(), reference("duration_ms"));
-    let mut annotate = serde_json::Map::new();
-    annotate.insert("shapes".to_string(), reference("shapes"));
-    annotate.insert("ttl_ms".to_string(), reference("ttl_ms"));
+    // All fields live on one flat object; `parse_desktop_control_args` rejects
+    // fields that do not belong to the selected action.
+    let properties = json!({
+        "action": {
+            "type": "string",
+            "enum": [
+                "left_click",
+                "left_double_click",
+                "right_click",
+                "middle_click",
+                "left_hold",
+                "right_hold",
+                "middle_hold",
+                "left_release",
+                "right_release",
+                "middle_release",
+                "scroll_down",
+                "scroll_up",
+                "press_key",
+                "type_text",
+                "wait",
+                "move_mouse",
+                "drag_drop",
+                "annotate",
+                "clear_annotations"
+            ],
+            "description": t("tool.spec.desktop_control.args.action")
+        },
+        // bbox stays optional: type_text without bbox types into whatever
+        // control already has focus, without a synthetic click that can move the
+        // caret, select existing text or dismiss a menu.
+        "bbox": reference("bbox"),
+        "key": reference("key"),
+        "text": reference("text"),
+        "delay_ms": reference("delay_ms"),
+        "duration_ms": reference("duration_ms"),
+        "scroll_steps": reference("scroll_steps"),
+        "to_bbox": reference("bbox"),
+        "shapes": reference("shapes"),
+        "ttl_ms": reference("ttl_ms")
+    });
 
     ToolSpec {
         name: TOOL_DESKTOP_CONTROL.to_string(),
         title: None,
         description: t("tool.spec.desktop_control.description"),
-        input_schema: json!({"type":"object", "$defs": defs, "oneOf": [
-            input_branch(json!({"enum": pointer_actions}), base(), &["action", "bbox"]),
-            input_branch(json!({"enum": ["scroll_down", "scroll_up"]}), scroll, &["action", "bbox"]),
-            input_branch(json!({"const": "press_key"}), press, &["action", "key"]),
-            input_branch(json!({"const": "type_text"}), typing, &["action", "text"]),
-            input_branch(json!({"const": "wait"}), wait, &["action"]),
-            input_branch(json!({"const": "move_mouse"}), move_mouse, &["action", "bbox"]),
-            input_branch(json!({"const": "drag_drop"}), drag, &["action", "bbox", "to_bbox"]),
-            input_branch(json!({"const": "annotate"}), annotate, &["action", "shapes"])
-        ]}),
+        input_schema: json!({
+            "type": "object",
+            "$defs": defs,
+            "properties": properties,
+            "required": ["action"],
+            "additionalProperties": false
+        }),
     }
 }
 
@@ -288,6 +280,7 @@ pub(crate) enum DesktopAction {
     MoveMouse,
     DragDrop,
     Annotate,
+    ClearAnnotations,
 }
 
 impl DesktopAction {
@@ -311,6 +304,7 @@ impl DesktopAction {
             "move_mouse" => Some(Self::MoveMouse),
             "drag_drop" => Some(Self::DragDrop),
             "annotate" => Some(Self::Annotate),
+            "clear_annotations" => Some(Self::ClearAnnotations),
             _ => None,
         }
     }
@@ -813,6 +807,14 @@ pub(crate) fn emit_dive_hud_cue(
     emitter.emit("dive_hud", data);
 }
 
+/// 清除当前桌面临时标注（`clear_annotations` 动作）。
+pub(crate) fn emit_dive_hud_clear_annotations(context: &ToolContext<'_>) {
+    let Some(emitter) = context.event_emitter.as_ref() else {
+        return;
+    };
+    emitter.emit("dive_hud", json!({ "kind": "clear_annotations" }));
+}
+
 /// 桌面临时标注：把模型要求画出的框、椭圆、箭头与文字通过 `dive_hud`
 /// 事件（`kind=annotate`）送给桌面端覆盖层。普通桌面聊天与 Dive 请求都
 /// 生效（标注是模型主动给用户看的提示，不依赖 Dive 模式）；是否显示由
@@ -958,6 +960,51 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             (norm_width, norm_height),
             (screen_width, screen_height),
         );
+        // 覆盖层在下一个合成帧才上屏；稍等后再截图，让调用方直接看到标注结果。
+        sleep(Duration::from_millis(120)).await;
+        let observation = capture_stable_screenshot(
+            &config,
+            false,
+            Some((screen_width, screen_height)),
+            (norm_width, norm_height),
+        )
+        .await;
+        let mut data = json!({
+            "action": payload.action_raw,
+            "action_applied": true,
+            "annotated": payload.shapes.len(),
+            "ttl_ms": payload.ttl_ms,
+            "normalized_width": norm_width,
+            "normalized_height": norm_height,
+        });
+        match observation {
+            Ok((screenshot, settled_ms, stable, change_ratio)) => {
+                cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
+                persist_screenshot_to_user_container(context, &screenshot).await;
+                data["observation_stable"] = json!(stable);
+                data["observation_settled_ms"] = json!(settled_ms);
+                if !stable {
+                    data["observation_change_ratio"] =
+                        json!((change_ratio * 1000.0).round() / 1000.0);
+                }
+                data["screenshot_path"] =
+                    json!(screenshot.path.to_string_lossy().to_string());
+                data["screenshot_artifact"] = json!({
+                    "id": screenshot.download_url,
+                    "mime": "image/png",
+                    "bytes": screenshot.size_bytes,
+                });
+                data["followup_prompt"] = json!(build_followup_prompt(
+                    crate::i18n::prompt_t("tool.desktop_control.followup_prompt"),
+                    screenshot.norm_width,
+                    screenshot.norm_height,
+                ));
+            }
+            Err(err) => {
+                warn!("desktop observation failed after annotate: {err}");
+                data["observation_error"] = json!(err.to_string());
+            }
+        }
         return Ok(build_model_tool_success(
             "desktop_control",
             "completed",
@@ -966,11 +1013,18 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                 payload.shapes.len(),
                 payload.ttl_ms
             ),
+            data,
+        ));
+    }
+    if payload.action == DesktopAction::ClearAnnotations {
+        emit_dive_hud_clear_annotations(context);
+        return Ok(build_model_tool_success(
+            "desktop_control",
+            "completed",
+            "Cleared temporary desktop annotations.",
             json!({
                 "action": payload.action_raw,
                 "action_applied": true,
-                "annotated": payload.shapes.len(),
-                "ttl_ms": payload.ttl_ms,
                 "normalized_width": norm_width,
                 "normalized_height": norm_height,
             }),
@@ -1100,7 +1154,7 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             mouse_up(MouseButton::Left, to_cx, to_cy)?;
         }
         // Handled above, before any screenshot or native input is involved.
-        DesktopAction::Annotate => {}
+        DesktopAction::Annotate | DesktopAction::ClearAnnotations => {}
     }
 
     // Even an explicit wait may end while the application is still updating.
@@ -1305,6 +1359,7 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
         DesktopAction::MoveMouse => &["bbox", "action", "duration_ms"],
         DesktopAction::DragDrop => &["bbox", "action", "to_bbox", "duration_ms"],
         DesktopAction::Annotate => &["action", "shapes", "ttl_ms"],
+        DesktopAction::ClearAnnotations => &["action"],
         DesktopAction::ScrollDown | DesktopAction::ScrollUp => &["bbox", "action", "scroll_steps"],
         _ => &["bbox", "action"],
     };
@@ -1331,10 +1386,9 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
         DesktopAction::Annotate => parse_annotate_shapes(obj)?,
         _ => Vec::new(),
     };
-    let ttl_ms = optional_u64_field(obj, "ttl_ms")?.unwrap_or(DEFAULT_ANNOTATE_TTL_MS);
-    if !(MIN_ANNOTATE_TTL_MS..=MAX_ANNOTATE_TTL_MS).contains(&ttl_ms) {
-        return Err(anyhow!("ttl_ms is outside its allowed range"));
-    }
+    let ttl_ms = optional_u64_field(obj, "ttl_ms")?
+        .unwrap_or(DEFAULT_ANNOTATE_TTL_MS)
+        .clamp(MIN_ANNOTATE_TTL_MS, MAX_ANNOTATE_TTL_MS);
     match action {
         DesktopAction::Annotate if shapes.is_empty() => {
             return Err(anyhow!("annotate requires at least one shape"));
@@ -1357,7 +1411,8 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
         DesktopAction::Wait
         | DesktopAction::PressKey
         | DesktopAction::TypeText
-        | DesktopAction::Annotate => {}
+        | DesktopAction::Annotate
+        | DesktopAction::ClearAnnotations => {}
         _ if bbox.is_none() => {
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.bbox_required"
@@ -2093,7 +2148,9 @@ fn own_window_rects() -> Vec<PixelRect> {
         }
         // Dive HUD 是整屏透明覆盖层且不接收鼠标，不属于“被智能体看到/点到”
         // 的障碍；若把它当普通本进程窗口涂黑会把整个模型截图罩成灰屏。
-        if win32_class_name(hwnd) == "WunderDiveHud" {
+        // 桌宠浮窗同理：它是用户可见的桌面内容，应出现在截图里。
+        let class_name = win32_class_name(hwnd);
+        if class_name == "WunderDiveHud" || class_name.starts_with("WunderCompanionPet") {
             return 1;
         }
         // 已用 SetWindowDisplayAffinity 从屏幕捕获中排除的窗口（如 Dive 输入
@@ -2268,7 +2325,7 @@ unsafe fn collect_own_x11_windows(
                 .to_string_lossy()
                 .into_owned();
             (xlib.XFree)(title as *mut std::ffi::c_void);
-            if name == "Corrupt HUD" {
+            if name == "Corrupt HUD" || name == "Corrupt Pet" {
                 return;
             }
         }
@@ -2632,6 +2689,81 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
 }
 
 #[cfg(target_os = "linux")]
+type XCompositeQueryFn =
+    unsafe extern "C" fn(*mut x11_dl::xlib::Display, *mut i32, *mut i32) -> i32;
+#[cfg(target_os = "linux")]
+type XCompositeGetOverlayFn = unsafe extern "C" fn(
+    *mut x11_dl::xlib::Display,
+    x11_dl::xlib::Window,
+) -> x11_dl::xlib::Window;
+#[cfg(target_os = "linux")]
+type XCompositeReleaseOverlayFn =
+    unsafe extern "C" fn(*mut x11_dl::xlib::Display, x11_dl::xlib::Window);
+
+/// 进程内只加载一次 libXcomposite 并保持常驻：Xlib 会把扩展的
+/// close_display 钩子登记在显示连接上，若 dlclose 后再 XCloseDisplay 会跳进
+/// 已卸载的代码而崩溃。
+#[cfg(target_os = "linux")]
+fn x11_composite_api() -> Option<(
+    XCompositeQueryFn,
+    XCompositeGetOverlayFn,
+    XCompositeReleaseOverlayFn,
+)> {
+    static API: std::sync::OnceLock<Option<(
+        XCompositeQueryFn,
+        XCompositeGetOverlayFn,
+        XCompositeReleaseOverlayFn,
+    )>> = std::sync::OnceLock::new();
+    *API.get_or_init(|| unsafe {
+        let handle = libc::dlopen(b"libXcomposite.so.1\0".as_ptr().cast(), libc::RTLD_LAZY);
+        if handle.is_null() {
+            return None;
+        }
+        let query = libc::dlsym(handle, b"XCompositeQueryExtension\0".as_ptr().cast());
+        let get_overlay =
+            libc::dlsym(handle, b"XCompositeGetOverlayWindow\0".as_ptr().cast());
+        let release =
+            libc::dlsym(handle, b"XCompositeReleaseOverlayWindow\0".as_ptr().cast());
+        if query.is_null() || get_overlay.is_null() || release.is_null() {
+            return None;
+        }
+        Some((
+            std::mem::transmute::<*mut std::ffi::c_void, XCompositeQueryFn>(query),
+            std::mem::transmute::<*mut std::ffi::c_void, XCompositeGetOverlayFn>(get_overlay),
+            std::mem::transmute::<*mut std::ffi::c_void, XCompositeReleaseOverlayFn>(release),
+        ))
+    })
+}
+
+/// 动态加载 libXcomposite 并获取 Composite Overlay Window。扩展或库缺失
+/// （例如无合成器的 Xorg）时返回 None，调用方回退到直接读 root 窗口。
+#[cfg(target_os = "linux")]
+unsafe fn x11_composite_overlay(
+    display: *mut x11_dl::xlib::Display,
+    root: x11_dl::xlib::Window,
+) -> Option<x11_dl::xlib::Window> {
+    let (query, get_overlay, _) = x11_composite_api()?;
+    let mut event_base = 0i32;
+    let mut error_base = 0i32;
+    if query(display, &mut event_base, &mut error_base) == 0 {
+        return None;
+    }
+    let overlay = get_overlay(display, root);
+    (overlay != 0).then_some(overlay)
+}
+
+/// 释放 `x11_composite_overlay` 取得的引用，避免同一客户端反复截图累积引用。
+#[cfg(target_os = "linux")]
+unsafe fn x11_release_composite_overlay(
+    display: *mut x11_dl::xlib::Display,
+    overlay: x11_dl::xlib::Window,
+) {
+    if let Some((_, _, release)) = x11_composite_api() {
+        release(display, overlay);
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
     with_x11(|xlib, display, screen| unsafe {
         let width = (xlib.XDisplayWidth)(display, screen);
@@ -2648,16 +2780,36 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
                 "tool.desktop_control.capture_failed"
             )));
         }
-        let image = (xlib.XGetImage)(
-            display,
-            root,
-            0,
-            0,
-            width as u32,
-            height as u32,
-            !0 as std::ffi::c_ulong,
-            x11_dl::xlib::ZPixmap,
-        );
+        // 有合成器时优先读 Composite Overlay Window：它包含最终合成结果，
+        // 透明覆盖层（桌宠、HUD 标注）的 alpha 才会被正确混合；直接读 root
+        // 会把 ARGB 窗口的透明像素当成不透明黑块，甚至整屏变黑。
+        let overlay = x11_composite_overlay(display, root);
+        let mut image = std::ptr::null_mut();
+        if let Some(overlay) = overlay {
+            image = (xlib.XGetImage)(
+                display,
+                overlay,
+                0,
+                0,
+                width as u32,
+                height as u32,
+                !0 as std::ffi::c_ulong,
+                x11_dl::xlib::ZPixmap,
+            );
+            x11_release_composite_overlay(display, overlay);
+        }
+        if image.is_null() {
+            image = (xlib.XGetImage)(
+                display,
+                root,
+                0,
+                0,
+                width as u32,
+                height as u32,
+                !0 as std::ffi::c_ulong,
+                x11_dl::xlib::ZPixmap,
+            );
+        }
         if image.is_null() {
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.capture_failed"
@@ -4385,12 +4537,20 @@ mod tests {
             "shapes": []
         }));
         assert!(empty.is_err());
-        let bad_ttl = parse_desktop_control_args(&json!({
+        let clamped_low = parse_desktop_control_args(&json!({
             "action": "annotate",
             "ttl_ms": 50,
             "shapes": [{"shape": "rect", "bbox": [10, 10, 20, 20]}]
-        }));
-        assert!(bad_ttl.is_err());
+        }))
+        .expect("clamped ttl");
+        assert_eq!(clamped_low.ttl_ms, MIN_ANNOTATE_TTL_MS);
+        let clamped_high = parse_desktop_control_args(&json!({
+            "action": "annotate",
+            "ttl_ms": 999_999,
+            "shapes": [{"shape": "rect", "bbox": [10, 10, 20, 20]}]
+        }))
+        .expect("clamped ttl");
+        assert_eq!(clamped_high.ttl_ms, MAX_ANNOTATE_TTL_MS);
         let rect_with_target = parse_desktop_control_args(&json!({
             "action": "annotate",
             "shapes": [{"shape": "rect", "bbox": [10, 10, 20, 20], "to_bbox": [30, 30, 40, 40]}]
@@ -4446,6 +4606,19 @@ mod tests {
         assert_eq!(payload["shapes"][1]["shape"], "arrow");
         assert_eq!(payload["shapes"][1]["to_bbox"], json!([100, 50, 140, 90]));
         assert!(payload["shapes"][1].get("label").is_none());
+    }
+
+    #[test]
+    fn parse_desktop_control_args_accepts_clear_annotations() {
+        let payload = parse_desktop_control_args(&json!({ "action": "clear_annotations" }))
+            .expect("parse clear_annotations");
+        assert_eq!(payload.action, DesktopAction::ClearAnnotations);
+        assert!(payload.bbox.is_none());
+        assert!(parse_desktop_control_args(&json!({
+            "action": "clear_annotations",
+            "bbox": [10, 10]
+        }))
+        .is_err());
     }
 
     #[test]
@@ -4691,36 +4864,61 @@ mod tests {
     }
 
     #[test]
-    fn desktop_schema_uses_action_variants() {
+    fn desktop_schema_is_a_flat_action_object() {
         let spec = desktop_control_tool_spec("en-US");
-        assert!(
-            spec.input_schema["oneOf"]
-                .as_array()
-                .is_some_and(|items| items.len() >= 7)
-        );
-        assert!(spec.input_schema["oneOf"][0]["additionalProperties"] == false);
-        let type_text = spec.input_schema["oneOf"]
+        let schema = &spec.input_schema;
+        // A top-level oneOf with no root properties makes schema-constrained
+        // tool decoders emit `{}`; the model surface must stay flat.
+        assert!(schema.get("oneOf").is_none());
+        assert_eq!(schema["type"], json!("object"));
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(schema["required"], json!(["action"]));
+
+        let properties = schema["properties"].as_object().expect("properties");
+        let actions = properties["action"]["enum"]
             .as_array()
-            .and_then(|variants| {
-                variants
-                    .iter()
-                    .find(|item| item["properties"]["action"]["const"] == "type_text")
-            })
-            .expect("type_text variant");
-        assert_eq!(
-            type_text["properties"]["bbox"]["$ref"],
-            json!("#/$defs/bbox")
-        );
-        assert_eq!(
-            type_text["properties"]["text"]["$ref"],
-            json!("#/$defs/text")
-        );
-        assert_eq!(
-            type_text["required"],
-            json!(["action", "text"]),
-            "bbox must stay optional for type_text"
-        );
-        assert_eq!(spec.input_schema["$defs"]["bbox"]["type"], json!("array"));
+            .expect("action enum");
+        assert_eq!(actions.len(), 19);
+        for action in [
+            "left_click",
+            "scroll_down",
+            "press_key",
+            "type_text",
+            "wait",
+            "move_mouse",
+            "drag_drop",
+            "annotate",
+            "clear_annotations",
+        ] {
+            assert!(actions.iter().any(|value| value == action), "{action}");
+        }
+        assert!(properties["action"]["description"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty()
+                && text != "tool.spec.desktop_control.args.action"));
+        // Every action field is declared once on the root object via $refs.
+        for (field, def) in [
+            ("bbox", "bbox"),
+            ("key", "key"),
+            ("text", "text"),
+            ("delay_ms", "delay_ms"),
+            ("duration_ms", "duration_ms"),
+            ("scroll_steps", "scroll_steps"),
+            ("to_bbox", "bbox"),
+            ("shapes", "shapes"),
+            ("ttl_ms", "ttl_ms"),
+        ] {
+            assert_eq!(
+                properties[field]["$ref"],
+                json!(format!("#/$defs/{def}")),
+                "{field}"
+            );
+            assert!(schema["$defs"][def].is_object(), "{def}");
+        }
+        assert_eq!(schema["$defs"]["bbox"]["type"], json!("array"));
+        assert!(schema["$defs"]["text"]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("type_text")));
     }
 
     #[test]

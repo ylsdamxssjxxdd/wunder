@@ -4,12 +4,14 @@ import { I18n } from "i18n.slint";
 export component AppTray inherits SystemTrayIcon {
     in property <image> tray-icon;
     in property <string> tray-tooltip: I18n.tr_title;
+    // 0 = 未进入堕落模式（灰），1 = 堕落模式已开启（绿），2 = 执行中（橙）。
+    in property <int> dive-state: 0;
     icon: tray-icon;
     tooltip: tray-tooltip;
     title: I18n.tr_name;
 
     callback show-main-requested();
-    callback dive-requested();
+    callback dive-exit-requested();
     callback screenshot-requested();
     callback fullscreen-screenshot-requested();
     callback quit-requested();
@@ -18,7 +20,19 @@ export component AppTray inherits SystemTrayIcon {
 
     Menu {
         MenuItem { title: I18n.tr_show_window; activated => { root.show-main-requested(); } }
-        MenuItem { title: I18n.tr_dive; activated => { root.dive-requested(); } }
+        // 状态项：色点 + 当前状态，点击直接退出堕落模式；未开启时置灰不可点。
+        MenuItem {
+            title: root.dive-state == 2
+                ? I18n.tr_dive_running
+                : (root.dive-state == 1 ? I18n.tr_dive_on : I18n.tr_dive_off);
+            icon: root.dive-state == 2
+                ? @image-url("../assets/icons/tray-dive-running.png")
+                : (root.dive-state == 1
+                    ? @image-url("../assets/icons/tray-dive-on.png")
+                    : @image-url("../assets/icons/tray-dive-off.png"));
+            enabled: root.dive-state != 0;
+            activated => { root.dive-exit-requested(); }
+        }
         MenuItem { title: I18n.tr_screenshot; activated => { root.screenshot-requested(); } }
         MenuItem { title: I18n.tr_fullscreen_shot; activated => { root.fullscreen-screenshot-requested(); } }
         MenuSeparator {}

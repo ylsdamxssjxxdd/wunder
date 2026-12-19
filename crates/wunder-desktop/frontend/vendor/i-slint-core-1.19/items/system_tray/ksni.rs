@@ -19,8 +19,19 @@ use ::ksni::blocking::TrayMethods;
 enum MenuNode {
     Separator,
     SubMenu { label: std::string::String, enabled: bool, children: std::vec::Vec<MenuNode> },
-    Standard { label: std::string::String, enabled: bool, entry_index: usize },
-    Checkmark { label: std::string::String, enabled: bool, entry_index: usize, checked: bool },
+    Standard {
+        label: std::string::String,
+        enabled: bool,
+        entry_index: usize,
+        icon_png: std::vec::Vec<u8>,
+    },
+    Checkmark {
+        label: std::string::String,
+        enabled: bool,
+        entry_index: usize,
+        checked: bool,
+        icon_png: std::vec::Vec<u8>,
+    },
 }
 
 enum Event {
@@ -81,12 +92,13 @@ fn node_to_ksni(
             ..Default::default()
         }
         .into(),
-        MenuNode::Standard { label, enabled, entry_index } => {
+        MenuNode::Standard { label, enabled, entry_index, icon_png } => {
             let tx = event_tx.clone();
             let entry_index = *entry_index;
             ::ksni::menu::StandardItem {
                 label: label.clone(),
                 enabled: *enabled,
+                icon_data: icon_png.clone(),
                 activate: std::boxed::Box::new(move |_tray: &mut KsniTray| {
                     // ksni runs the callback on its own thread; the channel hands the
                     // click off to the dispatcher task living on the Slint event loop.
@@ -96,12 +108,13 @@ fn node_to_ksni(
             }
             .into()
         }
-        MenuNode::Checkmark { label, enabled, entry_index, checked } => {
+        MenuNode::Checkmark { label, enabled, entry_index, checked, icon_png } => {
             let tx = event_tx.clone();
             let entry_index = *entry_index;
             ::ksni::menu::CheckmarkItem {
                 label: label.clone(),
                 enabled: *enabled,
+                icon_data: icon_png.clone(),
                 activate: std::boxed::Box::new(move |_tray: &mut KsniTray| {
                     // ksni runs the callback on its own thread; the channel hands the
                     // click off to the dispatcher task living on the Slint event loop.
@@ -353,19 +366,99 @@ fn entry_to_node(
     } else {
         let entry_index = entries_out.len();
         entries_out.push(entry.clone());
+        let icon_png = icon_png(&entry.icon);
         if entry.checkable {
             MenuNode::Checkmark {
                 label: entry.title.as_str().into(),
                 enabled: entry.enabled,
                 entry_index,
                 checked: entry.checked,
+                icon_png,
             }
         } else {
             MenuNode::Standard {
                 label: entry.title.as_str().into(),
                 enabled: entry.enabled,
                 entry_index,
+                icon_png,
             }
         }
     }
+}
+
+/// Slint `MenuItem.icon` -> PNG bytes for the SNI `IconPixmap` field.
+/// Empty when the menu item has no icon. The encoder uses stored (uncompressed)
+/// deflate blocks so the core crate needs no extra compression dependency.
+fn icon_png(icon: &Image) -> std::vec::Vec<u8> {
+    let Some(buffer) = icon.to_rgba8() else { return std::vec::Vec::new() };
+    let width = buffer.width();
+    let height = buffer.height();
+    if width == 0 || height == 0 {
+        return std::vec::Vec::new();
+    }
+    encode_png(width, height, buffer.as_bytes())
+}
+
+fn encode_png(width: u32, height: u32, rgba: &[u8]) -> std::vec::Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    fn adler32(bytes: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in bytes {
+            a = (a + u32::from(byte)) % 65521;
+            b = (b + a) % 65521;
+        }
+        (b << 16) | a
+    }
+    fn push_chunk(out: &mut std::vec::Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    // Raw scanlines: filter byte 0 + RGBA rows.
+    let row_bytes = width as usize * 4;
+    let mut raw = std::vec::Vec::with_capacity((row_bytes + 1) * height as usize);
+    for y in 0..height as usize {
+        raw.push(0);
+        raw.extend_from_slice(&rgba[y * row_bytes..(y + 1) * row_bytes]);
+    }
+    // zlib stream with stored deflate blocks.
+    let mut zlib = std::vec![0x78, 0x01];
+    let mut offset = 0usize;
+    loop {
+        let end = (offset + 65_535).min(raw.len());
+        let last = end == raw.len();
+        zlib.push(if last { 1 } else { 0 });
+        let len = (end - offset) as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..end]);
+        offset = end;
+        if last {
+            break;
+        }
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut out = std::vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let mut ihdr = std::vec::Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    push_chunk(&mut out, b"IHDR", &ihdr);
+    push_chunk(&mut out, b"IDAT", &zlib);
+    push_chunk(&mut out, b"IEND", &[]);
+    out
 }

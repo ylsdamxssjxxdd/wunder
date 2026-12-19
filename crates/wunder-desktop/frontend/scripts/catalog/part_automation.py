@@ -68,7 +68,6 @@ ENTRIES = [
     ("dive_placeholder", "说一句话或输入要做的操作…", "Say or type what to do…"),
     ("dive_mic", "语音", "Voice"),
     ("dive_send", "发送", "Send"),
-    ("dive_hide", "隐藏", "Hide"),
     ("dive_quit", "退出堕落", "Exit Corrupt"),
     ("dive_stop", "停止", "Stop"),
     ("dive_listening", "正在聆听，再次点击结束", "Listening — click again to stop"),
@@ -86,7 +85,9 @@ ENTRIES = [
     ("dive_no_vision", "当前默认模型未声明支持视觉，请更换模型或打开支持视觉", "The default model does not declare vision support; switch models or enable it"),
 
     # ---- tray ----
-    ("tr_dive", "堕落模式", "Corrupt"),
+    ("tr_dive_off", "堕落模式：未开启", "Corrupt mode: off"),
+    ("tr_dive_on", "堕落模式：已开启", "Corrupt mode: on"),
+    ("tr_dive_running", "堕落模式：执行中", "Corrupt mode: running"),
 
     # ---- pre-existing catalog drift ----
     ("cloud_agent_hint", "智能体设置由云端版管理。", "Agent settings are managed in Wunder Cloud."),

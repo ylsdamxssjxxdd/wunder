@@ -2076,6 +2076,7 @@ fn run(
                         &settings.send_key,
                         settings.font_size,
                         source,
+                        &settings.close_action,
                     ) {
                         Ok(_) => {
                             let active = shared.lock().unwrap().session_id.clone();
@@ -2273,9 +2274,21 @@ fn run(
                     .map(|settings| settings.update_source.clone())
                     .unwrap_or_else(|| "cloud".into());
                 let send_key = settings
-                    .map(|settings| settings.send_key)
+                    .as_ref()
+                    .map(|settings| settings.send_key.clone())
                     .unwrap_or_else(|| "enter".into());
-                match desktop.save_preferences(&theme, &send_key, font_size, &update_source) {
+                // 手机没有「关闭主窗口」行为设置，沿用配置里已存的值。
+                let close_action = settings
+                    .as_ref()
+                    .map(|settings| settings.close_action.clone())
+                    .unwrap_or_else(|| "tray".into());
+                match desktop.save_preferences(
+                    &theme,
+                    &send_key,
+                    font_size,
+                    &update_source,
+                    &close_action,
+                ) {
                     Ok(_) => {
                         let active = shared.lock().unwrap().session_id.clone();
                         refresh_sessions(&desktop, &shared, Some(&active));

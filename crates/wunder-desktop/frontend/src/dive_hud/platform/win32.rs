@@ -156,7 +156,7 @@ impl Default for Hud {
             ripple: None,
             marks: Vec::new(),
             marks_started: None,
-            marks_ttl: Duration::from_millis(12_000),
+            marks_ttl: Duration::from_millis(20_000),
             surface: Surface {
                 dc: 0,
                 bitmap: 0,
@@ -305,6 +305,10 @@ fn apply_command(hud: &mut Hud, command: HudCommand) {
         HudCommand::ClearCue => {
             hud.guide = None;
             hud.ripple = None;
+        }
+        HudCommand::ClearMarks => {
+            hud.marks.clear();
+            hud.marks_started = None;
         }
         HudCommand::Cue(cue) => {
             hud.visible = true;

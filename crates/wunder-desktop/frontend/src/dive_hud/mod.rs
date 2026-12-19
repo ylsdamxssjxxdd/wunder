@@ -35,10 +35,12 @@ pub fn clear() {
     platform::clear();
 }
 
-/// 分发 `dive_hud` 事件：`kind=annotate` 画临时标注，其余按动作提示处理。
+/// 分发 `dive_hud` 事件：`kind=annotate` 画临时标注，`kind=clear_annotations`
+/// 收起标注，其余按动作提示处理。
 pub fn apply_event(data: &Value) {
     match data.get("kind").and_then(Value::as_str).unwrap_or("cue") {
         "annotate" => platform::apply_annotate(data),
+        "clear_annotations" => platform::clear_annotations(),
         _ => platform::apply_cue(data),
     }
 }
@@ -63,9 +65,9 @@ pub(crate) struct HudMark {
     pub(crate) label: Option<String>,
 }
 
-const DEFAULT_TTL_MS: u64 = 12_000;
+const DEFAULT_TTL_MS: u64 = 20_000;
 const MIN_TTL_MS: u64 = 1_000;
-const MAX_TTL_MS: u64 = 30_000;
+const MAX_TTL_MS: u64 = 60_000;
 
 fn parse_pair(data: &Value, key: &str) -> Option<[i64; 2]> {
     let arr = data.get(key)?.as_array()?;
@@ -192,6 +194,9 @@ mod platform {
         /// 临时标注只在 TTL 内显示，到期后若 Dive 不活跃则隐藏窗口。
         dive_active: Rc<Cell<bool>>,
         timer: Rc<Timer>,
+        /// 首次显示时刻：窗口管理器会把无边框窗口挪进工作区（例如顶栏
+        /// 下方 32px），位置异步生效；短时间内按真实窗口原点延迟落标注。
+        mapped_at: Cell<Option<Instant>>,
     }
 
     thread_local! {
@@ -261,6 +266,7 @@ mod platform {
                 marks_deadline,
                 dive_active,
                 timer,
+                mapped_at: Cell::new(None),
             });
         });
         true
@@ -322,6 +328,54 @@ mod platform {
         true
     }
 
+    /// HUD 覆盖层在 X11 root 坐标系中的真实左上角（物理像素）。窗口管理器
+    /// 可能把窗口从请求位置挪开（例如让出顶栏），标注和引导框都要按窗口
+    /// 局部坐标绘制，所以先量出真实原点再换算。
+    #[cfg(target_os = "linux")]
+    fn hud_window_origin(window: &slint::Window) -> (f32, f32) {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let probe = window.with_winit_window(|native| {
+            let handle = native.window_handle().ok()?;
+            match handle.as_raw() {
+                RawWindowHandle::Xlib(handle) => Some(handle.window as u64),
+                _ => None,
+            }
+        });
+        let Some(Some(id)) = probe else {
+            return (0.0, 0.0);
+        };
+        let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+            return (0.0, 0.0);
+        };
+        unsafe {
+            let display = (xlib.XOpenDisplay)(std::ptr::null());
+            if display.is_null() {
+                return (0.0, 0.0);
+            }
+            let root = (xlib.XDefaultRootWindow)(display);
+            let mut x = 0i32;
+            let mut y = 0i32;
+            let mut child = 0 as x11_dl::xlib::Window;
+            let ok = (xlib.XTranslateCoordinates)(
+                display,
+                id as x11_dl::xlib::Window,
+                root,
+                0,
+                0,
+                &mut x,
+                &mut y,
+                &mut child,
+            ) != 0;
+            (xlib.XCloseDisplay)(display);
+            if ok { (x as f32, y as f32) } else { (0.0, 0.0) }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn hud_window_origin(_window: &slint::Window) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
     /// 把覆盖层窗口铺到主显示器上并置顶（不改变 Dive 活跃标记）。
     fn reveal(state: &State) {
         let window = state.hud.window();
@@ -348,6 +402,9 @@ mod platform {
             true
         });
         let _ = crate::native_window::set_always_on_top(&window, true);
+        if state.mapped_at.get().is_none() {
+            state.mapped_at.set(Some(Instant::now()));
+        }
     }
 
     pub(super) fn show() {
@@ -394,36 +451,102 @@ mod platform {
         });
     }
 
+    pub(super) fn clear_annotations() {
+        STATE.with(|slot| {
+            let slot = slot.borrow();
+            let Some(state) = slot.as_ref() else { return };
+            let _ = state.hud.set_annotations(empty_annotations());
+            *state.marks_deadline.borrow_mut() = None;
+            if !state.dive_active.get()
+                && !state.hud.get_guide_visible()
+                && !state.hud.get_ripple_visible()
+            {
+                let _ = state.hud.hide();
+            }
+        });
+    }
+
+    /// 首次显示后的短暂稳定窗口：WM 重定位窗口是异步的，此期间延后落标注。
+    fn settle_delay(state: &State) -> Option<Duration> {
+        state.mapped_at.get().and_then(|started| {
+            Duration::from_millis(60)
+                .checked_sub(started.elapsed())
+                .filter(|remaining| !remaining.is_zero())
+        })
+    }
+
+    fn apply_guide_now(
+        state: &State,
+        bbox: [i32; 4],
+        norm: [i32; 2],
+        screen: [i32; 2],
+        ripple: bool,
+    ) {
+        let window = state.hud.window();
+        let (ox, oy) = hud_window_origin(&window);
+        let scale = window.scale_factor().max(0.01);
+        let sx = screen[0] as f32 / norm[0].max(1) as f32;
+        let sy = screen[1] as f32 / norm[1].max(1) as f32;
+        let x1 = (bbox[0] as f32 * sx - ox) / scale;
+        let y1 = (bbox[1] as f32 * sy - oy) / scale;
+        let x2 = (bbox[2] as f32 * sx - ox) / scale;
+        let y2 = (bbox[3] as f32 * sy - oy) / scale;
+        state.hud.set_guide_x(x1);
+        state.hud.set_guide_y(y1);
+        state.hud.set_guide_w((x2 - x1).max(1.0));
+        state.hud.set_guide_h((y2 - y1).max(1.0));
+        state.hud.set_guide_visible(true);
+        if ripple {
+            state.hud.set_ripple_x((x1 + x2) * 0.5);
+            state.hud.set_ripple_y((y1 + y2) * 0.5);
+            state.hud.set_ripple_radius(6.0);
+            state.hud.set_ripple_opacity(0.85);
+            state.hud.set_ripple_visible(true);
+            *state.ripple_started.borrow_mut() = Some(Instant::now());
+        }
+    }
+
+    fn apply_marks_now(state: &State, marks: &[HudMark], ttl_ms: u64) {
+        let window = state.hud.window();
+        let origin = hud_window_origin(&window);
+        let scale = window.scale_factor().max(0.01) as f32;
+        let model: Vec<HudAnnotation> = marks
+            .iter()
+            .map(|mark| to_slint_annotation(mark, scale, origin))
+            .collect();
+        let _ = state
+            .hud
+            .set_annotations(ModelRc::new(VecModel::from(model)));
+        *state.marks_deadline.borrow_mut() = Some(Instant::now() + Duration::from_millis(ttl_ms));
+    }
+
     pub(super) fn apply_cue(data: &Value) {
-        if !ensure() || !STATE.with(|slot| slot.borrow().is_some()) {
+        if !ensure() {
             return;
         }
         let (bbox, norm, screen) = match parse_cue(data) {
             Some(values) => values,
             None => return,
         };
+        let ripple = data.get("ripple").and_then(Value::as_bool).unwrap_or(false);
         STATE.with(|slot| {
             let slot = slot.borrow();
             let Some(state) = slot.as_ref() else { return };
-            let scale = state.hud.window().scale_factor().max(0.01);
-            let sx = screen[0] as f32 / norm[0].max(1) as f32;
-            let sy = screen[1] as f32 / norm[1].max(1) as f32;
-            let x1 = bbox[0] as f32 * sx / scale;
-            let y1 = bbox[1] as f32 * sy / scale;
-            let x2 = bbox[2] as f32 * sx / scale;
-            let y2 = bbox[3] as f32 * sy / scale;
-            state.hud.set_guide_x(x1);
-            state.hud.set_guide_y(y1);
-            state.hud.set_guide_w((x2 - x1).max(1.0));
-            state.hud.set_guide_h((y2 - y1).max(1.0));
-            state.hud.set_guide_visible(true);
-            if data.get("ripple").and_then(Value::as_bool).unwrap_or(false) {
-                state.hud.set_ripple_x((x1 + x2) * 0.5);
-                state.hud.set_ripple_y((y1 + y2) * 0.5);
-                state.hud.set_ripple_radius(6.0);
-                state.hud.set_ripple_opacity(0.85);
-                state.hud.set_ripple_visible(true);
-                *state.ripple_started.borrow_mut() = Some(Instant::now());
+            if let Some(wait) = settle_delay(state) {
+                let weak = state.hud.as_weak();
+                Timer::single_shot(wait, move || {
+                    if weak.upgrade().is_none() {
+                        return;
+                    }
+                    STATE.with(|slot| {
+                        let slot = slot.borrow();
+                        if let Some(state) = slot.as_ref() {
+                            apply_guide_now(state, bbox, norm, screen, ripple);
+                        }
+                    });
+                });
+            } else {
+                apply_guide_now(state, bbox, norm, screen, ripple);
             }
         });
     }
@@ -441,24 +564,31 @@ mod platform {
             // 普通聊天里没有 Dive 的 show/hide 驱动，标注到达时自己把窗口
             // 铺到屏幕上；Dive 的活跃标记不变，到期后再决定是否隐藏。
             reveal(state);
-            let scale = state.hud.window().scale_factor().max(0.01) as f32;
-            let model: Vec<HudAnnotation> = marks
-                .iter()
-                .map(|mark| to_slint_annotation(mark, scale))
-                .collect();
-            let _ = state
-                .hud
-                .set_annotations(ModelRc::new(VecModel::from(model)));
-            *state.marks_deadline.borrow_mut() =
-                Some(Instant::now() + Duration::from_millis(ttl_ms));
+            if let Some(wait) = settle_delay(state) {
+                let weak = state.hud.as_weak();
+                let marks = marks.clone();
+                Timer::single_shot(wait, move || {
+                    if weak.upgrade().is_none() {
+                        return;
+                    }
+                    STATE.with(|slot| {
+                        let slot = slot.borrow();
+                        if let Some(state) = slot.as_ref() {
+                            apply_marks_now(state, &marks, ttl_ms);
+                        }
+                    });
+                });
+            } else {
+                apply_marks_now(state, &marks, ttl_ms);
+            }
         });
     }
 
-    fn to_slint_annotation(mark: &HudMark, scale: f32) -> HudAnnotation {
-        let x1 = mark.x1 as f32 / scale;
-        let y1 = mark.y1 as f32 / scale;
-        let x2 = mark.x2 as f32 / scale;
-        let y2 = mark.y2 as f32 / scale;
+    fn to_slint_annotation(mark: &HudMark, scale: f32, origin: (f32, f32)) -> HudAnnotation {
+        let x1 = (mark.x1 as f32 - origin.0) / scale;
+        let y1 = (mark.y1 as f32 - origin.1) / scale;
+        let x2 = (mark.x2 as f32 - origin.0) / scale;
+        let y2 = (mark.y2 as f32 - origin.1) / scale;
         let mut annotation = HudAnnotation {
             kind: match mark.kind {
                 MarkKind::Rect => 0,
@@ -540,6 +670,10 @@ mod platform {
         win32::send(HudCommand::Clear);
     }
 
+    pub(super) fn clear_annotations() {
+        win32::send(HudCommand::ClearMarks);
+    }
+
     pub(super) fn clear_cue() {
         win32::send(HudCommand::ClearCue);
     }
@@ -606,6 +740,7 @@ mod platform {
         Hide,
         Clear,
         ClearCue,
+        ClearMarks,
         Cue(Cue),
         Annotate { marks: Vec<HudMark>, ttl_ms: u64 },
     }

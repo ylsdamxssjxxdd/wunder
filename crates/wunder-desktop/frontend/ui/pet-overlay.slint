@@ -7,6 +7,7 @@ import { I18n } from "i18n.slint";
 // 应用定位顶层窗口）。精灵逐帧由 Rust 推送，气泡随文本出现使窗口向上生长，
 // 精灵底边保持原位；左键点击/拖拽与右键菜单都在窗口内处理。
 export component PetOverlay inherits Window {
+    title: "Corrupt Pet";
     no-frame: true;
     always-on-top: true;
     background: transparent;

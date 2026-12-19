@@ -1,5 +1,5 @@
 import { I18n } from "i18n.slint";
-import { Theme } from "theme.slint";
+import { Theme, DiveLogRow } from "theme.slint";
 import { Action } from "components.slint";
 import { TextFieldMenu } from "text_field.slint";
 
@@ -25,11 +25,17 @@ export component DiveBar inherits Window {
     // 全双工：持续监听期间允许在任务执行中输入/用语音打断。
     in-out property <bool> full-duplex: false;
     in-out property <bool> voice-paused: false;
+    // 输入条下方的最新一条运行日志，样式与设置页「运行日志」一致；
+    // 信息条右侧并排显示模型上下文占用百分比与本次堕落会话的额度消耗。
+    in-out property <bool> log-visible: false;
+    in-out property <DiveLogRow> last-log: { time: "", kind: "", tone: 0, text: "" };
+    in-out property <string> context-percent: "";
+    in-out property <float> context-usage: 0.0;
+    in-out property <string> credits-text: "";
 
     callback submit(string);
     callback toggle-mic();
     callback stop-task();
-    callback hide-bar();
     callback quit-dive();
     callback decide-approval(string);
     callback escape-pressed();
@@ -43,6 +49,15 @@ export component DiveBar inherits Window {
         && root.phase != "listening"
         && root.phase != "transcribing"
         && (root.phase != "running" || root.full-duplex);
+
+    pure function log-tone-color(tone: int) -> color {
+        tone == 1 ? Theme.accent-ink
+            : tone == 2 ? Theme.success
+            : tone == 3 ? Theme.warning
+            : tone == 4 ? Theme.danger
+            : tone == 5 ? Theme.accent-ink
+            : Theme.muted
+    }
 
     // 热键唤出时由 Rust 调用，键盘焦点直接落在输入框上。
     public function focus-input() {
@@ -166,6 +181,9 @@ export component DiveBar inherits Window {
                     height: 34px;
                     icon: @image-url("../assets/icons/lc-mic.svg");
                     label: root.recording ? I18n.dive_stop : I18n.dive_mic;
+                    // 悬浮提示是独立弹窗，会盖住按钮并吞掉第一次点击；
+                    // 输入条保持无提示，悬停即可点击。
+                    tooltip: false;
                     enabled: (root.phase != "running" && root.phase != "transcribing") || root.full-duplex;
                     pulse: root.recording || (root.full-duplex && !root.voice-paused);
                     clicked => { root.toggle-mic(); }
@@ -206,7 +224,6 @@ export component DiveBar inherits Window {
                             blur-target.focus();
                         }
                     }
-                    if root.send-enabled : Tooltip { text: @markdown("\{I18n.dive_send}"); }
                 }
 
                 // 用条件实例化而不是 visible:false，隐藏时不占布局空间。
@@ -217,28 +234,120 @@ export component DiveBar inherits Window {
                     icon: @image-url("../assets/icons/stop.svg");
                     icon-size: 12px;
                     label: I18n.dive_stop;
+                    tooltip: false;
                     clicked => { root.stop-task(); }
                 }
 
                 Action {
                     width: 30px;
                     height: 34px;
-                    icon: @image-url("../assets/icons/chevron-down.svg");
-                    label: I18n.dive_hide;
-                    clicked => { root.hide-bar(); }
-                }
-                Action {
-                    width: 30px;
-                    height: 34px;
                     icon: @image-url("../assets/icons/xmark.svg");
                     label: I18n.dive_quit;
+                    tooltip: false;
                     clicked => { root.quit-dive(); }
                 }
             }
 
-            // 底部不再展示状态行与回答预览：输入条保持单行高度，执行结果和
-            // 过程信息看设置页的「运行日志」或主聊天线程。确认区是必要的
-            // 交互，仍在需要用户拍板时出现。
+            // 最新一条运行日志：色点 + 时间 + 类别 + 单行正文，样式对齐
+            // 设置页的运行日志区，方便在顶部输入时直接看到当前进展；
+            // 右侧固定显示上下文百分比与额度消耗（图标 + 数值）。
+            if root.log-visible || root.context-percent != "" || root.credits-text != "" : Rectangle {
+                // 不显式设置 width：父级 VerticalLayout 会按 padding 后的可用宽度
+                // 分配，显式 width: parent.width 会按布局总宽计算而向右溢出。
+                height: 24px * Theme.font-scale;
+
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+
+                    if root.log-visible : Rectangle {
+                        width: 6px; height: 6px; border-radius: 3px;
+                        background: root.log-tone-color(root.last-log.tone);
+                    }
+                    if root.log-visible : Text {
+                        width: 52px * Theme.font-scale;
+                        text: root.last-log.time;
+                        color: Theme.muted;
+                        font-size: Theme.font-2xs;
+                        vertical-alignment: center;
+                    }
+                    if root.log-visible : Text {
+                        width: 28px * Theme.font-scale;
+                        text: root.last-log.kind;
+                        color: root.log-tone-color(root.last-log.tone);
+                        font-size: Theme.font-2xs;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    if root.log-visible : Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.last-log.text;
+                        color: Theme.text;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                    if !root.log-visible : Rectangle {
+                        horizontal-stretch: 1;
+                        height: 1px;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        if root.context-percent != "" : HorizontalLayout {
+                            spacing: 4px;
+                            cross-axis-alignment: center;
+
+                            Image {
+                                width: 12px; height: 12px;
+                                source: @image-url("../assets/icons/brain.svg");
+                                colorize: root.context-usage >= 0.92 ? Theme.danger
+                                    : root.context-usage >= 0.82 ? Theme.warning : Theme.muted;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: root.context-percent;
+                                color: Theme.muted;
+                                font-size: Theme.font-2xs;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                accessible-label: I18n.sub_stat_context + " " + root.context-percent;
+                            }
+                        }
+
+                        if root.credits-text != "" : HorizontalLayout {
+                            spacing: 4px;
+                            cross-axis-alignment: center;
+
+                            Image {
+                                width: 12px; height: 12px;
+                                source: @image-url("../assets/icons/coins.svg");
+                                colorize: Theme.muted;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: root.credits-text;
+                                color: Theme.muted;
+                                font-size: Theme.font-2xs;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                accessible-label: I18n.sub_stat_credits + " " + root.credits-text;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 底部状态行与回答预览不再展示；确认区是必要交互，仍在需要
+            // 用户拍板时出现。
             if root.approval-visible : Rectangle {
                 border-radius: Theme.radius-sm;
                 background: Theme.warning-bg;

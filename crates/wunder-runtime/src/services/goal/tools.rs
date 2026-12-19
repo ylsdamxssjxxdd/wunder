@@ -14,56 +14,37 @@ use std::sync::Arc;
 
 pub const TOOL_GOAL: &str = "goal";
 
-const GOAL_DESCRIPTION: &str = "Manage this session's persisted goal. get reads; edit changes; pause/resume controls; complete closes verified work; blocked reports a persistent blocker. Only the user starts goals; the model must never create one. Mutations need goal_id and revision from get. Runtime enforces human-only and goal-round rules.";
+const GOAL_DESCRIPTION: &str = "Manage this session's persisted goal. Actions: get reads it; edit changes it (needs goal_id, revision, objective; optional max_goal_rounds); pause/resume/complete need goal_id and revision; blocked reports a persistent blocker (needs goal_id, revision, blocked_reason). Only the user starts goals; the model must never create one. Runtime enforces per-action fields, human-only and goal-round rules.";
 
 pub fn is_goal_tool_name(name: &str) -> bool {
     name.trim() == TOOL_GOAL
 }
 
 pub fn goal_tool_specs() -> Vec<ToolSpec> {
-    let action = |properties: Value, required: &[&str]| {
-        json!({
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false,
-        })
-    };
-    // Refs keep the action union strict while defining the repeated optimistic
-    // concurrency fields and their descriptions only once. Each branch remains
-    // independently closed, so cross-action fields are still rejected.
-    let defs = json!({
-        "goal_id": {"type":"string", "minLength":1, "description":"Exact id returned by action=get."},
-        "revision": {"type":"integer", "minimum":1, "description":"Exact positive revision returned by action=get."},
-        "objective": {"type":"string", "minLength":1, "maxLength":MAX_OBJECTIVE_CHARS, "description":"Concrete completion objective."},
-        "max_goal_rounds": {"type":"integer", "minimum":1, "maximum":10000, "description":"Optional continuation-round cap."},
-        "blocked_reason": {"type":"string", "minLength":1, "maxLength":MAX_BLOCK_REASON_CHARS, "description":"Concrete blocker that persisted across goal rounds."}
+    // One flat action object. Each field appears once, so it is declared
+    // inline instead of through $defs. Action-specific requirements and allowed
+    // fields are enforced by execute_goal_tool before any goal mutation.
+    let properties = json!({
+        "action": {
+            "type": "string",
+            "enum": ["get", "edit", "pause", "resume", "complete", "blocked"],
+            "description": "Action to perform: get needs no extra fields; edit needs goal_id, revision and objective (optional max_goal_rounds); pause/resume/complete need goal_id and revision; blocked needs goal_id, revision and blocked_reason."
+        },
+        "goal_id": {"type":"string", "minLength":1, "description":"Exact id returned by action=get (required for edit/pause/resume/complete/blocked)."},
+        "revision": {"type":"integer", "minimum":1, "description":"Exact positive revision returned by action=get (required for edit/pause/resume/complete/blocked)."},
+        "objective": {"type":"string", "minLength":1, "maxLength":MAX_OBJECTIVE_CHARS, "description":"Concrete completion objective (required for action=edit)."},
+        "max_goal_rounds": {"type":"integer", "minimum":1, "maximum":10000, "description":"Optional continuation-round cap for action=edit."},
+        "blocked_reason": {"type":"string", "minLength":1, "maxLength":MAX_BLOCK_REASON_CHARS, "description":"Concrete blocker that persisted across goal rounds (required for action=blocked)."}
     });
-    let reference = |name: &str| json!({"$ref": format!("#/$defs/{name}")});
-    let get = json!({"action":{"const":"get"}});
-    let mutation = |name: &str| {
-        json!({
-            "action":{"const":name}, "goal_id":reference("goal_id"), "revision":reference("revision")
-        })
-    };
-    let mut edit = mutation("edit");
-    edit["objective"] = reference("objective");
-    edit["max_goal_rounds"] = reference("max_goal_rounds");
-    let mut blocked = mutation("blocked");
-    blocked["blocked_reason"] = reference("blocked_reason");
     vec![ToolSpec {
         name: TOOL_GOAL.to_string(),
         title: Some("Goal".to_string()),
         description: GOAL_DESCRIPTION.to_string(),
         input_schema: json!({
-            "type":"object", "$defs":defs, "oneOf":[
-                action(get, &["action"]),
-                action(edit, &["action", "goal_id", "revision", "objective"]),
-                action(mutation("pause"), &["action", "goal_id", "revision"]),
-                action(mutation("resume"), &["action", "goal_id", "revision"]),
-                action(mutation("complete"), &["action", "goal_id", "revision"]),
-                action(blocked, &["action", "goal_id", "revision", "blocked_reason"])
-            ]
+            "type": "object",
+            "properties": properties,
+            "required": ["action"],
+            "additionalProperties": false
         }),
     }]
 }

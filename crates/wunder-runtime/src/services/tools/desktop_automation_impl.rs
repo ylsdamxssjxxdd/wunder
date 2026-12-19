@@ -536,7 +536,7 @@ async fn execute_action(
         }
         // Plan steps could carry annotate too; the overlay event is emitted by
         // the plan loop before execution, so the action itself is a no-op.
-        dc::DesktopAction::Annotate => Ok(()),
+        dc::DesktopAction::Annotate | dc::DesktopAction::ClearAnnotations => Ok(()),
     }
 }
 
@@ -659,6 +659,8 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
                 screen.normalized(),
                 screen.screen_size(),
             );
+        } else if step.action.action == dc::DesktopAction::ClearAnnotations {
+            dc::emit_dive_hud_clear_annotations(context);
         } else {
             dc::emit_dive_hud_cue(
                 context,

@@ -7,11 +7,13 @@
 //! 白色描边 + 柔和投影，热点在箭头尖端 (15, 10)。
 //!
 //! 平台行为：
-//! - Windows：`CreateIconIndirect` 生成 32 位 alpha 光标，用 `SetSystemCursor`
+//! - Windows：`CreateIconIndirect` 生成 32 位 alpha 光标（顶向下 32bpp DIB
+//!   section + 按 alpha 生成的 1 位掩码，边缘保留抗锯齿），用 `SetSystemCursor`
 //!   替换 `OCR_NORMAL`，退出时 `SystemParametersInfoW(SPI_SETCURSORS)` 重载
 //!   用户原有系统光标方案。
-//! - Linux/X11：在根窗口上定义同形状的黑白光标（1 位掩码，尽力而为；
-//!   现代窗口常自带光标）；Wayland 无法修改系统光标，保持原样。
+//! - Linux/X11：优先用 libXcursor 创建 ARGB 光标（预乘 alpha，柔和投影与抗锯齿
+//!   边缘完整保留），不可用时退回根窗口上的 1 位黑白光标；Wayland 无法修改
+//!   系统光标，保持原样。
 //! - 其它平台：无操作。
 
 use std::cell::Cell;
@@ -73,45 +75,83 @@ fn cursor_rgba() -> Option<Vec<u8>> {
 mod windows {
     use std::ffi::c_void;
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateBitmap, CreateCompatibleBitmap, DeleteObject, GetDC, ReleaseDC, SetBitmapBits,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteObject, GetDC, RGBQUAD, ReleaseDC,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyCursor, SetSystemCursor, SystemParametersInfoW, ICONINFO,
-        OCR_NORMAL, SPI_SETCURSORS,
+        CreateIconIndirect, DestroyCursor, ICONINFO, OCR_NORMAL, SetSystemCursor, SPI_SETCURSORS,
+        SystemParametersInfoW,
     };
 
     pub(super) fn enter() {
-        let Some(mut rgba) = super::cursor_rgba() else {
+        let Some(rgba) = super::cursor_rgba() else {
             return;
         };
         let width = super::WIDTH as i32;
         let height = super::HEIGHT as i32;
-        // CreateIconIndirect 需要 BGRA。
-        for pixel in rgba.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
+        let pixel_count = (width * height) as usize;
+        // 顶向下 32 位 DIB：CreateDIBSection 保证 alpha 字节原样保留，菜单/光标
+        // 渲染时才按 32 位透明度混合；CreateCompatibleBitmap + SetBitmapBits 的
+        // 设备相关位图会在边缘丢掉 alpha，移动时出现锯齿闪烁。
+        // 1 位 AND 掩码：alpha < 8 视为透明（位为 1），其余不透明（位为 0）。
+        // CreateBitmap 的 1 位行按 16 位（2 字节）对齐，位内高位在左。
+        let row_bytes = (((width as u32 + 15) / 16) * 2) as usize;
+        let mut mask_bits = vec![0u8; row_bytes * height as usize];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                if rgba[(y * width as usize + x) * 4 + 3] < 8 {
+                    mask_bits[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
+                }
+            }
         }
         unsafe {
             let screen = GetDC(0);
             if screen == 0 {
                 return;
             }
-            let color = CreateCompatibleBitmap(screen, width, height);
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let color_info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [RGBQUAD {
+                    rgbBlue: 0,
+                    rgbGreen: 0,
+                    rgbRed: 0,
+                    rgbReserved: 0,
+                }],
+            };
+            let color = CreateDIBSection(
+                screen,
+                &color_info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                0,
+                0,
+            );
             ReleaseDC(0, screen);
-            if color == 0 {
+            if color == 0 || bits.is_null() {
                 return;
             }
-            if SetBitmapBits(
-                color,
-                rgba.len() as u32,
-                rgba.as_ptr() as *const c_void,
-            ) == 0
-            {
-                DeleteObject(color);
-                return;
+            let dest = std::slice::from_raw_parts_mut(bits as *mut u8, pixel_count * 4);
+            for i in 0..pixel_count {
+                let src = i * 4;
+                // RGBA -> BGRA。
+                dest[src] = rgba[src + 2];
+                dest[src + 1] = rgba[src + 1];
+                dest[src + 2] = rgba[src];
+                dest[src + 3] = rgba[src + 3];
             }
-            // 与系统/滑窗自定义光标一致：AND 掩码全 1，透明度交给 32 位
-            // alpha 通道处理（Win7 起 CreateIconIndirect 支持 alpha 光标）。
-            let mask_bits = vec![0xffu8; ((((width + 15) >> 4) << 1) * height) as usize];
             let mask = CreateBitmap(
                 width,
                 height,
@@ -123,14 +163,14 @@ mod windows {
                 DeleteObject(color);
                 return;
             }
-            let info = ICONINFO {
+            let icon_info = ICONINFO {
                 fIcon: 0,
                 xHotspot: super::HOTSPOT_X,
                 yHotspot: super::HOTSPOT_Y,
                 hbmMask: mask,
                 hbmColor: color,
             };
-            let handle = CreateIconIndirect(&info);
+            let handle = CreateIconIndirect(&icon_info);
             DeleteObject(color);
             DeleteObject(mask);
             if handle == 0 {
@@ -184,6 +224,61 @@ mod x11 {
         out
     }
 
+    /// RGBA -> 预乘 ARGB（Xcursor 像素格式），保留半透明描边与投影。
+    pub(super) fn argb_pixels(rgba: &[u8]) -> Vec<u32> {
+        rgba.chunks_exact(4)
+            .map(|pixel| {
+                let alpha = u32::from(pixel[3]);
+                let premultiply = |channel: u8| u32::from(channel) * alpha / 255;
+                (alpha << 24)
+                    | (premultiply(pixel[0]) << 16)
+                    | (premultiply(pixel[1]) << 8)
+                    | premultiply(pixel[2])
+            })
+            .collect()
+    }
+
+    fn argb_cursor(display: *mut x11_dl::xlib::Display, rgba: &[u8]) -> Option<x11_dl::xlib::Cursor> {
+        let xcursor = x11_dl::xcursor::Xcursor::open().ok()?;
+        let pixels = argb_pixels(rgba);
+        unsafe {
+            let image = (xcursor.XcursorImageCreate)(super::WIDTH as i32, super::HEIGHT as i32);
+            if image.is_null() {
+                return None;
+            }
+            let loaded = {
+                let image = &mut *image;
+                image.version = 1;
+                image.size = super::WIDTH.max(super::HEIGHT);
+                image.width = super::WIDTH;
+                image.height = super::HEIGHT;
+                image.xhot = super::HOTSPOT_X;
+                image.yhot = super::HOTSPOT_Y;
+                image.delay = 0;
+                if image.pixels.is_null() {
+                    image.pixels = pixels.as_ptr() as *mut u32;
+                    let cursor = (xcursor.XcursorImageLoadCursor)(display, image);
+                    // 指针已由 X 服务器内部复制，避免 XcursorImageDestroy 释放借用内存。
+                    image.pixels = std::ptr::null_mut();
+                    cursor
+                } else {
+                    std::ptr::copy_nonoverlapping(
+                        pixels.as_ptr(),
+                        image.pixels,
+                        pixels.len(),
+                    );
+                    (xcursor.XcursorImageLoadCursor)(display, image)
+                }
+            };
+            (xcursor.XcursorImageDestroy)(image);
+            if loaded == 0 {
+                None
+            } else {
+                Some(loaded)
+            }
+        }
+    }
+
     pub(super) fn enter() {
         let Some(rgba) = super::cursor_rgba() else {
             return;
@@ -206,8 +301,26 @@ mod x11 {
             if display.is_null() {
                 return;
             }
-            let screen = (xlib.XDefaultScreen)(display);
             let root = (xlib.XDefaultRootWindow)(display);
+            // 首选 Xcursor ARGB 光标：抗锯齿边缘与柔和投影完整保留，移动时不再因
+            // 1 位二值化边缘产生锯齿闪烁；libXcursor 不可用时退回 1 位光标。
+            if let Some(cursor) = argb_cursor(display, &rgba) {
+                (xlib.XDefineCursor)(display, root, cursor);
+                (xlib.XFlush)(display);
+                // 连接必须保持打开：断开后 X 服务器会回收光标资源，定义随之失效。
+                CURSOR.with(|slot| {
+                    *slot.borrow_mut() = Some(Active {
+                        xlib,
+                        display,
+                        root,
+                        source: 0,
+                        mask: 0,
+                        cursor,
+                    });
+                });
+                return;
+            }
+            let screen = (xlib.XDefaultScreen)(display);
             let source = (xlib.XCreatePixmapFromBitmapData)(
                 display,
                 root,
@@ -293,8 +406,12 @@ mod x11 {
             unsafe {
                 (active.xlib.XUndefineCursor)(active.display, active.root);
                 (active.xlib.XFreeCursor)(active.display, active.cursor);
-                (active.xlib.XFreePixmap)(active.display, active.source);
-                (active.xlib.XFreePixmap)(active.display, active.mask);
+                if active.source != 0 {
+                    (active.xlib.XFreePixmap)(active.display, active.source);
+                }
+                if active.mask != 0 {
+                    (active.xlib.XFreePixmap)(active.display, active.mask);
+                }
                 (active.xlib.XFlush)(active.display);
                 (active.xlib.XCloseDisplay)(active.display);
             }
@@ -317,5 +434,17 @@ mod tests {
             .filter(|p| p[3] >= 200 && p[..3].iter().all(|c| *c > 230))
             .count();
         assert!(white > 100, "expected white outline pixels, got {white}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn argb_cursor_pixels_are_premultiplied() {
+        // 半透明白像素：alpha 保留，RGB 按 alpha 预乘。
+        let pixels = super::x11::argb_pixels(&[255, 255, 255, 128, 0, 0, 0, 0]);
+        assert_eq!(pixels[0] >> 24, 128);
+        assert_eq!(pixels[0] & 0xff, 128);
+        assert_eq!((pixels[0] >> 8) & 0xff, 128);
+        assert_eq!((pixels[0] >> 16) & 0xff, 128);
+        assert_eq!(pixels[1], 0);
     }
 }

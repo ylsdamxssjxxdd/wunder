@@ -1,0 +1,187 @@
+diff --git a/items/system_tray/windows.rs b/items/system_tray/windows.rs
+index d8d8a20..22964cd 100644
+--- a/items/system_tray/windows.rs
++++ b/items/system_tray/windows.rs
+@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+ use windows::Win32::Graphics::Gdi::{
+     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+-    DeleteObject, GetDC, ReleaseDC,
++    DeleteObject, GetDC, HBITMAP, ReleaseDC,
+ };
+ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+ use windows::Win32::UI::Shell::{
+@@ -32,11 +32,12 @@ use windows::Win32::UI::Shell::{
+ use windows::Win32::UI::WindowsAndMessaging::{
+     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
+     DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GWLP_USERDATA, GetCursorPos,
+-    GetWindowLongPtrW, HICON, HMENU, ICONINFO, MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_POPUP,
+-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSGFLT_ALLOW, PostMessageW, RegisterClassW,
+-    RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+-    WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
++    GetSystemMetrics, GetWindowLongPtrW, HICON, HMENU, ICONINFO, MF_BYCOMMAND, MF_CHECKED,
++    MF_DISABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
++    MSGFLT_ALLOW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXMENUCHECK,
++    SM_CYMENUCHECK, SetForegroundWindow, SetMenuItemBitmaps, SetWindowLongPtrW, TPM_BOTTOMALIGN,
++    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE,
++    WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+ };
+ use windows::core::{HSTRING, PCWSTR, w};
+ 
+@@ -59,6 +60,9 @@ struct Inner {
+     hicon: Cell<HICON>,
+     self_weak: ItemWeak,
+     hmenu: Cell<Option<HMENU>>,
++    /// Bitmaps attached to `hmenu` via `SetMenuItemBitmaps`; they stay owned
++    /// here until the menu that references them is destroyed.
++    menu_bitmaps: RefCell<std::vec::Vec<HBITMAP>>,
+     tip: RefCell<HSTRING>,
+     visible: Cell<bool>,
+ }
+@@ -159,6 +163,7 @@ impl PlatformTray {
+                 hicon: Cell::new(scopeguard::ScopeGuard::into_inner(hicon_guard)),
+                 self_weak,
+                 hmenu: Cell::new(None),
++                menu_bitmaps: RefCell::new(std::vec::Vec::new()),
+                 tip: RefCell::new(HSTRING::from(params.tooltip)),
+                 visible: Cell::new(params.visible),
+             }),
+@@ -190,8 +195,9 @@ impl PlatformTray {
+ 
+         let mut top = SharedVector::<MenuEntry>::default();
+         menu.sub_menu(None, &mut top);
++        let mut bitmaps = std::vec::Vec::new();
+         for entry in top.iter() {
+-            append_menu_entry(new_menu, menu, entry, 0, entries_out);
++            append_menu_entry(new_menu, menu, entry, 0, entries_out, &mut bitmaps);
+         }
+ 
+         // Swap first, then free the old menu, so the wnd proc never sees a
+@@ -199,6 +205,10 @@ impl PlatformTray {
+         if let Some(old) = self.inner.hmenu.replace(Some(new_menu)) {
+             let _ = unsafe { DestroyMenu(old) };
+         }
++        let old_bitmaps = self.inner.menu_bitmaps.replace(bitmaps);
++        for bitmap in old_bitmaps {
++            let _ = unsafe { DeleteObject(bitmap.into()) };
++        }
+     }
+ 
+     pub fn set_visible(&self, visible: bool) {
+@@ -245,6 +255,9 @@ impl Drop for PlatformTray {
+             if let Some(m) = self.inner.hmenu.take() {
+                 let _ = DestroyMenu(m);
+             }
++            for bitmap in self.inner.menu_bitmaps.borrow().iter() {
++                let _ = DeleteObject((*bitmap).into());
++            }
+             let _ = DestroyWindow(self.inner.hwnd);
+             let _ = DestroyIcon(self.inner.hicon.get());
+         }
+@@ -435,6 +448,7 @@ fn append_menu_entry(
+     entry: &MenuEntry,
+     depth: usize,
+     entries_out: &mut std::vec::Vec<MenuEntry>,
++    bitmaps_out: &mut std::vec::Vec<HBITMAP>,
+ ) {
+     if entry.is_separator {
+         let _ = unsafe { AppendMenuW(parent, MF_SEPARATOR, 0, PCWSTR::null()) };
+@@ -448,7 +462,7 @@ fn append_menu_entry(
+         let mut children = SharedVector::<MenuEntry>::default();
+         menu.sub_menu(Some(entry), &mut children);
+         for child in children.iter() {
+-            append_menu_entry(sub, menu, child, depth + 1, entries_out);
++            append_menu_entry(sub, menu, child, depth + 1, entries_out, bitmaps_out);
+         }
+         let mut flags = MF_POPUP | MF_STRING;
+         if !entry.enabled {
+@@ -471,5 +485,88 @@ fn append_menu_entry(
+             }
+         }
+         let _ = unsafe { AppendMenuW(parent, flags, cmd as usize, &title) };
++        if let Some(bitmap) = menu_bitmap(&entry.icon) {
++            let attached =
++                unsafe { SetMenuItemBitmaps(parent, cmd, MF_BYCOMMAND, Some(bitmap), Some(bitmap)) };
++            if attached.is_ok() {
++                bitmaps_out.push(bitmap);
++            } else {
++                let _ = unsafe { DeleteObject(bitmap.into()) };
++            }
++        }
++    }
++}
++
++/// Slint `MenuItem.icon` -> menu bitmap at the system check-mark size.
++///
++/// The popup menu shows it in the item's glyph gutter. The bitmap is a
++/// top-down 32bpp BGRA DIB section so its alpha channel is blended by the
++/// menu renderer instead of being flattened onto a black background.
++fn menu_bitmap(icon: &Image) -> Option<HBITMAP> {
++    let pixel_buffer = icon.to_rgba8()?;
++    let src_w = pixel_buffer.width();
++    let src_h = pixel_buffer.height();
++    if src_w == 0 || src_h == 0 {
++        return None;
++    }
++    let rgba = pixel_buffer.as_bytes();
++    let width = unsafe { GetSystemMetrics(SM_CXMENUCHECK) }.max(8);
++    let height = unsafe { GetSystemMetrics(SM_CYMENUCHECK) }.max(8);
++    let mut pixels = std::vec![0u8; (width * height * 4) as usize];
++    // Bilinear resample from the icon's native size to the menu glyph size.
++    for y in 0..height {
++        for x in 0..width {
++            let fx = ((x as f32 + 0.5) * src_w as f32 / width as f32) - 0.5;
++            let fy = ((y as f32 + 0.5) * src_h as f32 / height as f32) - 0.5;
++            let x0 = fx.floor() as i32;
++            let y0 = fy.floor() as i32;
++            let tx = fx - x0 as f32;
++            let ty = fy - y0 as f32;
++            let sample = |dx: i32, dy: i32, channel: usize| -> f32 {
++                let sx = (x0 + dx).clamp(0, src_w as i32 - 1) as u32;
++                let sy = (y0 + dy).clamp(0, src_h as i32 - 1) as u32;
++                f32::from(rgba[((sy * src_w + sx) * 4) as usize + channel])
++            };
++            for channel in 0..4 {
++                let top = sample(0, 0, channel) * (1.0 - tx) + sample(1, 0, channel) * tx;
++                let bottom = sample(0, 1, channel) * (1.0 - tx) + sample(1, 1, channel) * tx;
++                let value = top * (1.0 - ty) + bottom * ty;
++                let dest = ((y * width + x) * 4) as usize;
++                // RGBA -> BGRA.
++                let target = match channel {
++                    0 => dest + 2,
++                    1 => dest + 1,
++                    2 => dest,
++                    _ => dest + 3,
++                };
++                pixels[target] = value.round().clamp(0.0, 255.0) as u8;
++            }
++        }
++    }
++
++    let bi = BITMAPINFO {
++        bmiHeader: BITMAPINFOHEADER {
++            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
++            biWidth: width,
++            biHeight: -height,
++            biPlanes: 1,
++            biBitCount: 32,
++            biCompression: BI_RGB.0,
++            ..Default::default()
++        },
++        ..Default::default()
++    };
++    let hdc = unsafe { GetDC(None) };
++    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
++    let created = unsafe { CreateDIBSection(Some(hdc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) };
++    let _ = unsafe { ReleaseDC(None, hdc) };
++    let bitmap = created.ok()?;
++    if bits.is_null() {
++        let _ = unsafe { DeleteObject(bitmap.into()) };
++        return None;
++    }
++    unsafe {
++        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+     }
++    Some(bitmap)
+ }

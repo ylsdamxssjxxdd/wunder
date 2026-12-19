@@ -1258,61 +1258,47 @@ async fn execute_goal_command_edit_replaces_completed_goal() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn goal_tool_spec_is_one_strict_action_union() {
+fn goal_tool_spec_is_a_flat_action_object() {
     let specs = goal_tool_specs();
     assert_eq!(specs.len(), 1);
     let spec = &specs[0];
     assert_eq!(spec.name, TOOL_GOAL);
-    let branches = spec.input_schema["oneOf"]
+    let schema = &spec.input_schema;
+    // A top-level oneOf with no root properties makes schema-constrained tool
+    // decoders send an empty action; the model surface must stay flat.
+    assert!(schema.get("oneOf").is_none());
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["required"], json!(["action"]));
+    assert_eq!(schema["additionalProperties"], false);
+    let properties = schema["properties"].as_object().expect("properties");
+    let actions = properties["action"]["enum"]
         .as_array()
-        .expect("goal schema has action branches");
-    assert_eq!(branches.len(), 6);
+        .expect("action enum");
+    for action in ["get", "edit", "pause", "resume", "complete", "blocked"] {
+        assert!(actions.iter().any(|value| value == action), "{action}");
+    }
+    assert_eq!(actions.len(), 6);
     assert!(
-        branches
-            .iter()
-            .all(|branch| branch["properties"]["action"]["const"] != "create"),
+        !actions.iter().any(|value| value == "create"),
         "the model-facing goal tool must not expose create"
     );
-    for (action, required) in [
-        ("get", json!(["action"])),
-        (
-            "edit",
-            json!(["action", "goal_id", "revision", "objective"]),
-        ),
-        ("pause", json!(["action", "goal_id", "revision"])),
-        ("resume", json!(["action", "goal_id", "revision"])),
-        ("complete", json!(["action", "goal_id", "revision"])),
-        (
-            "blocked",
-            json!(["action", "goal_id", "revision", "blocked_reason"]),
-        ),
+    assert!(properties["action"]["description"]
+        .as_str()
+        .is_some_and(|text| text.contains("goal_id") && text.contains("blocked_reason")));
+    for (field, kind) in [
+        ("goal_id", "string"),
+        ("revision", "integer"),
+        ("objective", "string"),
+        ("max_goal_rounds", "integer"),
+        ("blocked_reason", "string"),
     ] {
-        let branch = branches
-            .iter()
-            .find(|branch| branch["properties"]["action"]["const"] == action)
-            .unwrap_or_else(|| panic!("missing {action} branch"));
-        assert_eq!(branch["type"], "object");
-        assert_eq!(branch["required"], required);
-        assert_eq!(branch["additionalProperties"], false);
+        assert_eq!(properties[field]["type"], kind, "{field}");
     }
-    let blocked = branches
-        .iter()
-        .find(|branch| branch["properties"]["action"]["const"] == "blocked")
-        .expect("missing blocked branch");
     assert_eq!(
-        blocked["properties"]["blocked_reason"]["$ref"],
-        json!("#/$defs/blocked_reason")
-    );
-    assert_eq!(
-        spec.input_schema["$defs"]["blocked_reason"]["maxLength"],
+        properties["blocked_reason"]["maxLength"],
         json!(MAX_BLOCK_REASON_CHARS)
     );
-    for field in ["goal_id", "revision"] {
-        assert_eq!(
-            blocked["properties"][field]["$ref"],
-            json!(format!("#/$defs/{field}"))
-        );
-    }
+    assert!(schema.get("$defs").is_none());
 }
 
 #[test]

@@ -92,6 +92,12 @@ so the old quadratic-scan workaround is gone.
 - `cursor.rs`, `window.rs`, `item_rendering.rs` and `partial_renderer.rs` keep
   the window-level drag routing, cursor bookkeeping and physical-pixel damage
   margin needed by the selection layer.
+- `items/system_tray/windows.rs` and `items/system_tray/ksni.rs` render
+  `MenuItem.icon` in native tray menus: Win32 attaches a 32bpp BGRA DIB bitmap
+  at the system check-mark size via `SetMenuItemBitmaps` (bitmaps are freed
+  when the menu is rebuilt or dropped), and the Linux SNI backend encodes the
+  icon as PNG bytes into `icon_data`. Tray status dots work on Windows and
+  Linux shells.
 - `items/flickable.rs` keeps the 1.18 touch behaviour: a touch press is
   forwarded immediately instead of waiting out `FORWARD_DELAY`, the gesture is
   claimed by its dominant axis, and a selection drag keeps ownership of the
