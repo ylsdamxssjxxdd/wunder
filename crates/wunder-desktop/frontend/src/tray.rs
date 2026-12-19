@@ -62,9 +62,9 @@ pub fn install(app: &MainWindow) {
         }
     });
     let weak = app.as_weak();
-    tray.on_dive_exit_requested(move || {
+    tray.on_dive_requested(move || {
         if let Some(app) = weak.upgrade() {
-            crate::dive::exit_from_tray(&app);
+            crate::dive::tray_entry_clicked(&app);
         }
     });
     let weak = app.as_weak();
@@ -205,8 +205,17 @@ pub fn announce(message: &str) {
     });
 }
 
+// 上一次写入托盘菜单的堕落状态：状态未变时跳过属性写入，避免每次
+// 显隐输入条都触发原生日志菜单重建与图标位图转换。
+thread_local! {
+    static LAST_DIVE_STATE: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
+}
+
 /// 更新托盘菜单里的堕落模式状态项：0 未开启（灰）、1 已开启（绿）、2 执行中（橙）。
 pub fn set_dive_state(state: i32) {
+    if LAST_DIVE_STATE.with(|last| last.replace(state)) == state {
+        return;
+    }
     TRAY.with(|slot| {
         if let Some(tray) = slot.borrow().as_ref() {
             tray.set_dive_state(state);

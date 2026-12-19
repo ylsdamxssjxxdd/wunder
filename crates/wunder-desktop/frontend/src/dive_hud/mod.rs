@@ -197,6 +197,8 @@ mod platform {
         /// 首次显示时刻：窗口管理器会把无边框窗口挪进工作区（例如顶栏
         /// 下方 32px），位置异步生效；短时间内按真实窗口原点延迟落标注。
         mapped_at: Cell<Option<Instant>>,
+        /// 标注唤醒覆盖层时原生窗口尚未创建，几何/穿透/置顶要等窗口出现后补做。
+        geometry_pending: Rc<Cell<bool>>,
         /// 当前显示的标注与落标注时的窗口原点；窗口被 WM 挪动后据此重算。
         marks: Rc<RefCell<Vec<HudMark>>>,
         marks_origin: Rc<RefCell<Option<(f32, f32)>>>,
@@ -229,6 +231,7 @@ mod platform {
         let marks: Rc<RefCell<Vec<HudMark>>> = Rc::new(RefCell::new(Vec::new()));
         let marks_origin: Rc<RefCell<Option<(f32, f32)>>> = Rc::new(RefCell::new(None));
         let dive_active = Rc::new(Cell::new(false));
+        let geometry_pending: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let timer = Rc::new(Timer::default());
         let ripple_for_timer = Rc::clone(&ripple_started);
         let deadline_for_timer = Rc::clone(&marks_deadline);
@@ -237,10 +240,22 @@ mod platform {
         let marks_for_timer = Rc::clone(&marks);
         let origin_for_timer = Rc::clone(&marks_origin);
         let active_for_timer = Rc::clone(&dive_active);
+        let pending_for_timer = Rc::clone(&geometry_pending);
         let weak = hud.as_weak();
         let mut origin_probe_tick: u32 = 0;
         timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(hud) = weak.upgrade() else { return };
+            // 首次 show() 时原生 winit 窗口还没创建，几何设置会落空；
+            // 心跳里一旦窗口就绪就立即补做，并按新原点重算已落下的标注。
+            if pending_for_timer.get() && apply_overlay_geometry(&hud) {
+                pending_for_timer.set(false);
+                if deadline_for_timer.borrow().is_some() && !marks_for_timer.borrow().is_empty() {
+                    let origin = hud_window_origin(&hud.window());
+                    let scale = hud.window().scale_factor().max(0.01) as f32;
+                    apply_annotations(&hud, &marks_for_timer.borrow(), origin, scale);
+                    *origin_for_timer.borrow_mut() = Some(origin);
+                }
+            }
             // 标注显示期间窗口可能被 WM 重新定位（首次上屏最常见），原点变了
             // 就按新原点重算一遍，避免整批标注停在旧原点对应的位置。
             if deadline_for_timer.borrow().is_some() && !marks_for_timer.borrow().is_empty() {
@@ -295,6 +310,7 @@ mod platform {
                 dive_active,
                 timer,
                 mapped_at: Cell::new(None),
+                geometry_pending: Rc::clone(&geometry_pending),
                 marks: Rc::clone(&state_marks),
                 marks_origin: Rc::clone(&state_origin),
             });
@@ -406,6 +422,37 @@ mod platform {
         (0.0, 0.0)
     }
 
+    /// 把覆盖层铺到主显示器：设定位置/尺寸、鼠标穿透并置顶。
+    /// 首次 show() 时原生 winit 窗口要到下一轮事件循环才创建，
+    /// with_winit_window 在此之前跑不到闭包；返回 false 时由心跳补做。
+    fn apply_overlay_geometry(hud: &DiveHud) -> bool {
+        let window = hud.window();
+        let applied = window
+            .with_winit_window(|native| {
+                if let Some(monitor) = native
+                    .primary_monitor()
+                    .or_else(|| native.current_monitor())
+                {
+                    let pos = monitor.position();
+                    let size = monitor.size();
+                    native.set_outer_position(pos);
+                    let _ = native.request_inner_size(size);
+                    window.set_position(WindowPosition::Physical(PhysicalPosition::new(
+                        pos.x, pos.y,
+                    )));
+                    window.set_size(PhysicalSize::new(size.width, size.height));
+                }
+                let _ = native.set_cursor_hittest(false);
+                native.set_visible(true);
+                true
+            })
+            .unwrap_or(false);
+        if applied {
+            let _ = crate::native_window::set_always_on_top(&window, true);
+        }
+        applied
+    }
+
     /// 把覆盖层窗口铺到主显示器上并置顶（不改变 Dive 活跃标记）。
     fn reveal(state: &State) {
         let window = state.hud.window();
@@ -414,30 +461,23 @@ mod platform {
             return;
         }
         let _ = state.hud.show();
-        let _ = window.with_winit_window(|native| {
-            if let Some(monitor) = native
-                .primary_monitor()
-                .or_else(|| native.current_monitor())
-            {
-                let pos = monitor.position();
-                let size = monitor.size();
-                native.set_outer_position(pos);
-                let _ = native.request_inner_size(size);
-                window.set_position(WindowPosition::Physical(PhysicalPosition::new(
-                    pos.x, pos.y,
-                )));
-                window.set_size(PhysicalSize::new(size.width, size.height));
-            }
-            let _ = native.set_cursor_hittest(false);
-            true
-        });
-        let _ = crate::native_window::set_always_on_top(&window, true);
+        let applied = apply_overlay_geometry(&state.hud);
+        state.geometry_pending.set(!applied);
         if state.mapped_at.get().is_none() {
             state.mapped_at.set(Some(Instant::now()));
         }
     }
 
     pub(super) fn show() {
+        // 已经在 Dive 活跃态时重复 show 会重复做全屏几何/置顶/显示，直接跳过。
+        let already = STATE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|state| state.dive_active.get())
+        });
+        if already {
+            return;
+        }
         if !ensure() {
             return;
         }
@@ -450,6 +490,18 @@ mod platform {
     }
 
     pub(super) fn hide() {
+        // 未激活且没有残留引导/标注/波纹时不碰窗口和模型。
+        let needed = STATE.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|state| {
+                state.dive_active.get()
+                    || state.hud.get_guide_visible()
+                    || state.hud.get_ripple_visible()
+                    || !state.marks.borrow().is_empty()
+            })
+        });
+        if !needed {
+            return;
+        }
         clear();
         STATE.with(|slot| {
             let slot = slot.borrow();
@@ -602,6 +654,9 @@ mod platform {
             // 普通聊天里没有 Dive 的 show/hide 驱动，标注到达时自己把窗口
             // 铺到屏幕上；Dive 的活跃标记不变，到期后再决定是否隐藏。
             reveal(state);
+            // 先立即落一次标注，再按窗口稳定延迟补一次：不把首屏显示押在
+            // 单次延迟定时器上（首次 show 时原生窗口还在创建）。
+            apply_marks_now(state, &marks, ttl_ms);
             if let Some(wait) = settle_delay(state) {
                 let weak = state.hud.as_weak();
                 let marks = marks.clone();
@@ -616,8 +671,6 @@ mod platform {
                         }
                     });
                 });
-            } else {
-                apply_marks_now(state, &marks, ttl_ms);
             }
         });
     }
@@ -727,12 +780,22 @@ mod platform {
 mod platform {
     use super::{HudMark, parse_annotate};
     use serde_json::Value;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// 原生 HUD 当前是否处于 Dive 活跃态：重复 show/hide 不重复发消息。
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn show() {
+        if ACTIVE.swap(true, Ordering::AcqRel) {
+            return;
+        }
         win32::send(HudCommand::Show);
     }
 
     pub(super) fn hide() {
+        if !ACTIVE.swap(false, Ordering::AcqRel) {
+            return;
+        }
         win32::send(HudCommand::Hide);
     }
 
@@ -752,6 +815,7 @@ mod platform {
         let Some(cue) = parse_cue(data) else {
             return;
         };
+        ACTIVE.store(true, Ordering::Release);
         win32::send(HudCommand::Cue(cue));
     }
 
@@ -759,6 +823,7 @@ mod platform {
         let Some((marks, ttl_ms)) = parse_annotate(data) else {
             return;
         };
+        ACTIVE.store(true, Ordering::Release);
         win32::send(HudCommand::Annotate { marks, ttl_ms });
     }
 

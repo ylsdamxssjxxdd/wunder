@@ -2653,6 +2653,20 @@ impl NativeDesktop {
                 "chat session and content or attachment are required"
             ));
         }
+        // An archived (or removed) thread is terminal for normal sending: the
+        // runtime rejects it deeper in the turn with a generic model error, so
+        // callers such as Dive could never tell why every retry failed. Fail
+        // synchronously with a stable marker they can recover from by opening
+        // a fresh thread.
+        let record = self
+            .desktop
+            .state
+            .user_store
+            .get_chat_session(&self.desktop.user_id, input.session_id.trim())?
+            .ok_or_else(|| anyhow!("THREAD_NOT_FOUND: 线程不存在"))?;
+        if record.status.eq_ignore_ascii_case("archived") {
+            return Err(anyhow!("THREAD_ARCHIVED: 线程已归档"));
+        }
         self.ensure_thread_open(&input.session_id)?;
         let token = self
             .open_threads
@@ -3033,6 +3047,30 @@ mod thread_switch_tests {
                 .expect("lease map")
                 .contains_key(&session.id),
             "the current delayed close releases an idle thread after the grace window"
+        );
+    }
+
+    #[test]
+    fn archived_thread_rejects_send_with_stable_marker() {
+        let _serial = serial();
+        let desktop = start_isolated();
+        let session = desktop.create_session(None).expect("session");
+        desktop.archive_session(&session.id).expect("archive");
+        let error = match desktop.send_chat(NativeChatInput {
+            session_id: session.id,
+            content: "hello".into(),
+            client_message_id: None,
+            reasoning_effort: None,
+            dive: true,
+            inquiry_turn_id: None,
+            attachments: Vec::new(),
+        }) {
+            Ok(_) => panic!("an archived thread must reject send"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("THREAD_ARCHIVED"),
+            "stale-session callers need the stable marker, got: {error}"
         );
     }
 

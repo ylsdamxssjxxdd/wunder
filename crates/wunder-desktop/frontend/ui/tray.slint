@@ -11,7 +11,7 @@ export component AppTray inherits SystemTrayIcon {
     title: I18n.tr_name;
 
     callback show-main-requested();
-    callback dive-exit-requested();
+    callback dive-requested();
     callback screenshot-requested();
     callback fullscreen-screenshot-requested();
     callback quit-requested();
@@ -20,7 +20,8 @@ export component AppTray inherits SystemTrayIcon {
 
     Menu {
         MenuItem { title: I18n.tr_show_window; activated => { root.show-main-requested(); } }
-        // 状态项：色点 + 当前状态，点击直接退出堕落模式；未开启时置灰不可点。
+        // 堕落模式项：始终可点击。开启/执行中点击退出堕落模式，
+        // 未开启时打开设置里的堕落页。
         MenuItem {
             title: root.dive-state == 2
                 ? I18n.tr_dive_running
@@ -30,8 +31,7 @@ export component AppTray inherits SystemTrayIcon {
                 : (root.dive-state == 1
                     ? @image-url("../assets/icons/tray-dive-on.png")
                     : @image-url("../assets/icons/tray-dive-off.png"));
-            enabled: root.dive-state != 0;
-            activated => { root.dive-exit-requested(); }
+            activated => { root.dive-requested(); }
         }
         MenuItem { title: I18n.tr_screenshot; activated => { root.screenshot-requested(); } }
         MenuItem { title: I18n.tr_fullscreen_shot; activated => { root.fullscreen-screenshot-requested(); } }

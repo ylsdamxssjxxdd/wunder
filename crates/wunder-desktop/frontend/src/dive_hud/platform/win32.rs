@@ -252,12 +252,26 @@ fn run(rx: Receiver<HudCommand>) {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
-            let timeout = if hud.ripple.is_some() {
+            // 无动画、无待到期标注时阻塞等待命令，避免空闲时每 250ms 空转；
+            // 波纹动画按 16ms 刷新，标注到期前按剩余时间（最多 250ms）唤醒。
+            let animated = hud.ripple.is_some();
+            let marks_wait = hud.marks_remaining();
+            if !animated && marks_wait.is_none() {
+                match rx.recv() {
+                    Ok(command) => {
+                        apply_command(&mut hud, command);
+                        render(&mut hud);
+                    }
+                    Err(_) => break,
+                }
+                continue;
+            }
+            let timeout = if animated {
                 Duration::from_millis(16)
-            } else if let Some(remaining) = hud.marks_remaining() {
-                remaining.min(Duration::from_millis(250))
             } else {
-                Duration::from_millis(250)
+                marks_wait
+                    .unwrap_or(Duration::from_millis(250))
+                    .min(Duration::from_millis(250))
             };
             match rx.recv_timeout(timeout) {
                 Ok(command) => {

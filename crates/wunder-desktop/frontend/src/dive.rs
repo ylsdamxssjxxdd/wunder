@@ -54,6 +54,11 @@ struct State {
     poll: Rc<slint::Timer>,
     /// 设置页「运行日志」只读投影：有界的最近执行记录（新的在后）。
     logs: Vec<DiveLogRow>,
+    /// 与 `logs` 同步的增量模型：新增/淘汰单条日志时只改这一行，避免每次
+    /// 事件都重建整份 200 行 VecModel 让设置页列表抖动。
+    logs_model: Rc<VecModel<DiveLogRow>>,
+    /// 输入条首次显示后的圆角区域与防截屏标记只需应用一次。
+    bar_protected: bool,
     /// Dive 会话当前上下文占用与模型窗口容量（token），用于信息条百分比。
     context_used: Option<f64>,
     context_capacity: Option<f64>,
@@ -73,6 +78,8 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         let weak = Rc::downgrade(&poll);
         let _ = weak;
     }
+    let logs_model = Rc::new(VecModel::from(Vec::<DiveLogRow>::new()));
+    app.set_dive_logs(ModelRc::from(logs_model.clone()));
     let new_state = Rc::new(RefCell::new(State {
         api,
         main: app.as_weak(),
@@ -120,6 +127,8 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         last_escape: None,
         poll: poll.clone(),
         logs: Vec::new(),
+        logs_model,
+        bar_protected: false,
         context_used: None,
         context_capacity: None,
         credits: 0,
@@ -149,12 +158,14 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         let Some(app) = weak.upgrade() else { return };
         run_bench(&app);
     });
-    let weak = app.as_weak();
     app.on_clear_dive_logs(move || {
         let Some(state) = state() else { return };
-        let Some(app) = weak.upgrade() else { return };
-        state.borrow_mut().logs.clear();
-        app.set_dive_logs(ModelRc::new(VecModel::from(Vec::<DiveLogRow>::new())));
+        {
+            let mut s = state.borrow_mut();
+            s.logs.clear();
+            s.logs_model.clear();
+        }
+        project(&state.borrow());
     });
 }
 
@@ -166,17 +177,9 @@ const LOG_TONE_TOOL: i32 = 3;
 const LOG_TONE_ERROR: i32 = 4;
 const LOG_TONE_VOICE: i32 = 5;
 
-/// 把日志快照推给设置页。只在关键节点调用（状态变化/工具事件/回合结束），
-/// 不跟流式 token 走，避免每帧重建模型。
+/// 通知界面刷新最新日志。不再重建整份日志模型：模型由 `push_log` 增量维护，
+/// 这里只把最新一条投影到输入条下方。调用方需避免持有 RefCell 借用。
 fn publish_logs(state: &Rc<RefCell<State>>) {
-    let (main, rows) = {
-        let s = state.borrow();
-        (s.main.clone(), s.logs.clone())
-    };
-    if let Some(app) = main.upgrade() {
-        app.set_dive_logs(ModelRc::new(VecModel::from(rows)));
-    }
-    // 顶部输入条跟随最新一条日志一起刷新。
     project(&state.borrow());
 }
 
@@ -208,11 +211,13 @@ fn push_log(state: &Rc<RefCell<State>>, tone: i32, kind: &str, text: impl Into<S
                 return;
             }
         }
-        s.logs.push(row);
-        if s.logs.len() > MAX_DIVE_LOGS {
-            let overflow = s.logs.len() - MAX_DIVE_LOGS;
-            s.logs.drain(0..overflow);
+        // 只增量改动尾部和被淘汰的旧行，设置页列表不再整表重绘。
+        while s.logs.len() >= MAX_DIVE_LOGS {
+            s.logs.remove(0);
+            s.logs_model.remove(0);
         }
+        s.logs.push(row.clone());
+        s.logs_model.push(row);
     }
     publish_logs(state);
 }
@@ -301,7 +306,9 @@ fn save_automation(app: &MainWindow) {
         let result = api.save_automation(&edit);
         let _ = weak.upgrade_in_event_loop(move |app| match result {
             Ok(settings) => {
-                crate::native_pages::apply_settings(&app, settings);
+                // 这里只改了自动化设置：只回填 automation 一段，避免顺带
+                // 重建模型下拉、主题与运行时设置等整份设置页状态造成卡顿。
+                apply_settings(&app, &settings.automation);
                 app.set_status("堕落设置已保存".into());
             }
             Err(error) => {
@@ -342,6 +349,11 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     state.borrow_mut().settings = automation.clone();
     state.borrow_mut().duplex_failed = false;
     state.borrow_mut().duplex_retry_at = None;
+    // 退出或重新开启堕落模式都丢弃旧线程：下次指令自动落到新线程，
+    // 不再沿用可能已被归档的旧线程。正在执行的任务保留线程以便停止。
+    if !was_enabled || (!automation.enabled && !state.borrow().running) {
+        reset_session_identity(&state);
+    }
     if !automation.full_duplex
         || state
             .borrow()
@@ -361,6 +373,12 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     }
 }
 
+// 上次投影到界面的角色下拉选项签名：模型目录未变时跳过重建四个模型，
+// 避免每次保存设置都触发下拉列表整体刷新的卡顿。
+thread_local! {
+    static ROLE_OPTIONS_KEY: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 /// 把角色路由的模型下拉选项投影到界面：brain 来自 LLM 模型，speech 来自
 /// ASR 模型，并在首项保留「继承默认 / 自动 / 禁用」等内置模式。
 pub fn refresh_role_options(app: &MainWindow) {
@@ -368,25 +386,34 @@ pub fn refresh_role_options(app: &MainWindow) {
     let brain_default = i18n.get_st_auto_role_brain_default().to_string();
     let speech_auto = i18n.get_st_auto_role_speech_auto().to_string();
     let speech_disabled = i18n.get_st_auto_role_speech_disabled().to_string();
-    let mut brain_labels: Vec<slint::SharedString> = vec![brain_default.into()];
+    let mut brain_labels: Vec<slint::SharedString> = vec![brain_default.clone().into()];
     let mut brain_values: Vec<slint::SharedString> = vec![String::new().into()];
     let mut speech_labels: Vec<slint::SharedString> =
-        vec![speech_auto.into(), speech_disabled.into()];
+        vec![speech_auto.clone().into(), speech_disabled.clone().into()];
     let mut speech_values: Vec<slint::SharedString> =
         vec![String::new().into(), "disabled".into()];
+    let mut key = format!("{brain_default}\x1f{speech_auto}\x1f{speech_disabled}");
     for item in app.get_models().iter() {
         if item.disabled {
             continue;
         }
-        let key = item.key.to_string();
+        let key_name = item.key.to_string();
+        key.push('\x1f');
+        key.push_str(key_name.as_str());
+        key.push(':');
+        key.push_str(item.model_type.as_str());
         if item.model_type.eq_ignore_ascii_case("llm") {
-            brain_labels.push(key.clone().into());
-            brain_values.push(key.into());
+            brain_labels.push(key_name.clone().into());
+            brain_values.push(key_name.into());
         } else if item.model_type.eq_ignore_ascii_case("asr") {
-            speech_labels.push(key.clone().into());
-            speech_values.push(key.into());
+            speech_labels.push(key_name.clone().into());
+            speech_values.push(key_name.into());
         }
     }
+    if ROLE_OPTIONS_KEY.with(|cached| cached.borrow().as_str() == key) {
+        return;
+    }
+    ROLE_OPTIONS_KEY.with(|cached| *cached.borrow_mut() = key);
     app.set_automation_brain_model_labels(crate::native_pages::model_from(brain_labels));
     app.set_automation_brain_model_values(crate::native_pages::model_from(brain_values));
     app.set_automation_speech_model_labels(crate::native_pages::model_from(speech_labels));
@@ -443,13 +470,28 @@ pub fn toggle_from_entry(app: &MainWindow) {
     }
 }
 
-/// 托盘状态项点击：处于堕落模式时直接退出，否则什么都不做（菜单项已置灰）。
+/// 托盘堕落模式项点击：开启时退出堕落模式；未开启时打开设置里的堕落页。
+pub fn tray_entry_clicked(app: &MainWindow) {
+    let Some(state) = state() else { return };
+    if !state.borrow().settings.enabled {
+        // 主窗口可能已经收进托盘：先恢复主窗口，再把设置页切到堕落分类。
+        crate::tray::show_main(app);
+        toggle_from_entry(app);
+        return;
+    }
+    exit_from_tray(app);
+}
+
+/// 托盘状态项点击：处于堕落模式时直接退出。
 pub fn exit_from_tray(app: &MainWindow) {
     let Some(state) = state() else { return };
     if !state.borrow().settings.enabled {
         return;
     }
-    if let Some(bar) = state.borrow().bar.as_ref().map(|bar| bar.clone_strong()) {
+    // 先取出强引用再停任务：`if let` 的条件临时量会活到整个分支结束，
+    // 若在其中借用 `state`，`stop_current` 的 `borrow_mut` 会直接 panic。
+    let bar = state.borrow().bar.as_ref().map(|bar| bar.clone_strong());
+    if let Some(bar) = bar {
         // 与输入条 × 一致：先停掉正在执行的任务/语音，再关总开关。
         stop_current(&bar, &state, "");
     }
@@ -474,6 +516,9 @@ fn exit_dive_mode(app: Option<MainWindow>, state: &Rc<RefCell<State>>) {
         s.hotkey = None;
         s.hotkey_name.clear();
     }
+    // 退出即结束本次堕落会话；下次开启走新线程。
+    reset_session_identity(state);
+    project(&state.borrow());
     sync_tray_state(state);
     let weak_app = app.as_ref().map(|main| main.as_weak());
     if let Some(main) = app.as_ref() {
@@ -608,15 +653,17 @@ fn show_bar(app: &MainWindow, state: &Rc<RefCell<State>>, _from_hotkey: bool) {
             return;
         }
     };
-    project(&state.borrow());
     if bar.show().is_err() {
         app.set_automation_status("输入条显示失败".into());
         return;
     }
-    state.borrow_mut().bar_visible = true;
-    state.borrow_mut().duplex_failed = false;
-    state.borrow_mut().duplex_retry_at = None;
-    state.borrow_mut().voice_paused = false;
+    {
+        let mut s = state.borrow_mut();
+        s.bar_visible = true;
+        s.duplex_failed = false;
+        s.duplex_retry_at = None;
+        s.voice_paused = false;
+    }
     project(&state.borrow());
     sync_dive_cursor(state);
     // Slint 的 window 属性在主窗之上并不总会落到窗口管理器：显式请求置顶
@@ -633,12 +680,19 @@ fn show_bar(app: &MainWindow, state: &Rc<RefCell<State>>, _from_hotkey: bool) {
                 return;
             }
             let Some(bar) = weak.upgrade() else { return };
-            shape_bar(&bar);
-            protect_bar_from_capture(&bar);
+            // 圆角 region 与防截屏标记只在窗口原生句柄就绪后应用一次；后续
+            // 高度变化由 Resized 事件维护，不再每个重试拍都全量重算。
+            let ready = {
+                use slint::winit_030::WinitWindowAccessor;
+                bar.window().with_winit_window(|_| ()).is_some()
+            };
+            if ready && !state_ref.borrow().bar_protected {
+                shape_bar(&bar);
+                protect_bar_from_capture(&bar);
+                state_ref.borrow_mut().bar_protected = true;
+            }
             if !state_ref.borrow().bar_placed && place_top_center(&bar) {
                 state_ref.borrow_mut().bar_placed = true;
-            }
-            if matches!(delay_ms, 60 | 140 | 320) {
                 pin_and_focus(&bar);
             }
         });
@@ -837,6 +891,11 @@ pub(crate) fn take_bar_window() -> bool {
 
 fn project(state: &State) {
     let Some(bar) = state.bar.as_ref() else { return };
+    // 输入条未显示且没有任务执行时，写隐藏窗口的属性只会白白触发 Slint
+    // 失效与重新布局；下次显示时 show_bar 会统一投影一次。
+    if !state.bar_visible && !state.running {
+        return;
+    }
     bar.set_full_duplex(state.settings.full_duplex);
     bar.set_voice_paused(state.voice_paused);
     bar.set_context_percent(context_percent_text(state).into());
@@ -1147,6 +1206,39 @@ fn dive_reasoning_effort() -> Option<String> {
     Some("none".to_string())
 }
 
+/// 当前 Dive 线程已归档或被删除时，原生发送会同步返回这两个稳定标记；
+/// 直接换新线程重试，不再把旧线程一直当作可用会话反复报错。
+fn stale_session_error(message: &str) -> bool {
+    message.contains("THREAD_ARCHIVED") || message.contains("THREAD_NOT_FOUND")
+}
+
+/// 清空当前 Dive 会话身份与上下文/额度投影；下次发送会创建新线程。
+fn reset_session_identity(state: &Rc<RefCell<State>>) {
+    let mut s = state.borrow_mut();
+    s.session_id = None;
+    s.approval_id.clear();
+    s.context_used = None;
+    s.context_capacity = None;
+    s.credits = 0;
+}
+
+fn create_dive_session(state: &Rc<RefCell<State>>) -> Result<String, String> {
+    let api = state.borrow().api.clone();
+    let session = match api.create_session(None) {
+        Ok(session) => session,
+        Err(error) => return Err(format!("无法创建堕落线程：{error}")),
+    };
+    let mut s = state.borrow_mut();
+    s.session_id = Some(session.id.clone());
+    s.approval_id.clear();
+    s.context_used = None;
+    s.context_capacity = None;
+    s.credits = 0;
+    drop(s);
+    project(&state.borrow());
+    Ok(session.id)
+}
+
 fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
     let (api, enabled) = {
         let s = state.borrow();
@@ -1162,69 +1254,77 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
         playback.stop();
     }
     state.borrow_mut().tts_rx = None;
-    let existing_session = state.borrow().session_id.clone();
-    let session = match existing_session {
-        Some(id) => id,
-        None => match api.create_session(None) {
-            Ok(session) => {
-                state.borrow_mut().session_id = Some(session.id.clone());
-                session.id
-            }
-            Err(error) => {
-                set_phase(bar, "error");
-                set_status(bar, format!("无法创建堕落线程：{error}"));
-                return;
-            }
-        },
-    };
-    // 堕落模式有自己的输入条与信息区，完成后不弹系统「已完成」提示，
-    // 也不唤醒伴随宠物。
-    crate::completion_notice::suppress_session(&session);
     let instruction = text.clone();
-    let input = NativeChatInput {
+    let input = |session: String| NativeChatInput {
         session_id: session,
-        content: text,
+        content: text.clone(),
         client_message_id: None,
         reasoning_effort: dive_reasoning_effort(),
         dive: true,
         inquiry_turn_id: None,
         attachments: Vec::new(),
     };
-    match api.send_chat(input) {
-        Ok(stream) => {
-            {
-                let mut s = state.borrow_mut();
-                s.stream = Some(stream);
-                s.running = true;
-                s.answer.clear();
-                s.tool_calls = 0;
-                s.approval_id.clear();
+    let mut session = match state.borrow().session_id.clone() {
+        Some(id) => id,
+        None => match create_dive_session(state) {
+            Ok(id) => id,
+            Err(message) => {
+                set_phase(bar, "error");
+                set_status(bar, message);
+                return;
             }
-            bar.set_approval_visible(false);
-            bar.set_approval_id("".into());
-            bar.set_approval_summary("".into());
-            bar.set_draft("".into());
-            push_log(state, LOG_TONE_USER, "指令", instruction);
-            set_phase(bar, "running");
-            set_status(bar, "执行中…");
-            sync_dive_cursor(state);
-        }
-        Err(error) => {
-            let message = error.to_string();
-            if message.contains("THREAD_IN_USE") || message.contains("会话") {
-                let mut s = state.borrow_mut();
-                s.session_id = None;
-                // 会话已换新：清掉旧会话的上下文与额度读数，等新事件回填。
-                s.context_used = None;
-                s.context_capacity = None;
-                s.credits = 0;
-                drop(s);
-                project(&state.borrow());
+        },
+    };
+    // 旧 Dive 线程可能刚被用户在侧栏归档：同步发送会返回归档标记。
+    // 丢弃旧线程并切到新线程重试一次，避免此后每条指令都卡在同一错误上。
+    let mut retried = false;
+    let stream = loop {
+        match api.send_chat(input(session.clone())) {
+            Ok(stream) => break stream,
+            Err(error) => {
+                let message = error.to_string();
+                if !retried && stale_session_error(&message) {
+                    retried = true;
+                    reset_session_identity(state);
+                    session = match create_dive_session(state) {
+                        Ok(id) => id,
+                        Err(create_error) => {
+                            set_phase(bar, "error");
+                            set_status(bar, create_error);
+                            return;
+                        }
+                    };
+                    continue;
+                }
+                if message.contains("THREAD_IN_USE") || message.contains("会话") {
+                    reset_session_identity(state);
+                    project(&state.borrow());
+                }
+                set_phase(bar, "error");
+                set_status(bar, format!("发送失败：{message}"));
+                return;
             }
-            set_phase(bar, "error");
-            set_status(bar, format!("发送失败：{message}"));
         }
+    };
+    // 堕落模式有自己的输入条与信息区，完成后不弹系统「已完成」提示，
+    // 也不唤醒伴随宠物。
+    crate::completion_notice::suppress_session(&session);
+    {
+        let mut s = state.borrow_mut();
+        s.stream = Some(stream);
+        s.running = true;
+        s.answer.clear();
+        s.tool_calls = 0;
+        s.approval_id.clear();
     }
+    bar.set_approval_visible(false);
+    bar.set_approval_id("".into());
+    bar.set_approval_summary("".into());
+    bar.set_draft("".into());
+    push_log(state, LOG_TONE_USER, "指令", instruction);
+    set_phase(bar, "running");
+    set_status(bar, "执行中…");
+    sync_dive_cursor(state);
 }
 
 fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
@@ -2068,6 +2168,16 @@ mod tests {
     #[test]
     fn dive_requests_disable_thinking() {
         assert_eq!(super::dive_reasoning_effort(), Some("none".to_string()));
+    }
+
+    #[test]
+    fn archived_or_missing_dive_thread_requests_a_new_session() {
+        assert!(super::stale_session_error("THREAD_ARCHIVED: 线程已归档"));
+        assert!(super::stale_session_error("THREAD_NOT_FOUND: 线程不存在"));
+        assert!(!super::stale_session_error("THREAD_IN_USE: 线程正在打开"));
+        assert!(!super::stale_session_error(
+            "聊天执行失败，请检查模型配置或运行时日志"
+        ));
     }
 
     #[test]
