@@ -7,13 +7,13 @@ updated_at: 2026-12-19
 
 # Corrupt mode
 
-Corrupt mode is the experimental quick desktop entry in wunder Desktop. A floating bar stays at the top of the screen: speak or type one instruction, and the model operates the computer through desktop control, desktop plan, GUI locator and click-loop tools. It uses a small standalone prompt and does not load main-chat skills, long-term memory, workspace rules or goals, and it turns reasoning off for single tasks to shorten response time.
+Corrupt mode is the experimental quick desktop entry in wunder Desktop. A floating bar stays at the top of the screen: speak or type one instruction, and the model operates the computer through desktop control, desktop plan, GUI locator and click-loop tools. It uses a small standalone prompt and does not load main-chat skills, long-term memory, workspace rules or goals, and it turns reasoning off for single tasks to shorten response time. Text in **Extra prompt** is appended to the end of this standalone prompt and is blank by default.
 
 The entry point currently lives in wunder Desktop. wunder Android and wunder Cloud share the same help manual, so all three forms can read this section; starting the bar, running tasks and stopping Corrupt mode happen in Desktop. Configuration is stored under `tools.automation` in `wunder.yaml` and shared by Desktop and CLI. The CLI can run the same local self-test with `wunder-cli dive-bench`.
 
 ## Where to open it
 
-Open **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, the runtime log and a collapsed advanced section.
+Open **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, extra prompt, the runtime log and a collapsed advanced section. **Wake word** sits at the top of interaction and confirmation, and **Extra prompt** has its own card; both are blank by default.
 
 <figure class="docs-preview-hero">
   <img src="/docs/images/guide-desktop-corrupt-settings.png" alt="Corrupt settings in Desktop: Enable Corrupt mode is on, brain planner is set to the sample model and speech recognition is set to the sample ASR model">
@@ -51,9 +51,9 @@ Speech turns microphone recordings into text. It is separate from brain: changin
 4. Return to **Settings → Corrupt** and choose under **speech · speech recognition model** in **Role routing**:
    - **Auto (default ASR)**: use the default speech recognition model from **Settings → Models**.
    - **Specific model**: use only this ASR configuration in Corrupt mode.
-   - **Disable voice**: turn off the microphone entry; keyboard instructions still work.
+   - **Disable voice**: turn off voice listening; keyboard instructions still work.
 
-When no usable speech recognition model is configured, clicking the microphone asks you to add one in **Settings → Models**. To read replies aloud, also add a speech synthesis model in **Settings → Models**, set it as default, and turn on **Speak replies aloud** under interaction and confirmation.
+When no usable speech recognition model is configured, the input bar asks you to add one in **Settings → Models**. To read replies aloud, also add a speech synthesis model in **Settings → Models**, set it as default, and turn on **Speak replies aloud** under interaction and confirmation.
 
 ## Role routing and guardrails
 
@@ -68,3 +68,16 @@ When no usable speech recognition model is configured, clicking the microphone a
 - **motor / verify**: optional GUI locator and verification endpoints under **Advanced settings**. When blank, brain supplies coordinates directly; when configured, desktop locate, click loops and text verification become available.
 
 Execution limits, plan steps, click-loop duration and the local self-test live under **Advanced settings** at the bottom of the page. The self-test only captures frames, checks change frames and OS predicates, never moves the mouse or clicks, and writes its report to `dive-bench` in the user directory.
+
+## Wake word and extra prompt
+
+Both settings live under **Settings → Corrupt** and are stored with the rest of `tools.automation` in `wunder.yaml`. Both are blank by default.
+
+**Wake word** is at the top of the **Interaction and confirmation** card and applies to continuous full-duplex listening:
+
+- When blank, gating is off and recognized speech is processed as ordinary voice input.
+- With one or more wake words set, only transcripts that start with a wake word continue. Speech without a wake word is logged as ignored and is not sent to the model.
+- Separate multiple wake words with commas, Chinese enumeration commas, semicolons or line breaks. A Chinese wake word can be followed directly by a command; an English wake word is case-insensitive and must be followed by whitespace, punctuation or the end of the transcript, so `hey` does not match the start of `heyyou`.
+- After a match, the wake word and the separator after it are stripped and the rest becomes the instruction. Saying only the wake word just logs that the wake word was detected and waits for a command. The remaining text passes through local classification first: background chatter and filler words are ignored, clear commands follow **Submit voice input automatically**, and uncertain transcripts go to the input field for confirmation.
+
+**Extra prompt** adds requirements the model should follow during desktop operation. Click **Save prompt** or move focus out of the field to save. The text is trimmed and appended as the last block of the Corrupt system prompt; a blank value adds nothing. A thread freezes its system prompt on the first request, so editing the extra prompt while idle makes the next instruction start a new Corrupt thread. A running task keeps the old thread and rotates after it finishes. The extra prompt applies only to Corrupt mode and does not affect main chat.

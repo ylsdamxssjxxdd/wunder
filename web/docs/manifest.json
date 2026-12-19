@@ -1,6 +1,6 @@
 {
   "generator": "wunder-static-docs-v1",
-  "generated_at": "2026-12-19T07:10:53.684103+00:00",
+  "generated_at": "2026-12-19T22:23:44.211899+00:00",
   "site": {
     "name": "使用说明书",
     "description": "wunder 使用说明书：从安装、连接模型到交付文件，按设备查操作步骤和常见问题。 / Help for wunder Desktop, Android, Cloud, CLI and Admin.",
@@ -5223,6 +5223,11 @@
           "id": "section-5",
           "level": 2,
           "text": "角色路由与判定模式"
+        },
+        {
+          "id": "section-6",
+          "level": 2,
+          "text": "唤醒词与额外提示词"
         }
       ],
       "prev_slug": "zh-CN/capabilities/interlink",
@@ -8995,6 +9000,11 @@
           "id": "section-5",
           "level": 2,
           "text": "Role routing and guardrails"
+        },
+        {
+          "id": "section-6",
+          "level": 2,
+          "text": "Wake word and extra prompt"
         }
       ],
       "prev_slug": "en/capabilities/interlink",
