@@ -546,7 +546,7 @@ async fn execute_action(
 }
 
 struct PlanOutcome {
-    screenshot: Option<dc::DesktopScreenshot>,
+    screenshot: Option<dc::CapturedFrame>,
     executed: usize,
     total: usize,
     stop_reason: &'static str,
@@ -759,20 +759,28 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
                 // 便宜的本地谓词已经失败，不再花一次视觉 OCR 调用。
                 verify_note.insert("expect_text_skipped".into(), json!(true));
             } else {
-                match ocr_screenshot(&automation, &current).await {
-                    Ok(text) => {
-                        let present = text.to_lowercase().contains(&expected.to_lowercase());
-                        verify_note.insert("expect_text".into(), json!(expected));
-                        verify_note.insert("present".into(), json!(present));
-                        verify_note.insert("ocr_preview".into(), json!(preview_text(&text)));
-                        if !present {
-                            step_ok = false;
-                            stop_reason = "verify_failed";
+                match dc::frame_data_url(&current).await {
+                    Ok(data_url) => match ocr_screenshot(&automation, &current, &data_url).await {
+                        Ok(text) => {
+                            let present = text.to_lowercase().contains(&expected.to_lowercase());
+                            verify_note.insert("expect_text".into(), json!(expected));
+                            verify_note.insert("present".into(), json!(present));
+                            verify_note.insert("ocr_preview".into(), json!(preview_text(&text)));
+                            if !present {
+                                step_ok = false;
+                                stop_reason = "verify_failed";
+                            }
                         }
-                    }
+                        Err(error) => {
+                            // OCR 校验是用户显式要求的步骤条件；端点不可用时不能
+                            // 假称通过，直接停下并把原因交回模型。
+                            step_ok = false;
+                            stop_reason = "ocr_unavailable";
+                            verify_note.insert("expect_text".into(), json!(expected));
+                            verify_note.insert("error".into(), json!(error.to_string()));
+                        }
+                    },
                     Err(error) => {
-                        // OCR 校验是用户显式要求的步骤条件；端点不可用时不能
-                        // 假称通过，直接停下并把原因交回模型。
                         step_ok = false;
                         stop_reason = "ocr_unavailable";
                         verify_note.insert("expect_text".into(), json!(expected));
@@ -812,14 +820,9 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
                 &os,
             );
             observation_id = delta.observation_id;
-            let obsolete = previous.path.clone();
             previous = current;
-            if obsolete != previous.path {
-                let _ = tokio::fs::remove_file(obsolete).await;
-            }
         } else {
-            // 画面未变：丢弃新截的临时帧，继续复用上一次已发送的观测截图。
-            let _ = tokio::fs::remove_file(&current.path).await;
+            // 画面未变：新截的内存帧直接丢弃，继续复用上一次观测。
         }
         if !step_ok {
             failed_step = Some(index);
@@ -891,23 +894,35 @@ async fn finish_with_screenshot(
         "observation_id": outcome.observation_id,
         "elapsed_ms": elapsed_ms,
     });
-    if let Some(screenshot) = outcome.screenshot.as_ref() {
+    if let Some(frame) = outcome.screenshot {
         let base_prompt = crate::i18n::prompt_t(prompt_key);
-        cleanup_old_frame(&screenshot.path, control.max_frames.max(2), tool);
-        dc::persist_screenshot_to_user_container(context, screenshot).await;
-        data["normalized_width"] = json!(screenshot.norm_width);
-        data["normalized_height"] = json!(screenshot.norm_height);
-        data["screenshot_path"] = json!(screenshot.path.to_string_lossy().to_string());
-        data["screenshot_artifact"] = json!({
-            "id": screenshot.download_url,
-            "mime": "image/png",
-            "bytes": screenshot.size_bytes,
-        });
-        data["followup_prompt"] = json!(dc::build_followup_prompt(
-            base_prompt,
-            screenshot.norm_width,
-            screenshot.norm_height,
-        ));
+        match dc::finalize_screenshot(frame).await {
+            Ok(screenshot) => {
+                cleanup_old_frame(&screenshot.path, control.max_frames.max(2), tool);
+                dc::persist_screenshot_to_user_container(context, &screenshot).await;
+                data["normalized_width"] = json!(screenshot.norm_width);
+                data["normalized_height"] = json!(screenshot.norm_height);
+                data["screenshot_path"] =
+                    json!(screenshot.path.to_string_lossy().to_string());
+                data["screenshot_artifact"] = json!({
+                    "id": screenshot.download_url,
+                    "mime": screenshot.mime,
+                    "bytes": screenshot.size_bytes,
+                });
+                data["frame_token"] = json!(screenshot.frame_token);
+                data["followup_prompt"] = json!(dc::build_followup_prompt(
+                    base_prompt,
+                    screenshot.norm_width,
+                    screenshot.norm_height,
+                ));
+            }
+            Err(error) => {
+                tracing::warn!("desktop plan screenshot finalize failed: {error}");
+                data["next_step"] = json!(
+                    "No screenshot was available; call wait or desktop_control to observe again."
+                );
+            }
+        }
     } else {
         data["next_step"] = json!("No screenshot was available; call wait or desktop_control to observe again.");
     }
@@ -1046,11 +1061,11 @@ fn parse_point(text: &str, norm_width: i32, norm_height: i32) -> Option<(i32, i3
 
 pub(crate) async fn locate_point(
     automation: &AutomationConfig,
-    screenshot: &dc::DesktopScreenshot,
+    screenshot: &dc::CapturedFrame,
+    data_url: &str,
     description: &str,
     region: Option<&dc::BBox>,
 ) -> Result<(i32, i32)> {
-    let data_url = dc::read_screenshot_data_url(&screenshot.path).await?;
     let mut prompt = format!(
         "You are a GUI grounding model. Locate the requested UI target in this {}x{} screenshot and reply with JSON only, e.g. {{\"x\": 640, \"y\": 360, \"confidence\": 0.9}} using pixel coordinates in the screenshot's own space. Target: {}",
         screenshot.norm_width, screenshot.norm_height, description
@@ -1073,7 +1088,7 @@ pub(crate) async fn locate_point(
         &automation.locator_model,
         automation.locator_timeout_ms,
         &prompt,
-        &data_url,
+        data_url,
     )
     .await?;
     parse_point(&content, screenshot.norm_width, screenshot.norm_height)
@@ -1082,14 +1097,14 @@ pub(crate) async fn locate_point(
 
 pub(crate) async fn ocr_screenshot(
     automation: &AutomationConfig,
-    screenshot: &dc::DesktopScreenshot,
+    screenshot: &dc::CapturedFrame,
+    data_url: &str,
 ) -> Result<String> {
     if !automation.ocr_configured() {
         return Err(anyhow!(crate::i18n::prompt_t(
             "tool.desktop_automation.ocr_unavailable"
         )));
     }
-    let data_url = dc::read_screenshot_data_url(&screenshot.path).await?;
     let prompt = format!(
         "Read all visible text in this {}x{} screenshot and reply with plain text only, preserving line breaks. Do not describe the image.",
         screenshot.norm_width, screenshot.norm_height
@@ -1100,7 +1115,7 @@ pub(crate) async fn ocr_screenshot(
         &automation.ocr_model,
         automation.locator_timeout_ms,
         &prompt,
-        &data_url,
+        data_url,
     )
     .await
 }
@@ -1141,7 +1156,15 @@ pub async fn tool_desktop_locate(context: &ToolContext<'_>, args: &Value) -> Res
         screen.normalized(),
     )
     .await?;
-    let point = locate_point(&automation, &screenshot, description, region.as_ref()).await?;
+    let data_url = dc::frame_data_url(&screenshot).await?;
+    let point = locate_point(
+        &automation,
+        &screenshot,
+        &data_url,
+        description,
+        region.as_ref(),
+    )
+    .await?;
     let mut data = json!({
         "description": description,
         "point": [point.0, point.1],
@@ -1152,11 +1175,10 @@ pub async fn tool_desktop_locate(context: &ToolContext<'_>, args: &Value) -> Res
         "elapsed_ms": started_at.elapsed().as_millis() as u64,
     });
     if automation.ocr_configured() {
-        if let Ok(text) = ocr_screenshot(&automation, &screenshot).await {
+        if let Ok(text) = ocr_screenshot(&automation, &screenshot, &data_url).await {
             data["ocr_text"] = json!(preview_text(&text));
         }
     }
-    dc::cleanup_old_frames(&screenshot.path, control.max_frames.max(2));
     let summary = format!(
         "Located '{}' at normalized point ({}, {}).",
         description, point.0, point.1
@@ -1281,7 +1303,20 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
             point
         } else {
             locator_calls += 1;
-            match locate_point(&automation, shot, description, region.as_ref()).await {
+            let locate = match dc::frame_data_url(shot).await {
+                Ok(data_url) => {
+                    locate_point(
+                        &automation,
+                        shot,
+                        &data_url,
+                        description,
+                        region.as_ref(),
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            match locate {
                 Ok(point) => {
                     point_cache = Some(point);
                     point
@@ -1355,16 +1390,9 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
             unchanged_clicks = 0;
             // 画面已变化：目标位置可能移动，下一轮必须重新定位。
             point_cache = None;
-            let obsolete = current.take().map(|shot| shot.path);
-            if let Some(path) = obsolete {
-                if path != next.path {
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-            }
             current = Some(next);
         } else {
-            // 未变化的帧不保留：复用上次观测，不额外占用临时帧预算。
-            let _ = tokio::fs::remove_file(&next.path).await;
+            // 未变化的帧直接丢弃，复用上次观测；整个过程不触碰磁盘。
             unchanged_clicks += 1;
             frame_unchanged_skips += 1;
             if unchanged_clicks >= WATCH_MAX_IDLE_CLICKS {
@@ -1372,13 +1400,6 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
                 break;
             }
         }
-        // 保留一帧在临时目录，供清理策略轮转。
-        if let Some(shot) = current.as_ref() {
-            dc::cleanup_old_frames(&shot.path, control.max_frames.max(2));
-        }
-    }
-    if let Some(shot) = current.as_ref() {
-        dc::cleanup_old_frames(&shot.path, control.max_frames.max(2));
     }
     let elapsed_ms = started_at.elapsed().as_millis() as u64;
     let mut data = json!({

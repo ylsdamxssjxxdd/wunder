@@ -246,14 +246,29 @@ mod platform {
         timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(hud) = weak.upgrade() else { return };
             // 首次 show() 时原生 winit 窗口还没创建，几何设置会落空；
-            // 心跳里一旦窗口就绪就立即补做，并按新原点重算已落下的标注。
-            if pending_for_timer.get() && apply_overlay_geometry(&hud) {
-                pending_for_timer.set(false);
-                if deadline_for_timer.borrow().is_some() && !marks_for_timer.borrow().is_empty() {
-                    let origin = hud_window_origin(&hud.window());
-                    let scale = hud.window().scale_factor().max(0.01) as f32;
-                    apply_annotations(&hud, &marks_for_timer.borrow(), origin, scale);
-                    *origin_for_timer.borrow_mut() = Some(origin);
+            // 心跳里一旦窗口就绪先确认合成器，再补做几何，并按新原点重算标注。
+            if pending_for_timer.get() {
+                let window = hud.window();
+                match x11_has_compositor(&window) {
+                    Some(false) => {
+                        pending_for_timer.set(false);
+                        let _ = hud.hide();
+                    }
+                    Some(true) => {
+                        if apply_overlay_geometry(&hud) {
+                            pending_for_timer.set(false);
+                            if deadline_for_timer.borrow().is_some()
+                                && !marks_for_timer.borrow().is_empty()
+                            {
+                                let origin = hud_window_origin(&hud.window());
+                                let scale = hud.window().scale_factor().max(0.01) as f32;
+                                apply_annotations(&hud, &marks_for_timer.borrow(), origin, scale);
+                                *origin_for_timer.borrow_mut() = Some(origin);
+                            }
+                        }
+                    }
+                    // 原生窗口仍未就绪（首次 show 后通常 1-2 帧内出现）。
+                    None => {}
                 }
             }
             // 标注显示期间窗口可能被 WM 重新定位（首次上屏最常见），原点变了
@@ -323,7 +338,7 @@ mod platform {
     /// 宁可不显示 HUD，也要保证智能体能看到并操作真实界面；有合成器时保持
     /// 原来的全屏透明覆盖层。
     #[cfg(target_os = "linux")]
-    fn x11_has_compositor(window: &slint::Window) -> bool {
+    fn x11_has_compositor(window: &slint::Window) -> Option<bool> {
         use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use std::sync::atomic::{AtomicBool, Ordering};
         static NO_COMPOSITOR_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -335,15 +350,17 @@ mod platform {
                 _ => None,
             })
         });
+        // 原生窗口尚未创建时不能假定有合成器：无合成器的 X11 上会铺满
+        // 不可穿透的透明窗口，挡住输入条点击与模型截图。
         let Some(maybe_xwindow) = probe else {
-            return true;
+            return None;
         };
         // 不是 X11（例如 Wayland）时由合成器保证透明，不需要检查。
         let Some(_xwindow) = maybe_xwindow else {
-            return true;
+            return Some(true);
         };
         let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
-            return true;
+            return Some(true);
         };
         let has = unsafe {
             let display = (xlib.XOpenDisplay)(std::ptr::null());
@@ -366,12 +383,12 @@ mod platform {
                 "[dive-hud] X11 无合成器，跳过全屏透明 HUD，避免遮挡屏幕与截图"
             );
         }
-        has
+        Some(has)
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn x11_has_compositor(_window: &slint::Window) -> bool {
-        true
+    fn x11_has_compositor(_window: &slint::Window) -> Option<bool> {
+        Some(true)
     }
 
     /// HUD 覆盖层在 X11 root 坐标系中的真实左上角（物理像素）。窗口管理器
@@ -456,13 +473,24 @@ mod platform {
     /// 把覆盖层窗口铺到主显示器上并置顶（不改变 Dive 活跃标记）。
     fn reveal(state: &State) {
         let window = state.hud.window();
-        if !x11_has_compositor(&window) {
-            let _ = state.hud.hide();
-            return;
-        }
         let _ = state.hud.show();
-        let applied = apply_overlay_geometry(&state.hud);
-        state.geometry_pending.set(!applied);
+        match x11_has_compositor(&window) {
+            Some(false) => {
+                let _ = state.hud.hide();
+                state.geometry_pending.set(false);
+                return;
+            }
+            Some(true) => {
+                let applied = apply_overlay_geometry(&state.hud);
+                state.geometry_pending.set(!applied);
+            }
+            None => {
+                // 窗口刚 show 出来，原生句柄尚未创建：先隐藏，等心跳确认合成器
+                // 后再铺满，避免在无合成器的 X11 上短暂挡住输入条。
+                let _ = state.hud.hide();
+                state.geometry_pending.set(true);
+            }
+        }
         if state.mapped_at.get().is_none() {
             state.mapped_at.set(Some(Instant::now()));
         }

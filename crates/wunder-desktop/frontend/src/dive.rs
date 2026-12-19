@@ -27,6 +27,10 @@ struct State {
     bar: Option<DiveBar>,
     bar_visible: bool,
     bar_placed: bool,
+    /// 用户亲手拖动过输入条：后续唤出保留用户放下的位置。
+    bar_user_positioned: bool,
+    /// 用户拖动后的窗口外框位置；重新显示时若窗口管理器重新摆放，用它恢复。
+    bar_position: Option<(i32, i32)>,
     hotkey: Option<crate::global_hotkey::HotkeyHandle>,
     hotkey_name: String,
     settings: AutomationSettings,
@@ -81,6 +85,8 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         bar: None,
         bar_visible: false,
         bar_placed: false,
+        bar_user_positioned: false,
+        bar_position: None,
         hotkey: None,
         hotkey_name: String::new(),
         settings: AutomationSettings {
@@ -92,6 +98,8 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             voice_auto_submit: true,
             full_duplex: true,
             voice_reply: false,
+            extra_prompt: String::new(),
+            wake_word: String::new(),
             pause_on_user_input: true,
             max_model_calls: 40,
             max_plan_steps: 12,
@@ -258,6 +266,8 @@ fn save_automation(app: &MainWindow) {
     let voice_auto_submit = app.get_automation_voice_auto_submit();
     let full_duplex = app.get_automation_full_duplex();
     let voice_reply = app.get_automation_voice_reply();
+    let extra_prompt = app.get_automation_extra_prompt().to_string();
+    let wake_word = app.get_automation_wake_word().to_string();
     let pause_on_user_input = app.get_automation_pause_on_user_input();
     let max_model_calls = app.get_automation_max_model_calls().to_string();
     let max_plan_steps = app.get_automation_max_plan_steps().to_string();
@@ -282,6 +292,8 @@ fn save_automation(app: &MainWindow) {
             voice_auto_submit,
             full_duplex,
             voice_reply,
+            extra_prompt: &extra_prompt,
+            wake_word: &wake_word,
             pause_on_user_input,
             max_model_calls: &max_model_calls,
             max_plan_steps: &max_plan_steps,
@@ -324,6 +336,8 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_voice_auto_submit(automation.voice_auto_submit);
     app.set_automation_full_duplex(automation.full_duplex);
     app.set_automation_voice_reply(automation.voice_reply);
+    app.set_automation_extra_prompt(automation.extra_prompt.clone().into());
+    app.set_automation_wake_word(automation.wake_word.clone().into());
     app.set_automation_pause_on_user_input(automation.pause_on_user_input);
     app.set_automation_max_model_calls(automation.max_model_calls.to_string().into());
     app.set_automation_max_plan_steps(automation.max_plan_steps.to_string().into());
@@ -341,12 +355,18 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_watch_max_clicks(automation.watch_max_clicks.to_string().into());
     let Some(state) = state() else { return };
     let was_enabled = state.borrow().settings.enabled;
+    let prompt_changed = state.borrow().settings.extra_prompt != automation.extra_prompt;
     state.borrow_mut().settings = automation.clone();
     state.borrow_mut().duplex_failed = false;
     state.borrow_mut().duplex_retry_at = None;
     // 退出或重新开启堕落模式都丢弃旧线程：下次指令自动落到新线程，
     // 不再沿用可能已被归档的旧线程。正在执行的任务保留线程以便停止。
-    if !was_enabled || (!automation.enabled && !state.borrow().running) {
+    // 额外提示词属于线程初始化时冻结的系统提示词，空闲时改动同样换新线程，
+    // 保证下一次指令立即用上新的提示词。
+    if !was_enabled
+        || (prompt_changed && !state.borrow().running)
+        || (!automation.enabled && !state.borrow().running)
+    {
         reset_session_identity(&state);
     }
     if !automation.full_duplex
@@ -586,6 +606,8 @@ fn sync_automation_draft(app: &MainWindow, state: &Rc<RefCell<State>>) {
     settings.voice_auto_submit = app.get_automation_voice_auto_submit();
     settings.full_duplex = app.get_automation_full_duplex();
     settings.voice_reply = app.get_automation_voice_reply();
+    settings.extra_prompt = app.get_automation_extra_prompt().trim().to_string();
+    settings.wake_word = app.get_automation_wake_word().trim().to_string();
     settings.pause_on_user_input = app.get_automation_pause_on_user_input();
     if let Ok(value) = app.get_automation_max_model_calls().trim().parse::<usize>() {
         settings.max_model_calls = value.clamp(1, 200);
@@ -693,7 +715,27 @@ fn show_bar(app: &MainWindow, state: &Rc<RefCell<State>>, _from_hotkey: bool) {
                 protect_bar_from_capture(&bar);
                 state_ref.borrow_mut().bar_protected = true;
             }
-            if !state_ref.borrow().bar_placed && place_top_center(&bar) {
+            let should_place = {
+                let s = state_ref.borrow();
+                !s.bar_user_positioned && !s.bar_placed
+            };
+            let saved_position = {
+                let s = state_ref.borrow();
+                if s.bar_user_positioned {
+                    s.bar_position
+                } else {
+                    None
+                }
+            };
+            if let Some((x, y)) = saved_position {
+                // 某些窗口管理器（如 Openbox）会在窗口重新映射时按自己的策略
+                // 重新摆放；用户亲手放的位置在每次重试拍里重申一次，直到落定。
+                use slint::winit_030::WinitWindowAccessor;
+                let _ = bar.window().with_winit_window(|native| {
+                    native.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
+                });
+            }
+            if should_place && place_top_center(&bar) {
                 state_ref.borrow_mut().bar_placed = true;
                 pin_and_focus(&bar);
             }
@@ -715,6 +757,7 @@ fn hide_bar(state: &Rc<RefCell<State>>) {
         let _ = bar.hide();
     }
     state.borrow_mut().bar_visible = false;
+    state.borrow_mut().bar_placed = false;
     if !state.borrow().running {
         let duplex = state.borrow_mut().duplex.take();
         if let Some(mut duplex) = duplex {
@@ -797,11 +840,17 @@ fn install_bar_shape_tracking(bar: &DiveBar) {
     use std::rc::Rc;
     let weak = bar.as_weak();
     let over_close_button = Rc::new(Cell::new(false));
+    let hover_focused = Rc::new(Cell::new(false));
     bar.window().on_winit_window_event(move |window, event| {
         match event {
-            // 输入条未激活时，第一次点击只会用来激活窗口，× 要按两下才生效。
-            // 指针移到右侧关闭按钮上就先把窗口激活，随后的点击直接落到按钮上。
+            // 输入条未激活时，指针进入就把窗口激活，随后的点击直接落到控件上。
             winit::event::WindowEvent::CursorMoved { position, .. } => {
+                let focused = window
+                    .with_winit_window(|native| native.has_focus())
+                    .unwrap_or(true);
+                if !focused && !hover_focused.replace(true) {
+                    let _ = crate::native_window::restore_and_focus(window);
+                }
                 let scale = window.scale_factor().max(0.001) as f64;
                 let logical_width = window.size().width as f64 / scale;
                 let logical_x = position.x / scale;
@@ -821,20 +870,7 @@ fn install_bar_shape_tracking(bar: &DiveBar) {
             }
             winit::event::WindowEvent::CursorLeft { .. } => {
                 over_close_button.set(false);
-            }
-            winit::event::WindowEvent::MouseInput {
-                state: winit::event::ElementState::Pressed,
-                button: winit::event::MouseButton::Left,
-                ..
-            } => {
-                // 输入条重新获得激活后的第一次点击，Slint 的 TouchArea 可能
-                // 只更新焦点而不会触发 clicked；按下时若指针就在 × 上，直接
-                // 走同一条退出流程，保证一下就能关闭堕落模式。
-                if over_close_button.get() {
-                    if let Some(bar) = weak.upgrade() {
-                        bar.invoke_quit_dive();
-                    }
-                }
+                hover_focused.set(false);
             }
             // 状态行/结果卡/确认区出现或消失都会改变窗口高度；region 必须
             // 跟随新的客户区大小，否则圆角只裁到旧轮廓。
@@ -1151,12 +1187,14 @@ fn move_bar_by(dx: f32, dy: f32) {
     let Some(bar) = bar else { return };
     // 用户亲手拖过就以他放下的位置为准，后续唤出不再吸回顶部居中。
     state.borrow_mut().bar_placed = true;
+    state.borrow_mut().bar_user_positioned = true;
     use slint::winit_030::WinitWindowAccessor;
     let _ = bar.window().with_winit_window(|native| {
         let scale = native.scale_factor() as f32;
         let Ok(pos) = native.outer_position() else { return };
         let x = pos.x + (dx * scale).round() as i32;
         let y = pos.y + (dy * scale).round() as i32;
+        state.borrow_mut().bar_position = Some((x, y));
         native.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
     });
 }
@@ -1918,8 +1956,26 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 }
             }
             crate::voice_duplex::DuplexEvent::Text(text) => {
-                let trimmed = text.trim().to_string();
+                let spoken = text.trim().to_string();
+                if spoken.is_empty() {
+                    continue;
+                }
+                // 唤醒词（对齐 DeskDive 的 addressed）：设置为空时不启用；
+                // 非空时只处理以唤醒词开头的语音，并把唤醒词从指令中去掉。
+                let wake_word = state.borrow().settings.wake_word.clone();
+                let Some(addressed) = crate::voice_address::strip_wake_word(&spoken, &wake_word)
+                else {
+                    push_log(
+                        state,
+                        LOG_TONE_VOICE,
+                        "语音",
+                        format!("未包含唤醒词，已忽略：{spoken}"),
+                    );
+                    continue;
+                };
+                let trimmed = addressed.trim().to_string();
                 if trimmed.is_empty() {
+                    push_log(state, LOG_TONE_VOICE, "语音", "已检测到唤醒词，等待指令");
                     continue;
                 }
                 let address = crate::voice_address::classify(&trimmed);
@@ -2293,24 +2349,24 @@ mod tests {
     #[test]
     fn top_center_position_centers_on_the_active_monitor_at_any_scale() {
         use super::top_center_position;
-        // 1080p 100%：660 宽输入条水平居中，距顶 24。
+        // 1080p 100%：560 宽输入条水平居中，距顶 24。
         assert_eq!(
-            top_center_position((0, 0), (1920, 1080), (660, 160), 1.0),
-            (630, 24)
+            top_center_position((0, 0), (1920, 1080), (560, 160), 1.0),
+            (680, 24)
         );
-        // 150% DPI：物理宽 990，顶距 36。
+        // 150% DPI：物理宽 840，顶距 36。
         assert_eq!(
-            top_center_position((0, 0), (1920, 1080), (990, 240), 1.5),
-            (465, 36)
+            top_center_position((0, 0), (1920, 1080), (840, 240), 1.5),
+            (540, 36)
         );
         // 副屏在主屏右侧：位置按副屏原点平移。
         assert_eq!(
-            top_center_position((1920, 0), (2560, 1440), (990, 240), 1.5),
-            (2705, 36)
+            top_center_position((1920, 0), (2560, 1440), (840, 240), 1.5),
+            (2780, 36)
         );
         // 输入条比显示器还宽时贴左，不越出显示器左边界。
         assert_eq!(
-            top_center_position((0, 0), (480, 800), (660, 160), 1.0),
+            top_center_position((0, 0), (480, 800), (560, 160), 1.0),
             (0, 24)
         );
     }

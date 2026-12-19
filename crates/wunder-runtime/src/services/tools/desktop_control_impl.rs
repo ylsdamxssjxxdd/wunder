@@ -7,11 +7,10 @@ use crate::storage::USER_PRIVATE_CONTAINER_ID;
 use anyhow::{Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use image::ImageEncoder;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-use tokio::fs;
 use tokio::time::{Duration, sleep};
 use tracing::warn;
 
@@ -459,6 +458,19 @@ pub(crate) struct DesktopControlArgs {
     pub(crate) ttl_ms: u64,
 }
 
+/// 内存中的归一化截帧：尚未编码、未落盘。稳定性探测、定位与帧门控都只在
+/// 这一层流转，避免每抓一帧就编码 PNG 并写磁盘。
+pub(crate) struct CapturedFrame {
+    pub(crate) rgba: Vec<u8>,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) norm_width: i32,
+    pub(crate) norm_height: i32,
+    pub(crate) signature: FrameSignature,
+}
+
+/// 最终要展示给模型/用户的截帧：模型图与产物文件共用同一份 JPEG 编码字节，
+/// 不再落盘 PNG 后再读回解码重编码。
 pub(crate) struct DesktopScreenshot {
     pub(crate) path: PathBuf,
     pub(crate) download_url: String,
@@ -466,6 +478,54 @@ pub(crate) struct DesktopScreenshot {
     pub(crate) norm_height: i32,
     pub(crate) size_bytes: usize,
     pub(crate) signature: FrameSignature,
+    pub(crate) mime: &'static str,
+    pub(crate) encoded: Arc<Vec<u8>>,
+    pub(crate) frame_token: u64,
+}
+
+/// 工具结果只带一个短 token；紧随其后的 follow-up 构造从内存取已编码的
+/// data URL，避免再把图片写盘、读盘、解码一遍。容量有界，按最早写入淘汰。
+struct FrameDataCache {
+    entries: std::collections::HashMap<u64, Arc<str>>,
+    order: std::collections::VecDeque<u64>,
+    next: u64,
+}
+
+const FRAME_DATA_CACHE_CAP: usize = 8;
+
+fn frame_data_cache() -> &'static Mutex<FrameDataCache> {
+    static CACHE: OnceLock<Mutex<FrameDataCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(FrameDataCache {
+            entries: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            next: 1,
+        })
+    })
+}
+
+fn store_frame_data_url(data_url: String) -> u64 {
+    let Ok(mut cache) = frame_data_cache().lock() else {
+        return 0;
+    };
+    let token = cache.next;
+    cache.next = cache.next.wrapping_add(1).max(1);
+    cache.entries.insert(token, Arc::from(data_url));
+    cache.order.push_back(token);
+    while cache.order.len() > FRAME_DATA_CACHE_CAP {
+        if let Some(oldest) = cache.order.pop_front() {
+            cache.entries.remove(&oldest);
+        }
+    }
+    token
+}
+
+fn get_frame_data_url(token: u64) -> Option<Arc<str>> {
+    if token == 0 {
+        return None;
+    }
+    let cache = frame_data_cache().lock().ok()?;
+    cache.entries.get(&token).cloned()
 }
 
 /// A screen-space rectangle owned by this process. The agent window itself
@@ -1074,16 +1134,21 @@ fn annotation_probes(shapes: &[AnnotateShape], norm: (i32, i32)) -> Vec<Annotati
     probes
 }
 
-/// 在截图里查找每条标注的描边颜色；全部找到才算已上屏（抗锯齿/混色按 ±24 容差）。
-fn annotation_pixels_present(path: &Path, probes: &[AnnotationProbe]) -> bool {
+/// 在内存截帧里查找每条标注的描边颜色；全部找到才算已上屏（抗锯齿/混色按
+/// ±24 容差）。不经过文件解码。
+fn annotation_pixels_present(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    probes: &[AnnotationProbe],
+) -> bool {
     if probes.is_empty() {
         return false;
     }
-    let Ok(image) = image::open(path) else {
-        return false;
+    let pixel = |x: u32, y: u32| -> [u8; 4] {
+        let offset = ((y * width + x) * 4) as usize;
+        [rgba[offset], rgba[offset + 1], rgba[offset + 2], rgba[offset + 3]]
     };
-    let rgba = image.to_rgba8();
-    let (width, height) = rgba.dimensions();
     probes.iter().all(|probe| {
         let [x1, y1, x2, y2] = probe.rect;
         let x2 = x2.min(width);
@@ -1091,10 +1156,10 @@ fn annotation_pixels_present(path: &Path, probes: &[AnnotationProbe]) -> bool {
         let mut hits = 0usize;
         for y in y1..y2 {
             for x in x1..x2 {
-                let pixel = rgba.get_pixel(x, y);
-                if pixel[0].abs_diff(probe.color[0]) <= 24
-                    && pixel[1].abs_diff(probe.color[1]) <= 24
-                    && pixel[2].abs_diff(probe.color[2]) <= 24
+                let value = pixel(x, y);
+                if value[0].abs_diff(probe.color[0]) <= 24
+                    && value[1].abs_diff(probe.color[1]) <= 24
+                    && value[2].abs_diff(probe.color[2]) <= 24
                 {
                     hits += 1;
                     if hits >= ANNOTATION_PROBE_MIN_PIXELS {
@@ -1120,7 +1185,7 @@ async fn wait_for_annotation_paint(
     }
     let started = Instant::now();
     loop {
-        let shot = match capture_screenshot(
+        let mut shot = match capture_screenshot(
             config.capture_timeout_ms.max(100),
             Some(screen),
             norm,
@@ -1130,14 +1195,20 @@ async fn wait_for_annotation_paint(
             Ok(shot) => shot,
             Err(_) => return false,
         };
-        let path = shot.path.clone();
         let probes_for_cpu = probes.clone();
+        let rgba = std::mem::take(&mut shot.rgba);
+        let width = shot.width.max(0) as u32;
+        let height = shot.height.max(0) as u32;
         let painted = blocking::run_cpu("desktop_annotation_probe", move || {
-            Ok(annotation_pixels_present(&path, &probes_for_cpu))
+            Ok(annotation_pixels_present(
+                &rgba,
+                width,
+                height,
+                &probes_for_cpu,
+            ))
         })
         .await
         .unwrap_or(false);
-        let _ = fs::remove_file(&shot.path).await;
         if painted {
             return true;
         }
@@ -1258,28 +1329,36 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             "drawn": drawn["shapes"],
         });
         match observation {
-            Ok((screenshot, settled_ms, stable, change_ratio)) => {
-                cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
-                persist_screenshot_to_user_container(context, &screenshot).await;
-                data["observation_stable"] = json!(stable);
-                data["observation_settled_ms"] = json!(settled_ms);
-                if !stable {
-                    data["observation_change_ratio"] =
-                        json!((change_ratio * 1000.0).round() / 1000.0);
+            Ok((frame, settled_ms, stable, change_ratio)) => match finalize_screenshot(frame).await
+            {
+                Ok(screenshot) => {
+                    cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
+                    persist_screenshot_to_user_container(context, &screenshot).await;
+                    data["observation_stable"] = json!(stable);
+                    data["observation_settled_ms"] = json!(settled_ms);
+                    if !stable {
+                        data["observation_change_ratio"] =
+                            json!((change_ratio * 1000.0).round() / 1000.0);
+                    }
+                    data["screenshot_path"] =
+                        json!(screenshot.path.to_string_lossy().to_string());
+                    data["screenshot_artifact"] = json!({
+                        "id": screenshot.download_url,
+                        "mime": screenshot.mime,
+                        "bytes": screenshot.size_bytes,
+                    });
+                    data["frame_token"] = json!(screenshot.frame_token);
+                    data["followup_prompt"] = json!(build_followup_prompt(
+                        crate::i18n::prompt_t("tool.desktop_control.followup_prompt"),
+                        screenshot.norm_width,
+                        screenshot.norm_height,
+                    ));
                 }
-                data["screenshot_path"] =
-                    json!(screenshot.path.to_string_lossy().to_string());
-                data["screenshot_artifact"] = json!({
-                    "id": screenshot.download_url,
-                    "mime": "image/png",
-                    "bytes": screenshot.size_bytes,
-                });
-                data["followup_prompt"] = json!(build_followup_prompt(
-                    crate::i18n::prompt_t("tool.desktop_control.followup_prompt"),
-                    screenshot.norm_width,
-                    screenshot.norm_height,
-                ));
-            }
+                Err(err) => {
+                    warn!("desktop annotate screenshot finalize failed: {err}");
+                    data["observation_error"] = json!(err.to_string());
+                }
+            },
             Err(err) => {
                 warn!("desktop observation failed after annotate: {err}");
                 data["observation_error"] = json!(err.to_string());
@@ -1335,43 +1414,29 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             ))
         })?;
         let plan = desktop_zoom::plan_zoom(bbox, norm_width, norm_height)?;
-        let full_path = full.path.clone();
-        let temp_dir = resolve_temp_dir()?.join("desktop_control");
-        let zoom_file = blocking::run_cpu(
+        let full_width = full.width;
+        let full_height = full.height;
+        let signature = full.signature;
+        let full_rgba = full.rgba;
+        let zoom_frame = blocking::run_cpu(
             "desktop_zoom_render",
-            move || -> Result<(PathBuf, usize)> {
-                let source = image::open(&full_path)
-                    .map_err(|err| anyhow!(format!("open screenshot failed: {err}")))?
-                    .to_rgba8();
+            move || -> Result<CapturedFrame> {
+                let source =
+                    image::RgbaImage::from_raw(full_width as u32, full_height as u32, full_rgba)
+                        .ok_or_else(|| anyhow!("open screenshot failed"))?;
                 let rgba = desktop_zoom::render_zoom_rgba(&source, &plan)?;
-                let png = encode_png(&rgba, plan.out_width, plan.out_height)?;
-                let path = crate::services::workspace_temp::write_sequenced_file(
-                    &temp_dir,
-                    "desktop_shot_",
-                    "png",
-                    &png,
-                )
-                .map_err(|err| anyhow!(format!("write screenshot failed: {err}")))?;
-                Ok((path, png.len()))
+                Ok(CapturedFrame {
+                    rgba,
+                    width: plan.out_width as i32,
+                    height: plan.out_height as i32,
+                    norm_width,
+                    norm_height,
+                    signature,
+                })
             },
         )
         .await?;
-        let _ = fs::remove_file(&full.path).await;
-        let (zoom_path, size_bytes) = zoom_file;
-        let filename = zoom_path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or_else(|| anyhow!("write screenshot failed: invalid name"))?
-            .to_string();
-        let download_url = format!("/wunder/temp_dir/download?filename=desktop_control/{filename}");
-        let screenshot = DesktopScreenshot {
-            path: zoom_path,
-            download_url,
-            norm_width,
-            norm_height,
-            size_bytes,
-            signature: full.signature,
-        };
+        let screenshot = finalize_screenshot(zoom_frame).await?;
         cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
         persist_screenshot_to_user_container(context, &screenshot).await;
         let followup_prompt = crate::i18n::prompt_t_with_params(
@@ -1405,9 +1470,10 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             "screenshot_path": screenshot.path.to_string_lossy().to_string(),
             "screenshot_artifact": {
                 "id": screenshot.download_url,
-                "mime": "image/png",
+                "mime": screenshot.mime,
                 "bytes": screenshot.size_bytes,
             },
+            "frame_token": screenshot.frame_token,
             "followup_prompt": followup_prompt,
         });
         if !stable {
@@ -1610,8 +1676,7 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             desktop_frame_gate::mark_sent(&context.session_id, id, &shot.signature, &gate_os);
         } else {
             frame_unchanged = true;
-            // 未变化的帧既不入上下文也不留在临时目录。
-            let _ = fs::remove_file(&shot.path).await;
+            // 未变化的帧只停留在内存里，不写盘也不入上下文。
         }
     }
     let (summary, prompt) = if frame_unchanged {
@@ -1689,24 +1754,36 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
         data["next_step"] = json!(prompt);
     }
     if !frame_unchanged {
-        if let Some(screenshot) = screenshot.as_ref() {
+        if let Some(frame) = screenshot {
             // Intermediate stability probes have already been discarded. The
-            // model receives only this latest post-action frame: the preceding
-            // frame doubles vision context while making ordinary visual
-            // differences look like an unconfirmed action result.
-            cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
-            persist_screenshot_to_user_container(context, screenshot).await;
-            data["screenshot_path"] = json!(screenshot.path.to_string_lossy().to_string());
-            data["screenshot_artifact"] = json!({
-                "id": screenshot.download_url,
-                "mime": "image/png",
-                "bytes": screenshot.size_bytes,
-            });
-            data["followup_prompt"] = json!(build_followup_prompt(
-                prompt.clone(),
-                screenshot.norm_width,
-                screenshot.norm_height,
-            ));
+            // model receives only this latest post-action frame; encode once
+            // in memory and reuse the same bytes for the artifact copy.
+            match finalize_screenshot(frame).await {
+                Ok(screenshot) => {
+                    cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
+                    persist_screenshot_to_user_container(context, &screenshot).await;
+                    data["screenshot_path"] =
+                        json!(screenshot.path.to_string_lossy().to_string());
+                    data["screenshot_artifact"] = json!({
+                        "id": screenshot.download_url,
+                        "mime": screenshot.mime,
+                        "bytes": screenshot.size_bytes,
+                    });
+                    data["frame_token"] = json!(screenshot.frame_token);
+                    data["followup_prompt"] = json!(build_followup_prompt(
+                        prompt.clone(),
+                        screenshot.norm_width,
+                        screenshot.norm_height,
+                    ));
+                }
+                Err(err) => {
+                    warn!("desktop screenshot finalize failed: {err}");
+                    data["observation_error"] = json!(err.to_string());
+                    data["next_step"] = json!(crate::i18n::prompt_t(
+                        "tool.desktop_control.followup_prompt_no_frame"
+                    ));
+                }
+            }
         }
     }
     Ok(build_model_tool_success(
@@ -1723,7 +1800,13 @@ pub async fn build_followup_user_message(result_data: &Value) -> Result<Option<V
     let Some(payload) = parse_followup_payload(result_data)? else {
         return Ok(None);
     };
-    let current_data_url = read_screenshot_data_url(&payload.current_path).await?;
+    let current_data_url = match payload
+        .frame_token
+        .and_then(get_frame_data_url)
+    {
+        Some(url) => url.to_string(),
+        None => read_screenshot_data_url(&payload.current_path).await?,
+    };
     let mut content = vec![json!({ "type": "text", "text": payload.prompt })];
     content.push(json!({
         "type": "text",
@@ -1767,6 +1850,7 @@ fn parse_followup_payload(result_data: &Value) -> Result<Option<FollowupPayload>
     Ok(Some(FollowupPayload {
         current_path: PathBuf::from(current_path),
         prompt,
+        frame_token: obj.get("frame_token").and_then(Value::as_u64),
     }))
 }
 
@@ -1789,6 +1873,7 @@ pub(crate) async fn read_screenshot_data_url(path: &Path) -> Result<String> {
 struct FollowupPayload {
     current_path: PathBuf,
     prompt: String,
+    frame_token: Option<u64>,
 }
 
 pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlArgs> {
@@ -2158,7 +2243,7 @@ pub(crate) async fn capture_screenshot(
     timeout_ms: u64,
     expected_screen: Option<(i32, i32)>,
     norm: (i32, i32),
-) -> Result<DesktopScreenshot> {
+) -> Result<CapturedFrame> {
     let (norm_width, norm_height) = norm;
     let screenshot = match blocking::run_external_with_timeout(
         "tools.desktop_control.capture_screenshot",
@@ -2190,7 +2275,7 @@ pub(crate) async fn capture_stable_screenshot(
     delay_after_action: bool,
     expected_screen: Option<(i32, i32)>,
     norm: (i32, i32),
-) -> Result<(DesktopScreenshot, u64, bool, f64)> {
+) -> Result<(CapturedFrame, u64, bool, f64)> {
     let started = Instant::now();
     if delay_after_action {
         sleep(Duration::from_millis(MIN_OBSERVATION_SETTLE_MS)).await;
@@ -2224,14 +2309,10 @@ pub(crate) async fn capture_stable_screenshot(
             Err(_) => break,
         };
         stable = tracker.observe(&current.signature, started.elapsed().as_millis() as u64);
-        // Probe images are only used for settling detection; retaining them
-        // would consume the configured frame budget and evict real action
-        // observations. Keep the newest image, which is the one returned.
-        let obsolete_probe = previous.path.clone();
+        // Probe frames only feed settling detection and stay in memory: the
+        // newest one is returned, discarded probes never touch disk.
+        let _ = previous;
         previous = current;
-        if obsolete_probe != previous.path {
-            let _ = fs::remove_file(obsolete_probe).await;
-        }
         if stable {
             break;
         }
@@ -2280,18 +2361,17 @@ pub(crate) async fn persist_screenshot_to_user_container(
             return;
         }
     };
-    // Copy into the session directory with the same readable serial as the
-    // process temp frame. A UUID name cannot be quoted in a later turn ("look
-    // at the third shot") and hides which frame is newest.
-    let source = screenshot.path.clone();
+    // Copy the already encoded bytes into the session directory with the same
+    // readable serial as the process temp frame; no re-encoding or re-reading.
+    let encoded = Arc::clone(&screenshot.encoded);
+    let ext = if screenshot.mime == "image/png" { "png" } else { "jpg" };
     let target_dir = directory.clone();
     let saved = blocking::run_cpu("desktop_screenshot_persist", move || -> Result<PathBuf> {
-        let bytes = std::fs::read(&source)?;
         Ok(crate::services::workspace_temp::write_sequenced_file(
             &target_dir,
             "desktop_shot_",
-            "png",
-            &bytes,
+            ext,
+            &encoded,
         )?)
     })
     .await;
@@ -2348,7 +2428,7 @@ pub(crate) fn capture_screenshot_blocking(
     norm_width: i32,
     norm_height: i32,
     expected_screen: Option<(i32, i32)>,
-) -> Result<DesktopScreenshot> {
+) -> Result<CapturedFrame> {
     let (screen_width, screen_height, rgba) = capture_screen_rgba()?;
     // The action coordinates were mapped against the screen size sampled
     // before the action. If the desktop changed in between (resolution
@@ -2396,31 +2476,78 @@ pub(crate) fn capture_screenshot_blocking(
         norm_height as usize,
         &masks,
     );
-    let png = encode_png(&resized, norm_width as u32, norm_height as u32)?;
-    if png.len() as u64 > MAX_SCREENSHOT_BYTES {
+    let signature = frame_signature(&resized, norm_width as usize, norm_height as usize, &masks);
+    Ok(CapturedFrame {
+        rgba: resized,
+        width: norm_width,
+        height: norm_height,
+        norm_width,
+        norm_height,
+        signature,
+    })
+}
+
+/// 把内存截帧编码成一次模型图（JPEG，落盘产物复用同一份字节），并登记
+/// 短 token 供紧随其后的 follow-up 直接取 data URL。只在最终要发给模型的帧上调用。
+pub(crate) fn finalize_screenshot_blocking(frame: CapturedFrame) -> Result<DesktopScreenshot> {
+    let (encoded, mime) = crate::services::chat_media::encode_model_ready_rgba(
+        frame.rgba,
+        frame.width as u32,
+        frame.height as u32,
+    )?;
+    if encoded.len() as u64 > MAX_SCREENSHOT_BYTES {
         return Err(anyhow!(crate::i18n::prompt_t(
             "tool.desktop_control.capture_too_large"
         )));
     }
-    let signature = frame_signature(&resized, norm_width as usize, norm_height as usize, &masks);
+    let ext = if mime == "image/png" { "png" } else { "jpg" };
     let dir = resolve_temp_dir()?.join("desktop_control");
-    let path =
-        crate::services::workspace_temp::write_sequenced_file(&dir, "desktop_shot_", "png", &png)
-            .map_err(|err| anyhow!(format!("write screenshot failed: {err}")))?;
+    let path = crate::services::workspace_temp::write_sequenced_file(
+        &dir,
+        "desktop_shot_",
+        ext,
+        &encoded,
+    )
+    .map_err(|err| anyhow!(format!("write screenshot failed: {err}")))?;
     let filename = path
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or_else(|| anyhow!("write screenshot failed: invalid name"))?
         .to_string();
     let download_url = format!("/wunder/temp_dir/download?filename=desktop_control/{filename}");
+    let data_url = format!("data:{mime};base64,{}", STANDARD.encode(&encoded));
+    let frame_token = store_frame_data_url(data_url);
+    let encoded = Arc::new(encoded);
     Ok(DesktopScreenshot {
         path,
         download_url,
-        norm_width,
-        norm_height,
-        size_bytes: png.len(),
-        signature,
+        norm_width: frame.norm_width,
+        norm_height: frame.norm_height,
+        size_bytes: encoded.len(),
+        signature: frame.signature,
+        mime,
+        encoded,
+        frame_token,
     })
+}
+
+pub(crate) async fn finalize_screenshot(frame: CapturedFrame) -> Result<DesktopScreenshot> {
+    blocking::run_cpu("desktop_screenshot_finalize", move || {
+        finalize_screenshot_blocking(frame)
+    })
+    .await
+}
+
+/// 直接用内存截帧产出模型可用的 data URL，不写盘也不经过 PNG 二次编解码。
+pub(crate) async fn frame_data_url(frame: &CapturedFrame) -> Result<String> {
+    let (encoded, mime) = blocking::run_cpu("desktop_screenshot_encode", {
+        let rgba = frame.rgba.clone();
+        let width = frame.width as u32;
+        let height = frame.height as u32;
+        move || crate::services::chat_media::encode_model_ready_rgba(rgba, width, height)
+    })
+    .await?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(&encoded)))
 }
 
 pub(crate) fn resolve_temp_dir() -> Result<PathBuf> {
@@ -2499,15 +2626,6 @@ pub(crate) fn resize_rgba(
         image::imageops::FilterType::Triangle,
     );
     Ok(resized.into_raw())
-}
-
-pub(crate) fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-    encoder
-        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|err| anyhow!(format!("encode png failed: {err}")))?;
-    Ok(buf)
 }
 
 pub(crate) fn screen_size() -> Result<(i32, i32)> {
@@ -3047,9 +3165,9 @@ pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot 
 pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
-        RGBQUAD, ReleaseDC, SRCCOPY, SelectObject,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
+        CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HDC,
+        ReleaseDC, RGBQUAD, SRCCOPY, SelectObject,
     };
 
     let (width, height) = screen_metrics()?;
@@ -3058,6 +3176,36 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
             "tool.desktop_control.capture_failed"
         )));
     }
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|len| *len > 0 && *len <= i32::MAX as usize)
+        .ok_or_else(|| {
+            anyhow!(crate::i18n::prompt_t(
+                "tool.desktop_control.capture_failed"
+            ))
+        })?;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [RGBQUAD {
+            rgbBlue: 0,
+            rgbGreen: 0,
+            rgbRed: 0,
+            rgbReserved: 0,
+        }; 1],
+    };
 
     unsafe {
         let screen_dc: HDC = GetDC(HWND::default());
@@ -3073,91 +3221,65 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
                 "tool.desktop_control.capture_failed"
             )));
         }
-        let bmp: HBITMAP = CreateCompatibleBitmap(screen_dc, width, height);
-        if bmp == 0 {
-            DeleteDC(mem_dc);
-            ReleaseDC(HWND::default(), screen_dc);
-            return Err(anyhow!(crate::i18n::prompt_t(
-                "tool.desktop_control.capture_failed"
-            )));
-        }
-        let old = SelectObject(mem_dc, bmp as _);
-        let ok = BitBlt(
-            mem_dc,
-            0,
-            0,
-            width,
-            height,
+        // 与 DeskDive 相同：直接创建 32 位 top-down DIB 段并 BitBlt，省掉
+        // CreateCompatibleBitmap + GetDIBits 的二次拷贝。全部是 Win7 已有 GDI API。
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(
             screen_dc,
+            &info,
+            DIB_RGB_COLORS,
+            &mut bits,
             0,
             0,
-            SRCCOPY | CAPTUREBLT,
         );
-        if ok == 0 {
-            SelectObject(mem_dc, old);
-            DeleteObject(bmp as _);
+        if bitmap == 0 || bits.is_null() {
             DeleteDC(mem_dc);
             ReleaseDC(HWND::default(), screen_dc);
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.capture_failed"
             )));
         }
-
-        let mut bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            bmiColors: [RGBQUAD {
-                rgbBlue: 0,
-                rgbGreen: 0,
-                rgbRed: 0,
-                rgbReserved: 0,
-            }; 1],
+        let previous = SelectObject(mem_dc, bitmap as _);
+        let ok = if previous == 0 {
+            0
+        } else {
+            BitBlt(
+                mem_dc,
+                0,
+                0,
+                width,
+                height,
+                screen_dc,
+                0,
+                0,
+                SRCCOPY | CAPTUREBLT,
+            )
         };
-
-        let mut buffer = vec![0u8; (width * height * 4) as usize];
-        let scan = GetDIBits(
-            mem_dc,
-            bmp,
-            0,
-            height as u32,
-            buffer.as_mut_ptr() as *mut _,
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
-
-        SelectObject(mem_dc, old);
-        DeleteObject(bmp as _);
+        // GdiFlush 保证 blit 完成后 CPU 才能安全读取 DIB 像素。
+        let flushed = ok != 0 && GdiFlush() != 0;
+        let mut buffer = if flushed {
+            std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec()
+        } else {
+            Vec::new()
+        };
+        if previous != 0 {
+            SelectObject(mem_dc, previous);
+        }
+        DeleteObject(bitmap as _);
         DeleteDC(mem_dc);
         ReleaseDC(HWND::default(), screen_dc);
-
-        if scan == 0 {
+        if !flushed {
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.capture_failed"
             )));
         }
-
-        for pixel in buffer.chunks_mut(4) {
-            let b = pixel[0];
-            let r = pixel[2];
-            pixel[0] = r;
-            pixel[2] = b;
+        for pixel in buffer.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
             pixel[3] = 255;
         }
         Ok((width, height, buffer))
     }
 }
-
 #[cfg(target_os = "linux")]
 type XCompositeQueryFn =
     unsafe extern "C" fn(*mut x11_dl::xlib::Display, *mut i32, *mut i32) -> i32;
@@ -3234,6 +3356,238 @@ unsafe fn x11_release_composite_overlay(
 }
 
 #[cfg(target_os = "linux")]
+#[repr(C)]
+struct XShmSegmentInfo {
+    shmaddr: *mut std::ffi::c_char,
+    shmseg: std::ffi::c_int,
+    shmdt: std::ffi::c_ulong,
+    shmattached: std::ffi::c_int,
+}
+
+#[cfg(target_os = "linux")]
+type XShmQueryExtensionFn =
+    unsafe extern "C" fn(*mut x11_dl::xlib::Display) -> std::ffi::c_int;
+#[cfg(target_os = "linux")]
+type XShmAttachFn =
+    unsafe extern "C" fn(*mut x11_dl::xlib::Display, *mut XShmSegmentInfo) -> std::ffi::c_int;
+#[cfg(target_os = "linux")]
+type XShmDetachFn =
+    unsafe extern "C" fn(*mut x11_dl::xlib::Display, *mut XShmSegmentInfo) -> std::ffi::c_int;
+#[cfg(target_os = "linux")]
+type XShmCreateImageFn = unsafe extern "C" fn(
+    *mut x11_dl::xlib::Display,
+    *mut x11_dl::xlib::Visual,
+    std::ffi::c_uint,
+    std::ffi::c_int,
+    *mut std::ffi::c_char,
+    *mut XShmSegmentInfo,
+    std::ffi::c_uint,
+    std::ffi::c_uint,
+) -> *mut x11_dl::xlib::XImage;
+#[cfg(target_os = "linux")]
+type XShmGetImageFn = unsafe extern "C" fn(
+    *mut x11_dl::xlib::Display,
+    x11_dl::xlib::Drawable,
+    *mut x11_dl::xlib::XImage,
+    std::ffi::c_int,
+    std::ffi::c_int,
+    std::ffi::c_ulong,
+) -> std::ffi::c_int;
+
+#[cfg(target_os = "linux")]
+type XShmApi = (
+    XShmQueryExtensionFn,
+    XShmAttachFn,
+    XShmDetachFn,
+    XShmCreateImageFn,
+    XShmGetImageFn,
+);
+
+#[cfg(target_os = "linux")]
+fn x11_shm_api() -> Option<XShmApi> {
+    static API: OnceLock<Option<XShmApi>> = OnceLock::new();
+    *API.get_or_init(|| unsafe {
+        let mut handle = std::ptr::null_mut();
+        for name in [b"libXext.so.6\0".as_slice(), b"libXext.so\0".as_slice()] {
+            handle = libc::dlopen(name.as_ptr().cast(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+            if !handle.is_null() {
+                break;
+            }
+        }
+        if handle.is_null() {
+            return None;
+        }
+        let query = libc::dlsym(handle, b"XShmQueryExtension\0".as_ptr().cast());
+        let attach = libc::dlsym(handle, b"XShmAttach\0".as_ptr().cast());
+        let detach = libc::dlsym(handle, b"XShmDetach\0".as_ptr().cast());
+        let create = libc::dlsym(handle, b"XShmCreateImage\0".as_ptr().cast());
+        let get = libc::dlsym(handle, b"XShmGetImage\0".as_ptr().cast());
+        if query.is_null() || attach.is_null() || detach.is_null() || create.is_null() || get.is_null()
+        {
+            return None;
+        }
+        Some((
+            std::mem::transmute::<*mut std::ffi::c_void, XShmQueryExtensionFn>(query),
+            std::mem::transmute::<*mut std::ffi::c_void, XShmAttachFn>(attach),
+            std::mem::transmute::<*mut std::ffi::c_void, XShmDetachFn>(detach),
+            std::mem::transmute::<*mut std::ffi::c_void, XShmCreateImageFn>(create),
+            std::mem::transmute::<*mut std::ffi::c_void, XShmGetImageFn>(get),
+        ))
+    })
+}
+
+#[cfg(target_os = "linux")]
+static X11_SHM_GUARD: Mutex<()> = Mutex::new(());
+#[cfg(target_os = "linux")]
+static X11_TRAP_ERROR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn x11_trap_error_handler(
+    _: *mut x11_dl::xlib::Display,
+    _: *mut x11_dl::xlib::XErrorEvent,
+) -> std::ffi::c_int {
+    X11_TRAP_ERROR.store(true, std::sync::atomic::Ordering::SeqCst);
+    0
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn x11_image_pixels_to_rgba(
+    image: &x11_dl::xlib::XImage,
+    width: i32,
+    height: i32,
+) -> Option<Vec<u8>> {
+    let bytes_per_pixel = (image.bits_per_pixel / 8) as usize;
+    if bytes_per_pixel != 3 && bytes_per_pixel != 4 {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(
+        image.data as *const u8,
+        image.bytes_per_line as usize * height as usize,
+    );
+    let little_endian = image.byte_order == x11_dl::xlib::LSBFirst;
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for row in 0..height as usize {
+        let line_start = row * image.bytes_per_line as usize;
+        for pixel in bytes[line_start..line_start + width as usize * bytes_per_pixel]
+            .chunks_exact(bytes_per_pixel)
+        {
+            let value = if bytes_per_pixel == 4 {
+                if little_endian {
+                    u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]])
+                } else {
+                    u32::from_be_bytes([pixel[0], pixel[1], pixel[2], pixel[3]])
+                }
+            } else if little_endian {
+                u32::from(pixel[0]) | u32::from(pixel[1]) << 8 | u32::from(pixel[2]) << 16
+            } else {
+                u32::from(pixel[2]) | u32::from(pixel[1]) << 8 | u32::from(pixel[0]) << 16
+            };
+            rgba.push(x11_color(value, image.red_mask));
+            rgba.push(x11_color(value, image.green_mask));
+            rgba.push(x11_color(value, image.blue_mask));
+            rgba.push(255);
+        }
+    }
+    Some(rgba)
+}
+#[cfg(target_os = "linux")]
+unsafe fn x11_capture_shm(
+    xlib: &x11_dl::xlib::Xlib,
+    display: *mut x11_dl::xlib::Display,
+    screen: i32,
+    drawable: x11_dl::xlib::Drawable,
+    width: i32,
+    height: i32,
+) -> Option<(i32, i32, Vec<u8>)> {
+    use std::sync::atomic::Ordering;
+    let (query, attach, detach, create_image, get_image) = x11_shm_api()?;
+    if query(display) == 0 {
+        return None;
+    }
+    let depth = (xlib.XDefaultDepth)(display, screen);
+    let visual = (xlib.XDefaultVisual)(display, screen);
+    if visual.is_null() || depth <= 0 {
+        return None;
+    }
+    let bytes = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    let shmid = libc::shmget(libc::IPC_PRIVATE, bytes.max(1), libc::IPC_CREAT | 0o600);
+    if shmid < 0 {
+        return None;
+    }
+    let addr = libc::shmat(shmid, std::ptr::null(), 0);
+    if addr == (-1isize) as *mut std::ffi::c_void {
+        libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+        return None;
+    }
+    let mut info = XShmSegmentInfo {
+        shmaddr: addr.cast(),
+        shmseg: shmid,
+        shmdt: 0,
+        shmattached: 0,
+    };
+    let image = create_image(
+        display,
+        visual,
+        depth as std::ffi::c_uint,
+        x11_dl::xlib::ZPixmap,
+        addr.cast::<std::ffi::c_char>(),
+        &mut info,
+        width as std::ffi::c_uint,
+        height as std::ffi::c_uint,
+    );
+    if image.is_null() {
+        libc::shmdt(addr);
+        libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+        return None;
+    }
+    let attach_ok = {
+        let _guard = X11_SHM_GUARD.lock().unwrap_or_else(|err| err.into_inner());
+        X11_TRAP_ERROR.store(false, Ordering::SeqCst);
+        let previous = (xlib.XSetErrorHandler)(Some(x11_trap_error_handler));
+        let attached = attach(display, &mut info);
+        (xlib.XSync)(display, 0);
+        let trapped = X11_TRAP_ERROR.swap(false, Ordering::SeqCst);
+        (xlib.XSetErrorHandler)(previous);
+        attached != 0 && !trapped && info.shmattached != 0
+    };
+    if !attach_ok {
+        (xlib.XDestroyImage)(image);
+        libc::shmdt(addr);
+        libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+        return None;
+    }
+    let got = get_image(
+        display,
+        drawable,
+        image,
+        0,
+        0,
+        !0 as std::ffi::c_ulong,
+    ) != 0;
+    let result = if got {
+        x11_image_pixels_to_rgba(&*image, width, height).map(|rgba| (width, height, rgba))
+    } else {
+        None
+    };
+    (xlib.XDestroyImage)(image);
+    {
+        let _guard = X11_SHM_GUARD.lock().unwrap_or_else(|err| err.into_inner());
+        X11_TRAP_ERROR.store(false, Ordering::SeqCst);
+        let previous = (xlib.XSetErrorHandler)(Some(x11_trap_error_handler));
+        detach(display, &mut info);
+        (xlib.XSync)(display, 0);
+        X11_TRAP_ERROR.store(false, Ordering::SeqCst);
+        (xlib.XSetErrorHandler)(previous);
+    }
+    libc::shmdt(addr);
+    libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+    result
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
     with_x11(|xlib, display, screen| unsafe {
         let width = (xlib.XDisplayWidth)(display, screen);
@@ -3244,16 +3598,17 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
             )));
         }
         let root = (xlib.XRootWindow)(display, screen);
-        let visual = (xlib.XDefaultVisual)(display, screen);
-        if visual.is_null() {
-            return Err(anyhow!(crate::i18n::prompt_t(
-                "tool.desktop_control.capture_failed"
-            )));
-        }
         // 有合成器时优先读 Composite Overlay Window：它包含最终合成结果，
         // 透明覆盖层（桌宠、HUD 标注）的 alpha 才会被正确混合；直接读 root
         // 会把 ARGB 窗口的透明像素当成不透明黑块，甚至整屏变黑。
         let overlay = x11_composite_overlay(display, root);
+        let drawable = overlay.unwrap_or(root);
+        if let Some(frame) = x11_capture_shm(xlib, display, screen, drawable, width, height) {
+            if let Some(overlay) = overlay {
+                x11_release_composite_overlay(display, overlay);
+            }
+            return Ok(frame);
+        }
         let mut image = std::ptr::null_mut();
         if let Some(overlay) = overlay {
             image = (xlib.XGetImage)(
@@ -3266,7 +3621,6 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
                 !0 as std::ffi::c_ulong,
                 x11_dl::xlib::ZPixmap,
             );
-            x11_release_composite_overlay(display, overlay);
         }
         if image.is_null() {
             image = (xlib.XGetImage)(
@@ -3280,48 +3634,21 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
                 x11_dl::xlib::ZPixmap,
             );
         }
+        if let Some(overlay) = overlay {
+            x11_release_composite_overlay(display, overlay);
+        }
         if image.is_null() {
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.capture_failed"
             )));
         }
-        let image_ref = &*image;
-        let bytes_per_pixel = (image_ref.bits_per_pixel / 8) as usize;
-        if bytes_per_pixel != 3 && bytes_per_pixel != 4 {
-            (xlib.XDestroyImage)(image);
+        let rgba = x11_image_pixels_to_rgba(&*image, width, height);
+        (xlib.XDestroyImage)(image);
+        let Some(rgba) = rgba else {
             return Err(anyhow!(crate::i18n::prompt_t(
                 "tool.desktop_control.capture_failed"
             )));
-        }
-        let bytes = std::slice::from_raw_parts(
-            image_ref.data as *const u8,
-            image_ref.bytes_per_line as usize * height as usize,
-        );
-        let little_endian = image_ref.byte_order == x11_dl::xlib::LSBFirst;
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
-        for row in 0..height as usize {
-            let line_start = row * image_ref.bytes_per_line as usize;
-            for pixel in bytes[line_start..line_start + width as usize * bytes_per_pixel]
-                .chunks_exact(bytes_per_pixel)
-            {
-                let value = if bytes_per_pixel == 4 {
-                    if little_endian {
-                        u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]])
-                    } else {
-                        u32::from_be_bytes([pixel[0], pixel[1], pixel[2], pixel[3]])
-                    }
-                } else if little_endian {
-                    u32::from(pixel[0]) | u32::from(pixel[1]) << 8 | u32::from(pixel[2]) << 16
-                } else {
-                    u32::from(pixel[2]) | u32::from(pixel[1]) << 8 | u32::from(pixel[0]) << 16
-                };
-                rgba.push(x11_color(value, (*visual).red_mask));
-                rgba.push(x11_color(value, (*visual).green_mask));
-                rgba.push(x11_color(value, (*visual).blue_mask));
-                rgba.push(255);
-            }
-        }
-        (xlib.XDestroyImage)(image);
+        };
         Ok((width, height, rgba))
     })
 }
@@ -4948,6 +5275,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(temp_dir);
     }
 
+    #[tokio::test]
+    async fn build_followup_uses_in_memory_frame_token_without_disk() {
+        let token = store_frame_data_url("data:image/jpeg;base64,AAAA".to_string());
+        let payload = json!({
+            "screenshot_path": "/nonexistent/frame.jpg",
+            "frame_token": token,
+            "followup_prompt": "check desktop"
+        });
+        let message = build_followup_user_message(&payload)
+            .await
+            .expect("build followup")
+            .expect("message");
+        let content = message["content"].as_array().expect("content array");
+        assert_eq!(content[2]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
+    }
+
+    #[test]
+    fn opaque_frame_encodes_as_jpeg_in_memory() {
+        let rgba = vec![128u8; 32 * 32 * 4];
+        let (encoded, mime) =
+            crate::services::chat_media::encode_model_ready_rgba(rgba, 32, 32).expect("encode");
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(&encoded[..2], &[0xFF, 0xD8]);
+    }
+
     #[test]
     fn parse_desktop_control_args_rejects_cross_action_fields() {
         let payload = parse_desktop_control_args(&json!({
@@ -5161,29 +5513,22 @@ mod tests {
         assert_eq!(probes[0].rect, [34, 14, 126, 86]);
         assert_eq!(probes[1].color, HUD_MARK_AMBER);
 
-        let path = std::env::temp_dir().join(format!(
-            "wunder-annotation-probe-{}.png",
-            Uuid::new_v4().simple()
-        ));
         let mut image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_pixel(1280, 720, Rgba([0, 0, 0, 255]));
         for x in 40..120 {
             image.put_pixel(x, 20, Rgba([0x38, 0xBD, 0xF8, 255]));
         }
-        image.save(&path).expect("save probe png");
         assert!(
-            annotation_pixels_present(&path, &probes[..1]),
+            annotation_pixels_present(image.as_raw(), 1280, 720, &probes[..1]),
             "cyan stroke must be detected inside the ellipse box"
         );
         assert!(
-            !annotation_pixels_present(&path, &probes),
+            !annotation_pixels_present(image.as_raw(), 1280, 720, &probes),
             "missing amber arrow must keep the set unconfirmed"
         );
         for x in 100..140 {
             image.put_pixel(x, 70, Rgba([0xFF, 0xD1, 0x66, 255]));
         }
-        image.save(&path).expect("save probe png");
-        assert!(annotation_pixels_present(&path, &probes));
-        let _ = std::fs::remove_file(&path);
+        assert!(annotation_pixels_present(image.as_raw(), 1280, 720, &probes));
     }
 
     #[test]
@@ -5453,15 +5798,15 @@ mod tests {
         );
         let shot = capture_screenshot_blocking(norm_w, norm_h, Some((screen_w, screen_h)))
             .expect("capture screenshot");
-        let decoded = image::open(&shot.path).expect("decode screenshot");
         println!(
-            "screen {screen_w}x{screen_h} -> normalized {norm_w}x{norm_h}, png {} bytes",
-            shot.size_bytes
+            "screen {screen_w}x{screen_h} -> normalized {norm_w}x{norm_h}, rgba {} bytes",
+            shot.rgba.len()
         );
-        assert_eq!(decoded.width(), norm_w as u32);
-        assert_eq!(decoded.height(), norm_h as u32);
-        let _ = std::fs::remove_file(&shot.path);
+        assert_eq!(shot.width, norm_w);
+        assert_eq!(shot.height, norm_h);
+        assert_eq!(shot.rgba.len(), (norm_w * norm_h * 4) as usize);
     }
+
 
     /// wait 与 press_key 不移动指针，因此不需要坐标；其他动作缺坐标必须报错，
     /// 而不是默认点到屏幕左上角。

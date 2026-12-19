@@ -208,9 +208,37 @@ fn instruction(phrase: &str) -> bool {
     .any(|verb| phrase.starts_with(verb))
 }
 
+/// 唤醒词门控（对齐 DeskDive 的 `addressed`）：`wake_word` 为空表示不启用，
+/// 直接返回去掉首尾空白的转写；非空时要求转写以任一唤醒词开头（多个唤醒词用
+/// 逗号、顿号或分号分隔），英文大小写不敏感，中文可直接接指令，英文需在唤醒词
+/// 后有空白、标点或结束。匹配成功返回去掉唤醒词及其后分隔符的剩余指令文本，
+/// 不匹配返回 `None`。
+pub fn strip_wake_word<'a>(transcript: &'a str, wake_word: &str) -> Option<&'a str> {
+    let text = transcript.trim_start();
+    let words: Vec<&str> = wake_word
+        .split([',', '，', '、', ';', '；', '\n'])
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
+        return Some(text);
+    }
+    let separator = |c: char| c.is_whitespace() || ",:;，：；。.!！?？、".contains(c);
+    words
+        .iter()
+        .filter_map(|word| {
+            let prefix = text.get(..word.len())?;
+            let rest = &text[word.len()..];
+            (prefix.eq_ignore_ascii_case(word)
+                && (!word.is_ascii() || rest.is_empty() || rest.starts_with(separator)))
+                .then(|| rest.trim_start_matches(separator))
+        })
+        .min_by_key(|rest| rest.len())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Addressability, classify};
+    use super::{Addressability, classify, strip_wake_word};
 
     #[test]
     fn fillers_and_ambient_chatter_are_ignored() {
@@ -252,5 +280,29 @@ mod tests {
         for text in ["今天下午三点开会", "这个文件很有意思", "下周三见客户"] {
             assert_eq!(classify(text), Addressability::Uncertain, "{text:?}");
         }
+    }
+
+    #[test]
+    fn wake_word_is_optional_and_strips_leading_phrase() {
+        // 空唤醒词不启用门控。
+        assert_eq!(strip_wake_word(" 打开设置 ", ""), Some("打开设置 "));
+        assert_eq!(strip_wake_word("open settings", "   "), Some("open settings"));
+        // 中文唤醒词可直接跟指令，也可带标点/空格。
+        assert_eq!(strip_wake_word("小舰打开设置", "小舰"), Some("打开设置"));
+        assert_eq!(strip_wake_word("小舰，打开设置", "小舰"), Some("打开设置"));
+        assert_eq!(strip_wake_word(" 小舰 打开设置", "小舰"), Some("打开设置"));
+        // 只有唤醒词时返回空指令。
+        assert_eq!(strip_wake_word("小舰", "小舰"), Some(""));
+        // 英文大小写不敏感，但要求词边界。
+        assert_eq!(strip_wake_word("Hey Wunder, click OK", "hey wunder"), Some("click OK"));
+        assert_eq!(strip_wake_word("heyyou click", "hey"), None);
+        assert_eq!(strip_wake_word("heyclick", "hey"), None);
+        // 未以唤醒词开头直接忽略。
+        assert_eq!(strip_wake_word("打开设置", "小舰"), None);
+        // 多个唤醒词（逗号/顿号分隔）命中任意一个。
+        assert_eq!(strip_wake_word("舰长，截图", "小舰、舰长"), Some("截图"));
+        assert_eq!(strip_wake_word("小舰 截图", "小舰, 舰长"), Some("截图"));
+        // 多词前缀同时命中时取最长唤醒词（剩余指令最短）。
+        assert_eq!(strip_wake_word("hey 小舰", "hey, hey 小舰"), Some(""));
     }
 }

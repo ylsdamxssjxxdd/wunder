@@ -780,6 +780,8 @@ export component MainWindow inherits Window {
     in-out property <bool> automation-voice-auto-submit: true;
     in-out property <bool> automation-full-duplex: true;
     in-out property <bool> automation-voice-reply: false;
+    in-out property <string> automation-extra-prompt;
+    in-out property <string> automation-wake-word;
     in-out property <bool> automation-pause-on-user-input: true;
     in-out property <string> automation-max-model-calls: "40";
     in-out property <string> automation-max-plan-steps: "12";
@@ -2491,6 +2493,8 @@ export component MainWindow inherits Window {
         automation-voice-auto-submit <=> root.automation-voice-auto-submit;
         automation-full-duplex <=> root.automation-full-duplex;
         automation-voice-reply <=> root.automation-voice-reply;
+        automation-extra-prompt <=> root.automation-extra-prompt;
+        automation-wake-word <=> root.automation-wake-word;
         automation-pause-on-user-input <=> root.automation-pause-on-user-input;
         automation-max-model-calls <=> root.automation-max-model-calls;
         automation-max-plan-steps <=> root.automation-max-plan-steps;

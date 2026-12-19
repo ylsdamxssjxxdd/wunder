@@ -1,4 +1,5 @@
-//! 持续麦克风采集：按 100ms 分片向调用方推送 16 kHz 单声道 i16 PCM。
+//! 持续麦克风采集：按 20ms 分片向调用方推送 16 kHz 单声道 i16 PCM，降低
+//! 语音端点检测的采集延迟（与 20ms VAD 块对齐）。
 //!
 //! Windows 走 WinMM waveIn，Linux 走 ALSA `default` 捕获设备。与一次性录音
 //! （`audio_recording.rs`）互补，这里用于 Dive 的全双工语音监听。
@@ -51,6 +52,11 @@ impl PcmStream {
         self.rx.try_recv().ok()
     }
 
+    /// 阻塞等待下一片 PCM；超时或通道断开返回 `None`。
+    pub fn recv_timeout(&self, timeout: std::time::Duration) -> Option<Result<Vec<i16>, String>> {
+        self.rx.recv_timeout(timeout).ok()
+    }
+
     pub fn is_alive(&self) -> bool {
         self.handle.as_ref().is_some_and(|handle| !handle.is_finished())
     }
@@ -91,7 +97,9 @@ fn capture_windows(
     };
 
     const SAMPLE_RATE: u32 = 16_000;
-    const BUFFER_BYTES: usize = 3_200; // 100ms
+    // 3 个 20ms 环形缓冲区：小块降低端点检测延迟，多缓冲避免重新提交时丢样。
+    const BUFFER_BYTES: usize = 640; // 20ms
+    const BUFFER_COUNT: usize = 3;
     let format = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
         nChannels: 1,
@@ -122,68 +130,103 @@ fn capture_windows(
         let _ = ready.send(Err(format!("无法打开麦克风（WinMM 错误 {open}）")));
         return Ok(());
     }
-    let mut data = vec![0u8; BUFFER_BYTES];
-    let mut header = WAVEHDR {
-        lpData: data.as_mut_ptr(),
-        dwBufferLength: BUFFER_BYTES as u32,
-        dwBytesRecorded: 0,
-        dwUser: 0,
-        dwFlags: 0,
-        dwLoops: 0,
-        lpNext: null_mut(),
-        reserved: 0,
-    };
+    let mut buffers: Vec<Vec<u8>> = (0..BUFFER_COUNT)
+        .map(|_| vec![0u8; BUFFER_BYTES])
+        .collect();
+    let mut headers: Vec<WAVEHDR> = buffers
+        .iter_mut()
+        .map(|data| WAVEHDR {
+            lpData: data.as_mut_ptr(),
+            dwBufferLength: BUFFER_BYTES as u32,
+            dwBytesRecorded: 0,
+            dwUser: 0,
+            dwFlags: 0,
+            dwLoops: 0,
+            lpNext: null_mut(),
+            reserved: 0,
+        })
+        .collect();
     let header_size = std::mem::size_of::<WAVEHDR>() as u32;
-    let cleanup = |wave: isize, event: isize, header: &mut WAVEHDR| unsafe {
+    let cleanup = |wave: isize, event: isize, headers: &mut [WAVEHDR], prepared: usize| unsafe {
         let _ = waveInStop(wave);
         let _ = waveInReset(wave);
-        let _ = waveInUnprepareHeader(wave, header, header_size);
+        for header in headers.iter_mut().take(prepared) {
+            let _ = waveInUnprepareHeader(wave, header, header_size);
+        }
         let _ = waveInClose(wave);
         let _ = CloseHandle(event);
     };
-    let started = unsafe {
-        [
-            waveInPrepareHeader(wave, &mut header, header_size),
-            waveInAddBuffer(wave, &mut header, header_size),
-            waveInStart(wave),
-        ]
-    };
-    if let Some((index, result)) = started.iter().enumerate().find(|(_, result)| **result != MMSYSERR_NOERROR) {
-        cleanup(wave, event, &mut header);
-        let _ = ready.send(Err(format!("启动麦克风失败（步骤 {index}，WinMM 错误 {result}）")));
+    let mut prepared = 0usize;
+    for index in 0..BUFFER_COUNT {
+        let result = unsafe { waveInPrepareHeader(wave, &mut headers[index], header_size) };
+        if result != MMSYSERR_NOERROR {
+            cleanup(wave, event, &mut headers, prepared);
+            let _ = ready.send(Err(format!("准备录音缓冲区失败（WinMM 错误 {result}）")));
+            return Ok(());
+        }
+        prepared += 1;
+    }
+    for index in 0..BUFFER_COUNT {
+        let result = unsafe { waveInAddBuffer(wave, &mut headers[index], header_size) };
+        if result != MMSYSERR_NOERROR {
+            cleanup(wave, event, &mut headers, prepared);
+            let _ = ready.send(Err(format!("提交录音缓冲区失败（WinMM 错误 {result}）")));
+            return Ok(());
+        }
+    }
+    let started = unsafe { waveInStart(wave) };
+    if started != MMSYSERR_NOERROR {
+        cleanup(wave, event, &mut headers, prepared);
+        let _ = ready.send(Err(format!("启动麦克风失败（WinMM 错误 {started}）")));
         return Ok(());
     }
     let _ = ready.send(Ok(()));
+    let mut order: std::collections::VecDeque<usize> = (0..BUFFER_COUNT).collect();
     let mut last_chunk = Instant::now();
-    while !stop.load(Ordering::Acquire) {
+    let mut disconnected = false;
+    while !stop.load(Ordering::Acquire) && !disconnected {
         let signaled = unsafe { WaitForSingleObject(event, 50) } == WAIT_OBJECT_0;
-        if !signaled || header.dwFlags & WHDR_DONE == 0 {
-            if last_chunk.elapsed() > Duration::from_millis(500) {
-                break;
+        let mut progressed = false;
+        if signaled {
+            while let Some(&front) = order.front() {
+                if headers[front].dwFlags & WHDR_DONE == 0 {
+                    break;
+                }
+                let index = order.pop_front().expect("front checked");
+                progressed = true;
+                last_chunk = Instant::now();
+                let recorded = (headers[index].dwBytesRecorded as usize).min(BUFFER_BYTES);
+                if recorded > 0 {
+                    let samples: Vec<i16> = buffers[index][..recorded]
+                        .chunks_exact(2)
+                        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+                        .collect();
+                    // Bounded queue: drop the oldest unread audio rather than block
+                    // capture if the consumer stalls.
+                    if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) =
+                        tx.try_send(Ok(samples))
+                    {
+                        disconnected = true;
+                        break;
+                    }
+                }
+                headers[index].dwBytesRecorded = 0;
+                headers[index].dwFlags &= !WHDR_DONE;
+                if unsafe { waveInAddBuffer(wave, &mut headers[index], header_size) }
+                    != MMSYSERR_NOERROR
+                {
+                    let _ = tx.try_send(Err("重新提交录音缓冲区失败".to_string()));
+                    disconnected = true;
+                    break;
+                }
+                order.push_back(index);
             }
-            continue;
         }
-        last_chunk = Instant::now();
-        let recorded = (header.dwBytesRecorded as usize).min(data.len());
-        if recorded > 0 {
-            let samples: Vec<i16> = data[..recorded]
-                .chunks_exact(2)
-                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
-                .collect();
-            // Bounded queue: drop the oldest unread audio rather than block
-            // capture if the UI thread stalls.
-            if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = tx.try_send(Ok(samples)) {
-                break;
-            }
-        }
-        header.dwBytesRecorded = 0;
-        header.dwFlags &= !WHDR_DONE;
-        if unsafe { waveInAddBuffer(wave, &mut header, header_size) } != MMSYSERR_NOERROR {
-            let _ = tx.try_send(Err("重新提交录音缓冲区失败".to_string()));
+        if !progressed && last_chunk.elapsed() > Duration::from_millis(500) {
             break;
         }
     }
-    cleanup(wave, event, &mut header);
+    cleanup(wave, event, &mut headers, prepared);
     Ok(())
 }
 
@@ -226,7 +269,7 @@ fn capture_linux(
             continue;
         }
         let configured = unsafe {
-            snd_pcm_set_params(handle, FORMAT_S16_LE, ACCESS_INTERLEAVED, 1, RATE as c_uint, 1, 100_000)
+            snd_pcm_set_params(handle, FORMAT_S16_LE, ACCESS_INTERLEAVED, 1, RATE as c_uint, 1, 20_000)
         };
         if configured < 0 {
             unsafe { snd_pcm_close(handle) };
@@ -241,7 +284,7 @@ fn capture_linux(
         return Ok(());
     };
     let _ = ready.send(Ok(()));
-    let mut frames = vec![0i16; 1600];
+    let mut frames = vec![0i16; 320]; // 20ms
     while !stop.load(Ordering::Acquire) {
         let read = unsafe { snd_pcm_readi(handle, frames.as_mut_ptr() as *mut c_void, frames.len()) };
         if read < 0 {

@@ -1,10 +1,12 @@
 //! Dive 模式期间的系统指针提示。
 //!
-//! 进入 Dive（输入条显示或任务执行中）时把系统指针替换为按截图复刻的黑白
+//! 进入 Dive（输入条显示或任务执行中）时把系统指针替换为按截图复刻的橙色
 //! 描边箭头，隐藏输入条且没有任务执行时恢复。
 //!
-//! 光标位图 `assets/cursors/dive_cursor.png` 为 43×48 RGBA，黑色圆角箭头 +
-//! 白色描边 + 柔和投影，热点在箭头尖端 (15, 10)。
+//! 光标位图 `assets/cursors/dive_cursor.png` 为 32×36 RGBA，橙色圆角箭头
+//! （尖端亮琥珀到尾部深烧橙的渐变 + 倒角高光）+ 暖白描边 + 柔和投影；
+//! 箭头在截图原型基础上顺时针旋转约 20°，尖端朝上而不偏左，
+//! 热点在箭头尖端 (10, 6)。
 //!
 //! 平台行为：
 //! - Windows：`CreateIconIndirect` 生成 32 位 alpha 光标（顶向下 32bpp DIB
@@ -12,16 +14,16 @@
 //!   替换 `OCR_NORMAL`，退出时 `SystemParametersInfoW(SPI_SETCURSORS)` 重载
 //!   用户原有系统光标方案。
 //! - Linux/X11：优先用 libXcursor 创建 ARGB 光标（预乘 alpha，柔和投影与抗锯齿
-//!   边缘完整保留），不可用时退回根窗口上的 1 位黑白光标；Wayland 无法修改
+//!   边缘完整保留），不可用时退回根窗口上的 1 位橙色光标；Wayland 无法修改
 //!   系统光标，保持原样。
 //! - 其它平台：无操作。
 
 use std::cell::Cell;
 
-pub(crate) const WIDTH: u32 = 43;
-pub(crate) const HEIGHT: u32 = 48;
-pub(crate) const HOTSPOT_X: u32 = 15;
-pub(crate) const HOTSPOT_Y: u32 = 10;
+pub(crate) const WIDTH: u32 = 32;
+pub(crate) const HEIGHT: u32 = 36;
+pub(crate) const HOTSPOT_X: u32 = 10;
+pub(crate) const HOTSPOT_Y: u32 = 6;
 
 const CURSOR_PNG: &[u8] = include_bytes!("../assets/cursors/dive_cursor.png");
 
@@ -289,11 +291,11 @@ mod x11 {
         };
         let width = super::WIDTH;
         let height = super::HEIGHT;
-        // 实心黑色核心映射到前景色，其余形状（白色描边）映射到背景色；
-        // 1 位 X 光标不保留半透明投影，但轮廓与截图一致。
+        // 实心橙色核心映射到前景色，其余形状（暖白描边）映射到背景色；
+        // 1 位 X 光标不保留渐变与半透明投影，但轮廓与主色一致。
         let mut core = bitmap(&rgba, |pixel| {
             pixel[3] >= 128
-                && (u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2])) / 3 < 110
+                && (u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2])) / 3 < 205
         });
         let mut shape = bitmap(&rgba, |pixel| pixel[3] >= 48);
         unsafe {
@@ -351,14 +353,19 @@ mod x11 {
                 (xlib.XCloseDisplay)(display);
                 return;
             }
+            // 1 位光标只能单色：前景取橙色主体，申请失败时退回黑色。
             let mut foreground = x11_dl::xlib::XColor {
                 pixel: (xlib.XBlackPixel)(display, screen),
-                red: 0,
-                green: 0,
-                blue: 0,
-                flags: 0,
+                red: 0xf2u16 * 257,
+                green: 0x6au16 * 257,
+                blue: 0x12u16 * 257,
+                flags: x11_dl::xlib::DoRed | x11_dl::xlib::DoGreen | x11_dl::xlib::DoBlue,
                 pad: 0,
             };
+            let colormap = (xlib.XDefaultColormap)(display, screen);
+            if (xlib.XAllocColor)(display, colormap, &mut foreground) == 0 {
+                foreground.pixel = (xlib.XBlackPixel)(display, screen);
+            }
             let mut background = x11_dl::xlib::XColor {
                 pixel: (xlib.XWhitePixel)(display, screen),
                 red: 0,
@@ -422,18 +429,26 @@ mod x11 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn embedded_cursor_matches_screenshot_geometry() {
+    fn embedded_cursor_keeps_shape_and_orange_palette() {
         let rgba = super::cursor_rgba().expect("cursor png decodes");
         assert_eq!(rgba.len(), (super::WIDTH * super::HEIGHT * 4) as usize);
         assert!(super::HOTSPOT_X < super::WIDTH && super::HOTSPOT_Y < super::HEIGHT);
-        // 热点落在黑色核心上，外圈存在不透明白色描边。
+        // 热点落在不透明的橙色核心上：红通道最高、蓝通道最低。
         let hot = ((super::HOTSPOT_Y * super::WIDTH + super::HOTSPOT_X) * 4) as usize;
-        assert!(rgba[hot + 3] >= 200 && rgba[hot..hot + 3].iter().all(|c| *c < 40));
-        let white = rgba
+        assert!(rgba[hot + 3] >= 200);
+        assert!(rgba[hot] > 200 && rgba[hot + 1] > 120 && rgba[hot + 2] < 160);
+        // 外圈保留暖白描边，保证深色背景上的轮廓对比。
+        let outline = rgba
             .chunks_exact(4)
-            .filter(|p| p[3] >= 200 && p[..3].iter().all(|c| *c > 230))
+            .filter(|p| p[3] >= 200 && p[0] > 235 && p[1] > 210 && p[2] > 185)
             .count();
-        assert!(white > 100, "expected white outline pixels, got {white}");
+        assert!(outline > 60, "expected warm outline pixels, got {outline}");
+        // 核心为橙色而不是黑白：不透明像素里以暖色为主。
+        let core = rgba
+            .chunks_exact(4)
+            .filter(|p| p[3] >= 200 && p[0] > 170 && p[1] < 210 && p[2] < 150)
+            .count();
+        assert!(core > 150, "expected orange core pixels, got {core}");
     }
 
     #[cfg(target_os = "linux")]

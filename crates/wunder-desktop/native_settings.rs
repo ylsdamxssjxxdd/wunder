@@ -114,6 +114,8 @@ pub struct AutomationSettings {
     pub voice_auto_submit: bool,
     pub full_duplex: bool,
     pub voice_reply: bool,
+    pub extra_prompt: String,
+    pub wake_word: String,
     pub pause_on_user_input: bool,
     pub max_model_calls: usize,
     pub max_plan_steps: usize,
@@ -140,6 +142,8 @@ pub struct AutomationEdit<'a> {
     pub voice_auto_submit: bool,
     pub full_duplex: bool,
     pub voice_reply: bool,
+    pub extra_prompt: &'a str,
+    pub wake_word: &'a str,
     pub pause_on_user_input: bool,
     pub max_model_calls: &'a str,
     pub max_plan_steps: &'a str,
@@ -1183,6 +1187,8 @@ impl NativeDesktop {
         let ocr_model = edit.ocr_model.trim().to_string();
         let brain_model = edit.brain_model.trim().to_string();
         let speech_model = edit.speech_model.trim().to_string();
+        let extra_prompt = edit.extra_prompt.trim().to_string();
+        let wake_word = edit.wake_word.trim().to_string();
         let execution_mode = match edit.execution_mode.trim().to_ascii_lowercase().as_str() {
             "standard" => "standard",
             "confirm_all" | "confirm-all" => "confirm_all",
@@ -1226,6 +1232,8 @@ impl NativeDesktop {
             automation.voice_auto_submit = edit.voice_auto_submit;
             automation.full_duplex = edit.full_duplex;
             automation.voice_reply = edit.voice_reply;
+            automation.extra_prompt = extra_prompt;
+            automation.wake_word = wake_word;
             automation.pause_on_user_input = edit.pause_on_user_input;
             automation.max_model_calls = max_model_calls;
             automation.max_plan_steps = max_plan_steps;
@@ -1935,6 +1943,8 @@ fn project_automation(config: &wunder_server::config::AutomationConfig) -> Autom
         voice_auto_submit: config.voice_auto_submit,
         full_duplex: config.full_duplex,
         voice_reply: config.voice_reply,
+        extra_prompt: config.extra_prompt.clone(),
+        wake_word: config.wake_word.clone(),
         pause_on_user_input: config.pause_on_user_input,
         max_model_calls: config.max_model_calls,
         max_plan_steps: config.max_plan_steps,

@@ -70,10 +70,28 @@ export component DiveBar inherits Window {
         input.focus();
     }
 
-    width: 660px;
+    width: 560px;
     height: layout.preferred-height;
 
-    card := Rectangle {
+    // 键盘事件都包在这一层 FocusScope 里：Esc 处理位于输入框的祖先链上，
+    // 输入框或失焦占位 FocusScope 聚焦时按 Esc 都能冒泡到这里。
+    // focus-on-click 必须关闭：整窗大小的 FocusScope 默认会在第一次点击时
+    // 抢走焦点并吞掉按下事件，导致输入框/发送按钮第一下点不动。
+    keys := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == "\u{1b}" {
+                root.escape-pressed();
+                return accept;
+            }
+            return reject;
+        }
+
+        card := Rectangle {
         width: parent.width;
         height: layout.preferred-height;
         border-radius: Theme.radius-lg;
@@ -417,13 +435,14 @@ export component DiveBar inherits Window {
         }
     }
 
-    blur-target := FocusScope {
-        key-pressed(event) => {
-            if event.text == "\u{1b}" {
-                root.escape-pressed();
-                return accept;
-            }
-            return reject;
+        // 发送后把焦点移出输入框的占位 FocusScope：不占据任何命中区域，
+        // 也不能因点击抢焦点。
+        blur-target := FocusScope {
+            x: 0px;
+            y: 0px;
+            width: 0px;
+            height: 0px;
+            focus-on-click: false;
         }
     }
 }

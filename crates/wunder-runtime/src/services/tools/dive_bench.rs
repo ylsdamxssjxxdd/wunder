@@ -604,18 +604,26 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
         }
     }
 
-    let mut frames: Vec<(dc::DesktopScreenshot, OsSnapshot)> = Vec::new();
+    let mut frames: Vec<(dc::CapturedFrame, OsSnapshot)> = Vec::new();
     for _ in 0..frame_count {
         let start = Instant::now();
         match dc::capture_screenshot(timeout, Some((screen_width, screen_height)), (norm_width, norm_height)).await {
             Ok(shot) => {
-                let mut sample = timed("capture", start.elapsed());
-                sample.details = json!({
-                    "width": shot.norm_width,
-                    "height": shot.norm_height,
-                    "bytes": shot.size_bytes,
-                });
-                samples.push(sample);
+                let capture_elapsed = start.elapsed();
+                let encoded = dc::frame_data_url(&shot).await;
+                match encoded {
+                    Ok(data_url) => {
+                        let mut sample = timed("capture", start.elapsed());
+                        sample.details = json!({
+                            "width": shot.norm_width,
+                            "height": shot.norm_height,
+                            "capture_ms": round3(capture_elapsed.as_secs_f64() * 1000.0),
+                            "bytes": data_url.len(),
+                        });
+                        samples.push(sample);
+                    }
+                    Err(err) => samples.push(failed("capture", &err.to_string())),
+                }
                 let os_start = Instant::now();
                 let os = dc::active_window_snapshot();
                 let mut os_sample = timed("os_snapshot", os_start.elapsed());
@@ -661,9 +669,18 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
         samples.push(skipped("grounding", "Locator endpoint not configured"));
     } else if let Some((first, _)) = frames.first() {
         let profile = automation.locator_model.trim().to_string();
+        let first_data_url = dc::frame_data_url(first).await?;
         for case in &options.cases {
             let start = Instant::now();
-            match desktop_automation_impl::locate_point(&automation, first, &case.query, None).await {
+            match desktop_automation_impl::locate_point(
+                &automation,
+                first,
+                &first_data_url,
+                &case.query,
+                None,
+            )
+            .await
+            {
                 Ok((x, y)) => {
                     let tolerance = case.tolerance_px.unwrap_or(16.0);
                     let error = ((x as f64 - case.x).powi(2) + (y as f64 - case.y).powi(2)).sqrt();
@@ -700,7 +717,8 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
     } else if let Some((first, _)) = frames.first() {
         let profile = automation.ocr_model.trim().to_string();
         let start = Instant::now();
-        match desktop_automation_impl::ocr_screenshot(&automation, first).await {
+        let first_data_url = dc::frame_data_url(first).await?;
+        match desktop_automation_impl::ocr_screenshot(&automation, first, &first_data_url).await {
             Ok(text) => {
                 let expected = options.expect_text.as_deref().map(str::trim).filter(|v| !v.is_empty());
                 let present = expected
@@ -764,10 +782,6 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
     samples.push(skipped("brain_ttft", "Measured by the agent runtime, not this local bench"));
     samples.push(skipped("vla_handshake", "Continuous motor not available in Dive"));
     samples.push(skipped("vla_step", "Continuous motor not available in Dive"));
-
-    for (shot, _) in &frames {
-        let _ = tokio::fs::remove_file(&shot.path).await;
-    }
 
     let summary = summarize(&samples);
     let score = build_score(&summary);

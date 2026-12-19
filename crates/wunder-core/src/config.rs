@@ -1555,6 +1555,12 @@ pub struct AutomationConfig {
     #[serde(default)]
     #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
     pub voice_reply: bool,
+    /// 额外提示词：追加到堕落模式系统提示词末尾；空 = 不追加。
+    #[serde(default)]
+    pub extra_prompt: String,
+    /// 唤醒词：空 = 不启用；非空时只处理以该词开头的语音，多个用逗号分隔。
+    #[serde(default)]
+    pub wake_word: String,
     /// 旧版「每个动作都确认」开关；新配置以 `execution_mode = "confirm_all"` 为准，
     /// 保留字段只为兼容既有 `wunder.yaml`。
     #[serde(default)]
@@ -1607,6 +1613,8 @@ impl Default for AutomationConfig {
             voice_auto_submit: true,
             full_duplex: true,
             voice_reply: false,
+            extra_prompt: String::new(),
+            wake_word: String::new(),
             confirm_every_step: false,
             pause_on_user_input: true,
             max_model_calls: default_automation_max_model_calls(),
@@ -4176,6 +4184,17 @@ storage:
                 .expect("override");
         assert!(!parsed.full_duplex);
         assert!(parsed.voice_reply);
+        // 额外提示词与唤醒词默认均为空。
+        assert!(defaults.extra_prompt.is_empty());
+        assert!(defaults.wake_word.is_empty());
+        assert!(parsed.extra_prompt.is_empty());
+        assert!(parsed.wake_word.is_empty());
+        let parsed: AutomationConfig = serde_json::from_str(
+            r#"{"extra_prompt": "Always verify the window title.", "wake_word": "小舰"}"#,
+        )
+        .expect("prompt override");
+        assert_eq!(parsed.extra_prompt, "Always verify the window title.");
+        assert_eq!(parsed.wake_word, "小舰");
     }
 
     #[test]

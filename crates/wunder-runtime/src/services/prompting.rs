@@ -599,6 +599,11 @@ fn build_dive_system_prompt(
             blocks.push(block);
         }
     }
+    // 用户在堕落设置里填写的额外提示词始终追加在系统提示词的最后。
+    let extra_prompt = config.tools.automation.extra_prompt.trim();
+    if !extra_prompt.is_empty() {
+        blocks.push(extra_prompt.to_string());
+    }
     blocks.join("\n\n")
 }
 
@@ -1327,6 +1332,37 @@ mod tests {
         assert!(!prompt.contains("[Current user]"), "{prompt}");
         assert!(!prompt.contains("<<WUNDER_HISTORY_MEMORY>>"), "{prompt}");
         assert!(!prompt.contains("[Extra Prompt]"), "{prompt}");
+    }
+
+    #[test]
+    fn dive_prompt_appends_extra_prompt_at_the_end() {
+        let mut config = Config::default();
+        let scope = resolve_prompt_template_scope(&config, "demo-user");
+        let baseline = build_dive_system_prompt(&config, &scope, ToolCallMode::FunctionCall, &[]);
+        let base_prompt = crate::services::dive::DIVE_SYSTEM_PROMPT;
+        assert_eq!(baseline, base_prompt);
+        assert!(!baseline.contains("永远先核对窗口标题"));
+
+        config.tools.automation.extra_prompt = "  永远先核对窗口标题  ".to_string();
+        let prompt = build_dive_system_prompt(&config, &scope, ToolCallMode::FunctionCall, &[]);
+        assert!(prompt.starts_with(base_prompt), "{prompt}");
+        assert!(prompt.ends_with("永远先核对窗口标题"), "{prompt}");
+
+        // 文本工具协议模式下，额外提示词仍位于整份提示词的最后。
+        let spec = ToolSpec {
+            name: "桌面控制".to_string(),
+            title: None,
+            description: "Drive and observe the local desktop.".to_string(),
+            input_schema: json!({"type":"object","properties":{"action":{"type":"string"}}}),
+        };
+        let text_mode = build_dive_system_prompt(
+            &config,
+            &scope,
+            ToolCallMode::ToolCall,
+            std::slice::from_ref(&spec),
+        );
+        assert!(text_mode.ends_with("永远先核对窗口标题"), "{text_mode}");
+        assert!(text_mode.find("<tools>").unwrap() < text_mode.find("永远先核对窗口标题").unwrap());
     }
 
     #[test]

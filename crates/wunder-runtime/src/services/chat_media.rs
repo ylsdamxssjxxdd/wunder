@@ -3640,6 +3640,28 @@ pub fn encode_model_ready_image_bytes_with_hint(
     Ok((encoded, out_mime.to_string()))
 }
 
+/// 直接吃内存里的 RGBA 截屏并产出模型可用的 JPEG，避免“先编码 PNG 落盘、
+/// 再读盘解码重编码”的双重开销。截图本身不透明，按统一入模尺寸与质量编码。
+pub fn encode_model_ready_rgba(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<(Vec<u8>, &'static str)> {
+    let image = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| anyhow!("Invalid RGBA screenshot dimensions"))?;
+    let mut image = image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(image).to_rgb8());
+    if let Some((target_width, target_height)) = model_view_size(width, height) {
+        image = image.resize_exact(
+            target_width,
+            target_height,
+            image::imageops::FilterType::Lanczos3,
+        );
+    }
+    let (encoded, mime, _) =
+        encode_image_view_with_preference(&image, true, IMAGE_VIEW_MAX_ENCODED_BYTES)?;
+    Ok((encoded, mime))
+}
+
 /// 照片类输入保留 JPEG（体积远小于同尺寸 PNG），其余走 PNG/JPEG 兜底。
 fn encode_image_view_with_preference(
     image: &DynamicImage,

@@ -1,16 +1,21 @@
 //! Dive 全双工语音循环：持续采集 → 回声门控 → 自适应能量 VAD → 后台转写。
 //!
 //! 任务执行与语音播报期间照常采集；检测到用户开口时立即发出 `SpeechOnset`
-//! （上层据此停止播报、让麦克风听清人声，正在执行的任务继续），随后在
-//! 静音结束时提交一段转写，作为补充指令排队到当前动作完成后执行。回声门控
-//! 与 DeskDive 的 `EchoGate` 一致：播放期间只有明显高于扬声器能量的近端人声
-//! 才放行，放行后再保持 400ms；VAD 使用自适应底噪，避免固定阈值在嘈杂环境
-//! 失效。
+//! （上层据此停止播报、让麦克风听清人声，正在执行的任务继续），静音 250ms
+//! 时提前发起一次试探转写（Early），若用户继续说话则撤回该结果（Retract），
+//! 静音 600ms 确认句子结束后才提交（Commit），提交时复用已完成的试探结果
+//! 或仍在进行的请求，避免重复上传。回声门控与 DeskDive 的 `EchoGate` 一致。
+//!
+//! 采集与 VAD 在独立后台线程按 20ms 分片推进，不依赖 UI 定时器，也不阻塞
+//! 麦克风读取；转写请求交给固定数量工作线程和有界队列（容量 8），不再为
+//! 每句话新建线程。
 
 use crate::audio_stream::PcmStream;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use wunder_desktop::NativeDesktop;
 
@@ -19,13 +24,17 @@ type Transcriber = Arc<dyn Fn(Vec<u8>) -> Result<String, String> + Send + Sync>;
 const SAMPLE_RATE: u32 = 16_000;
 /// VAD 以 20ms 为一块处理，与 DeskDive 的 `VoiceGate` 一致。
 const BLOCK_SAMPLES: usize = (SAMPLE_RATE / 50) as usize;
+/// 采集线程等待下一片音频的最长时间；同时用于轮询转写结果。
+const BLOCK_WAIT: Duration = Duration::from_millis(20);
 /// 开口前的预录音频，避免吞掉句首。
 const PRE_ROLL_SAMPLES: usize = SAMPLE_RATE as usize * 300 / 1000;
 const MAX_SEGMENT_SAMPLES: usize = SAMPLE_RATE as usize * 30;
-/// 静音 600ms 视为一句话结束。
-const SILENCE_MS: usize = 600;
+/// 静音 600ms 视为一句话结束（Commit）。
+const SILENCE_SAMPLES: usize = SAMPLE_RATE as usize * 600 / 1000;
+/// 静音 250ms 提前试探转写（Early），用户继续说话时撤回。
+const EARLY_SAMPLES: usize = SAMPLE_RATE as usize * 250 / 1000;
 /// 至少 100ms 有效语音才开始一句话并发出开口事件。
-const MIN_SPEECH_MS: usize = 100;
+const MIN_SPEECH_SAMPLES: usize = SAMPLE_RATE as usize * 100 / 1000;
 /// 自适应底噪范围（对齐 DeskDive）。
 const MIN_FLOOR: f32 = 160.0;
 const MAX_FLOOR: f32 = 512.0;
@@ -38,7 +47,16 @@ const ECHO_TAIL_MS: u64 = 150;
 const ECHO_HOLD_MS: u64 = 400;
 /// 近端人声至少为扬声器 RMS 的 1.5 倍才放行。
 const ECHO_GAIN: f32 = 1.5;
+/// 固定工作线程数：限制并发转写请求，避免慢 ASR 时线程无限增长。
+const TRANSCRIPTION_WORKERS: usize = 2;
+/// 等待执行的转写任务上限（按语音段计数，不按 PCM 分片）。
+const MAX_QUEUED_TRANSCRIPTIONS: usize = 8;
+/// UI 未及时取走的事件上限，防止异常情况下无限堆积。
+const MAX_PENDING_EVENTS: usize = 64;
+/// 采集设备刚打开时的启动冲击/直流衰减不是人声，丢弃开头 200ms 再进 VAD。
+const DEVICE_WARMUP_SAMPLES: usize = SAMPLE_RATE as usize * 200 / 1000;
 
+#[derive(Debug)]
 pub enum DuplexEvent {
     SpeechOnset,
     Text(String),
@@ -48,7 +66,12 @@ pub enum DuplexEvent {
 #[derive(Debug, PartialEq)]
 enum SegmentEvent {
     SpeechOnset,
-    Utterance(Vec<i16>),
+    /// 静音 250ms 后的试探转写；只预热，不向上层交付文字。
+    Early(Vec<i16>),
+    /// 试探后用户又继续说话，撤回试探请求与结果。
+    Retract,
+    /// 静音 600ms 确认一句话结束。
+    Commit(Vec<i16>),
 }
 
 struct Segmenter {
@@ -63,6 +86,8 @@ struct Segmenter {
     /// 句尾连续静音样本数（含零填充）。
     quiet: usize,
     active: Vec<i16>,
+    /// 已发出 Early，尚未 Commit/Retract。
+    speculative: bool,
     /// 超过单段上限后丢弃，直到下一次停顿再恢复。
     overflow: bool,
     /// 跨采集块拼满 20ms VAD 块的残留样本。
@@ -80,6 +105,7 @@ impl Default for Segmenter {
             voiced: 0,
             quiet: 0,
             active: Vec::new(),
+            speculative: false,
             overflow: false,
             tail: Vec::new(),
         }
@@ -118,6 +144,7 @@ impl Segmenter {
         self.voiced = 0;
         self.quiet = 0;
         self.active.clear();
+        self.speculative = false;
         self.overflow = false;
     }
 
@@ -169,6 +196,7 @@ impl Segmenter {
             self.speaking = true;
             self.onset_emitted = false;
             self.overflow = false;
+            self.speculative = false;
             self.voiced = pending;
             self.quiet = 0;
             self.active.clear();
@@ -182,12 +210,17 @@ impl Segmenter {
         } else {
             self.voiced += block.len().saturating_sub(padding);
             self.quiet = padding;
-            if !self.overflow && !self.onset_emitted && self.voiced >= MIN_SPEECH_MS * SAMPLE_RATE as usize / 1000 {
+            if !self.overflow && !self.onset_emitted && self.voiced >= MIN_SPEECH_SAMPLES {
                 self.onset_emitted = true;
                 events.push(SegmentEvent::SpeechOnset);
             }
+            if self.speculative {
+                // 250ms 静音后用户又继续说话：撤回提前试探的转写。
+                events.push(SegmentEvent::Retract);
+                self.speculative = false;
+            }
         }
-        let pause = self.quiet >= SILENCE_MS * SAMPLE_RATE as usize / 1000;
+        let pause = self.quiet >= SILENCE_SAMPLES;
         let full = !self.overflow && self.active.len() >= MAX_SEGMENT_SAMPLES;
         if pause || full {
             if pause {
@@ -202,19 +235,36 @@ impl Segmenter {
                     }
                     let voiced = self.voiced;
                     let quiet = self.quiet;
-                    let pcm = std::mem::take(&mut self.active);
-                    let min_speech = MIN_SPEECH_MS * SAMPLE_RATE as usize / 1000;
-                    if voiced >= min_speech && pcm.len() > quiet {
-                        events.push(SegmentEvent::Utterance(pcm));
+                    if voiced >= MIN_SPEECH_SAMPLES && self.active.len() > quiet {
+                        let pcm = std::mem::take(&mut self.active);
+                        events.push(SegmentEvent::Commit(pcm));
+                    } else if self.speculative {
+                        events.push(SegmentEvent::Retract);
                     }
+                } else if self.speculative {
+                    events.push(SegmentEvent::Retract);
                 }
                 self.reset_tracking();
             } else {
                 // 超过单段上限：丢弃该段并一直吞到下一次停顿，避免把尾部
                 // 残留当成一条新指令提交。
+                if self.speculative {
+                    events.push(SegmentEvent::Retract);
+                }
+                self.speculative = false;
                 self.overflow = true;
                 self.active.clear();
             }
+            return events;
+        }
+        if !self.speculative
+            && !self.overflow
+            && self.quiet >= EARLY_SAMPLES
+            && self.voiced >= MIN_SPEECH_SAMPLES
+            && self.active.len() > self.quiet
+        {
+            self.speculative = true;
+            events.push(SegmentEvent::Early(self.active.clone()));
         }
         events
     }
@@ -224,8 +274,8 @@ impl Segmenter {
         self.tail.extend_from_slice(samples);
         let mut consumed = 0;
         while self.tail.len() - consumed >= BLOCK_SAMPLES {
-            let block = &self.tail[consumed..consumed + BLOCK_SAMPLES];
-            events.extend(self.push_block(&block.to_vec()));
+            let block = self.tail[consumed..consumed + BLOCK_SAMPLES].to_vec();
+            events.extend(self.push_block(&block));
             consumed += BLOCK_SAMPLES;
         }
         if consumed > 0 {
@@ -272,12 +322,158 @@ impl EchoGate {
     }
 }
 
+struct TranscriptionJob {
+    id: u64,
+    wav: Vec<u8>,
+    speculative: bool,
+}
+
+struct JobQueue {
+    jobs: VecDeque<TranscriptionJob>,
+    closed: bool,
+}
+
+struct JobResult {
+    id: u64,
+    result: Result<String, String>,
+}
+
+struct SubmitOutcome {
+    accepted: bool,
+}
+
+/// 固定数量工作线程 + 有界任务队列的转写执行器；替代每句话 `thread::spawn`。
+struct TranscriptionPool {
+    shared: Arc<(Mutex<JobQueue>, Condvar)>,
+    result_tx: Sender<JobResult>,
+    result_rx: Receiver<JobResult>,
+}
+
+impl TranscriptionPool {
+    fn new(transcribe: Transcriber) -> Self {
+        let (result_tx, result_rx) = channel();
+        let shared = Arc::new((
+            Mutex::new(JobQueue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        for _ in 0..TRANSCRIPTION_WORKERS {
+            let shared = Arc::clone(&shared);
+            let transcribe = Arc::clone(&transcribe);
+            let result_tx = result_tx.clone();
+            std::thread::spawn(move || {
+                let (lock, ready) = &*shared;
+                loop {
+                    let job = {
+                        let mut queue = lock
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        loop {
+                            if let Some(job) = queue.jobs.pop_front() {
+                                break Some(job);
+                            }
+                            if queue.closed {
+                                break None;
+                            }
+                            queue = ready
+                                .wait(queue)
+                                .unwrap_or_else(|poison| poison.into_inner());
+                        }
+                    };
+                    let Some(job) = job else { break };
+                    let result = transcribe(job.wav);
+                    if result_tx.send(JobResult { id: job.id, result }).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Self {
+            shared,
+            result_tx,
+            result_rx,
+        }
+    }
+
+    fn submit(&self, id: u64, wav: Vec<u8>, speculative: bool) -> SubmitOutcome {
+        let (lock, ready) = &*self.shared;
+        let mut queue = lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if queue.closed {
+            return SubmitOutcome { accepted: false };
+        }
+        if queue.jobs.len() >= MAX_QUEUED_TRANSCRIPTIONS {
+            if speculative {
+                return SubmitOutcome { accepted: false };
+            }
+            // 已确认提交的语音优先：先淘汰最旧的试探任务，再不行淘汰最旧任务。
+            let position = queue
+                .jobs
+                .iter()
+                .position(|job| job.speculative)
+                .or_else(|| {
+                    if queue.jobs.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    }
+                });
+            if let Some(position) = position {
+                let job = queue
+                    .jobs
+                    .remove(position)
+                    .expect("position came from the queue");
+                let _ = self.result_tx.send(JobResult {
+                    id: job.id,
+                    result: Err("语音识别队列已满，请稍后重试".to_string()),
+                });
+            }
+        }
+        queue.jobs.push_back(TranscriptionJob {
+            id,
+            wav,
+            speculative,
+        });
+        ready.notify_one();
+        SubmitOutcome { accepted: true }
+    }
+
+    /// 撤回尚未开始的试探任务；已在执行的请求由上层按修订号丢弃结果。
+    fn cancel(&self, id: u64) {
+        let (lock, _) = &*self.shared;
+        let mut queue = lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(position) = queue.jobs.iter().position(|job| job.id == id) {
+            queue.jobs.remove(position);
+        }
+    }
+
+    fn try_result(&self) -> Option<JobResult> {
+        self.result_rx.try_recv().ok()
+    }
+}
+
+impl Drop for TranscriptionPool {
+    fn drop(&mut self) {
+        let (lock, ready) = &*self.shared;
+        if let Ok(mut queue) = lock.lock() {
+            queue.closed = true;
+            queue.jobs.clear();
+        }
+        ready.notify_all();
+    }
+}
+
 enum Capture {
     Stream(PcmStream),
     #[cfg(test)]
     Channel {
         rx: Receiver<Result<Vec<i16>, String>>,
-        stop: Arc<std::sync::atomic::AtomicBool>,
+        stop: Arc<AtomicBool>,
     },
 }
 
@@ -290,12 +486,20 @@ impl Capture {
         }
     }
 
+    fn recv_timeout(&self, timeout: Duration) -> Option<Result<Vec<i16>, String>> {
+        match self {
+            Self::Stream(stream) => stream.recv_timeout(timeout),
+            #[cfg(test)]
+            Self::Channel { rx, .. } => rx.recv_timeout(timeout).ok(),
+        }
+    }
+
     fn stop(&mut self) {
         match self {
             Self::Stream(stream) => stream.stop(),
             #[cfg(test)]
             Self::Channel { stop, .. } => {
-                stop.store(true, std::sync::atomic::Ordering::Release);
+                stop.store(true, Ordering::Release);
             }
         }
     }
@@ -304,31 +508,321 @@ impl Capture {
         match self {
             Self::Stream(stream) => stream.is_alive(),
             #[cfg(test)]
-            Self::Channel { .. } => true,
+            Self::Channel { stop, .. } => !stop.load(Ordering::Acquire),
+        }
+    }
+
+    fn is_device(&self) -> bool {
+        match self {
+            Self::Stream(_) => true,
+            #[cfg(test)]
+            Self::Channel { .. } => false,
         }
     }
 }
 
-pub struct DuplexVoice {
+struct SharedState {
+    playback: Mutex<Option<(bool, f32)>>,
+    muted: AtomicBool,
+    level: AtomicU32,
+    events: Mutex<VecDeque<DuplexEvent>>,
+    alive: AtomicBool,
+    shutdown: AtomicBool,
+}
+
+impl Default for SharedState {
+    fn default() -> Self {
+        Self {
+            playback: Mutex::new(None),
+            muted: AtomicBool::new(false),
+            level: AtomicU32::new(0),
+            events: Mutex::new(VecDeque::new()),
+            alive: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
+        }
+    }
+}
+
+impl SharedState {
+    fn push_event(&self, event: DuplexEvent) {
+        let mut events = self
+            .events
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if events.len() >= MAX_PENDING_EVENTS {
+            events.pop_front();
+        }
+        events.push_back(event);
+    }
+
+    fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    fn set_level(&self, level: f32) {
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
+}
+
+enum SpecState {
+    Pending,
+    Ready(String),
+    Failed,
+}
+
+struct ActiveSpeculation {
+    id: u64,
+    state: SpecState,
+}
+
+struct PendingCommit {
+    /// 结果已经到达，按修订号顺序交付。
+    ready: Option<Result<String, String>>,
+    /// 试探请求失败时，用完整句子音频重试一次。
+    retry_wav: Option<Vec<u8>>,
+}
+
+/// 推进 VAD 与转写状态的后台运行时。
+struct VoiceRuntime {
+    shared: Arc<SharedState>,
     stream: Capture,
-    tx_result: Sender<(u64, Result<String, String>)>,
-    rx_result: Receiver<(u64, Result<String, String>)>,
-    transcribe: Transcriber,
+    pool: TranscriptionPool,
     segmenter: Segmenter,
     echo: EchoGate,
-    /// 最近一次采集到的归一化音量（0..1），供输入条监听动画使用。
+    active: Option<ActiveSpeculation>,
+    pending: BTreeMap<u64, PendingCommit>,
+    next_id: u64,
     level: f32,
-    request_seq: u64,
-    /// 已向上层交付的最大请求序号。乱序返回的旧转写直接丢弃，但先到的
-    /// 较早请求仍会正常交付——之前按“最新请求”过滤时，连续两段语音会让
-    /// 前一句的结果被静默吞掉。
-    last_emitted: u64,
+    warmup_remaining: usize,
+}
+
+impl VoiceRuntime {
+    fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn begin_speculation(&mut self, samples: Vec<i16>) {
+        self.retract_speculation();
+        let id = self.next_id();
+        let wav = samples_to_wav(&samples);
+        let outcome = self.pool.submit(id, wav, true);
+        let state = if outcome.accepted {
+            SpecState::Pending
+        } else {
+            SpecState::Failed
+        };
+        self.active = Some(ActiveSpeculation { id, state });
+    }
+
+    fn retract_speculation(&mut self) {
+        if let Some(active) = self.active.take() {
+            self.pool.cancel(active.id);
+        }
+    }
+
+    fn submit_commit(&mut self, id: u64, wav: Vec<u8>) {
+        let outcome = self.pool.submit(id, wav, false);
+        if !outcome.accepted {
+            if let Some(entry) = self.pending.get_mut(&id) {
+                entry.ready = Some(Err("语音识别队列已满，请稍后重试".to_string()));
+            }
+        }
+    }
+
+    fn commit_utterance(&mut self, samples: Vec<i16>, events: &mut Vec<DuplexEvent>) {
+        let wav = samples_to_wav(&samples);
+        if let Some(active) = self.active.take() {
+            match active.state {
+                SpecState::Ready(text) => {
+                    self.pending.insert(
+                        active.id,
+                        PendingCommit {
+                            ready: Some(Ok(text)),
+                            retry_wav: None,
+                        },
+                    );
+                }
+                SpecState::Pending => {
+                    // 复用仍在进行的试探请求；失败时才用完整句子的音频重试。
+                    self.pending.insert(
+                        active.id,
+                        PendingCommit {
+                            ready: None,
+                            retry_wav: Some(wav),
+                        },
+                    );
+                }
+                SpecState::Failed => {
+                    self.pending.insert(
+                        active.id,
+                        PendingCommit {
+                            ready: None,
+                            retry_wav: None,
+                        },
+                    );
+                    self.submit_commit(active.id, wav);
+                }
+            }
+        } else {
+            let id = self.next_id();
+            self.pending.insert(
+                id,
+                PendingCommit {
+                    ready: None,
+                    retry_wav: None,
+                },
+            );
+            self.submit_commit(id, wav);
+        }
+        self.flush_pending(events);
+    }
+
+    fn handle_result(&mut self, result: JobResult) {
+        if let Some(active) = self.active.as_mut() {
+            if active.id == result.id && matches!(active.state, SpecState::Pending) {
+                active.state = match result.result {
+                    Ok(text) => SpecState::Ready(text),
+                    Err(_) => SpecState::Failed,
+                };
+                return;
+            }
+        }
+        let Some(entry) = self.pending.get_mut(&result.id) else {
+            return;
+        };
+        if entry.ready.is_some() {
+            return;
+        }
+        match result.result {
+            Ok(text) => entry.result_or_store_ok(text),
+            Err(error) => {
+                if let Some(wav) = entry.retry_wav.take() {
+                    let outcome = self.pool.submit(result.id, wav, false);
+                    if !outcome.accepted {
+                        entry.ready = Some(Err("语音识别队列已满，请稍后重试".to_string()));
+                    }
+                } else {
+                    entry.ready = Some(Err(error));
+                }
+            }
+        }
+    }
+
+    fn flush_pending(&mut self, events: &mut Vec<DuplexEvent>) {
+        loop {
+            let Some((&id, entry)) = self.pending.iter().next() else {
+                break;
+            };
+            if entry.ready.is_none() {
+                break;
+            }
+            let entry = self
+                .pending
+                .remove(&id)
+                .expect("first_key_value returned this id");
+            match entry.ready.expect("checked ready above") {
+                Ok(text) if !text.trim().is_empty() => events.push(DuplexEvent::Text(text)),
+                Ok(_) => {}
+                Err(error) => events.push(DuplexEvent::Error(error)),
+            }
+        }
+    }
+
+    fn run(mut self) {
+        let shared = Arc::clone(&self.shared);
+        while !shared.shutdown.load(Ordering::Acquire) && self.stream.is_alive() {
+            let mut events = Vec::new();
+            while let Some(result) = self.pool.try_result() {
+                self.handle_result(result);
+            }
+            self.flush_pending(&mut events);
+
+            let received = self.stream.recv_timeout(BLOCK_WAIT);
+            let muted = shared.muted.load(Ordering::Acquire);
+            if muted {
+                self.segmenter.reset_segment();
+                self.retract_speculation();
+                while self.stream.try_recv().is_some() {}
+                self.level = 0.0;
+                shared.set_level(0.0);
+            } else {
+                let now = Instant::now();
+                let playback = *shared
+                    .playback
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                self.echo.observe(playback, now);
+                let mut peak = 0.0_f32;
+                if let Some(chunk) = received {
+                    match chunk {
+                        Ok(samples) if self.warmup_remaining > 0 => {
+                            self.warmup_remaining = self
+                                .warmup_remaining
+                                .saturating_sub(samples.len());
+                        }
+                        Ok(samples) => {
+                            let rms = chunk_rms(&samples);
+                            if !self.echo.suppressed(rms, now) {
+                                peak = peak.max(rms);
+                                for event in self.segmenter.push(&samples) {
+                                    match event {
+                                        SegmentEvent::SpeechOnset => {
+                                            events.push(DuplexEvent::SpeechOnset);
+                                        }
+                                        SegmentEvent::Early(samples) => {
+                                            self.begin_speculation(samples);
+                                        }
+                                        SegmentEvent::Retract => self.retract_speculation(),
+                                        SegmentEvent::Commit(samples) => {
+                                            self.commit_utterance(samples, &mut events);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => events.push(DuplexEvent::Error(error)),
+                    }
+                }
+                if peak > 0.0 {
+                    let target = (peak / 1_400.0).clamp(0.0, 1.0);
+                    self.level = self.level * 0.45 + target * 0.55;
+                } else {
+                    self.level *= 0.82;
+                }
+                if self.level < 0.005 {
+                    self.level = 0.0;
+                }
+                shared.set_level(self.level);
+            }
+
+            while let Some(result) = self.pool.try_result() {
+                self.handle_result(result);
+            }
+            self.flush_pending(&mut events);
+            for event in events {
+                shared.push_event(event);
+            }
+        }
+        self.stream.stop();
+        shared.alive.store(false, Ordering::Release);
+    }
+}
+
+impl PendingCommit {
+    fn result_or_store_ok(&mut self, text: String) {
+        self.ready = Some(Ok(text));
+    }
+}
+
+pub struct DuplexVoice {
+    shared: Arc<SharedState>,
+    _worker: Option<JoinHandle<()>>,
 }
 
 impl DuplexVoice {
     pub fn start(api: Arc<NativeDesktop>) -> Result<Self, String> {
         let stream = Capture::Stream(PcmStream::start()?);
-        let (tx_result, rx_result) = channel();
         let transcribe: Transcriber = Arc::new(move |wav| {
             api.transcribe_audio(
                 "wunder-voice.wav".to_string(),
@@ -337,106 +831,91 @@ impl DuplexVoice {
             )
             .map_err(|error| error.to_string())
         });
-        Ok(Self {
+        Ok(Self::spawn(stream, transcribe))
+    }
+
+    fn spawn(stream: Capture, transcribe: Transcriber) -> Self {
+        let shared = Arc::new(SharedState::default());
+        shared.alive.store(true, Ordering::Release);
+        let warmup_remaining = if stream.is_device() {
+            DEVICE_WARMUP_SAMPLES
+        } else {
+            0
+        };
+        let runtime = VoiceRuntime {
+            shared: Arc::clone(&shared),
             stream,
-            tx_result,
-            rx_result,
-            transcribe,
+            pool: TranscriptionPool::new(transcribe),
             segmenter: Segmenter::default(),
             echo: EchoGate::default(),
+            active: None,
+            pending: BTreeMap::new(),
+            next_id: 0,
             level: 0.0,
-            request_seq: 0,
-            last_emitted: 0,
-        })
+            warmup_remaining,
+        };
+        let worker = std::thread::Builder::new()
+            .name("dive-voice".to_string())
+            .spawn(move || runtime.run())
+            .ok();
+        if worker.is_none() {
+            shared.alive.store(false, Ordering::Release);
+        }
+        Self {
+            shared,
+            _worker: worker,
+        }
     }
 
     pub fn stop(&mut self) {
-        self.stream.stop();
+        self.shared.shutdown.store(true, Ordering::Release);
     }
 
     pub fn is_alive(&self) -> bool {
-        self.stream.is_alive()
+        self.shared.alive.load(Ordering::Acquire)
     }
 
     /// 最近一次采集的归一化音量（0..1）。
     pub fn level(&self) -> f32 {
-        self.level
+        self.shared.level()
     }
 
+    /// 更新播放状态与静音标志，并取走后台线程产生的事件；不阻塞 UI。
     pub fn poll(&mut self, playback: Option<(bool, f32)>, muted: bool) -> Vec<DuplexEvent> {
-        let mut events = Vec::new();
-        while let Ok((id, result)) = self.rx_result.try_recv() {
-            // 乱序到达的旧转写丢弃，避免覆盖更新的指令；先到的较早请求
-            // 仍然交付，不能因为后面又产生了新请求就把它静默吞掉。
-            if id <= self.last_emitted {
-                continue;
-            }
-            self.last_emitted = id;
-            match result {
-                Ok(text) if !text.trim().is_empty() => events.push(DuplexEvent::Text(text)),
-                Ok(_) => {}
-                Err(error) => events.push(DuplexEvent::Error(error)),
-            }
-        }
-        let now = Instant::now();
+        *self
+            .shared
+            .playback
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = playback;
+        self.shared.muted.store(muted, Ordering::Release);
         if muted {
-            self.segmenter.reset_segment();
-            while self.stream.try_recv().is_some() {}
-            self.level = 0.0;
-            return events;
+            self.shared.set_level(0.0);
         }
-        self.echo.observe(playback, now);
-        let mut peak = 0.0_f32;
-        loop {
-            let Some(chunk) = self.stream.try_recv() else {
-                break;
-            };
-            let samples = match chunk {
-                Ok(samples) => samples,
-                Err(error) => {
-                    events.push(DuplexEvent::Error(error));
-                    continue;
-                }
-            };
-            let rms = chunk_rms(&samples);
-            if self.echo.suppressed(rms, now) {
-                continue;
-            }
-            peak = peak.max(rms);
-            for event in self.segmenter.push(&samples) {
-                match event {
-                    SegmentEvent::SpeechOnset => events.push(DuplexEvent::SpeechOnset),
-                    SegmentEvent::Utterance(samples) => self.spawn_transcription(samples),
-                }
-            }
-        }
-        if peak > 0.0 {
-            let target = (peak / 1_400.0).clamp(0.0, 1.0);
-            self.level = self.level * 0.45 + target * 0.55;
-        } else {
-            self.level *= 0.82;
-        }
-        if self.level < 0.005 {
-            self.level = 0.0;
+        let mut events = Vec::new();
+        let mut queue = self
+            .shared
+            .events
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        while let Some(event) = queue.pop_front() {
+            events.push(event);
         }
         events
     }
+}
 
-    fn spawn_transcription(&mut self, samples: Vec<i16>) {
-        let mut pcm = Vec::with_capacity(samples.len() * 2);
-        for sample in &samples {
-            pcm.extend_from_slice(&sample.to_le_bytes());
-        }
-        let wav = crate::audio_recording::pcm_to_wav(&pcm, SAMPLE_RATE, 1, 16);
-        self.request_seq += 1;
-        let id = self.request_seq;
-        let transcribe = Arc::clone(&self.transcribe);
-        let tx = self.tx_result.clone();
-        std::thread::spawn(move || {
-            let result = transcribe(wav);
-            let _ = tx.send((id, result));
-        });
+impl Drop for DuplexVoice {
+    fn drop(&mut self) {
+        self.shared.shutdown.store(true, Ordering::Release);
     }
+}
+
+fn samples_to_wav(samples: &[i16]) -> Vec<u8> {
+    let mut pcm = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        pcm.extend_from_slice(&sample.to_le_bytes());
+    }
+    crate::audio_recording::pcm_to_wav(&pcm, SAMPLE_RATE, 1, 16)
 }
 
 fn chunk_rms(samples: &[i16]) -> f32 {
@@ -451,297 +930,5 @@ fn chunk_rms(samples: &[i16]) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{EchoGate, SegmentEvent, Segmenter, block_level, chunk_rms};
-    use std::time::{Duration, Instant};
-
-    fn chunk(amplitude: i16) -> Vec<i16> {
-        vec![amplitude; 1_600]
-    }
-
-    fn rms_of(amplitude: i16) -> f32 {
-        chunk_rms(&chunk(amplitude))
-    }
-
-    #[test]
-    fn voice_energy_separates_silence_from_speech() {
-        assert_eq!(rms_of(0), 0.0);
-        assert!(rms_of(500) > 320.0);
-    }
-
-    #[test]
-    fn block_level_ignores_zero_padding() {
-        let mut block = vec![0i16; 320];
-        for sample in &mut block[..160] {
-            *sample = 600;
-        }
-        let (level, padding) = block_level(&block);
-        assert!((level - 600.0).abs() < 1.0);
-        assert_eq!(padding, 160);
-        assert_eq!(block_level(&[0i16; 320]), (0.0, 320));
-    }
-
-    #[test]
-    fn onset_requires_sustained_speech_and_keeps_preroll() {
-        let mut segmenter = Segmenter::default();
-        assert!(segmenter.push(&chunk(0)).is_empty());
-        // Quiet chunks are not speech.
-        assert!(segmenter.push(&chunk(150)).is_empty());
-        assert!(segmenter.push(&chunk(150)).is_empty());
-        // 20ms loud blocks must be consecutive; 100ms voiced reaches the
-        // minimum speech length and emits onset.
-        assert_eq!(
-            segmenter.push(&chunk(600)),
-            vec![SegmentEvent::SpeechOnset]
-        );
-        assert!(segmenter.speaking);
-        // Pre-roll audio is included at the start of the utterance.
-        assert!(segmenter.active.len() >= 4_800);
-    }
-
-    #[test]
-    fn lone_spike_amid_mic_noise_is_rejected() {
-        let mut segmenter = Segmenter::default();
-        for _ in 0..4 {
-            assert!(segmenter.push(&chunk(220)).is_empty());
-        }
-        let mut spike = vec![0i16; 1_600];
-        for sample in &mut spike[..320] {
-            *sample = 900;
-        }
-        assert!(segmenter.push(&spike).is_empty());
-        assert!(segmenter.push(&chunk(220)).is_empty());
-        assert!(!segmenter.speaking);
-    }
-
-    #[test]
-    fn silence_commits_one_utterance_and_resets() {
-        let mut segmenter = Segmenter::default();
-        assert_eq!(
-            segmenter.push(&chunk(600)),
-            vec![SegmentEvent::SpeechOnset]
-        );
-        // 500ms silence keeps the utterance open.
-        for _ in 0..5 {
-            assert!(segmenter.push(&chunk(0)).is_empty());
-        }
-        // 600ms silence commits exactly once.
-        let events = segmenter.push(&chunk(0));
-        assert_eq!(events.len(), 1);
-        assert!(matches!(&events[0], SegmentEvent::Utterance(pcm) if pcm.len() >= 1_600));
-        assert!(!segmenter.speaking);
-        // Next silence does not emit again.
-        assert!(segmenter.push(&chunk(0)).is_empty());
-    }
-
-    #[test]
-    fn oversized_segment_is_dropped_through_next_pause() {
-        let mut segmenter = Segmenter::default();
-        assert_eq!(
-            segmenter.push(&chunk(600)),
-            vec![SegmentEvent::SpeechOnset]
-        );
-        let mut emitted = false;
-        for _ in 0..310 {
-            for event in segmenter.push(&chunk(600)) {
-                if matches!(event, SegmentEvent::Utterance(_)) {
-                    emitted = true;
-                }
-            }
-        }
-        assert!(segmenter.overflow);
-        // Pause ends the overflow: oversized utterance is dropped, never sent.
-        for _ in 0..6 {
-            for event in segmenter.push(&chunk(0)) {
-                if matches!(event, SegmentEvent::Utterance(_)) {
-                    emitted = true;
-                }
-            }
-        }
-        assert!(!emitted);
-        assert!(!segmenter.speaking);
-        // A fresh utterance works after the pause.
-        assert_eq!(
-            segmenter.push(&chunk(600)),
-            vec![SegmentEvent::SpeechOnset]
-        );
-    }
-
-    #[test]
-    fn adaptive_floor_ignores_steady_background_noise() {
-        let mut segmenter = Segmenter::default();
-        for _ in 0..60 {
-            assert!(segmenter.push(&chunk(200)).is_empty());
-        }
-        assert!(segmenter.floor > 180.0);
-        let threshold = segmenter.onset_threshold();
-        assert!(rms_of(400) <= threshold);
-        for _ in 0..3 {
-            assert!(segmenter.push(&chunk(400)).is_empty());
-        }
-    }
-
-    #[test]
-    fn echo_gate_blocks_playback_leak_and_allows_barge_in() {
-        let mut gate = EchoGate::default();
-        let t0 = Instant::now();
-        gate.observe(Some((true, 1_000.0)), t0);
-        // Playback energy leaks into the microphone: suppressed.
-        assert!(gate.suppressed(500.0, t0 + Duration::from_millis(10)));
-        // Near-end speech (>1.5x speaker) passes and holds the gate open.
-        assert!(!gate.suppressed(1_600.0, t0 + Duration::from_millis(20)));
-        gate.observe(Some((true, 1_000.0)), t0 + Duration::from_millis(300));
-        assert!(!gate.suppressed(500.0, t0 + Duration::from_millis(320)));
-        // After the 400ms hold expires and playback continues, echo is blocked again.
-        gate.observe(Some((true, 1_000.0)), t0 + Duration::from_millis(740));
-        assert!(gate.suppressed(500.0, t0 + Duration::from_millis(750)));
-    }
-
-    #[test]
-    fn echo_gate_releases_after_playback_tail() {
-        let mut gate = EchoGate::default();
-        let t0 = Instant::now();
-        gate.observe(Some((true, 1_000.0)), t0);
-        assert!(gate.suppressed(100.0, t0 + Duration::from_millis(50)));
-        // 150ms after the last audible playback the gate goes quiet.
-        assert!(!gate.suppressed(100.0, t0 + Duration::from_millis(200)));
-    }
-
-    use super::{Capture, DuplexEvent, DuplexVoice};
-    use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc::{channel, Sender};
-    use std::sync::{Arc, Mutex};
-
-    fn test_voice(
-        transcribe: impl Fn(Vec<u8>) -> Result<String, String> + Send + Sync + 'static,
-    ) -> (DuplexVoice, Sender<Result<Vec<i16>, String>>) {
-        let (tx, rx) = channel();
-        let (tx_result, rx_result) = channel();
-        let voice = DuplexVoice {
-            stream: Capture::Channel {
-                rx,
-                stop: Arc::new(AtomicBool::new(false)),
-            },
-            tx_result,
-            rx_result,
-            transcribe: Arc::new(transcribe),
-            segmenter: Segmenter::default(),
-            echo: EchoGate::default(),
-            level: 0.0,
-            request_seq: 0,
-            last_emitted: 0,
-        };
-        (voice, tx)
-    }
-
-    #[test]
-    fn duplex_pipeline_emits_onset_then_transcript() {
-        let wavs = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-        let wavs_for_worker = Arc::clone(&wavs);
-        let (mut voice, tx) = test_voice(move |wav| {
-            wavs_for_worker.lock().unwrap().push(wav);
-            Ok("打开设置页面".to_string())
-        });
-        tx.send(Ok(chunk(0))).unwrap();
-        tx.send(Ok(chunk(150))).unwrap();
-        tx.send(Ok(chunk(150))).unwrap();
-        assert!(voice.poll(None, false).is_empty());
-        tx.send(Ok(chunk(600))).unwrap();
-        assert!(matches!(
-            voice.poll(None, false).as_slice(),
-            [DuplexEvent::SpeechOnset]
-        ));
-        for _ in 0..6 {
-            tx.send(Ok(chunk(0))).unwrap();
-        }
-        assert!(voice.poll(None, false).is_empty());
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut text = None;
-        while Instant::now() < deadline {
-            for event in voice.poll(None, false) {
-                if let DuplexEvent::Text(value) = event {
-                    text = Some(value);
-                }
-            }
-            if text.is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(text.as_deref(), Some("打开设置页面"));
-        let wavs = wavs.lock().unwrap();
-        assert_eq!(wavs.len(), 1);
-        assert_eq!(&wavs[0][..4], b"RIFF");
-    }
-
-    #[test]
-    fn duplex_pipeline_emits_each_utterance_in_order() {
-        let (mut voice, _tx) = test_voice(|_| Ok(String::new()));
-        voice.request_seq = 2;
-        let results = voice.tx_result.clone();
-        results.send((1, Ok("第一句".to_string()))).unwrap();
-        results.send((2, Ok("第二句".to_string()))).unwrap();
-        let events = voice.poll(None, false);
-        let texts: Vec<String> = events
-            .into_iter()
-            .filter_map(|event| match event {
-                DuplexEvent::Text(text) => Some(text),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, vec!["第一句".to_string(), "第二句".to_string()]);
-        // A stale or duplicated result is still dropped.
-        results.send((2, Ok("第二句".to_string()))).unwrap();
-        results.send((1, Ok("第一句".to_string()))).unwrap();
-        assert!(voice.poll(None, false).is_empty());
-    }
-
-    #[test]
-    fn duplex_pipeline_suppresses_echo_but_allows_barge_in() {
-        let (mut voice, tx) = test_voice(|_| Ok("不应触发".to_string()));
-        for _ in 0..4 {
-            tx.send(Ok(chunk(500))).unwrap();
-        }
-        // Playback RMS 1000: leaked audio at 500 is ignored.
-        assert!(voice.poll(Some((true, 1_000.0)), false).is_empty());
-        for _ in 0..3 {
-            tx.send(Ok(chunk(2_000))).unwrap();
-        }
-        // Near-end voice at 2000 (>1.5x) breaks through and starts onset.
-        assert!(matches!(
-            voice.poll(Some((true, 1_000.0)), false).as_slice(),
-            [DuplexEvent::SpeechOnset]
-        ));
-    }
-
-    #[test]
-    fn muted_poll_discards_captured_audio() {
-        let (mut voice, tx) = test_voice(|_| Ok("x".to_string()));
-        for _ in 0..3 {
-            tx.send(Ok(chunk(600))).unwrap();
-        }
-        assert!(voice.poll(None, true).is_empty());
-        assert!(!voice.segmenter.speaking);
-        // After unmuting a fresh 100ms of speech is required.
-        tx.send(Ok(chunk(600))).unwrap();
-        assert!(matches!(
-            voice.poll(None, false).as_slice(),
-            [DuplexEvent::SpeechOnset]
-        ));
-    }
-
-    #[test]
-    fn poll_level_tracks_capture_energy_and_clears_when_muted() {
-        let (mut voice, tx) = test_voice(|_| Ok(String::new()));
-        assert_eq!(voice.level(), 0.0);
-        tx.send(Ok(chunk(1_200))).unwrap();
-        let _ = voice.poll(None, false);
-        assert!(voice.level() > 0.3);
-        let loud = voice.level();
-        tx.send(Ok(chunk(0))).unwrap();
-        let _ = voice.poll(None, false);
-        assert!(voice.level() < loud);
-        let _ = voice.poll(None, true);
-        assert_eq!(voice.level(), 0.0);
-    }
-}
+#[path = "voice_duplex_tests.rs"]
+mod tests;

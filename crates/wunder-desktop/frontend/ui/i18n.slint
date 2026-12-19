@@ -122,6 +122,13 @@ export global I18n {
     out property <string> st_auto_exec_confirm_all: zh ? "confirm_all · 每步都确认" : "confirm_all · confirm every step";
     out property <string> st_auto_exec_dry_run: zh ? "dry_run · 只规划不执行" : "dry_run · plan only, never act";
     out property <string> st_auto_behavior_title: zh ? "交互与确认" : "Interaction and confirmation";
+    out property <string> st_auto_wake_word: zh ? "唤醒词" : "Wake word";
+    out property <string> st_auto_wake_word_note: zh ? "留空 = 不启用；设置后只处理以该词开头的语音，指令前会自动去掉唤醒词，多个用逗号分隔" : "Blank = off; when set only speech starting with the word is processed and the wake word is stripped, separate multiple words with commas";
+    out property <string> st_auto_wake_word_placeholder: zh ? "例如：小舰" : "e.g. Hey Wunder";
+    out property <string> st_auto_prompt_title: zh ? "额外提示词" : "Extra prompt";
+    out property <string> st_auto_prompt_note: zh ? "追加到堕落模式系统提示词的最后；默认留空。改动后下一轮空闲指令会启用新的堕落线程" : "Appended to the end of the Corrupt mode system prompt; blank by default. After editing, the next idle command starts a new Corrupt thread";
+    out property <string> st_auto_prompt_placeholder: zh ? "补充你希望模型在桌面操作中额外遵守的要求…" : "Extra requirements the model should follow during desktop operation…";
+    out property <string> st_auto_prompt_save: zh ? "保存提示词" : "Save prompt";
     out property <string> st_auto_voice_submit: zh ? "语音说完自动发送" : "Submit voice input automatically";
     out property <string> st_auto_voice_submit_note: zh ? "关闭后转写文字只放回输入框，需要手动发送" : "When off, transcripts go back into the input box and wait for manual send";
     out property <string> st_auto_full_duplex: zh ? "全双工语音（持续监听与打断）" : "Full-duplex voice (continuous listening and barge-in)";
