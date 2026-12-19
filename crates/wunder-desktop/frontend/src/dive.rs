@@ -10,7 +10,6 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,11 +19,6 @@ use wunder_desktop::{
 
 thread_local! {
     static DIVE: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
-}
-
-struct Voice {
-    stop: Arc<AtomicBool>,
-    rx: Receiver<Result<String, String>>,
 }
 
 struct State {
@@ -42,7 +36,6 @@ struct State {
     answer: String,
     tool_calls: usize,
     approval_id: String,
-    voice: Option<Voice>,
     duplex: Option<crate::voice_duplex::DuplexVoice>,
     duplex_failed: bool,
     duplex_retry_at: Option<Instant>,
@@ -66,6 +59,8 @@ struct State {
     credits: i64,
     /// 任务执行期间收到、尚未交付给模型的语音指令（按到达顺序，完成后合并发送）。
     pending_voice: VecDeque<String>,
+    /// 监听图标声波动画相位，由 40ms 时钟推进；未监听时归零。
+    voice_anim: f32,
 }
 
 fn state() -> Option<Rc<RefCell<State>>> {
@@ -117,7 +112,6 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         answer: String::new(),
         tool_calls: 0,
         approval_id: String::new(),
-        voice: None,
         duplex: None,
         duplex_failed: false,
         duplex_retry_at: None,
@@ -133,6 +127,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         context_capacity: None,
         credits: 0,
         pending_voice: VecDeque::new(),
+        voice_anim: 0.0,
     }));
     {
         let state_ref = new_state.clone();
@@ -366,6 +361,16 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     project(&state.borrow());
     sync_tray_state(&state);
     refresh_hotkey(app, &state, automation);
+    if !automation.enabled {
+        // 设置页关闭总开关：停止持续监听并收起仍然显示的输入条。
+        let duplex = state.borrow_mut().duplex.take();
+        if let Some(mut duplex) = duplex {
+            duplex.stop();
+        }
+        if state.borrow().bar_visible {
+            hide_bar(&state);
+        }
+    }
     // 首次载入时如果已是堕落模式，或用户在设置页刚刚开启总开关，
     // 都直接呼出顶部输入条，不必再点一次「启动输入条」。
     if automation.enabled && !was_enabled && !state.borrow().bar_visible {
@@ -501,9 +506,6 @@ pub fn exit_from_tray(app: &MainWindow) {
 /// 退出堕落：× 按钮会停掉语音/输入条并把持久化总开关关掉（设置页若开着
 /// 会同步看到开关关闭）；否则设置页仍显示开启、热键也还能把输入条唤回来。
 fn exit_dive_mode(app: Option<MainWindow>, state: &Rc<RefCell<State>>) {
-    if let Some(voice) = state.borrow_mut().voice.take() {
-        voice.stop.store(true, Ordering::Release);
-    }
     let duplex = state.borrow_mut().duplex.take();
     if let Some(mut duplex) = duplex {
         duplex.stop();
@@ -1013,14 +1015,15 @@ fn dive_cursor_active(bar_visible: bool, running: bool) -> bool {
     bar_visible || running
 }
 
-/// 全双工持续监听条件：开关打开、处在 Dive 模式且未手动暂停。
+/// 全双工持续监听条件：总开关开启、处于 Dive 模式且未手动暂停。
 fn duplex_monitor_enabled(
+    enabled: bool,
     bar_visible: bool,
     running: bool,
     full_duplex: bool,
     paused: bool,
 ) -> bool {
-    full_duplex && (bar_visible || running) && !paused
+    enabled && full_duplex && (bar_visible || running) && !paused
 }
 
 /// 与 `dive_bar.slint` 保持一致：全双工下任务执行中仍可输入/发送以改口，
@@ -1032,10 +1035,17 @@ fn dive_input_enabled(phase: &str, full_duplex: bool) -> bool {
         && (phase != "running" || full_duplex)
 }
 
-/// 与 `dive_bar.slint` 保持一致：全双工下任务执行中仍可用麦克风暂停/恢复监听。
-#[cfg(test)]
-fn dive_mic_enabled(phase: &str, full_duplex: bool) -> bool {
-    full_duplex || (phase != "running" && phase != "transcribing")
+/// 监听状态图标的三根声波柱高度（0..1）。raw 来自麦克风归一化音量，
+/// phase 由 40ms 时钟推进，静音时也保留轻微呼吸，表示仍在收集声音。
+fn voice_bar_levels(raw: f32, phase: f32) -> [f32; 3] {
+    let raw = raw.clamp(0.0, 1.0);
+    let breathe = 0.08 + 0.05 * (phase * 1.1).sin();
+    let energy = (raw * 0.92 + breathe).clamp(0.12, 1.0);
+    [
+        (energy * (0.58 + 0.42 * (phase * 1.8).sin().abs())).clamp(0.12, 1.0),
+        (energy * (0.72 + 0.28 * (phase * 2.4 + 1.3).sin().abs())).clamp(0.12, 1.0),
+        (energy * (0.52 + 0.48 * (phase * 1.5 + 2.6).sin().abs())).clamp(0.12, 1.0),
+    ]
 }
 
 fn sync_dive_cursor(state: &Rc<RefCell<State>>) {
@@ -1085,12 +1095,6 @@ fn wire_bar(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     bar.on_submit(move |text| {
         let Some(bar) = weak.upgrade() else { return };
         submit(&bar, &state_ref, text.as_str());
-    });
-    let weak = bar.as_weak();
-    let state_ref = state.clone();
-    bar.on_toggle_mic(move || {
-        let Some(bar) = weak.upgrade() else { return };
-        toggle_mic(&bar, &state_ref);
     });
     let weak = bar.as_weak();
     let state_ref = state.clone();
@@ -1192,10 +1196,6 @@ fn submit(bar: &DiveBar, state: &Rc<RefCell<State>>, raw: &str) {
     if state.borrow().running {
         // 任务中改口：先取消当前轮次，再立刻按新指令发送。
         stop_current(bar, state, "正在切换新指令…");
-    }
-    if let Some(voice) = state.borrow_mut().voice.take() {
-        voice.stop.store(true, Ordering::Release);
-        bar.set_recording(false);
     }
     start_task(bar, state, text);
 }
@@ -1350,10 +1350,6 @@ fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
             let _ = api.cancel_chat(&session);
         }
     }
-    if let Some(voice) = state.borrow_mut().voice.take() {
-        voice.stop.store(true, Ordering::Release);
-        bar.set_recording(false);
-    }
     let playback = state.borrow_mut().playback.take();
     if let Some(mut playback) = playback {
         playback.stop();
@@ -1395,83 +1391,12 @@ fn decide_approval(bar: &DiveBar, state: &Rc<RefCell<State>>, decision: &str) {
     }
 }
 
-fn toggle_mic(bar: &DiveBar, state: &Rc<RefCell<State>>) {
-    if state.borrow().settings.full_duplex {
-        let paused = !state.borrow().voice_paused;
-        state.borrow_mut().voice_paused = paused;
-        if paused {
-            // 暂停时释放麦克风设备；恢复后由 tick 重新打开。
-            let duplex = state.borrow_mut().duplex.take();
-            if let Some(mut duplex) = duplex {
-                duplex.stop();
-            }
-        }
-        bar.set_recording(false);
-        bar.set_voice_paused(paused);
-        if !state.borrow().running {
-            set_phase(bar, "idle");
-        }
-        set_status(
-            bar,
-            if paused {
-                "已暂停持续语音监听"
-            } else {
-                "持续监听中…"
-            },
-        );
-        return;
-    }
-    if state.borrow().voice.is_some() {
-        if let Some(voice) = state.borrow().voice.as_ref() {
-            voice.stop.store(true, Ordering::Release);
-        }
-        set_phase(bar, "transcribing");
-        set_status(bar, "正在识别…");
-        return;
-    }
-    if state.borrow().running {
-        return;
-    }
-    let api = state.borrow().api.clone();
-    if state
-        .borrow()
-        .settings
-        .speech_model
-        .eq_ignore_ascii_case("disabled")
-    {
-        set_phase(bar, "idle");
-        set_status(bar, "语音识别已禁用（设置 → 堕落 → speech）");
-        return;
-    }
-    if !api.has_asr_model() {
-        set_phase(bar, "idle");
-        set_status(bar, "未配置语音识别模型，请先在 设置 → 模型 中添加");
-        return;
-    }
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_worker = stop.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let result = crate::audio_recording::spawn_until_silence(stop_worker, 1200)
-            .join()
-            .map_err(|_| "录音线程异常退出".to_string())
-            .and_then(|result| result)
-            .and_then(|audio| {
-                api.transcribe_audio(audio.filename, audio.content_type, audio.bytes)
-                    .map_err(|error| error.to_string())
-            });
-        let _ = tx.send(result);
-    });
-    state.borrow_mut().voice = Some(Voice { stop, rx });
-    bar.set_recording(true);
-    set_phase(bar, "listening");
-    set_status(bar, "正在聆听，再次点击结束");
-}
-
-/// 语音转写后是否直接提交：只看设置开关与文本是否为空，所有非空短句
-/// 都按指令执行，不再按字数/词数把用户说的话留在输入框里。
+/// 语音转写后是否直接提交：只在设置开启且本地判定为明确指令时自动执行；
+/// 环境闲聊与填充词已在事件入口丢弃，其余不确定文本只放进输入框等待确认。
 fn voice_should_auto_submit(enabled: bool, text: &str) -> bool {
-    enabled && !text.trim().is_empty()
+    enabled
+        && crate::voice_address::classify(text)
+            == crate::voice_address::Addressability::Command
 }
 
 /// 任务执行期间收到的语音不打断当前动作，按到达顺序暂存；上限内丢弃最早
@@ -1501,37 +1426,6 @@ fn pending_voice_message(queue: &VecDeque<String>) -> Option<String> {
         None
     } else {
         Some(parts.join("\n"))
-    }
-}
-
-fn handle_voice_result(bar: &DiveBar, state: &Rc<RefCell<State>>, result: Result<String, String>) {
-    bar.set_recording(false);
-    state.borrow_mut().voice = None;
-    match result {
-        Ok(text) => {
-            let trimmed = text.trim().to_string();
-            if trimmed.is_empty() {
-                set_phase(bar, "idle");
-                set_status(bar, "未识别到语音内容");
-                return;
-            }
-            bar.set_draft(trimmed.clone().into());
-            set_phase(bar, "idle");
-            push_log(state, LOG_TONE_VOICE, "语音", format!("识别结果：{trimmed}"));
-            let auto = voice_should_auto_submit(
-                state.borrow().settings.voice_auto_submit,
-                &trimmed,
-            );
-            if auto {
-                start_task(bar, state, trimmed);
-            } else {
-                set_status(bar, "语音已转写到输入框，可编辑后发送");
-            }
-        }
-        Err(error) => {
-            set_phase(bar, "error");
-            set_status(bar, format!("语音识别失败：{error}"));
-        }
     }
 }
 
@@ -1781,8 +1675,38 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
         "dive_hud" => {
             crate::dive_hud::apply_event(data);
         }
-        // 堕落模式只接受工具调用，模型正文一律不接收：不累计、不展示、不播报。
-        "llm_output_delta" | "llm_output" => {}
+        // 堕落模式只接受工具调用，事件层已剥离模型正文；这里保留累积逻辑，
+        // 防止上游恢复正文事件时丢掉回答。
+        "llm_output_delta" => {
+            let delta = data
+                .get("delta")
+                .or_else(|| data.get("content"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if !delta.is_empty() {
+                let mut s = state.borrow_mut();
+                s.answer.push_str(delta);
+                if s.answer.chars().count() > 8000 {
+                    let tail: String = s
+                        .answer
+                        .chars()
+                        .rev()
+                        .take(4000)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    s.answer = tail;
+                }
+            }
+        }
+        "llm_output" => {
+            if let Some(content) = data.get("content").and_then(|value| value.as_str()) {
+                if !content.trim().is_empty() {
+                    state.borrow_mut().answer = content.to_string();
+                }
+            }
+        }
         "approval_request" => {
             let id = data.get("approval_id").and_then(|value| value.as_str()).unwrap_or("");
             if !id.is_empty() {
@@ -1878,9 +1802,10 @@ fn tick_tts(bar: &DiveBar, state: &Rc<RefCell<State>>) {
 }
 
 fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
-    let (bar_visible, running, full_duplex, paused) = {
+    let (enabled, bar_visible, running, full_duplex, paused) = {
         let s = state.borrow();
         (
+            s.settings.enabled,
             s.bar_visible,
             s.running,
             s.settings.full_duplex,
@@ -1889,7 +1814,7 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     };
     bar.set_full_duplex(full_duplex);
     bar.set_voice_paused(paused);
-    if !duplex_monitor_enabled(bar_visible, running, full_duplex, paused) {
+    if !duplex_monitor_enabled(enabled, bar_visible, running, full_duplex, paused) {
         let duplex = state.borrow_mut().duplex.take();
         if let Some(mut duplex) = duplex {
             duplex.stop();
@@ -1980,7 +1905,7 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 }
                 // 输入条被自动收起时先召回：持续监听与随后的转写都依赖
                 // Dive 模式保持激活（bar_visible || running）。
-                if !state.borrow().bar_visible {
+                if state.borrow().settings.enabled && !state.borrow().bar_visible {
                     let main = state.borrow().main.clone();
                     if let Some(main) = main.upgrade() {
                         show_bar(&main, state, false);
@@ -1995,6 +1920,16 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
             crate::voice_duplex::DuplexEvent::Text(text) => {
                 let trimmed = text.trim().to_string();
                 if trimmed.is_empty() {
+                    continue;
+                }
+                let address = crate::voice_address::classify(&trimmed);
+                if address == crate::voice_address::Addressability::Ignore {
+                    push_log(
+                        state,
+                        LOG_TONE_VOICE,
+                        "语音",
+                        format!("已忽略环境语音：{trimmed}"),
+                    );
                     continue;
                 }
                 push_log(state, LOG_TONE_VOICE, "语音", format!("识别结果：{trimmed}"));
@@ -2034,6 +1969,50 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     }
 }
 
+/// 把“正在收集声音”投影到输入条左侧状态图标：持续监听、录音或半双工
+/// 聆听阶段亮蓝并播放随音量起伏的声波柱；其余阶段恢复普通拖拽把手。
+fn update_listening_indicator(bar: &DiveBar, state: &Rc<RefCell<State>>) {
+    let phase_name = bar.get_phase();
+    let (enabled, bar_visible, running, full_duplex, paused, duplex_alive, duplex_level) = {
+        let s = state.borrow();
+        let duplex_alive = s.duplex.as_ref().is_some_and(|voice| voice.is_alive());
+        let duplex_level = s.duplex.as_ref().map(|voice| voice.level()).unwrap_or(0.0);
+        (
+            s.settings.enabled,
+            s.bar_visible,
+            s.running,
+            s.settings.full_duplex,
+            s.voice_paused,
+            duplex_alive,
+            duplex_level,
+        )
+    };
+    let duplex_listening = duplex_monitor_enabled(
+        enabled,
+        bar_visible,
+        running,
+        full_duplex,
+        paused,
+    ) && duplex_alive;
+    let listening = duplex_listening || phase_name.as_str() == "listening";
+    let raw = if duplex_listening { duplex_level } else { 0.0 };
+    let levels = {
+        let mut s = state.borrow_mut();
+        if listening {
+            s.voice_anim = (s.voice_anim + 0.34) % 1_000.0;
+        } else {
+            s.voice_anim = 0.0;
+        }
+        voice_bar_levels(raw, s.voice_anim)
+    };
+    if bar.get_listening() != listening {
+        bar.set_listening(listening);
+    }
+    bar.set_voice_level_1(levels[0]);
+    bar.set_voice_level_2(levels[1]);
+    bar.set_voice_level_3(levels[2]);
+}
+
 fn tick(state: &Rc<RefCell<State>>) {
     let bar = state.borrow().bar.as_ref().map(|bar| bar.clone_strong());
     let Some(bar) = bar else { return };
@@ -2046,16 +2025,7 @@ fn tick(state: &Rc<RefCell<State>>) {
         let _ = state.borrow_mut().playback.take();
     }
     tick_duplex(&bar, state);
-    let voice_result = state.borrow().voice.as_ref().and_then(|voice| match voice.rx.try_recv() {
-        Ok(result) => Some(result),
-        Err(std::sync::mpsc::TryRecvError::Empty) => None,
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            Some(Err("转写线程已退出".to_string()))
-        }
-    });
-    if let Some(result) = voice_result {
-        handle_voice_result(&bar, state, result);
-    }
+    update_listening_indicator(&bar, state);
     let mut finished: Option<Result<(), String>> = None;
     let mut events: Vec<NativeChatEvent> = Vec::new();
     {
@@ -2131,7 +2101,7 @@ fn tick(state: &Rc<RefCell<State>>) {
             }
         }
         crate::dive_hud::clear();
-        if !state.borrow().bar_visible {
+        if state.borrow().settings.enabled && !state.borrow().bar_visible {
             let main = state.borrow().main.clone();
             if let Some(main) = main.upgrade() {
                 show_bar(&main, state, false);
@@ -2272,32 +2242,50 @@ mod tests {
 
     #[test]
     fn full_duplex_keeps_listening_and_allows_barge_in_while_running() {
-        use super::{dive_input_enabled, dive_mic_enabled, duplex_monitor_enabled};
-        // 全双工：输入条可见或任务执行中都持续监听，除非手动暂停。
-        assert!(duplex_monitor_enabled(true, false, true, false));
-        assert!(duplex_monitor_enabled(false, true, true, false));
-        assert!(!duplex_monitor_enabled(false, true, true, true));
-        // 执行中仍可输入补充指令、点击麦克风暂停/恢复。
+        use super::{dive_input_enabled, duplex_monitor_enabled};
+        // 全双工：总开关开启、输入条可见或任务执行中都持续监听，除非手动暂停。
+        assert!(duplex_monitor_enabled(true, true, false, true, false));
+        assert!(duplex_monitor_enabled(true, false, true, true, false));
+        assert!(!duplex_monitor_enabled(true, false, true, true, true));
+        // 关闭总开关后即使任务还在收尾也停止监听。
+        assert!(!duplex_monitor_enabled(false, true, true, true, false));
+        // 执行中仍可输入补充指令。
         assert!(dive_input_enabled("running", true));
-        assert!(dive_mic_enabled("running", true));
-        // 非全双工（半双工）：执行期间禁用输入与麦克风。
-        assert!(!duplex_monitor_enabled(true, true, false, false));
+        // 非全双工（半双工）：执行期间禁用输入。
+        assert!(!duplex_monitor_enabled(true, true, true, false, false));
         assert!(!dive_input_enabled("running", false));
-        assert!(!dive_mic_enabled("running", false));
         assert!(dive_input_enabled("idle", false));
-        assert!(dive_mic_enabled("idle", false));
         // 半双工一次性录音的聆听/识别阶段仍禁用输入。
         assert!(!dive_input_enabled("listening", false));
         assert!(!dive_input_enabled("transcribing", false));
     }
 
     #[test]
-    fn voice_auto_submit_tracks_the_setting() {
+    fn listening_bars_follow_volume_and_stay_alive_in_silence() {
+        use super::voice_bar_levels;
+        let quiet_a = voice_bar_levels(0.0, 0.0);
+        let quiet_b = voice_bar_levels(0.0, 1.7);
+        let loud = voice_bar_levels(1.0, 0.0);
+        for value in quiet_a.iter().chain(quiet_b.iter()) {
+            assert!(*value >= 0.12 && *value <= 1.0);
+        }
+        // 静音时仍有呼吸动画，但不应超过有声音时的幅度。
+        assert_ne!(quiet_a, quiet_b);
+        assert!(loud.iter().sum::<f32>() > quiet_a.iter().sum::<f32>());
+        // 极端音量输入被夹紧到 0..1 的柱高范围。
+        for value in voice_bar_levels(5.0, 2.3) {
+            assert!((0.12..=1.0).contains(&value));
+        }
+    }
+
+    #[test]
+    fn voice_auto_submit_requires_clear_command() {
         use super::voice_should_auto_submit;
-        // 是否自动提交只由设置决定，不再按字数过滤短句；短句同样是有效指令。
-        assert!(voice_should_auto_submit(true, "好"));
+        // 明确指令才自动提交；填充词和非指令文本不会直接发给模型。
+        assert!(!voice_should_auto_submit(true, "好"));
         assert!(voice_should_auto_submit(true, "打开"));
         assert!(voice_should_auto_submit(true, "打开设置页面"));
+        assert!(!voice_should_auto_submit(true, "今天下午三点开会"));
         assert!(!voice_should_auto_submit(false, "打开设置页面"));
         assert!(!voice_should_auto_submit(true, "   "));
     }

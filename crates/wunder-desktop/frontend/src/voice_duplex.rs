@@ -17,17 +17,21 @@ use wunder_desktop::NativeDesktop;
 type Transcriber = Arc<dyn Fn(Vec<u8>) -> Result<String, String> + Send + Sync>;
 
 const SAMPLE_RATE: u32 = 16_000;
-const MAX_SEGMENT_SAMPLES: usize = SAMPLE_RATE as usize * 15;
-/// 持续 300ms 高能量才认定开口（对齐 DeskDive 的 4800 样本）。
-const ONSET_MS: f32 = 300.0;
-/// 静音 700ms 视为一句话结束。
-const SILENCE_MS: f32 = 700.0;
-/// 保留开口前 300ms 音频，避免吞掉句首。
-const PREROLL_CHUNKS: usize = 3;
-/// 自适应底噪范围与触发倍数（对齐 DeskDive）。
-const MIN_FLOOR: f32 = 100.0;
-const MAX_FLOOR: f32 = 360.0;
-const FLOOR_RATIO: f32 = 2.8;
+/// VAD 以 20ms 为一块处理，与 DeskDive 的 `VoiceGate` 一致。
+const BLOCK_SAMPLES: usize = (SAMPLE_RATE / 50) as usize;
+/// 开口前的预录音频，避免吞掉句首。
+const PRE_ROLL_SAMPLES: usize = SAMPLE_RATE as usize * 300 / 1000;
+const MAX_SEGMENT_SAMPLES: usize = SAMPLE_RATE as usize * 30;
+/// 静音 600ms 视为一句话结束。
+const SILENCE_MS: usize = 600;
+/// 至少 100ms 有效语音才开始一句话并发出开口事件。
+const MIN_SPEECH_MS: usize = 100;
+/// 自适应底噪范围（对齐 DeskDive）。
+const MIN_FLOOR: f32 = 160.0;
+const MAX_FLOOR: f32 = 512.0;
+/// 开口阈值是底噪的 3 倍，静音/语音保持阈值是 2 倍。
+const ONSET_RATIO: f32 = 3.0;
+const QUIET_RATIO: f32 = 2.0;
 /// 播放结束后的尾音门控，避免硬件缓冲余音被当成人声。
 const ECHO_TAIL_MS: u64 = 150;
 /// 近端人声放行后的保持窗口。
@@ -48,84 +52,184 @@ enum SegmentEvent {
 }
 
 struct Segmenter {
-    preroll: VecDeque<Vec<i16>>,
-    active: Vec<i16>,
-    speaking: bool,
-    loud_ms: f32,
-    silence_ms: f32,
     floor: f32,
+    preroll: VecDeque<i16>,
+    /// 未确认的第一块响声音频样本数；0 表示上一块不是响块。
+    pending: usize,
+    speaking: bool,
+    onset_emitted: bool,
+    /// 当前句子中超过静音阈值的有效（非零填充）样本数。
+    voiced: usize,
+    /// 句尾连续静音样本数（含零填充）。
+    quiet: usize,
+    active: Vec<i16>,
+    /// 超过单段上限后丢弃，直到下一次停顿再恢复。
+    overflow: bool,
+    /// 跨采集块拼满 20ms VAD 块的残留样本。
+    tail: Vec<i16>,
 }
 
 impl Default for Segmenter {
     fn default() -> Self {
         Self {
-            preroll: VecDeque::new(),
-            active: Vec::new(),
-            speaking: false,
-            loud_ms: 0.0,
-            silence_ms: 0.0,
             floor: MIN_FLOOR,
+            preroll: VecDeque::with_capacity(PRE_ROLL_SAMPLES),
+            pending: 0,
+            speaking: false,
+            onset_emitted: false,
+            voiced: 0,
+            quiet: 0,
+            active: Vec::new(),
+            overflow: false,
+            tail: Vec::new(),
         }
     }
 }
 
+/// 计算一块音频的 RMS 并返回尾部零填充样本数。去掉首尾零填充后再算 RMS，
+/// 避免静音填充稀释真实电平；尾部零填充同时计入静音时长。
+fn block_level(block: &[i16]) -> (f32, usize) {
+    let Some(last) = block.iter().rposition(|&sample| sample != 0) else {
+        return (0.0, block.len());
+    };
+    let first = block.iter().take_while(|&&sample| sample == 0).count();
+    let signal = &block[first..=last];
+    let energy: f64 = signal
+        .iter()
+        .map(|&sample| f64::from(sample).powi(2))
+        .sum();
+    let rms = (energy / signal.len() as f64).sqrt() as f32;
+    (rms, block.len() - last - 1)
+}
+
 impl Segmenter {
-    fn threshold(&self) -> f32 {
-        self.floor * FLOOR_RATIO
+    fn onset_threshold(&self) -> f32 {
+        self.floor * ONSET_RATIO
+    }
+
+    fn quiet_threshold(&self) -> f32 {
+        self.floor * QUIET_RATIO
+    }
+
+    fn reset_tracking(&mut self) {
+        self.pending = 0;
+        self.speaking = false;
+        self.onset_emitted = false;
+        self.voiced = 0;
+        self.quiet = 0;
+        self.active.clear();
+        self.overflow = false;
     }
 
     fn reset_segment(&mut self) {
         self.preroll.clear();
-        self.active.clear();
-        self.speaking = false;
-        self.loud_ms = 0.0;
-        self.silence_ms = 0.0;
+        self.tail.clear();
+        self.reset_tracking();
     }
 
-    fn background(&mut self, rms: f32) {
-        let alpha = if rms > self.floor { 0.08 } else { 0.12 };
-        self.floor = (self.floor + alpha * (rms - self.floor)).clamp(MIN_FLOOR, MAX_FLOOR);
+    fn trim_preroll(&mut self) {
+        if self.preroll.len() > PRE_ROLL_SAMPLES {
+            let excess = self.preroll.len() - PRE_ROLL_SAMPLES;
+            self.preroll.drain(..excess);
+        }
     }
 
-    fn push(&mut self, samples: &[i16], rms: f32) -> Vec<SegmentEvent> {
-        let ms = samples.len() as f32 * 1000.0 / SAMPLE_RATE as f32;
-        let threshold = self.threshold();
+    /// 连续两块响亮才确认开口；冷启动/数字静音后的孤立短促声由后续的
+    /// 全零块确认，夹在麦克风噪声里的单块尖峰直接拒绝。
+    fn starts(&mut self, block: &[i16], level: f32) -> bool {
+        let loud = level >= self.onset_threshold();
+        let isolated = self.pending != 0 && self.pending == self.preroll.len();
+        if (loud && self.pending != 0) || (level == 0.0 && isolated) {
+            self.pending = 0;
+            return true;
+        }
+        self.pending = if loud { block.len() } else { 0 };
+        if !loud || level <= MAX_FLOOR {
+            // 环境噪声快速抬升底噪，安静后缓慢回落。
+            let alpha = if level > self.floor { 0.40 } else { 0.05 };
+            self.floor = (self.floor + alpha * (level - self.floor)).clamp(MIN_FLOOR, MAX_FLOOR);
+        }
+        if level == 0.0 {
+            self.preroll.clear();
+        } else {
+            self.preroll.extend(block.iter().copied());
+            self.trim_preroll();
+        }
+        false
+    }
+
+    fn push_block(&mut self, block: &[i16]) -> Vec<SegmentEvent> {
+        let (level, padding) = block_level(block);
         let mut events = Vec::new();
         if !self.speaking {
-            self.preroll.push_back(samples.to_vec());
-            while self.preroll.len() > PREROLL_CHUNKS {
-                self.preroll.pop_front();
+            let pending = self.pending;
+            if !self.starts(block, level) {
+                return events;
             }
-            if rms >= threshold {
-                self.loud_ms += ms;
-                if self.loud_ms >= ONSET_MS {
-                    self.speaking = true;
-                    self.loud_ms = 0.0;
-                    self.silence_ms = 0.0;
-                    self.active.clear();
-                    for chunk in self.preroll.drain(..) {
-                        self.active.extend_from_slice(&chunk);
-                    }
-                    events.push(SegmentEvent::SpeechOnset);
-                }
-            } else {
-                self.loud_ms = 0.0;
-                self.background(rms);
-            }
-            return events;
+            self.speaking = true;
+            self.onset_emitted = false;
+            self.overflow = false;
+            self.voiced = pending;
+            self.quiet = 0;
+            self.active.clear();
+            self.active.extend(self.preroll.drain(..));
         }
-        self.active.extend_from_slice(samples);
-        if rms >= threshold {
-            self.silence_ms = 0.0;
+        if !self.overflow {
+            self.active.extend_from_slice(block);
+        }
+        if level < self.quiet_threshold() {
+            self.quiet += block.len();
         } else {
-            self.silence_ms += ms;
-        }
-        if self.silence_ms >= SILENCE_MS || self.active.len() >= MAX_SEGMENT_SAMPLES {
-            let pcm = std::mem::take(&mut self.active);
-            self.reset_segment();
-            if !pcm.is_empty() {
-                events.push(SegmentEvent::Utterance(pcm));
+            self.voiced += block.len().saturating_sub(padding);
+            self.quiet = padding;
+            if !self.overflow && !self.onset_emitted && self.voiced >= MIN_SPEECH_MS * SAMPLE_RATE as usize / 1000 {
+                self.onset_emitted = true;
+                events.push(SegmentEvent::SpeechOnset);
             }
+        }
+        let pause = self.quiet >= SILENCE_MS * SAMPLE_RATE as usize / 1000;
+        let full = !self.overflow && self.active.len() >= MAX_SEGMENT_SAMPLES;
+        if pause || full {
+            if pause {
+                if !self.overflow {
+                    // 保留最后 100ms 作为下一句的预录，避免停顿后紧接着开口丢字。
+                    let keep = self.quiet.min(SAMPLE_RATE as usize / 10).min(self.active.len());
+                    if keep > 0 {
+                        self.preroll.clear();
+                        let start = self.active.len() - keep;
+                        self.preroll.extend(self.active[start..].iter().copied());
+                        self.trim_preroll();
+                    }
+                    let voiced = self.voiced;
+                    let quiet = self.quiet;
+                    let pcm = std::mem::take(&mut self.active);
+                    let min_speech = MIN_SPEECH_MS * SAMPLE_RATE as usize / 1000;
+                    if voiced >= min_speech && pcm.len() > quiet {
+                        events.push(SegmentEvent::Utterance(pcm));
+                    }
+                }
+                self.reset_tracking();
+            } else {
+                // 超过单段上限：丢弃该段并一直吞到下一次停顿，避免把尾部
+                // 残留当成一条新指令提交。
+                self.overflow = true;
+                self.active.clear();
+            }
+        }
+        events
+    }
+
+    fn push(&mut self, samples: &[i16]) -> Vec<SegmentEvent> {
+        let mut events = Vec::new();
+        self.tail.extend_from_slice(samples);
+        let mut consumed = 0;
+        while self.tail.len() - consumed >= BLOCK_SAMPLES {
+            let block = &self.tail[consumed..consumed + BLOCK_SAMPLES];
+            events.extend(self.push_block(&block.to_vec()));
+            consumed += BLOCK_SAMPLES;
+        }
+        if consumed > 0 {
+            self.tail.drain(..consumed);
         }
         events
     }
@@ -212,6 +316,8 @@ pub struct DuplexVoice {
     transcribe: Transcriber,
     segmenter: Segmenter,
     echo: EchoGate,
+    /// 最近一次采集到的归一化音量（0..1），供输入条监听动画使用。
+    level: f32,
     request_seq: u64,
     /// 已向上层交付的最大请求序号。乱序返回的旧转写直接丢弃，但先到的
     /// 较早请求仍会正常交付——之前按“最新请求”过滤时，连续两段语音会让
@@ -238,6 +344,7 @@ impl DuplexVoice {
             transcribe,
             segmenter: Segmenter::default(),
             echo: EchoGate::default(),
+            level: 0.0,
             request_seq: 0,
             last_emitted: 0,
         })
@@ -249,6 +356,11 @@ impl DuplexVoice {
 
     pub fn is_alive(&self) -> bool {
         self.stream.is_alive()
+    }
+
+    /// 最近一次采集的归一化音量（0..1）。
+    pub fn level(&self) -> f32 {
+        self.level
     }
 
     pub fn poll(&mut self, playback: Option<(bool, f32)>, muted: bool) -> Vec<DuplexEvent> {
@@ -270,9 +382,11 @@ impl DuplexVoice {
         if muted {
             self.segmenter.reset_segment();
             while self.stream.try_recv().is_some() {}
+            self.level = 0.0;
             return events;
         }
         self.echo.observe(playback, now);
+        let mut peak = 0.0_f32;
         loop {
             let Some(chunk) = self.stream.try_recv() else {
                 break;
@@ -288,12 +402,22 @@ impl DuplexVoice {
             if self.echo.suppressed(rms, now) {
                 continue;
             }
-            for event in self.segmenter.push(&samples, rms) {
+            peak = peak.max(rms);
+            for event in self.segmenter.push(&samples) {
                 match event {
                     SegmentEvent::SpeechOnset => events.push(DuplexEvent::SpeechOnset),
                     SegmentEvent::Utterance(samples) => self.spawn_transcription(samples),
                 }
             }
+        }
+        if peak > 0.0 {
+            let target = (peak / 1_400.0).clamp(0.0, 1.0);
+            self.level = self.level * 0.45 + target * 0.55;
+        } else {
+            self.level *= 0.82;
+        }
+        if self.level < 0.005 {
+            self.level = 0.0;
         }
         events
     }
@@ -328,7 +452,7 @@ fn chunk_rms(samples: &[i16]) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{EchoGate, SegmentEvent, Segmenter, chunk_rms};
+    use super::{EchoGate, SegmentEvent, Segmenter, block_level, chunk_rms};
     use std::time::{Duration, Instant};
 
     fn chunk(amplitude: i16) -> Vec<i16> {
@@ -346,55 +470,114 @@ mod tests {
     }
 
     #[test]
+    fn block_level_ignores_zero_padding() {
+        let mut block = vec![0i16; 320];
+        for sample in &mut block[..160] {
+            *sample = 600;
+        }
+        let (level, padding) = block_level(&block);
+        assert!((level - 600.0).abs() < 1.0);
+        assert_eq!(padding, 160);
+        assert_eq!(block_level(&[0i16; 320]), (0.0, 320));
+    }
+
+    #[test]
     fn onset_requires_sustained_speech_and_keeps_preroll() {
         let mut segmenter = Segmenter::default();
-        assert!(segmenter.push(&chunk(0), 0.0).is_empty());
+        assert!(segmenter.push(&chunk(0)).is_empty());
         // Quiet chunks are not speech.
-        assert!(segmenter.push(&chunk(150), rms_of(150)).is_empty());
-        assert!(segmenter.push(&chunk(150), rms_of(150)).is_empty());
-        // 100ms, 200ms: not enough; 300ms triggers onset.
-        assert!(segmenter.push(&chunk(600), rms_of(600)).is_empty());
-        assert!(segmenter.push(&chunk(600), rms_of(600)).is_empty());
+        assert!(segmenter.push(&chunk(150)).is_empty());
+        assert!(segmenter.push(&chunk(150)).is_empty());
+        // 20ms loud blocks must be consecutive; 100ms voiced reaches the
+        // minimum speech length and emits onset.
         assert_eq!(
-            segmenter.push(&chunk(600), rms_of(600)),
+            segmenter.push(&chunk(600)),
             vec![SegmentEvent::SpeechOnset]
         );
         assert!(segmenter.speaking);
-        // Pre-roll (up to 3 chunks) is included in the active utterance.
-        assert_eq!(segmenter.active.len(), 3 * 1_600);
+        // Pre-roll audio is included at the start of the utterance.
+        assert!(segmenter.active.len() >= 4_800);
+    }
+
+    #[test]
+    fn lone_spike_amid_mic_noise_is_rejected() {
+        let mut segmenter = Segmenter::default();
+        for _ in 0..4 {
+            assert!(segmenter.push(&chunk(220)).is_empty());
+        }
+        let mut spike = vec![0i16; 1_600];
+        for sample in &mut spike[..320] {
+            *sample = 900;
+        }
+        assert!(segmenter.push(&spike).is_empty());
+        assert!(segmenter.push(&chunk(220)).is_empty());
+        assert!(!segmenter.speaking);
     }
 
     #[test]
     fn silence_commits_one_utterance_and_resets() {
         let mut segmenter = Segmenter::default();
-        for _ in 0..3 {
-            segmenter.push(&chunk(600), rms_of(600));
+        assert_eq!(
+            segmenter.push(&chunk(600)),
+            vec![SegmentEvent::SpeechOnset]
+        );
+        // 500ms silence keeps the utterance open.
+        for _ in 0..5 {
+            assert!(segmenter.push(&chunk(0)).is_empty());
         }
-        // 600ms silence keeps the utterance open.
-        for _ in 0..6 {
-            let events = segmenter.push(&chunk(0), 0.0);
-            assert!(events.is_empty());
-        }
-        // 700ms silence commits exactly once.
-        let events = segmenter.push(&chunk(0), 0.0);
+        // 600ms silence commits exactly once.
+        let events = segmenter.push(&chunk(0));
         assert_eq!(events.len(), 1);
-        assert!(matches!(&events[0], SegmentEvent::Utterance(pcm) if pcm.len() >= 3 * 1_600));
+        assert!(matches!(&events[0], SegmentEvent::Utterance(pcm) if pcm.len() >= 1_600));
         assert!(!segmenter.speaking);
         // Next silence does not emit again.
-        assert!(segmenter.push(&chunk(0), 0.0).is_empty());
+        assert!(segmenter.push(&chunk(0)).is_empty());
+    }
+
+    #[test]
+    fn oversized_segment_is_dropped_through_next_pause() {
+        let mut segmenter = Segmenter::default();
+        assert_eq!(
+            segmenter.push(&chunk(600)),
+            vec![SegmentEvent::SpeechOnset]
+        );
+        let mut emitted = false;
+        for _ in 0..310 {
+            for event in segmenter.push(&chunk(600)) {
+                if matches!(event, SegmentEvent::Utterance(_)) {
+                    emitted = true;
+                }
+            }
+        }
+        assert!(segmenter.overflow);
+        // Pause ends the overflow: oversized utterance is dropped, never sent.
+        for _ in 0..6 {
+            for event in segmenter.push(&chunk(0)) {
+                if matches!(event, SegmentEvent::Utterance(_)) {
+                    emitted = true;
+                }
+            }
+        }
+        assert!(!emitted);
+        assert!(!segmenter.speaking);
+        // A fresh utterance works after the pause.
+        assert_eq!(
+            segmenter.push(&chunk(600)),
+            vec![SegmentEvent::SpeechOnset]
+        );
     }
 
     #[test]
     fn adaptive_floor_ignores_steady_background_noise() {
         let mut segmenter = Segmenter::default();
         for _ in 0..60 {
-            assert!(segmenter.push(&chunk(200), rms_of(200)).is_empty());
+            assert!(segmenter.push(&chunk(200)).is_empty());
         }
-        assert!(segmenter.floor > 150.0);
-        let threshold = segmenter.threshold();
-        assert!(rms_of(400) < threshold);
+        assert!(segmenter.floor > 180.0);
+        let threshold = segmenter.onset_threshold();
+        assert!(rms_of(400) <= threshold);
         for _ in 0..3 {
-            assert!(segmenter.push(&chunk(400), rms_of(400)).is_empty());
+            assert!(segmenter.push(&chunk(400)).is_empty());
         }
     }
 
@@ -444,6 +627,7 @@ mod tests {
             transcribe: Arc::new(transcribe),
             segmenter: Segmenter::default(),
             echo: EchoGate::default(),
+            level: 0.0,
             request_seq: 0,
             last_emitted: 0,
         };
@@ -463,14 +647,11 @@ mod tests {
         tx.send(Ok(chunk(150))).unwrap();
         assert!(voice.poll(None, false).is_empty());
         tx.send(Ok(chunk(600))).unwrap();
-        tx.send(Ok(chunk(600))).unwrap();
-        assert!(voice.poll(None, false).is_empty());
-        tx.send(Ok(chunk(600))).unwrap();
         assert!(matches!(
             voice.poll(None, false).as_slice(),
             [DuplexEvent::SpeechOnset]
         ));
-        for _ in 0..7 {
+        for _ in 0..6 {
             tx.send(Ok(chunk(0))).unwrap();
         }
         assert!(voice.poll(None, false).is_empty());
@@ -541,15 +722,26 @@ mod tests {
         }
         assert!(voice.poll(None, true).is_empty());
         assert!(!voice.segmenter.speaking);
-        // After unmuting a fresh 300ms of speech is required.
-        for _ in 0..2 {
-            tx.send(Ok(chunk(600))).unwrap();
-        }
-        assert!(voice.poll(None, false).is_empty());
+        // After unmuting a fresh 100ms of speech is required.
         tx.send(Ok(chunk(600))).unwrap();
         assert!(matches!(
             voice.poll(None, false).as_slice(),
             [DuplexEvent::SpeechOnset]
         ));
+    }
+
+    #[test]
+    fn poll_level_tracks_capture_energy_and_clears_when_muted() {
+        let (mut voice, tx) = test_voice(|_| Ok(String::new()));
+        assert_eq!(voice.level(), 0.0);
+        tx.send(Ok(chunk(1_200))).unwrap();
+        let _ = voice.poll(None, false);
+        assert!(voice.level() > 0.3);
+        let loud = voice.level();
+        tx.send(Ok(chunk(0))).unwrap();
+        let _ = voice.poll(None, false);
+        assert!(voice.level() < loud);
+        let _ = voice.poll(None, true);
+        assert_eq!(voice.level(), 0.0);
     }
 }

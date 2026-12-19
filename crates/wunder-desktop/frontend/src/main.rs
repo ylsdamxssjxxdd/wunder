@@ -7,6 +7,7 @@ mod alsa_devices;
 mod audio_recording;
 mod audio_playback;
 mod audio_stream;
+mod voice_address;
 mod voice_duplex;
 pub(crate) mod avatar_assets;
 mod avatar_ui;

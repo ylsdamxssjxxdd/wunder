@@ -767,10 +767,10 @@ async fn finish_request_success_honours_turn_cancelled_before_commit() {
     );
 }
 
-// 堕落模式只接受工具调用：模型一开始输出正文就断流结束本轮，不等待后续
-// 文本，也不因空回答进入重试/报错路径；本轮必须正常落为 completed 且回答为空。
+// 堕落模式只接受工具调用：模型只返回正文（没有工具调用）时本轮正常结束，
+// 不进入重试/报错路径；回答为空，状态落为 completed。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dive_mode_ends_immediately_when_model_starts_text() {
+async fn dive_mode_completes_when_model_returns_text_only() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let app = Router::new().route(
@@ -778,11 +778,10 @@ async fn dive_mode_ends_immediately_when_model_starts_text() {
         post(move |Json(_request): Json<Value>| {
             let index = counter.fetch_add(1, Ordering::SeqCst);
             async move {
-                // 第一轮只返回正文（未完流），断流后不允许出现第二次请求。
                 if index > 0 {
                     return "data: {\"choices\":[{\"delta\":{\"content\":\"extra\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
                 }
-                "data: {\"choices\":[{\"delta\":{\"content\":\"无需回复的正文\"}}]}\n\n".to_string()
+                "data: {\"choices\":[{\"delta\":{\"content\":\"无需回复的正文\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string()
             }
         }),
     );
@@ -831,7 +830,7 @@ async fn dive_mode_ends_immediately_when_model_starts_text() {
     let mut final_answer = None;
     while let Some(event) = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
-        .expect("dive turn must finish without waiting for stream end")
+        .expect("dive turn must finish")
     {
         let event = event.unwrap();
         if event.event == "final" {

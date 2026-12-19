@@ -132,11 +132,6 @@ impl EventEmitter {
         self
     }
 
-    /// 当前事件流是否处于“只接受工具调用”的 Dive 模式。
-    pub(super) fn suppresses_text_output(&self) -> bool {
-        self.suppress_text_output
-    }
-
     pub(super) fn session_id(&self) -> &str {
         &self.session_id
     }
