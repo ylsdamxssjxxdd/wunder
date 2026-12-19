@@ -1295,7 +1295,7 @@ mod tests {
             serde_json::json!({
                 "type": "text",
                 "text": format!(
-                    "{} (normalized 1280x720)",
+                    "{} The attached screenshot is exactly 1280x720 pixels; use pixel coordinates in this screenshot's own space (no rescaling or conversion).",
                     crate::i18n::t("tool.desktop_control.followup_prompt")
                 )
             }),

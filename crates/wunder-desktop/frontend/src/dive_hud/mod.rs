@@ -178,7 +178,7 @@ mod platform {
         ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, Timer, TimerMode, VecModel,
         WindowPosition,
     };
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
@@ -188,6 +188,9 @@ mod platform {
         hud: DiveHud,
         ripple_started: Rc<RefCell<Option<Instant>>>,
         marks_deadline: Rc<RefCell<Option<Instant>>>,
+        /// Dive 模式（输入条可见或任务执行中）持有覆盖层；普通聊天里的
+        /// 临时标注只在 TTL 内显示，到期后若 Dive 不活跃则隐藏窗口。
+        dive_active: Rc<Cell<bool>>,
         timer: Rc<Timer>,
     }
 
@@ -215,9 +218,11 @@ mod platform {
         });
         let ripple_started: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
         let marks_deadline: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
+        let dive_active = Rc::new(Cell::new(false));
         let timer = Rc::new(Timer::default());
         let ripple_for_timer = Rc::clone(&ripple_started);
         let deadline_for_timer = Rc::clone(&marks_deadline);
+        let active_for_timer = Rc::clone(&dive_active);
         let weak = hud.as_weak();
         timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(hud) = weak.upgrade() else { return };
@@ -241,6 +246,12 @@ mod platform {
             if expired {
                 *deadline_for_timer.borrow_mut() = None;
                 let _ = hud.set_annotations(empty_annotations());
+                if !active_for_timer.get()
+                    && !hud.get_guide_visible()
+                    && !hud.get_ripple_visible()
+                {
+                    let _ = hud.hide();
+                }
             }
         });
         STATE.with(|slot| {
@@ -248,10 +259,95 @@ mod platform {
                 hud,
                 ripple_started,
                 marks_deadline,
+                dive_active,
                 timer,
             });
         });
         true
+    }
+
+    /// X11 没有合成器（compositing manager）时，透明窗口的透明像素会被当成
+    /// 不透明黑色，整屏铺满的 HUD 会把桌面和模型截图一起遮成一整块黑。此时
+    /// 宁可不显示 HUD，也要保证智能体能看到并操作真实界面；有合成器时保持
+    /// 原来的全屏透明覆盖层。
+    #[cfg(target_os = "linux")]
+    fn x11_has_compositor(window: &slint::Window) -> bool {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static NO_COMPOSITOR_LOGGED: AtomicBool = AtomicBool::new(false);
+
+        let probe = window.with_winit_window(|native| {
+            let handle = native.window_handle().ok()?;
+            Some(match handle.as_raw() {
+                RawWindowHandle::Xlib(handle) => Some(handle.window as u64),
+                _ => None,
+            })
+        });
+        let Some(maybe_xwindow) = probe else {
+            return true;
+        };
+        // 不是 X11（例如 Wayland）时由合成器保证透明，不需要检查。
+        let Some(_xwindow) = maybe_xwindow else {
+            return true;
+        };
+        let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+            return true;
+        };
+        let has = unsafe {
+            let display = (xlib.XOpenDisplay)(std::ptr::null());
+            if display.is_null() {
+                true
+            } else {
+                let atom_name = b"_NET_WM_CM_S0\0";
+                let atom = (xlib.XInternAtom)(display, atom_name.as_ptr().cast(), 0);
+                let owner = if atom == 0 {
+                    0
+                } else {
+                    (xlib.XGetSelectionOwner)(display, atom)
+                };
+                (xlib.XCloseDisplay)(display);
+                owner != 0
+            }
+        };
+        if !has && !NO_COMPOSITOR_LOGGED.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "[dive-hud] X11 无合成器，跳过全屏透明 HUD，避免遮挡屏幕与截图"
+            );
+        }
+        has
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn x11_has_compositor(_window: &slint::Window) -> bool {
+        true
+    }
+
+    /// 把覆盖层窗口铺到主显示器上并置顶（不改变 Dive 活跃标记）。
+    fn reveal(state: &State) {
+        let window = state.hud.window();
+        if !x11_has_compositor(&window) {
+            let _ = state.hud.hide();
+            return;
+        }
+        let _ = state.hud.show();
+        let _ = window.with_winit_window(|native| {
+            if let Some(monitor) = native
+                .primary_monitor()
+                .or_else(|| native.current_monitor())
+            {
+                let pos = monitor.position();
+                let size = monitor.size();
+                native.set_outer_position(pos);
+                let _ = native.request_inner_size(size);
+                window.set_position(WindowPosition::Physical(PhysicalPosition::new(
+                    pos.x, pos.y,
+                )));
+                window.set_size(PhysicalSize::new(size.width, size.height));
+            }
+            let _ = native.set_cursor_hittest(false);
+            true
+        });
+        let _ = crate::native_window::set_always_on_top(&window, true);
     }
 
     pub(super) fn show() {
@@ -261,33 +357,17 @@ mod platform {
         STATE.with(|slot| {
             let slot = slot.borrow();
             let Some(state) = slot.as_ref() else { return };
-            let window = state.hud.window();
-            let _ = state.hud.show();
-            let _ = window.with_winit_window(|native| {
-                if let Some(monitor) = native
-                    .primary_monitor()
-                    .or_else(|| native.current_monitor())
-                {
-                    let pos = monitor.position();
-                    let size = monitor.size();
-                    native.set_outer_position(pos);
-                    let _ = native.request_inner_size(size);
-                    window.set_position(WindowPosition::Physical(PhysicalPosition::new(
-                        pos.x, pos.y,
-                    )));
-                    window.set_size(PhysicalSize::new(size.width, size.height));
-                }
-                let _ = native.set_cursor_hittest(false);
-                true
-            });
-            let _ = crate::native_window::set_always_on_top(&window, true);
+            state.dive_active.set(true);
+            reveal(state);
         });
     }
 
     pub(super) fn hide() {
         clear();
         STATE.with(|slot| {
-            if let Some(state) = slot.borrow().as_ref() {
+            let slot = slot.borrow();
+            if let Some(state) = slot.as_ref() {
+                state.dive_active.set(false);
                 let _ = state.hud.hide();
             }
         });
@@ -358,6 +438,9 @@ mod platform {
         STATE.with(|slot| {
             let slot = slot.borrow();
             let Some(state) = slot.as_ref() else { return };
+            // 普通聊天里没有 Dive 的 show/hide 驱动，标注到达时自己把窗口
+            // 铺到屏幕上；Dive 的活跃标记不变，到期后再决定是否隐藏。
+            reveal(state);
             let scale = state.hud.window().scale_factor().max(0.01) as f32;
             let model: Vec<HudAnnotation> = marks
                 .iter()

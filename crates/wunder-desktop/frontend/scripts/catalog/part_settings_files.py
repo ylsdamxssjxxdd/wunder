@@ -153,6 +153,14 @@ ENTRIES = [
     ("st_theme_parchment", "橙汁", "Orange Juice"),
     ("st_font_size", "字体大小", "Font size"),
     ("st_font_size_note", "聊天内容的字体大小", "Font size for chat content"),
+    ("st_autostart", "开机自启", "Start on login"),
+    ("st_autostart_note", "登录系统后自动在后台启动到托盘；默认关闭。",
+     "Launch in the background to the tray after signing in; off by default."),
+    ("st_close_action", "关闭主窗口时", "When closing the main window"),
+    ("st_close_action_note", "最小化到系统托盘会保持程序运行；直接退出会结束程序进程。",
+     "Minimize to the system tray to keep the app running, or quit immediately and end the process."),
+    ("st_close_action_tray", "最小化到系统托盘", "Minimize to system tray"),
+    ("st_close_action_exit", "直接退出程序", "Quit immediately"),
 
     # ---- runtime ----
     ("st_workspace_root", "工作区根目录", "Workspace root"),

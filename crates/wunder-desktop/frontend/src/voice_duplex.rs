@@ -212,7 +212,10 @@ pub struct DuplexVoice {
     segmenter: Segmenter,
     echo: EchoGate,
     request_seq: u64,
-    latest_request: u64,
+    /// 已向上层交付的最大请求序号。乱序返回的旧转写直接丢弃，但先到的
+    /// 较早请求仍会正常交付——之前按“最新请求”过滤时，连续两段语音会让
+    /// 前一句的结果被静默吞掉。
+    last_emitted: u64,
 }
 
 impl DuplexVoice {
@@ -235,7 +238,7 @@ impl DuplexVoice {
             segmenter: Segmenter::default(),
             echo: EchoGate::default(),
             request_seq: 0,
-            latest_request: 0,
+            last_emitted: 0,
         })
     }
 
@@ -250,10 +253,12 @@ impl DuplexVoice {
     pub fn poll(&mut self, playback: Option<(bool, f32)>, muted: bool) -> Vec<DuplexEvent> {
         let mut events = Vec::new();
         while let Ok((id, result)) = self.rx_result.try_recv() {
-            // 只接受最新一次提交的结果，避免旧语音覆盖新指令。
-            if id < self.latest_request {
+            // 乱序到达的旧转写丢弃，避免覆盖更新的指令；先到的较早请求
+            // 仍然交付，不能因为后面又产生了新请求就把它静默吞掉。
+            if id <= self.last_emitted {
                 continue;
             }
+            self.last_emitted = id;
             match result {
                 Ok(text) if !text.trim().is_empty() => events.push(DuplexEvent::Text(text)),
                 Ok(_) => {}
@@ -299,7 +304,6 @@ impl DuplexVoice {
         }
         let wav = crate::audio_recording::pcm_to_wav(&pcm, SAMPLE_RATE, 1, 16);
         self.request_seq += 1;
-        self.latest_request = self.request_seq;
         let id = self.request_seq;
         let transcribe = Arc::clone(&self.transcribe);
         let tx = self.tx_result.clone();
@@ -440,7 +444,7 @@ mod tests {
             segmenter: Segmenter::default(),
             echo: EchoGate::default(),
             request_seq: 0,
-            latest_request: 0,
+            last_emitted: 0,
         };
         (voice, tx)
     }
@@ -486,6 +490,28 @@ mod tests {
         let wavs = wavs.lock().unwrap();
         assert_eq!(wavs.len(), 1);
         assert_eq!(&wavs[0][..4], b"RIFF");
+    }
+
+    #[test]
+    fn duplex_pipeline_emits_each_utterance_in_order() {
+        let (mut voice, _tx) = test_voice(|_| Ok(String::new()));
+        voice.request_seq = 2;
+        let results = voice.tx_result.clone();
+        results.send((1, Ok("第一句".to_string()))).unwrap();
+        results.send((2, Ok("第二句".to_string()))).unwrap();
+        let events = voice.poll(None, false);
+        let texts: Vec<String> = events
+            .into_iter()
+            .filter_map(|event| match event {
+                DuplexEvent::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["第一句".to_string(), "第二句".to_string()]);
+        // A stale or duplicated result is still dropped.
+        results.send((2, Ok("第二句".to_string()))).unwrap();
+        results.send((1, Ok("第一句".to_string()))).unwrap();
+        assert!(voice.poll(None, false).is_empty());
     }
 
     #[test]

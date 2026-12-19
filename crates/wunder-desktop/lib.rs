@@ -13,6 +13,9 @@ pub mod runtime;
 pub mod tool_icons;
 pub mod window_state;
 
+mod autostart;
+pub use autostart::AUTOSTART_ARG;
+
 pub use native_command_tasks::{NativeCommandTask, NativeCommandTaskDetail};
 pub use native_host_hud::{HostHud, HostHudSampler};
 

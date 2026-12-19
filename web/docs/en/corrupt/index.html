@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Corrupt mode | 使用说明书</title>
+  <meta name="description" content="Use the floating bar, voice and desktop tools for fast computer tasks. Configure the brain planner and speech recognition models first, then enable the mode and start the bar.">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"en/corrupt/index","language":"en","title":"Corrupt mode","summary":"Use the floating bar, voice and desktop tools for fast computer tasks. Configure the brain planner and speech recognition models first, then enable the mode and start the bar.","updated_at":"2026-12-19","read_when":[],"source_docs":[],"tab":"Corrupt","group":"Basics","group_path":["Basics"],"url":"/docs/en/corrupt/","headings":[{"id":"section-1","level":1,"text":"Corrupt mode"},{"id":"section-2","level":2,"text":"Where to open it"},{"id":"section-3","level":2,"text":"Configure the brain planner model"},{"id":"section-4","level":2,"text":"Configure the speech recognition model"},{"id":"section-5","level":2,"text":"Role routing and guardrails"}],"prev_slug":"en/capabilities/interlink","next_slug":"en/corrupt/usage","markdown":"# Corrupt mode\n\nCorrupt mode is the experimental quick desktop entry in wunder Desktop. A floating bar stays at the top of the screen: speak or type one instruction, and the model operates the computer through desktop control, desktop plan, GUI locator and click-loop tools. It uses a small standalone prompt and does not load main-chat skills, long-term memory, workspace rules or goals, and it turns reasoning off for single tasks to shorten response time.\n\nThe entry point currently lives in wunder Desktop. wunder Android and wunder Cloud share the same help manual, so all three forms can read this section; starting the bar, running tasks and stopping Corrupt mode happen in Desktop. Configuration is stored under `tools.automation` in `wunder.yaml` and shared by Desktop and CLI. The CLI can run the same local self-test with `wunder-cli dive-bench`.\n\n## Where to open it\n\nOpen **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, the runtime log and a collapsed advanced section.\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-corrupt-settings.png?v=40a4e2cde3ad\" alt=\"Corrupt settings in Desktop: Enable Corrupt mode is on, brain planner is set to the sample model and speech recognition is set to the sample ASR model\">\n  <figcaption><strong>Corrupt settings<\/strong>: choose brain and speech first, then turn on <strong>Enable Corrupt mode<\/strong>. When the status reads ready, start the input bar.<\/figcaption>\n<\/figure>\n\n## Configure the brain planner model\n\nThe brain understands the instruction, plans steps and decides which desktop tool to call next. It must be an available language model, and it must declare vision support to read screenshots.\n\n1. Open **Settings → Models** and click **Add model**.\n2. Set **Model type** to **Language model**, fill in the configuration name, provider preset, model name, service URL and API key, then click **Save**.\n3. Expand **Advanced settings** and make sure **Supports vision** is on. Save, then click **Default** if this model should be the default.\n4. Return to **Settings → Corrupt** and choose the saved model under **brain · planner model** in **Role routing**, or keep **Inherit current thread model**. Changes save automatically.\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-model-setup.png?v=623d352bb441\" alt=\"Desktop model settings: model type is language model, with provider preset, model name, service URL and API key fields\">\n  <figcaption><strong>Language model configuration<\/strong>: brain uses the enabled language model saved here. Turn on <strong>Supports vision<\/strong> under advanced settings when the model must read the screen.<\/figcaption>\n<\/figure>\n\nIf sending an instruction reports that the default model does not declare vision support, switch to a vision-capable language model or enable **Supports vision** in model settings. When the brain model is deleted or becomes unavailable, the mode falls back to the current thread model.\n\n## Configure the speech recognition model\n\nSpeech turns microphone recordings into text. It is separate from brain: changing the planner to a stronger language model does not configure speech recognition, and the reverse is also true.\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-corrupt-asr-model.png?v=f3fa78095112\" alt=\"Speech recognition model in Desktop model settings: model type is speech recognition, provider preset is whisper_cpp, model name is whisper-large-v3 and the service URL points to a local endpoint\">\n  <figcaption><strong>Speech recognition model<\/strong>: choose the <strong>Speech recognition<\/strong> model type and fill in the provider preset, model name and service URL. A saved model appears in the Corrupt speech list.<\/figcaption>\n<\/figure>\n\n1. Open **Settings → Models** and click **Add model**.\n2. Set **Model type** to **Speech recognition**. The provider list is filtered to ASR presets such as `whisper_cpp`, `gufo` or `vllm_omni`; choose the one matching the service and fill in the model name, service URL and API key when needed.\n3. Click **Save**. Click **Default** if **Auto (default ASR)** should pick this model.\n4. Return to **Settings → Corrupt** and choose under **speech · speech recognition model** in **Role routing**:\n   - **Auto (default ASR)**: use the default speech recognition model from **Settings → Models**.\n   - **Specific model**: use only this ASR configuration in Corrupt mode.\n   - **Disable voice**: turn off the microphone entry; keyboard instructions still work.\n\nWhen no usable speech recognition model is configured, clicking the microphone asks you to add one in **Settings → Models**. To read replies aloud, also add a speech synthesis model in **Settings → Models**, set it as default, and turn on **Speak replies aloud** under interaction and confirmation.\n\n## Role routing and guardrails\n\n**Role routing** splits Corrupt mode into jobs:\n\n- **brain**: planner model, chooses steps and tool calls. It can inherit the current thread model or use a configured language model.\n- **speech**: speech recognition model, transcribes recordings. It can use the default ASR automatically, use a specific ASR configuration, or disable voice.\n- **decide**: local rules that choose the confirmation mode for desktop actions:\n  - `standard · local rules, confirm risky steps`: the default. Ordinary clicks run directly; risky actions such as sending, deleting, paying or submitting ask first.\n  - `confirm_all · confirm every step`: every desktop action asks first.\n  - `dry_run · plan only, never act`: generates a plan without moving the pointer or clicking.\n- **motor / verify**: optional GUI locator and verification endpoints under **Advanced settings**. When blank, brain supplies coordinates directly; when configured, desktop locate, click loops and text verification become available.\n\nExecution limits, plan steps, click-loop duration and the local self-test live under **Advanced settings** at the bottom of the page. The self-test only captures frames, checks change frames and OS predicates, never moves the mouse or clicks, and writes its report to `dive-bench` in the user directory.\n","source_path":"使用说明书/en/corrupt/index.md"}</script>
+</body>
+</html>

@@ -2247,7 +2247,7 @@ Use Desktop Control for graphical programs that have no command-line, file or we
 
 ## Actions and coordinates
 
-One call performs one action. Pointer actions need a position in the normalized coordinate space of the most recent screenshot. That space preserves the screen aspect ratio: read `normalized_width` and `normalized_height` from the previous result, for example a 1920x1080 screen maps to 1280x720; do not assume a fixed 1000x1000 grid. A position may be a box `[x1,y1,x2,y2]` or a center point `[cx,cy]`. Out-of-range coordinates are rejected rather than clamped.
+One call performs one action. Pointer actions take a position in the pixel coordinates of the most recent screenshot: `normalized_width` and `normalized_height` in the previous result are that screenshot's exact pixel size (a 1920x1080 desktop stays 1920x1080; only larger screens are scaled down, and smaller screens are never enlarged), so use the coordinates you see without any conversion. A position may be a box `[x1,y1,x2,y2]` or a center point `[cx,cy]`. Out-of-range coordinates are rejected rather than clamped.
 
 The 17 actions are left click, left double click, right click, middle click, left/right/middle hold, left/right/middle release, scroll up, scroll down, key press, type text, wait, move mouse and drag.
 
@@ -4024,3 +4024,126 @@ After a Server restart, leftover commands are settled in batches as "server rest
 - No NAT hole punching; all traffic goes through the Server relay, and Desktop and CLI do not connect directly to each other.
 
 Remote file reads return inline results up to 256 KiB; larger files use bounded chunks. Direct Cloud execution has no device data channel, so reads or writes beyond that size must be split. Cloud does not offer binary upload, archive, or batch file operations.
+
+<!-- topic id="corrupt-index" block="corrupt" title="Overview" group="Basics" keywords="Corrupt mode,Where to open it,Configure the brain planner model" -->
+
+Corrupt mode is the experimental quick desktop entry in wunder Desktop. A floating bar stays at the top of the screen: speak or type one instruction, and the model operates the computer through desktop control, desktop plan, GUI locator and click-loop tools. It uses a small standalone prompt and does not load main-chat skills, long-term memory, workspace rules or goals, and it turns reasoning off for single tasks to shorten response time.
+
+The entry point currently lives in wunder Desktop. wunder Android and wunder Cloud share the same help manual, so all three forms can read this section; starting the bar, running tasks and stopping Corrupt mode happen in Desktop. Configuration is stored under `tools.automation` in `wunder.yaml` and shared by Desktop and CLI. The CLI can run the same local self-test with `wunder-cli dive-bench`.
+
+## Where to open it
+
+Open **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, the runtime log and a collapsed advanced section.
+
+![Corrupt settings in Desktop: Enable Corrupt mode is on, brain planner is set to the sample model and speech recognition is set to the sample ASR model](art/guide-desktop-corrupt-settings.png)
+*Corrupt settings: choose brain and speech first, then turn on Enable Corrupt mode. When the status reads ready, start the input bar.*
+
+## Configure the brain planner model
+
+The brain understands the instruction, plans steps and decides which desktop tool to call next. It must be an available language model, and it must declare vision support to read screenshots.
+
+1. Open **Settings → Models** and click **Add model**.
+2. Set **Model type** to **Language model**, fill in the configuration name, provider preset, model name, service URL and API key, then click **Save**.
+3. Expand **Advanced settings** and make sure **Supports vision** is on. Save, then click **Default** if this model should be the default.
+4. Return to **Settings → Corrupt** and choose the saved model under **brain · planner model** in **Role routing**, or keep **Inherit current thread model**. Changes save automatically.
+
+![Desktop model settings: model type is language model, with provider preset, model name, service URL and API key fields](art/guide-desktop-model-setup.png)
+*Language model configuration: brain uses the enabled language model saved here. Turn on Supports vision under advanced settings when the model must read the screen.*
+
+If sending an instruction reports that the default model does not declare vision support, switch to a vision-capable language model or enable **Supports vision** in model settings. When the brain model is deleted or becomes unavailable, the mode falls back to the current thread model.
+
+## Configure the speech recognition model
+
+Speech turns microphone recordings into text. It is separate from brain: changing the planner to a stronger language model does not configure speech recognition, and the reverse is also true.
+
+![Speech recognition model in Desktop model settings: model type is speech recognition, provider preset is whisper_cpp, model name is whisper-large-v3 and the service URL points to a local endpoint](art/guide-desktop-corrupt-asr-model.png)
+*Speech recognition model: choose the Speech recognition model type and fill in the provider preset, model name and service URL. A saved model appears in the Corrupt speech list.*
+
+1. Open **Settings → Models** and click **Add model**.
+2. Set **Model type** to **Speech recognition**. The provider list is filtered to ASR presets such as `whisper_cpp`, `gufo` or `vllm_omni`; choose the one matching the service and fill in the model name, service URL and API key when needed.
+3. Click **Save**. Click **Default** if **Auto (default ASR)** should pick this model.
+4. Return to **Settings → Corrupt** and choose under **speech · speech recognition model** in **Role routing**:
+   - **Auto (default ASR)**: use the default speech recognition model from **Settings → Models**.
+   - **Specific model**: use only this ASR configuration in Corrupt mode.
+   - **Disable voice**: turn off the microphone entry; keyboard instructions still work.
+
+When no usable speech recognition model is configured, clicking the microphone asks you to add one in **Settings → Models**. To read replies aloud, also add a speech synthesis model in **Settings → Models**, set it as default, and turn on **Speak replies aloud** under interaction and confirmation.
+
+## Role routing and guardrails
+
+**Role routing** splits Corrupt mode into jobs:
+
+- **brain**: planner model, chooses steps and tool calls. It can inherit the current thread model or use a configured language model.
+- **speech**: speech recognition model, transcribes recordings. It can use the default ASR automatically, use a specific ASR configuration, or disable voice.
+- **decide**: local rules that choose the confirmation mode for desktop actions:
+  - `standard · local rules, confirm risky steps`: the default. Ordinary clicks run directly; risky actions such as sending, deleting, paying or submitting ask first.
+  - `confirm_all · confirm every step`: every desktop action asks first.
+  - `dry_run · plan only, never act`: generates a plan without moving the pointer or clicking.
+- **motor / verify**: optional GUI locator and verification endpoints under **Advanced settings**. When blank, brain supplies coordinates directly; when configured, desktop locate, click loops and text verification become available.
+
+Execution limits, plan steps, click-loop duration and the local self-test live under **Advanced settings** at the bottom of the page. The self-test only captures frames, checks change frames and OS predicates, never moves the mouse or clicks, and writes its report to `dive-bench` in the user directory.
+
+<!-- topic id="corrupt-usage" block="corrupt" title="Start and stop" group="Basics" keywords="Start, run and stop,Enable Corrupt mode,Parts of the input bar" -->
+
+Every action in Corrupt mode revolves around the floating input bar. Finish the [brain and speech setup](topic:corrupt-index), then follow this order to start, use and exit.
+
+## Enable Corrupt mode
+
+1. Open **Settings → Corrupt** and confirm that **brain · planner model** and **speech · speech recognition model** are selected under **Role routing**.
+2. Set **Global hotkey** to the shortcut that shows the bar, for example `Ctrl+Shift+Space`. It must include a modifier key and saves when edited.
+3. Turn on **Enable Corrupt mode**. This registers the global hotkey, prepares the input bar and enables the desktop plan and locator tools; the status reads ready.
+4. Click **Start input bar**. The main window goes to the system tray, the bar appears centered at the top of the screen, the pointer becomes a crosshair and the locator overlay appears. The first minimize shows a tray hint with a **Do not show again** checkbox.
+
+You can also skip the settings button: after enabling the mode, use the global hotkey to show or hide the bar, or choose **Corrupt** from the tray context menu. If the hotkey is unavailable, the settings status shows why and **Start input bar** still works.
+
+## Parts of the input bar
+
+![Corrupt floating input bar: drag dots on the left, instruction field, microphone, send, collapse arrow and exit button](art/guide-desktop-corrupt-bar.png)
+*Input bar: drag the dots to move it; type or dictate into the field; the controls on the right are voice, send, stop, hide and exit.*
+
+- **Drag dots**: hold the two-column three-dot handle to move the bar. It remembers where you put it instead of always snapping back to top center.
+- **Instruction field**: type or paste what to do, then press Enter or click Send. The field is single-line, and each message is one instruction.
+- **Microphone**: with full-duplex enabled, click to pause or resume continuous listening. With full-duplex off, click to start recording and click again to stop and transcribe.
+- **Send**: submits the field to the Corrupt thread. When full-duplex is on and a task is running, a new instruction cancels the current turn and switches immediately.
+- **Stop**: a red square appears while running, listening or transcribing. Click it to stop the current task and return to idle.
+- **Down arrow**: hides the bar only. The mode, hotkey and model settings stay active; press the hotkey to bring the bar back.
+- **X**: exits Corrupt mode, turns off the master switch and unregisters the hotkey. See the exit flow below.
+
+## Send instructions and use voice
+
+Typed instructions suit precise actions, for example “maximize the current window, move the pointer to the search field and type sample text, but do not press Enter yet.” The model reads the latest screenshot and clicks at real screenshot coordinates; multi-step actions on one screen are batched into a desktop plan.
+
+Voice input needs a usable speech model:
+
+- **Full-duplex voice (on by default)**: listens continuously while the bar is visible. Speaking during a running task or a spoken reply interrupts it and switches to the new instruction. Click the microphone to pause listening and release the recording device; click again to resume.
+- **Half-duplex voice**: click the microphone to record and click again to stop and transcribe. With **Submit voice input automatically** on, non-empty transcripts are sent as instructions immediately; with it off, the text returns to the field for editing before sending.
+- **Speak replies aloud**: when enabled, the default text-to-speech model from **Settings → Models** reads the final reply aloud. Without a TTS model, nothing is spoken.
+
+## Confirmation, takeover and stopping a task
+
+- **Risk confirmation**: the default `standard` mode shows a confirmation area for sending, deleting, paying, submitting and other risky actions, with **Allow once**, **Allow for session** and **Skip**. `confirm_all` asks for every desktop action; `dry_run` only plans and performs no mouse or keyboard action.
+- **Stop the current task**: click the red stop button on the bar, or press `Esc` twice within 700 milliseconds. A single `Esc` clears the draft and records a key press without stopping the task.
+- **Manual takeover**: with **Pause on manual input** on, real manual mouse or keyboard input stops running plans and click loops so they do not fight the user for the desktop.
+- **Execution limits**: **Max model calls per instruction**, **Max steps per plan**, **Click loop max duration** and **Click loop max clicks** under advanced settings bound each instruction. Defaults are 40 calls, 12 steps, 30000 ms and 300 clicks. Reaching a limit stops further execution.
+- **Results and logs**: the bar does not show long replies. Progress and results go to **Settings → Corrupt → Runtime log**. The log lists recent instructions, tool calls, model output, status and errors, keeps the latest 200 entries, and has a **Clear log** button.
+
+![Runtime log and advanced settings at the bottom of Corrupt settings in Desktop, with an empty-log hint to start the bar and send an instruction](art/guide-desktop-corrupt-log.png)
+*Runtime log and advanced settings: check the log for sent instructions, tool calls and blocked confirmations; execution limits, locator, verification and self-test live under advanced settings.*
+
+## Exit Corrupt mode
+
+![Corrupt settings after clicking the bar exit button: Enable Corrupt mode is off, status is not running and Start input bar is disabled](art/guide-desktop-corrupt-exit.png)
+*After exit: the master switch is off, status returns to not running and the hotkey is unregistered. Role routing and other settings stay, so the next run only needs the switch on again.*
+
+1. Click **X** at the far right of the bar, or show the bar again with the hotkey and click X.
+2. Exiting immediately stops the running task and voice listening, closes the bar, unregisters the global hotkey, turns off **Enable Corrupt mode** and brings the main window back from the tray.
+3. Settings show the switch off, status **Not running** and **Start input bar** disabled. Model choices, hotkey, interaction and execution limits are kept.
+4. Next time, turn on the master switch and use the hotkey or **Start input bar**.
+
+## Troubleshooting
+
+- **Clicking the microphone says no speech recognition model is configured**: add a **Speech recognition** model in **Settings → Models**, then select it under speech in **Settings → Corrupt → Role routing** or make it the default ASR.
+- **Sending reports the default model does not declare vision support**: the brain language model has no vision support. Switch to a vision-capable model or enable **Supports vision** in advanced model settings.
+- **The global hotkey does nothing**: make sure it includes a modifier and is not taken by another app, or use **Start input bar** and the tray menu.
+- **The input bar disappears**: press the global hotkey or choose **Corrupt** from the tray menu. If you clicked X, the master switch is off; turn it on again in **Settings → Corrupt**.
+- **A task stops midway**: check whether manual mouse or keyboard input triggered the pause, whether an execution or step limit was reached, or inspect errors and confirmation entries in the runtime log.

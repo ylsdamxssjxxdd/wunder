@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 pub const BENCH_VERSION: u32 = 1;
 
-/// 定位用例：`x`/`y` 使用定位端点返回的同一归一化像素空间（默认 1280×720）。
+/// 定位用例：`x`/`y` 使用定位端点返回的同一截图像素空间（1080p 桌面为 1920×1080）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GroundingBenchCase {
     pub query: String,

@@ -5,8 +5,8 @@
 //! 桌面定位、桌面循环点击）。开关、热键与工具上限来自 `tools.automation`
 //! （`AutomationSettings`），由设置页「自动化」分类保存。
 
-use crate::{MainWindow, DiveBar};
-use slint::{ComponentHandle, Model};
+use crate::{DiveBar, DiveLogRow, MainWindow, Theme};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,7 +41,6 @@ struct State {
     answer: String,
     tool_calls: usize,
     approval_id: String,
-    started: Instant,
     voice: Option<Voice>,
     duplex: Option<crate::voice_duplex::DuplexVoice>,
     duplex_failed: bool,
@@ -52,7 +51,8 @@ struct State {
     last_escape: Option<Instant>,
     #[allow(dead_code)]
     poll: Rc<slint::Timer>,
-    status: String,
+    /// 设置页「运行日志」只读投影：有界的最近执行记录（新的在后）。
+    logs: Vec<DiveLogRow>,
 }
 
 fn state() -> Option<Rc<RefCell<State>>> {
@@ -83,7 +83,6 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             full_duplex: true,
             voice_reply: false,
             pause_on_user_input: true,
-            hide_bar_while_running: true,
             max_model_calls: 40,
             max_plan_steps: 12,
             step_settle_ms: 120,
@@ -103,7 +102,6 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         answer: String::new(),
         tool_calls: 0,
         approval_id: String::new(),
-        started: Instant::now(),
         voice: None,
         duplex: None,
         duplex_failed: false,
@@ -113,7 +111,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         tts_rx: None,
         last_escape: None,
         poll: poll.clone(),
-        status: String::new(),
+        logs: Vec::new(),
     }));
     {
         let state_ref = new_state.clone();
@@ -139,6 +137,70 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         let Some(app) = weak.upgrade() else { return };
         run_bench(&app);
     });
+    let weak = app.as_weak();
+    app.on_clear_dive_logs(move || {
+        let Some(state) = state() else { return };
+        let Some(app) = weak.upgrade() else { return };
+        state.borrow_mut().logs.clear();
+        app.set_dive_logs(ModelRc::new(VecModel::from(Vec::<DiveLogRow>::new())));
+    });
+}
+
+const MAX_DIVE_LOGS: usize = 200;
+const LOG_TONE_STATUS: i32 = 0;
+const LOG_TONE_USER: i32 = 1;
+const LOG_TONE_MODEL: i32 = 2;
+const LOG_TONE_TOOL: i32 = 3;
+const LOG_TONE_ERROR: i32 = 4;
+const LOG_TONE_VOICE: i32 = 5;
+
+/// 把日志快照推给设置页。只在关键节点调用（状态变化/工具事件/回合结束），
+/// 不跟流式 token 走，避免每帧重建模型。
+fn publish_logs(state: &Rc<RefCell<State>>) {
+    let (main, rows) = {
+        let s = state.borrow();
+        (s.main.clone(), s.logs.clone())
+    };
+    if let Some(app) = main.upgrade() {
+        app.set_dive_logs(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
+/// 将日志正文压成单行：连续空白/换行折叠为一个空格，界面再按宽度省略。
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 追加一条运行日志（设置页每条只占一行）。
+fn push_log(state: &Rc<RefCell<State>>, tone: i32, kind: &str, text: impl Into<String>) {
+    let raw: String = text.into();
+    let text = single_line(&raw);
+    if text.is_empty() {
+        return;
+    }
+    let row = DiveLogRow {
+        time: chrono::Local::now().format("%H:%M:%S").to_string().into(),
+        kind: kind.into(),
+        tone,
+        text: text.into(),
+    };
+    {
+        let Ok(mut s) = state.try_borrow_mut() else {
+            return;
+        };
+        if let Some(last) = s.logs.last() {
+            // 失败重试等节拍可能反复写入同一状态；连续重复行只保留一条。
+            if last.kind == row.kind && last.tone == row.tone && last.text == row.text {
+                return;
+            }
+        }
+        s.logs.push(row);
+        if s.logs.len() > MAX_DIVE_LOGS {
+            let overflow = s.logs.len() - MAX_DIVE_LOGS;
+            s.logs.drain(0..overflow);
+        }
+    }
+    publish_logs(state);
 }
 
 /// 自动化设置页「运行自测」：在后台线程执行与 `wunder-cli dive-bench` 相同的本地自测，
@@ -183,7 +245,6 @@ fn save_automation(app: &MainWindow) {
     let full_duplex = app.get_automation_full_duplex();
     let voice_reply = app.get_automation_voice_reply();
     let pause_on_user_input = app.get_automation_pause_on_user_input();
-    let hide_bar = app.get_automation_hide_bar();
     let max_model_calls = app.get_automation_max_model_calls().to_string();
     let max_plan_steps = app.get_automation_max_plan_steps().to_string();
     let step_settle_ms = app.get_automation_step_settle_ms().to_string();
@@ -208,7 +269,6 @@ fn save_automation(app: &MainWindow) {
             full_duplex,
             voice_reply,
             pause_on_user_input,
-            hide_bar_while_running: hide_bar,
             max_model_calls: &max_model_calls,
             max_plan_steps: &max_plan_steps,
             step_settle_ms: &step_settle_ms,
@@ -249,7 +309,6 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_full_duplex(automation.full_duplex);
     app.set_automation_voice_reply(automation.voice_reply);
     app.set_automation_pause_on_user_input(automation.pause_on_user_input);
-    app.set_automation_hide_bar(automation.hide_bar_while_running);
     app.set_automation_max_model_calls(automation.max_model_calls.to_string().into());
     app.set_automation_max_plan_steps(automation.max_plan_steps.to_string().into());
     app.set_automation_step_settle_ms(automation.step_settle_ms.to_string().into());
@@ -363,18 +422,147 @@ pub fn toggle_from_entry(app: &MainWindow) {
     }
 }
 
+/// 退出堕落：× 按钮会停掉语音/输入条并把持久化总开关关掉（设置页若开着
+/// 会同步看到开关关闭）；否则设置页仍显示开启、热键也还能把输入条唤回来。
+fn exit_dive_mode(app: Option<MainWindow>, state: &Rc<RefCell<State>>) {
+    if let Some(voice) = state.borrow_mut().voice.take() {
+        voice.stop.store(true, Ordering::Release);
+    }
+    let duplex = state.borrow_mut().duplex.take();
+    if let Some(mut duplex) = duplex {
+        duplex.stop();
+    }
+    hide_bar(state);
+    push_log(state, LOG_TONE_STATUS, "状态", "已退出堕落模式");
+    {
+        let mut s = state.borrow_mut();
+        s.settings.enabled = false;
+        s.hotkey = None;
+        s.hotkey_name.clear();
+    }
+    let weak_app = app.as_ref().map(|main| main.as_weak());
+    if let Some(main) = app.as_ref() {
+        main.set_automation_enabled(false);
+        main.set_automation_status("未运行".into());
+        crate::tray::show_main(main);
+    }
+    // 只持久化总开关，不回填整份设置，避免把设置页尚未保存的草稿一起写盘。
+    let api = state.borrow().api.clone();
+    std::thread::spawn(move || {
+        let result = api.set_automation_enabled(false);
+        if let Err(error) = result {
+            if let Some(weak) = weak_app {
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_automation_status(format!("保存失败：{error}").into());
+                });
+            }
+        }
+    });
+}
+
 fn start_from_settings(app: &MainWindow) {
     let Some(state) = state() else { return };
+    // 设置页保存是异步落盘的；拨开开关后立刻点「启动输入条」时，后台线程
+    // 可能还没把新设置投回 state。先读界面当前值，避免把已开启误判成未开启。
+    sync_automation_draft(app, &state);
     if !state.borrow().settings.enabled {
         app.set_status("请先开启堕落模式".into());
         return;
     }
-    if let Some(main) = state.borrow().main.upgrade() {
-        if !crate::tray::hide(&main) {
-            let _ = main.hide();
-        }
-    }
     show_bar(app, &state, false);
+    if !state.borrow().bar_visible {
+        return;
+    }
+    // 输入条的原生窗口真正创建后再把主窗收进托盘：先藏主窗会在输入条
+    // 首帧创建/渲染期间留下一段空桌面，看起来像点了启动却迟迟不出来。
+    hide_main_when_bar_ready(&state);
+}
+
+/// 把设置页当前草稿同步进内存状态（见 `start_from_settings`）。非法数值保持
+/// 原值，避免还没落盘校验的输入把内存设置改坏。
+fn sync_automation_draft(app: &MainWindow, state: &Rc<RefCell<State>>) {
+    let execution_mode = match app
+        .get_automation_execution_mode()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "standard" => "standard",
+        "confirm_all" | "confirm-all" => "confirm_all",
+        "dry_run" | "dry-run" => "dry_run",
+        _ => "",
+    };
+    let mut s = state.borrow_mut();
+    let settings = &mut s.settings;
+    settings.enabled = app.get_automation_enabled();
+    settings.hotkey = app.get_automation_hotkey().trim().to_string();
+    settings.brain_model = app.get_automation_brain_model().trim().to_string();
+    settings.speech_model = app.get_automation_speech_model().trim().to_string();
+    if !execution_mode.is_empty() {
+        settings.execution_mode = execution_mode.to_string();
+    }
+    settings.voice_auto_submit = app.get_automation_voice_auto_submit();
+    settings.full_duplex = app.get_automation_full_duplex();
+    settings.voice_reply = app.get_automation_voice_reply();
+    settings.pause_on_user_input = app.get_automation_pause_on_user_input();
+    if let Ok(value) = app.get_automation_max_model_calls().trim().parse::<usize>() {
+        settings.max_model_calls = value.clamp(1, 200);
+    }
+    if let Ok(value) = app.get_automation_max_plan_steps().trim().parse::<usize>() {
+        settings.max_plan_steps = value.clamp(1, 24);
+    }
+    if let Ok(value) = app.get_automation_step_settle_ms().trim().parse::<u64>() {
+        settings.step_settle_ms = value.clamp(20, 2_000);
+    }
+    if let Ok(value) = app.get_automation_locator_timeout_ms().trim().parse::<u64>() {
+        settings.locator_timeout_ms = value.clamp(500, 60_000);
+    }
+    if let Ok(value) = app.get_automation_watch_max_ms().trim().parse::<u64>() {
+        settings.watch_max_ms = value.clamp(1_000, 300_000);
+    }
+    if let Ok(value) = app.get_automation_watch_max_clicks().trim().parse::<usize>() {
+        settings.watch_max_clicks = value.clamp(1, 2_000);
+    }
+    settings.locator_base_url = app
+        .get_automation_locator_url()
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    settings.locator_model = app.get_automation_locator_model().trim().to_string();
+    settings.ocr_base_url = app
+        .get_automation_ocr_url()
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    settings.ocr_model = app.get_automation_ocr_model().trim().to_string();
+}
+
+fn hide_main_when_bar_ready(state: &Rc<RefCell<State>>) {
+    use slint::winit_030::WinitWindowAccessor;
+    let hidden = Rc::new(std::cell::Cell::new(false));
+    for delay_ms in [16u64, 60, 140, 320, 640] {
+        let state_ref = state.clone();
+        let hidden = hidden.clone();
+        slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
+            if hidden.get() || !state_ref.borrow().bar_visible {
+                return;
+            }
+            let ready = state_ref
+                .borrow()
+                .bar
+                .as_ref()
+                .is_some_and(|bar| bar.window().with_winit_window(|_| ()).is_some());
+            if !ready {
+                return;
+            }
+            hidden.set(true);
+            if let Some(main) = state_ref.borrow().main.upgrade() {
+                if !crate::tray::hide(&main) {
+                    let _ = main.hide();
+                }
+            }
+        });
+    }
 }
 
 fn show_bar(app: &MainWindow, state: &Rc<RefCell<State>>, _from_hotkey: bool) {
@@ -390,43 +578,44 @@ fn show_bar(app: &MainWindow, state: &Rc<RefCell<State>>, _from_hotkey: bool) {
         app.set_automation_status("输入条显示失败".into());
         return;
     }
-    // Slint 的 window 属性在主窗之上并不总会落到窗口管理器：显式请求置顶
-    // 并把键盘焦点交给输入条，这样热键在主窗可见时也能直接在条里打字。
-    // 首次 show 时 X11 窗口可能还没真正映射，立即请求会被丢弃，所以稍后再
-    // 补一次。
-    pin_and_focus(&bar);
-    for delay_ms in [120u64, 320] {
-        let weak = bar.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
-            if let Some(bar) = weak.upgrade() {
-                pin_and_focus(&bar);
-            }
-        });
-    }
     state.borrow_mut().bar_visible = true;
     state.borrow_mut().duplex_failed = false;
     state.borrow_mut().duplex_retry_at = None;
     state.borrow_mut().voice_paused = false;
     project(&state.borrow());
     sync_dive_cursor(state);
-    if !state.borrow().bar_placed {
-        state.borrow_mut().bar_placed = true;
+    // Slint 的 window 属性在主窗之上并不总会落到窗口管理器：显式请求置顶
+    // 并把键盘焦点交给输入条，这样热键在主窗可见时也能直接在条里打字。
+    // 首次 show 时原生窗口要到下一轮事件循环才创建，立即定位/聚焦都会落空；
+    // 分几拍补做，直到定位成功一次才把 bar_placed 置真（以前只在 80ms 试
+    // 一次且先置真，窗口创建稍慢就永远停在系统默认位置）。
+    pin_and_focus(&bar);
+    for delay_ms in [16u64, 60, 140, 320, 640] {
         let weak = bar.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(80), move || {
-            if let Some(bar) = weak.upgrade() {
-                place_top_center(&bar);
+        let state_ref = state.clone();
+        slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
+            if !state_ref.borrow().bar_visible {
+                return;
+            }
+            let Some(bar) = weak.upgrade() else { return };
+            shape_bar(&bar);
+            protect_bar_from_capture(&bar);
+            if !state_ref.borrow().bar_placed && place_top_center(&bar) {
+                state_ref.borrow_mut().bar_placed = true;
+            }
+            if matches!(delay_ms, 60 | 140 | 320) {
+                pin_and_focus(&bar);
             }
         });
     }
 }
 
 fn pin_and_focus(bar: &DiveBar) {
-    use slint::winit_030::WinitWindowAccessor;
-    let _ = crate::native_window::set_always_on_top(&bar.window(), true);
-    let _ = bar.window().with_winit_window(|native| {
-        native.focus_window();
-        true
-    });
+    let window = bar.window();
+    let _ = crate::native_window::set_always_on_top(&window, true);
+    // 与托盘恢复同一套前台抢占逻辑：winit 的 focus_window 在 Windows
+    // 前台锁下会被拒绝，窗口未激活时第一次点击只会被用来激活窗口。
+    let _ = crate::native_window::restore_and_focus(&window);
     bar.invoke_focus_input();
 }
 
@@ -444,19 +633,105 @@ fn hide_bar(state: &Rc<RefCell<State>>) {
     sync_dive_cursor(state);
 }
 
-fn place_top_center(bar: &DiveBar) {
+/// Logical-to-physical placement math kept pure so the multi-monitor/DPI
+/// behavior is testable without a native window.
+fn top_center_position(
+    origin: (i32, i32),
+    monitor: (u32, u32),
+    window: (u32, u32),
+    scale: f64,
+) -> (i32, i32) {
+    let x = origin.0 + ((monitor.0 as i32 - window.0 as i32) / 2).max(0);
+    let y = origin.1 + (24.0 * scale) as i32;
+    (x, y)
+}
+
+fn place_top_center(bar: &DiveBar) -> bool {
     use slint::winit_030::WinitWindowAccessor;
-    let _ = bar.window().with_winit_window(|native| {
-        let Some(monitor) = native.current_monitor().or_else(|| native.available_monitors().next()) else {
-            return;
-        };
-        let scale = f64::from(monitor.scale_factor());
-        let origin = monitor.position();
-        let size = monitor.size();
-        let window = native.outer_size();
-        let x = origin.x + ((size.width as i32 - window.width as i32) / 2).max(0);
-        let y = origin.y + (24.0 * scale) as i32;
-        native.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+    bar.window()
+        .with_winit_window(|native| {
+            let Some(monitor) = native
+                .current_monitor()
+                .or_else(|| native.available_monitors().next())
+            else {
+                return false;
+            };
+            let window = native.outer_size();
+            // 窗口还没拿到首帧尺寸时算出的位置会偏，留给下一拍重试。
+            if window.width == 0 || window.height == 0 {
+                return false;
+            }
+            let origin = monitor.position();
+            let size = monitor.size();
+            let (x, y) = top_center_position(
+                (origin.x, origin.y),
+                (size.width, size.height),
+                (window.width, window.height),
+                f64::from(monitor.scale_factor()),
+            );
+            native.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+            true
+        })
+        .unwrap_or(false)
+}
+
+/// 把输入条窗口的客户区裁成与卡片一致的原生圆角。Windows 软件渲染的
+/// 顶层窗口不保留 alpha，圆角外若不裁切会露出黑色直角；GDI region 同时
+/// 让四角不参与命中测试。半径与 `Theme.radius-lg` 同源，避免和 Slint
+/// 绘制的卡片圆角漂移。
+/// Windows 10 2004+：把输入条从屏幕捕获中排除（WDA_EXCLUDEFROMCAPTURE），
+/// 使桌面控制的截图能看到输入条下面的真实界面，而不是被输入条挡住。旧版
+/// Windows 等不支持该调用的平台仍由运行时 `own_window_rects` 的遮罩兜底。
+fn protect_bar_from_capture(bar: &DiveBar) {
+    #[cfg(windows)]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        let _ = bar.window().with_winit_window(|native| {
+            native.set_content_protected(true);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = bar;
+}
+
+fn shape_bar(bar: &DiveBar) {
+    let scale = f64::from(bar.window().scale_factor().max(1.0));
+    let radius = bar.global::<Theme>().get_radius_lg() * scale as f32;
+    crate::native_window::apply_rounded_region(bar.window(), radius);
+}
+
+fn install_bar_shape_tracking(bar: &DiveBar) {
+    use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+    let weak = bar.as_weak();
+    bar.window().on_winit_window_event(move |_window, event| {
+        match event {
+            // 状态行/结果卡/确认区出现或消失都会改变窗口高度；region 必须
+            // 跟随新的客户区大小，否则圆角只裁到旧轮廓。
+            winit::event::WindowEvent::Resized(_) => {
+                if let Some(bar) = weak.upgrade() {
+                    shape_bar(&bar);
+                }
+            }
+            winit::event::WindowEvent::ScaleFactorChanged { .. } => {
+                // 派发期间 scale_factor 仍是旧值，下一拍再按新 DPI 计算。
+                let weak = weak.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(bar) = weak.upgrade() {
+                        shape_bar(&bar);
+                    }
+                });
+            }
+            // X11/compositor 只认 ShapeNotify；首帧 push 可能落在映射过程中，
+            // 聚焦或重新可见时再推一次（同主窗 refresh_main_window_shape）。
+            winit::event::WindowEvent::Focused(true)
+            | winit::event::WindowEvent::Occluded(false) => {
+                if let Some(bar) = weak.upgrade() {
+                    shape_bar(&bar);
+                }
+            }
+            _ => {}
+        }
+        EventResult::Propagate
     });
 }
 
@@ -468,6 +743,9 @@ fn ensure_bar(state: &Rc<RefCell<State>>) -> Result<DiveBar, slint::PlatformErro
     let created = DiveBar::new();
     BAR_WINDOW_PENDING.with(|pending| pending.set(false));
     let bar = created?;
+    // Windows 软件渲染走 GDI，不保留 alpha：整窗不透明 + 原生圆角 region。
+    bar.set_opaque_surface(cfg!(windows));
+    install_bar_shape_tracking(&bar);
     wire_bar(&bar, state);
     state.borrow_mut().bar = Some(bar.clone_strong());
     Ok(bar)
@@ -484,7 +762,6 @@ pub(crate) fn take_bar_window() -> bool {
 
 fn project(state: &State) {
     let Some(bar) = state.bar.as_ref() else { return };
-    bar.set_status_text(state.status.clone().into());
     bar.set_full_duplex(state.settings.full_duplex);
     bar.set_voice_paused(state.voice_paused);
 }
@@ -558,19 +835,10 @@ fn wire_bar(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     let state_ref = state.clone();
     bar.on_quit_dive(move || {
         let Some(bar) = state_ref.borrow().bar.as_ref().map(|b| b.clone_strong()) else { return };
-        stop_current(&bar, &state_ref, "已退出堕落");
-        if let Some(voice) = state_ref.borrow_mut().voice.take() {
-            voice.stop.store(true, Ordering::Release);
-        }
-        let duplex = state_ref.borrow_mut().duplex.take();
-        if let Some(mut duplex) = duplex {
-            duplex.stop();
-        }
-        hide_bar(&state_ref);
-        if let Some(main) = state_ref.borrow().main.upgrade() {
-            crate::tray::show_main(&main);
-            main.invoke_refresh_settings();
-        }
+        // 状态日志由 exit_dive_mode 统一写一条，这里不再重复记「已退出堕落」。
+        stop_current(&bar, &state_ref, "");
+        let main = state_ref.borrow().main.upgrade();
+        exit_dive_mode(main, &state_ref);
     });
     let weak = bar.as_weak();
     let state_ref = state.clone();
@@ -608,6 +876,8 @@ fn move_bar_by(dx: f32, dy: f32) {
     let Some(state) = state() else { return };
     let bar = state.borrow().bar.as_ref().map(|b| b.clone_strong());
     let Some(bar) = bar else { return };
+    // 用户亲手拖过就以他放下的位置为准，后续唤出不再吸回顶部居中。
+    state.borrow_mut().bar_placed = true;
     use slint::winit_030::WinitWindowAccessor;
     let _ = bar.window().with_winit_window(|native| {
         let scale = native.scale_factor() as f32;
@@ -628,9 +898,20 @@ fn set_phase(bar: &DiveBar, phase: &str) {
 
 fn set_status(bar: &DiveBar, text: impl Into<String>) {
     let text = text.into();
-    bar.set_status_text(text.clone().into());
     if let Some(state) = state() {
-        state.borrow_mut().status = text;
+        let failed = bar.get_phase().as_str() == "error"
+            || text.contains("失败")
+            || text.contains("错误")
+            || text.contains("异常")
+            || text.contains("不可用")
+            || text.contains("中断")
+            || text.contains("超时");
+        push_log(
+            &state,
+            if failed { LOG_TONE_ERROR } else { LOG_TONE_STATUS },
+            if failed { "错误" } else { "状态" },
+            text,
+        );
     }
 }
 
@@ -686,6 +967,7 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
             }
         },
     };
+    let instruction = text.clone();
     let input = NativeChatInput {
         session_id: session,
         content: text,
@@ -704,22 +986,15 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
                 s.answer.clear();
                 s.tool_calls = 0;
                 s.approval_id.clear();
-                s.started = Instant::now();
             }
-            bar.set_answer_text("".into());
-            bar.set_step_text("".into());
             bar.set_approval_visible(false);
             bar.set_approval_id("".into());
             bar.set_approval_summary("".into());
             bar.set_draft("".into());
-            bar.set_elapsed_seconds(0);
+            push_log(state, LOG_TONE_USER, "指令", instruction);
             set_phase(bar, "running");
             set_status(bar, "执行中…");
             sync_dive_cursor(state);
-            let hide = state.borrow().settings.hide_bar_while_running;
-            if hide {
-                hide_bar(state);
-            }
         }
         Err(error) => {
             let message = error.to_string();
@@ -762,7 +1037,6 @@ fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
     state.borrow_mut().tts_rx = None;
     crate::dive_hud::clear();
     bar.set_approval_visible(false);
-    bar.set_step_text("".into());
     if was_running || bar.get_phase() != "idle" {
         set_phase(bar, "idle");
         set_status(bar, message);
@@ -783,6 +1057,7 @@ fn decide_approval(bar: &DiveBar, state: &Rc<RefCell<State>>, decision: &str) {
         Ok(()) => {
             state.borrow_mut().approval_id.clear();
             bar.set_approval_visible(false);
+            push_log(state, LOG_TONE_STATUS, "确认", format!("用户选择：{decision}"));
             set_status(
                 bar,
                 if decision == "deny" {
@@ -869,16 +1144,10 @@ fn toggle_mic(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     set_status(bar, "正在聆听，再次点击结束");
 }
 
-fn should_auto_submit(text: &str) -> bool {
-    let cjk = text
-        .chars()
-        .filter(|ch| ('\u{4e00}'..='\u{9fff}').contains(ch))
-        .count();
-    if cjk > 0 {
-        return cjk > 2;
-    }
-    let words = text.split_whitespace().count();
-    words > 1
+/// 语音转写后是否直接提交：只看设置开关与文本是否为空，所有非空短句
+/// 都按指令执行，不再按字数/词数把用户说的话留在输入框里。
+fn voice_should_auto_submit(enabled: bool, text: &str) -> bool {
+    enabled && !text.trim().is_empty()
 }
 
 fn handle_voice_result(bar: &DiveBar, state: &Rc<RefCell<State>>, result: Result<String, String>) {
@@ -894,7 +1163,11 @@ fn handle_voice_result(bar: &DiveBar, state: &Rc<RefCell<State>>, result: Result
             }
             bar.set_draft(trimmed.clone().into());
             set_phase(bar, "idle");
-            let auto = state.borrow().settings.voice_auto_submit && should_auto_submit(&trimmed);
+            push_log(state, LOG_TONE_VOICE, "语音", format!("识别结果：{trimmed}"));
+            let auto = voice_should_auto_submit(
+                state.borrow().settings.voice_auto_submit,
+                &trimmed,
+            );
             if auto {
                 start_task(bar, state, trimmed);
             } else {
@@ -908,14 +1181,195 @@ fn handle_voice_result(bar: &DiveBar, state: &Rc<RefCell<State>>, result: Result
     }
 }
 
-fn preview_answer(answer: &str) -> String {
-    let trimmed = answer.trim();
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 600 {
-        return trimmed.to_string();
+fn clip_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
     }
-    let tail: String = chars[chars.len() - 600..].iter().collect();
-    format!("…{tail}")
+    let mut out: String = text.chars().take(limit).collect();
+    out.push('…');
+    out
+}
+
+/// 日志里的事件参数摘要：逐层限制预算，避免把截图 base64 或超长文本整段
+/// 塞进设置页。只用于展示，不参与任何执行逻辑。
+fn summarize_json_safe(value: &serde_json::Value, limit: usize) -> String {
+    fn walk(value: &serde_json::Value, budget: &mut usize) -> String {
+        match value {
+            serde_json::Value::Null => "null".to_string(),
+            serde_json::Value::Bool(flag) => flag.to_string(),
+            serde_json::Value::Number(number) => number.to_string(),
+            serde_json::Value::String(text) => format!("{:?}", clip_chars(text, 80)),
+            serde_json::Value::Array(items) => {
+                let mut out = String::from("[");
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    if *budget == 0 {
+                        out.push('…');
+                        break;
+                    }
+                    let part = walk(item, budget);
+                    *budget = budget.saturating_sub(part.chars().count());
+                    out.push_str(&part);
+                }
+                out.push(']');
+                out
+            }
+            serde_json::Value::Object(map) => {
+                let mut out = String::from("{");
+                for (index, (key, item)) in map.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    if *budget == 0 {
+                        out.push('…');
+                        break;
+                    }
+                    let part = walk(item, budget);
+                    *budget = budget.saturating_sub(part.chars().count() + key.chars().count());
+                    out.push_str(key);
+                    out.push(':');
+                    out.push_str(&part);
+                }
+                out.push('}');
+                out
+            }
+        }
+    }
+    let mut budget = limit.max(16);
+    clip_chars(&walk(value, &mut budget), limit)
+}
+
+fn summarize_tool_args(args: Option<&serde_json::Value>) -> String {
+    let Some(args) = args else {
+        return String::new();
+    };
+    match args {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::Object(map) if map.is_empty() => String::new(),
+        serde_json::Value::Object(map) => {
+            let mut parts = Vec::with_capacity(map.len());
+            for (key, value) in map {
+                // action 已经写进标题行（工具名 · action），参数里不再重复。
+                if key == "action" {
+                    continue;
+                }
+                let rendered = match value {
+                    serde_json::Value::String(text) => format!("{:?}", clip_chars(text, 120)),
+                    other => summarize_json_safe(other, 120),
+                };
+                parts.push(format!("{key}={rendered}"));
+            }
+            clip_chars(&parts.join(" · "), 420)
+        }
+        other => clip_chars(&summarize_json_safe(other, 240), 240),
+    }
+}
+
+fn summarize_tool_result(data: &serde_json::Value, display: &str) -> (i32, String) {
+    let tool = data
+        .get("tool")
+        .or_else(|| data.get("tool_name"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("工具");
+    let ok = data
+        .get("ok")
+        .or_else(|| data.get("success"))
+        .and_then(|value| value.as_bool());
+    let error = data
+        .get("error")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim();
+    let mut head = tool.to_string();
+    match ok {
+        Some(true) => head.push_str(" · 成功"),
+        Some(false) => head.push_str(" · 失败"),
+        None => {}
+    }
+    if !error.is_empty() {
+        return (
+            LOG_TONE_ERROR,
+            format!("{head} · {}", clip_chars(&single_line(error), 360)),
+        );
+    }
+    // 主聊天同源的展示文本（native_stream 注入的 display_result）：首行是
+    // 「工具 · 状态」，其余行才是结果摘要，跳过首行沿用，两处口径一致。
+    let display_detail = display
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let detail = if display_detail.is_empty() {
+        tool_result_payload_detail(data)
+    } else {
+        clip_chars(&single_line(&display_detail), 360)
+    };
+    let tone = if ok == Some(false) {
+        LOG_TONE_ERROR
+    } else {
+        LOG_TONE_TOOL
+    };
+    if detail.is_empty() {
+        (tone, head)
+    } else {
+        (tone, format!("{head} · {detail}"))
+    }
+}
+
+/// 结果正文：优先取自然语言摘要；桌面控制没有摘要时只挑排查需要的执行事实，
+/// 不把内部字段、截图地址和续跑提示整段 JSON 塞进设置页。
+fn tool_result_payload_detail(data: &serde_json::Value) -> String {
+    let payload = data.get("data").unwrap_or(data);
+    let summary = ["summary", "display_result", "message", "text", "content"]
+        .iter()
+        .find_map(|key| payload.get(*key).and_then(|value| value.as_str()))
+        .or_else(|| data.get("summary").and_then(|value| value.as_str()));
+    if let Some(text) = summary {
+        let text = single_line(text);
+        if !text.is_empty() {
+            return clip_chars(&text, 360);
+        }
+    }
+    let Some(action) = payload.get("action").and_then(|value| value.as_str()) else {
+        return String::new();
+    };
+    let mut parts = vec![action.to_string()];
+    match payload.get("action_applied").and_then(|value| value.as_bool()) {
+        Some(true) => parts.push("已生效".to_string()),
+        Some(false) => parts.push("未生效".to_string()),
+        None => {}
+    }
+    if let Some(ms) = payload.get("elapsed_ms").and_then(|value| value.as_u64()) {
+        parts.push(format!("耗时 {ms}ms"));
+    }
+    if let Some(annotated) = payload.get("annotated").and_then(|value| value.as_u64()) {
+        parts.push(format!("标注 {annotated} 处"));
+    }
+    match payload.get("observation_stable").and_then(|value| value.as_bool()) {
+        Some(true) => parts.push("画面已稳定".to_string()),
+        Some(false) => {
+            let mut line = "画面仍在变化".to_string();
+            if let Some(ratio) = payload
+                .get("observation_change_ratio")
+                .and_then(|value| value.as_f64())
+            {
+                line.push_str(&format!("（{:.0}%）", ratio * 100.0));
+            }
+            parts.push(line);
+        }
+        None => {}
+    }
+    if let (Some(width), Some(height)) = (
+        payload.get("normalized_width").and_then(|value| value.as_u64()),
+        payload.get("normalized_height").and_then(|value| value.as_u64()),
+    ) {
+        parts.push(format!("画面 {width}×{height}"));
+    }
+    clip_chars(&parts.join(" · "), 240)
 }
 
 fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::Value) -> bool {
@@ -949,7 +1403,13 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
             } else {
                 format!("{tool} · {action}")
             };
-            bar.set_step_text(line.into());
+            let args = summarize_tool_args(data.get("args"));
+            let log_text = if args.is_empty() {
+                line
+            } else {
+                format!("{line} · {args}")
+            };
+            push_log(state, LOG_TONE_TOOL, "工具", log_text);
             let mut s = state.borrow_mut();
             s.tool_calls += 1;
             let limit = s.settings.max_model_calls.max(1);
@@ -957,6 +1417,12 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
         }
         "tool_result" => {
             crate::dive_hud::clear_cue();
+            let display = event
+                .get("display_result")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let (tone, text) = summarize_tool_result(data, display);
+            push_log(state, tone, "工具", text);
         }
         "dive_hud" => {
             crate::dive_hud::apply_event(data);
@@ -974,20 +1440,13 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
                     let tail: String = s.answer.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
                     s.answer = tail;
                 }
-                let preview = preview_answer(&s.answer);
-                drop(s);
-                bar.set_answer_text(preview.into());
             }
         }
         "llm_output" => {
             if let Some(content) = data.get("content").and_then(|value| value.as_str()) {
-                let mut s = state.borrow_mut();
                 if !content.trim().is_empty() {
-                    s.answer = content.to_string();
+                    state.borrow_mut().answer = content.to_string();
                 }
-                let preview = preview_answer(&s.answer);
-                drop(s);
-                bar.set_answer_text(preview.into());
             }
         }
         "approval_request" => {
@@ -1003,8 +1462,18 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
                     .collect::<String>();
                 state.borrow_mut().approval_id = id.to_string();
                 bar.set_approval_id(id.into());
-                bar.set_approval_summary(summary.into());
+                bar.set_approval_summary(summary.clone().into());
                 bar.set_approval_visible(true);
+                push_log(
+                    state,
+                    LOG_TONE_STATUS,
+                    "确认",
+                    if summary.is_empty() {
+                        "需要用户确认".to_string()
+                    } else {
+                        format!("需要用户确认：{summary}")
+                    },
+                );
                 if !state.borrow().bar_visible {
                     set_status(bar, "需要确认，按热键唤出输入条");
                 }
@@ -1017,6 +1486,17 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
                 state.borrow_mut().approval_id.clear();
                 bar.set_approval_visible(false);
             }
+            let decision = data
+                .get("decision")
+                .or_else(|| data.get("result"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let detail = if decision.is_empty() {
+                summarize_json_safe(data, 160)
+            } else {
+                decision.to_string()
+            };
+            push_log(state, LOG_TONE_STATUS, "确认", format!("确认结果：{detail}"));
         }
         _ => {}
     }
@@ -1183,7 +1663,11 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                     continue;
                 }
                 bar.set_draft(trimmed.clone().into());
-                let auto = state.borrow().settings.voice_auto_submit && should_auto_submit(&trimmed);
+                push_log(state, LOG_TONE_VOICE, "语音", format!("识别结果：{trimmed}"));
+                let auto = voice_should_auto_submit(
+                    state.borrow().settings.voice_auto_submit,
+                    &trimmed,
+                );
                 if auto {
                     if state.borrow().running {
                         stop_current(bar, state, "正在切换新指令…");
@@ -1271,20 +1755,16 @@ fn tick(state: &Rc<RefCell<State>>) {
             s.approval_id.clear();
         }
         bar.set_approval_visible(false);
-        bar.set_step_text("".into());
         match result {
             Ok(()) => {
-                let summary = preview_answer(&state.borrow().answer);
-                let summary: String = summary.chars().take(160).collect();
+                // 回复正文写入运行日志（设置页）和主聊天线程；输入条只保留
+                // 输入行，不再在底部重复展示结果。
+                let answer = state.borrow().answer.trim().to_string();
                 set_phase(&bar, "done");
-                set_status(
-                    &bar,
-                    if summary.is_empty() {
-                        "已完成".to_string()
-                    } else {
-                        summary
-                    },
-                );
+                if !answer.is_empty() {
+                    push_log(state, LOG_TONE_MODEL, "模型", answer);
+                }
+                set_status(&bar, "已完成");
                 queue_tts(state);
             }
             Err(error) => {
@@ -1300,10 +1780,6 @@ fn tick(state: &Rc<RefCell<State>>) {
             }
         }
         sync_dive_cursor(state);
-    }
-    if state.borrow().running {
-        let elapsed = state.borrow().started.elapsed().as_secs() as i32;
-        bar.set_elapsed_seconds(elapsed);
     }
 }
 
@@ -1343,14 +1819,90 @@ mod tests {
         assert!(!dive_input_enabled("transcribing", false));
     }
 
-    use super::should_auto_submit;
+    #[test]
+    fn voice_auto_submit_tracks_the_setting() {
+        use super::voice_should_auto_submit;
+        // 是否自动提交只由设置决定，不再按字数过滤短句；短句同样是有效指令。
+        assert!(voice_should_auto_submit(true, "好"));
+        assert!(voice_should_auto_submit(true, "打开"));
+        assert!(voice_should_auto_submit(true, "打开设置页面"));
+        assert!(!voice_should_auto_submit(false, "打开设置页面"));
+        assert!(!voice_should_auto_submit(true, "   "));
+    }
 
     #[test]
-    fn short_voice_phrases_stay_in_the_input_box() {
-        assert!(!should_auto_submit("好"));
-        assert!(!should_auto_submit("打开"));
-        assert!(should_auto_submit("打开设置页面"));
-        assert!(!should_auto_submit("hello"));
-        assert!(should_auto_submit("open settings"));
+    fn top_center_position_centers_on_the_active_monitor_at_any_scale() {
+        use super::top_center_position;
+        // 1080p 100%：660 宽输入条水平居中，距顶 24。
+        assert_eq!(
+            top_center_position((0, 0), (1920, 1080), (660, 160), 1.0),
+            (630, 24)
+        );
+        // 150% DPI：物理宽 990，顶距 36。
+        assert_eq!(
+            top_center_position((0, 0), (1920, 1080), (990, 240), 1.5),
+            (465, 36)
+        );
+        // 副屏在主屏右侧：位置按副屏原点平移。
+        assert_eq!(
+            top_center_position((1920, 0), (2560, 1440), (990, 240), 1.5),
+            (2705, 36)
+        );
+        // 输入条比显示器还宽时贴左，不越出显示器左边界。
+        assert_eq!(
+            top_center_position((0, 0), (480, 800), (660, 160), 1.0),
+            (0, 24)
+        );
+    }
+
+    #[test]
+    fn tool_result_log_reuses_chat_display_and_keeps_errors() {
+        use super::{summarize_tool_result, LOG_TONE_ERROR, LOG_TONE_TOOL};
+        let data = serde_json::json!({
+            "tool": "执行命令",
+            "ok": true,
+            "data": {"stdout": "line1\nline2"}
+        });
+        let (tone, text) = summarize_tool_result(&data, "执行 · 完成\nline1\nline2");
+        assert_eq!(tone, LOG_TONE_TOOL);
+        assert_eq!(text, "执行命令 · 成功 · line1 line2");
+        let failed = serde_json::json!({"tool": "桌面控制", "ok": false, "error": "坐标越界"});
+        let (tone, text) = summarize_tool_result(&failed, "");
+        assert_eq!(tone, LOG_TONE_ERROR);
+        assert_eq!(text, "桌面控制 · 失败 · 坐标越界");
+    }
+
+    #[test]
+    fn desktop_control_result_summarizes_facts_instead_of_raw_json() {
+        use super::{summarize_tool_result, LOG_TONE_TOOL};
+        let data = serde_json::json!({
+            "tool": "桌面控制",
+            "ok": true,
+            "data": {
+                "action": "wait",
+                "action_applied": true,
+                "elapsed_ms": 2262,
+                "observation_stable": false,
+                "observation_change_ratio": 1.0,
+                "normalized_width": 1920,
+                "normalized_height": 1080,
+                "followup_prompt": "The action was applied, but the display is still changing.",
+                "screenshot_artifact": {"id": "/wunder/temp_dir/download?filename=desktop_shot.png"}
+            }
+        });
+        let (tone, text) = summarize_tool_result(&data, "桌面控制 · 完成");
+        assert_eq!(tone, LOG_TONE_TOOL);
+        assert_eq!(
+            text,
+            "桌面控制 · 成功 · wait · 已生效 · 耗时 2262ms · 画面仍在变化（100%） · 画面 1920×1080"
+        );
+        assert!(!text.contains("followup_prompt"));
+        assert!(!text.contains("download"));
+    }
+
+    #[test]
+    fn tool_call_args_do_not_repeat_action() {
+        let args = serde_json::json!({"action": "wait", "delay_ms": 300});
+        assert_eq!(super::summarize_tool_args(Some(&args)), "delay_ms=300");
     }
 }

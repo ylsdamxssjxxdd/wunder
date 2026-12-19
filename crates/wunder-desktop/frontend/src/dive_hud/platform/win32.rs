@@ -61,11 +61,13 @@ struct Surface {
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
-            if self.bitmap != 0 {
-                DeleteObject(self.bitmap);
-            }
+            // Release the memory DC before its selected bitmap so the bitmap
+            // is no longer owned by the DC when deleted.
             if self.dc != 0 {
                 DeleteDC(self.dc);
+            }
+            if self.bitmap != 0 {
+                DeleteObject(self.bitmap);
             }
         }
     }
@@ -76,10 +78,13 @@ impl Surface {
         if self.dc != 0 && self.width == width && self.height == height {
             return true;
         }
-        self.bitmap = 0;
         if self.dc != 0 {
             DeleteDC(self.dc);
             self.dc = 0;
+        }
+        if self.bitmap != 0 {
+            DeleteObject(self.bitmap);
+            self.bitmap = 0;
         }
         let screen = GetDC(0);
         if screen == 0 {

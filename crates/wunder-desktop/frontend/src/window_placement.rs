@@ -14,6 +14,7 @@ use crate::MainWindow;
 use slint::ComponentHandle;
 use slint::winit_030::{winit, WinitWindowAccessor};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 pub use wunder_desktop::window_state::WindowGeometry;
 use wunder_desktop::window_state;
@@ -35,6 +36,19 @@ thread_local! {
     /// pin is not observable from the frame, so it has to survive those copies.
     static PINNED: Cell<bool> = const { Cell::new(false) };
     static SAVE_TIMER: slint::Timer = slint::Timer::default();
+}
+
+/// Set when a login launch keeps the window hidden; the saved placement is
+/// deferred until the window is first shown from the tray.
+static DEFERRED_INITIAL_GEOMETRY: AtomicBool = AtomicBool::new(false);
+
+pub fn defer_initial_geometry() {
+    DEFERRED_INITIAL_GEOMETRY.store(true, Ordering::Release);
+}
+
+/// Claim the pending initial placement request on the first show.
+pub fn take_deferred_initial_geometry() -> bool {
+    DEFERRED_INITIAL_GEOMETRY.swap(false, Ordering::AcqRel)
 }
 
 /// Start tracking the workbench window; must run before the window is shown.
@@ -99,7 +113,7 @@ fn schedule(app: &MainWindow) {
 
 /// Write the current placement immediately (window closing / quitting).
 pub fn save_now(app: &MainWindow) {
-    if !ENABLED.with(Cell::get) {
+    if !ENABLED.with(Cell::get) || DEFERRED_INITIAL_GEOMETRY.load(Ordering::Acquire) {
         return;
     }
     SAVE_TIMER.with(slint::Timer::stop);

@@ -130,8 +130,6 @@ export global I18n {
     out property <string> st_auto_voice_reply_note: zh ? "任务完成后用 设置 → 模型 中的默认 TTS 模型朗读回复（需已配置 TTS 模型）" : "Reads the final reply aloud with the default TTS model from Settings → Models (a TTS model must be configured)";
     out property <string> st_auto_pause_input: zh ? "用户动鼠标键盘即暂停" : "Pause on manual input";
     out property <string> st_auto_pause_input_note: zh ? "执行计划或循环点击时检测到真实人工输入就停止" : "Stops plans and click loops when real manual mouse or keyboard input is detected";
-    out property <string> st_auto_hide_bar: zh ? "运行时自动收起输入条" : "Hide the input bar while running";
-    out property <string> st_auto_hide_bar_note: zh ? "任务运行期间收起，完成后或按热键召回" : "Collapses while a task runs; recall it with the hotkey or when it finishes";
     out property <string> st_auto_exec_title: zh ? "执行参数" : "Execution limits";
     out property <string> st_auto_max_calls: zh ? "每条指令模型调用上限" : "Max model calls per instruction";
     out property <string> st_auto_max_plan_steps: zh ? "单次计划步数上限" : "Max steps per plan";
@@ -156,6 +154,12 @@ export global I18n {
     out property <string> st_auto_bench_idle: zh ? "尚未自测" : "Not run yet";
     out property <string> st_auto_save: zh ? "保存堕落设置" : "Save Corrupt settings";
     out property <string> st_auto_footer: zh ? "配置保存在 wunder.yaml 的 tools.automation，桌面版与命令行共用这一份。" : "Stored in wunder.yaml under tools.automation, shared by the desktop and CLI forms.";
+    out property <string> st_auto_log_title: zh ? "运行日志" : "Runtime log";
+    out property <string> st_auto_log_note: zh ? "记录输入条最近的指令、工具调用、模型输出、状态与错误，用于排查堕落模式的问题。" : "Recent instructions, tool calls, model output, status and errors from the input bar, for troubleshooting Corrupt mode.";
+    out property <string> st_auto_log_empty: zh ? "暂无运行日志。启动输入条并发送指令后，执行过程会显示在这里。" : "No runtime log yet. Start the input bar and send an instruction; the run will appear here.";
+    out property <string> st_auto_log_clear: zh ? "清空日志" : "Clear log";
+    out property <string> st_auto_advanced: zh ? "高级配置" : "Advanced settings";
+    out property <string> st_auto_advanced_hint: zh ? "执行参数、motor 定位、verify 校验与自测评分" : "Execution limits, motor locator, verify endpoint and self-test";
     out property <string> dive_placeholder: zh ? "说一句话或输入要做的操作…" : "Say or type what to do…";
     out property <string> dive_mic: zh ? "语音" : "Voice";
     out property <string> dive_send: zh ? "发送" : "Send";
@@ -933,6 +937,7 @@ export global I18n {
     out property <string> tn_notice_title: zh ? "已最小化到系统托盘" : "Minimized to the system tray";
     out property <string> tn_notice_body: zh ? "程序仍在后台运行。点击托盘图标恢复窗口，托盘右键菜单可截图或退出。" : "Still running in the background. Click the tray icon to restore the window; right-click the tray menu to screenshot or quit.";
     out property <string> tn_notice_ack: zh ? "知道了" : "Got it";
+    out property <string> tn_notice_dont_ask: zh ? "不再提示" : "Don't show again";
     out property <string> tn_notice_quit: zh ? "退出程序" : "Quit";
     out property <string> cn_notice_title: zh ? "智能体任务完成" : "Agent task completed";
     public pure function cn_notice_body(name: string) -> string { return zh ? "智能体 " + name + " 已完成任务" : "Agent " + name + " finished the task"; }
@@ -1223,6 +1228,12 @@ export global I18n {
     out property <string> st_theme_parchment: zh ? "橙汁" : "Orange Juice";
     out property <string> st_font_size: zh ? "字体大小" : "Font size";
     out property <string> st_font_size_note: zh ? "聊天内容的字体大小" : "Font size for chat content";
+    out property <string> st_autostart: zh ? "开机自启" : "Start on login";
+    out property <string> st_autostart_note: zh ? "登录系统后自动在后台启动到托盘；默认关闭。" : "Launch in the background to the tray after signing in; off by default.";
+    out property <string> st_close_action: zh ? "关闭主窗口时" : "When closing the main window";
+    out property <string> st_close_action_note: zh ? "最小化到系统托盘会保持程序运行；直接退出会结束程序进程。" : "Minimize to the system tray to keep the app running, or quit immediately and end the process.";
+    out property <string> st_close_action_tray: zh ? "最小化到系统托盘" : "Minimize to system tray";
+    out property <string> st_close_action_exit: zh ? "直接退出程序" : "Quit immediately";
     out property <string> st_workspace_root: zh ? "工作区根目录" : "Workspace root";
     out property <string> st_workdir: zh ? "工作目录" : "Working directory";
     out property <string> st_workdir_note: zh ? "更改工作目录后会使用新的文件根目录，原目录的文件不会自动迁移。" : "Changing the working directory switches to a new file root; files in the previous directory are not migrated.";

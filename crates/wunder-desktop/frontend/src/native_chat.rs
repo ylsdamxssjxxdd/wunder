@@ -6321,6 +6321,11 @@ fn apply_event(
                 return Ok(false);
             }
         }
+        "dive_hud" => {
+            // 桌面控制标注走当前聊天流：普通聊天与 Dive 都能把覆盖层事件
+            // 交给桌面端 HUD（标注按 TTL 自动消失）。
+            crate::dive_hud::apply_event(data);
+        }
         "error" | "queue_fail" => {
             active.settlement_failed = data["will_retry"].as_bool() != Some(true);
             let (text, phase) = if active.settlement_failed {

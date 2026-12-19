@@ -1,0 +1,117 @@
+import { Theme, DiveLogRow } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// 一条运行日志：色点 + 时间 + 类别 + 单行正文（超出省略）。
+// 每个执行事件只占一行，紧凑便于连续排查；完整正文仍在主聊天线程。
+// 行间不画分隔线：线条容易与单行文字重叠，靠行距、色点和对齐区分即可。
+component DiveLogEntry inherits Rectangle {
+    in property <DiveLogRow> entry;
+    in property <color> tag-color: Theme.muted;
+
+    height: 24px * Theme.font-scale;
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 6px; height: 6px; border-radius: 3px;
+            background: root.tag-color;
+        }
+        Text {
+            width: 52px * Theme.font-scale;
+            text: root.entry.time;
+            color: Theme.muted;
+            font-size: Theme.font-2xs;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 28px * Theme.font-scale;
+            text: root.entry.kind;
+            color: root.tag-color;
+            font-size: Theme.font-2xs;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.entry.text;
+            color: Theme.text;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+export component DiveLogView inherits Rectangle {
+    in property <[DiveLogRow]> rows;
+    in property <length> panel-height: 320px;
+    in property <string> empty-hint: "";
+
+    height: root.panel-height;
+    border-radius: Theme.radius-sm;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    // 内容长高时贴合到底部（最新一条）。用户向上翻阅旧日志不会触发这个
+    // 绑定；只有新日志到来或面板尺寸变化才会重新贴底。
+    private property <length> bottom-y: min(0px, scroll.visible-height - scroll.content-height);
+
+    pure function tone-color(tone: int) -> color {
+        tone == 1 ? Theme.accent-ink
+            : tone == 2 ? Theme.success
+            : tone == 3 ? Theme.warning
+            : tone == 4 ? Theme.danger
+            : tone == 5 ? Theme.accent-ink
+            : Theme.muted
+    }
+
+    scroll := ScrollView {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, body.preferred-height);
+
+        body := VerticalLayout {
+            width: scroll.visible-width;
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 2px;
+            padding-bottom: 4px;
+            spacing: 0px;
+            alignment: start;
+
+            for entry[idx] in root.rows : DiveLogEntry {
+                entry: entry;
+                tag-color: root.tone-color(entry.tone);
+            }
+
+            if root.rows.length == 0 : Text {
+                width: 100%;
+                height: 72px;
+                text: root.empty-hint;
+                color: Theme.muted;
+                font-size: Theme.font-sm;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    changed bottom-y => {
+        if root.rows.length > 0 {
+            scroll.content-y = root.bottom-y;
+        }
+    }
+}

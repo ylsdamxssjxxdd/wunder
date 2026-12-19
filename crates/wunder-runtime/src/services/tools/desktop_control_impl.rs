@@ -813,9 +813,10 @@ pub(crate) fn emit_dive_hud_cue(
     emitter.emit("dive_hud", data);
 }
 
-/// Dive 模式下的临时桌面标注：把模型要求画出的框、椭圆、箭头与文字
-/// 通过 `dive_hud` 事件（`kind=annotate`）送给桌面端覆盖层。非 Dive 请求
-/// 不产生事件。
+/// 桌面临时标注：把模型要求画出的框、椭圆、箭头与文字通过 `dive_hud`
+/// 事件（`kind=annotate`）送给桌面端覆盖层。普通桌面聊天与 Dive 请求都
+/// 生效（标注是模型主动给用户看的提示，不依赖 Dive 模式）；是否显示由
+/// 桌面端决定，标注按 TTL 自动消失。
 pub(crate) fn emit_dive_hud_annotate(
     context: &ToolContext<'_>,
     shapes: &[AnnotateShape],
@@ -823,9 +824,7 @@ pub(crate) fn emit_dive_hud_annotate(
     norm: (i32, i32),
     screen: (i32, i32),
 ) {
-    if shapes.is_empty()
-        || !crate::services::dive::is_dive_request(context.request_config_overrides)
-    {
+    if shapes.is_empty() {
         return;
     }
     let Some(emitter) = context.event_emitter.as_ref() else {
@@ -905,10 +904,12 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
 
     let (screen_width, screen_height) = screen_size()?;
     // The configured width/height pair is a bounding box, not a target aspect
-    // ratio: the observation keeps the screen aspect so the model judges
-    // positions on an undistorted picture. A 1920x1080 desktop therefore
-    // normalizes to 1280x720 instead of a stretched square, which also cuts
-    // the image-token cost of every screenshot by roughly 44%.
+    // ratio: the observation keeps the screen aspect and never enlarges a
+    // smaller screen. A 1920x1080 desktop therefore stays 1920x1080 (1:1 with
+    // the screen), so a 24px taskbar icon remains 24px for the model instead
+    // of being shrunk to 16px by an intermediate normalization step. Larger
+    // screens scale down into the box, and the reported normalized size is
+    // still exactly the attached screenshot's pixel size.
     let (norm_width, norm_height) = fit_normalized_size(
         screen_width,
         screen_height,
@@ -981,8 +982,8 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
         Some(bbox) => {
             let (cx_norm, cy_norm) = bbox.center();
             (
-                map_coord(cx_norm.clamp(0, norm_width), norm_width, screen_max_x),
-                map_coord(cy_norm.clamp(0, norm_height), norm_height, screen_max_y),
+                map_coord(cx_norm, (norm_width - 1).max(0), screen_max_x),
+                map_coord(cy_norm, (norm_height - 1).max(0), screen_max_y),
             )
         }
         None => (0, 0),
@@ -1087,10 +1088,8 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                 ))
             })?;
             let (to_cx_norm_raw, to_cy_norm_raw) = to_bbox.center();
-            let to_cx_norm = to_cx_norm_raw.clamp(0, norm_width);
-            let to_cy_norm = to_cy_norm_raw.clamp(0, norm_height);
-            let to_cx = map_coord(to_cx_norm, norm_width, screen_max_x);
-            let to_cy = map_coord(to_cy_norm, norm_height, screen_max_y);
+            let to_cx = map_coord(to_cx_norm_raw, (norm_width - 1).max(0), screen_max_x);
+            let to_cy = map_coord(to_cy_norm_raw, (norm_height - 1).max(0), screen_max_y);
             mouse_down(MouseButton::Left, cx, cy)?;
             let drag_duration = if payload.duration_ms > 0 {
                 payload.duration_ms
@@ -1229,7 +1228,7 @@ pub async fn build_followup_user_message(result_data: &Value) -> Result<Option<V
     }));
     content.push(json!({
         "type": "image_url",
-        "image_url": { "url": current_data_url }
+        "image_url": { "url": current_data_url, "detail": "high" }
     }));
     Ok(Some(json!({
         "role": "user",
@@ -1563,7 +1562,9 @@ fn ensure_desktop_enabled(config: &Config) -> Result<()> {
 
 pub(crate) fn build_followup_prompt(base: String, norm_width: i32, norm_height: i32) -> String {
     if norm_width > 0 && norm_height > 0 {
-        format!("{base} (normalized {norm_width}x{norm_height})")
+        format!(
+            "{base} The attached screenshot is exactly {norm_width}x{norm_height} pixels; use pixel coordinates in this screenshot's own space (no rescaling or conversion)."
+        )
     } else {
         base
     }
@@ -1582,13 +1583,16 @@ pub(crate) fn map_coord(value: i32, src_max: i32, dst_max: i32) -> i32 {
     mapped.clamp(0, dst_max)
 }
 
-/// Fit the screen aspect into the configured normalization box.
+/// Fit the screen aspect into the configured normalization box without
+/// upscaling smaller screens.
 ///
 /// The old behaviour stretched every screen into `norm_width x norm_height`,
 /// so a 16:9 desktop arrived as a vertically stretched square: the model had
 /// to judge positions on a distorted picture while paying for 1.78x the pixels
-/// it needed. Keeping the aspect fixes both sides — the picture stays
-/// recognisable and a 1920x1080 screen normalizes to 1280x720.
+/// it needed. Keeping the aspect and staying at native resolution up to the
+/// box makes a 1920x1080 desktop arrive as 1920x1080 — the coordinate space is
+/// the screenshot's own pixel grid, not a reduced proxy. Screens larger than
+/// the box still scale down proportionally (4K becomes 1920x1080).
 pub fn fit_normalized_size(
     screen_width: i32,
     screen_height: i32,
@@ -1604,7 +1608,7 @@ pub fn fit_normalized_size(
     // without floating point, so the result is exact for every resolution.
     let screen_landscape_ratio = i64::from(screen_width) * i64::from(box_height);
     let box_ratio = i64::from(screen_height) * i64::from(box_width);
-    if screen_landscape_ratio >= box_ratio {
+    let (fitted_width, fitted_height) = if screen_landscape_ratio >= box_ratio {
         let height = (i64::from(box_width) * i64::from(screen_height)
             + i64::from(screen_width) / 2)
             / i64::from(screen_width);
@@ -1616,7 +1620,13 @@ pub fn fit_normalized_size(
             / i64::from(screen_height);
         let width = i32::try_from(width.max(1)).unwrap_or(box_width);
         (width.min(box_width), box_height)
-    }
+    };
+    // Never upscale: a 1366x768 desktop is already at its sharpest at native
+    // resolution, and upscaling would only hide whether coordinates are 1:1.
+    (
+        fitted_width.min(screen_width).max(1),
+        fitted_height.min(screen_height).max(1),
+    )
 }
 
 pub(crate) async fn capture_screenshot(
@@ -1827,13 +1837,19 @@ pub(crate) fn capture_screenshot_blocking(
             )));
         }
     }
-    let mut resized = resize_rgba(
-        &rgba,
-        screen_width as u32,
-        screen_height as u32,
-        norm_width as u32,
-        norm_height as u32,
-    )?;
+    let mut resized = if screen_width == norm_width && screen_height == norm_height {
+        // Native resolution: keep the captured pixels untouched (no resample)
+        // so 1:1 coordinates and small icons stay exact.
+        rgba
+    } else {
+        resize_rgba(
+            &rgba,
+            screen_width as u32,
+            screen_height as u32,
+            norm_width as u32,
+            norm_height as u32,
+        )?
+    };
     // The agent's own windows (workbench, Dive input bar, notices) are
     // painted over with a neutral block before the frame reaches the model.
     // Stability hashing already ignored them, but they still covered the real
@@ -2006,12 +2022,60 @@ fn screen_metrics() -> Result<(i32, i32)> {
 }
 
 #[cfg(windows)]
+unsafe fn win32_class_name(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let mut buffer = [0u16; 64];
+    let len = GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buffer[..len as usize])
+}
+
+/// 64 位用 SetWindowLongPtrW，32 位（Win7 x86）用 SetWindowLongW；两者都
+/// 读写的是扩展窗口样式 GWL_EXSTYLE。
+#[cfg(windows)]
+unsafe fn win32_ex_style(hwnd: windows_sys::Win32::Foundation::HWND) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW(hwnd, GWL_EXSTYLE) as isize
+    }
+}
+
+#[cfg(windows)]
+unsafe fn win32_set_ex_style(hwnd: windows_sys::Win32::Foundation::HWND, value: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        let _ = windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            value,
+        );
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        let _ = windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            value as i32,
+        );
+    }
+}
+
+#[cfg(windows)]
 fn own_window_rects() -> Vec<PixelRect> {
     crate::core::dpi::init_process_dpi_awareness();
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        EnumWindows, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible,
     };
 
     // EnumWindows 按 Z 序自顶向下枚举：先遇到的外部窗口在本进程窗口之上，
@@ -2025,6 +2089,17 @@ fn own_window_rects() -> Vec<PixelRect> {
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let context = &mut *(lparam as *mut Context);
         if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return 1;
+        }
+        // Dive HUD 是整屏透明覆盖层且不接收鼠标，不属于“被智能体看到/点到”
+        // 的障碍；若把它当普通本进程窗口涂黑会把整个模型截图罩成灰屏。
+        if win32_class_name(hwnd) == "WunderDiveHud" {
+            return 1;
+        }
+        // 已用 SetWindowDisplayAffinity 从屏幕捕获中排除的窗口（如 Dive 输入
+        // 条）：捕获本身看不到它，再涂遮罩反而会盖住它下面的真实界面。
+        let mut affinity = 0u32;
+        if GetWindowDisplayAffinity(hwnd, &mut affinity) != 0 && affinity != 0 {
             return 1;
         }
         let mut rect = std::mem::zeroed::<RECT>();
@@ -2128,7 +2203,7 @@ fn own_window_rects() -> Vec<PixelRect> {
             if clients.is_empty() {
                 occluders.push(top_rect);
             } else {
-                for client in clients {
+                for (_window, client) in clients {
                     masks.extend(subtract_pixel_rects(vec![client], &occluders));
                 }
             }
@@ -2151,7 +2226,7 @@ unsafe fn collect_own_x11_windows(
     pid: std::ffi::c_ulong,
     pid_atom: x11_dl::xlib::Atom,
     depth: u8,
-    rects: &mut Vec<PixelRect>,
+    windows: &mut Vec<(x11_dl::xlib::Window, PixelRect)>,
 ) {
     let mut actual_type = 0 as x11_dl::xlib::Atom;
     let mut actual_format = 0i32;
@@ -2185,6 +2260,18 @@ unsafe fn collect_own_x11_windows(
         (xlib.XFree)(property as *mut std::ffi::c_void);
     }
     if owned {
+        // Dive HUD 是整屏透明覆盖层（输入区域为空），不应参与遮罩：
+        // 否则整块屏幕会被涂黑，模型什么也看不到。
+        let mut title: *mut std::ffi::c_char = std::ptr::null_mut();
+        if (xlib.XFetchName)(display, window, &mut title) != 0 && !title.is_null() {
+            let name = std::ffi::CStr::from_ptr(title)
+                .to_string_lossy()
+                .into_owned();
+            (xlib.XFree)(title as *mut std::ffi::c_void);
+            if name == "Corrupt HUD" {
+                return;
+            }
+        }
         let mut attributes: x11_dl::xlib::XWindowAttributes = std::mem::zeroed();
         if (xlib.XGetWindowAttributes)(display, window, &mut attributes) != 0
             && attributes.map_state == x11_dl::xlib::IsViewable
@@ -2205,12 +2292,15 @@ unsafe fn collect_own_x11_windows(
                 &mut child,
             ) != 0
             {
-                rects.push(PixelRect {
-                    x: absolute_x,
-                    y: absolute_y,
-                    width: attributes.width,
-                    height: attributes.height,
-                });
+                windows.push((
+                    window,
+                    PixelRect {
+                        x: absolute_x,
+                        y: absolute_y,
+                        width: attributes.width,
+                        height: attributes.height,
+                    },
+                ));
             }
         }
         return;
@@ -2241,7 +2331,7 @@ unsafe fn collect_own_x11_windows(
                 pid,
                 pid_atom,
                 depth + 1,
-                rects,
+                windows,
             );
         }
         (xlib.XFree)(children as *mut std::ffi::c_void);
@@ -2684,13 +2774,316 @@ pub(crate) enum MouseButton {
     Middle,
 }
 
+thread_local! {
+    static OWN_PASSTHROUGH_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 本进程顶层窗口在合成指针输入期间的临时点击穿透。输入条始终悬浮在屏幕
+/// 顶部；当模型要点的坐标落在它（或本进程其他窗口）上时，这一下按下/抬起
+/// 必须落到下面的真实应用，而不是被输入条截走。只在注入前后短暂放宽命中
+/// 测试，结束后立即恢复，因此不影响用户手动操作输入条。
+struct OwnWindowsPassthrough {
+    owns_lock: bool,
+    #[cfg(windows)]
+    windows: Vec<(windows_sys::Win32::Foundation::HWND, isize, bool)>,
+    #[cfg(target_os = "linux")]
+    x11: Option<X11Passthrough>,
+}
+
+#[cfg(target_os = "linux")]
+struct X11Passthrough {
+    xlib: x11_dl::xlib::Xlib,
+    fixes: x11_dl::xfixes::Xlib,
+    display: *mut x11_dl::xlib::Display,
+    region: x11_dl::xfixes::XserverRegion,
+    windows: Vec<x11_dl::xlib::Window>,
+}
+
+impl OwnWindowsPassthrough {
+    fn none() -> Self {
+        Self {
+            owns_lock: false,
+            #[cfg(windows)]
+            windows: Vec::new(),
+            #[cfg(target_os = "linux")]
+            x11: None,
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+impl OwnWindowsPassthrough {
+    fn at(_x: i32, _y: i32) -> Self {
+        Self::none()
+    }
+}
+
+#[cfg(windows)]
+impl OwnWindowsPassthrough {
+    fn at(x: i32, y: i32) -> Self {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            SetLayeredWindowAttributes, SetWindowPos, LWA_ALPHA, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED,
+            WS_EX_TRANSPARENT,
+        };
+        if OWN_PASSTHROUGH_ACTIVE.with(|flag| flag.get()) {
+            return Self::none();
+        }
+        struct Context {
+            pid: u32,
+            x: i32,
+            y: i32,
+            hits: Vec<HWND>,
+        }
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let context = &mut *(lparam as *mut Context);
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != context.pid {
+                return 1;
+            }
+            let mut rect = std::mem::zeroed::<RECT>();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return 1;
+            }
+            if context.x < rect.left
+                || context.x >= rect.right
+                || context.y < rect.top
+                || context.y >= rect.bottom
+            {
+                return 1;
+            }
+            // 已经是穿透窗口（Dive HUD）就不用再改。
+            if win32_ex_style(hwnd) & WS_EX_TRANSPARENT as isize != 0 {
+                return 1;
+            }
+            context.hits.push(hwnd);
+            1
+        }
+        let mut context = Context {
+            pid: unsafe { GetCurrentProcessId() },
+            x,
+            y,
+            hits: Vec::new(),
+        };
+        unsafe {
+            EnumWindows(Some(collect), &mut context as *mut Context as LPARAM);
+        }
+        if context.hits.is_empty() {
+            return Self::none();
+        }
+        let mut windows = Vec::with_capacity(context.hits.len());
+        for hwnd in context.hits {
+            unsafe {
+                let old = win32_ex_style(hwnd);
+                let was_layered = old & WS_EX_LAYERED as isize != 0;
+                win32_set_ex_style(
+                    hwnd,
+                    old | WS_EX_TRANSPARENT as isize | WS_EX_LAYERED as isize,
+                );
+                // 从非 layered 切到 layered 后必须显式给 alpha=255，
+                // 否则窗口会因为默认全透明而看不到。
+                if !was_layered {
+                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                }
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                windows.push((hwnd, old, was_layered));
+            }
+        }
+        OWN_PASSTHROUGH_ACTIVE.with(|flag| flag.set(true));
+        Self {
+            owns_lock: true,
+            windows,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OwnWindowsPassthrough {
+    fn drop(&mut self) {
+        if !self.owns_lock {
+            return;
+        }
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+        for &(hwnd, old, _was_layered) in &self.windows {
+            unsafe {
+                win32_set_ex_style(hwnd, old);
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+        OWN_PASSTHROUGH_ACTIVE.with(|flag| flag.set(false));
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl OwnWindowsPassthrough {
+    fn at(x: i32, y: i32) -> Self {
+        if OWN_PASSTHROUGH_ACTIVE.with(|flag| flag.get()) {
+            return Self::none();
+        }
+        let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+            return Self::none();
+        };
+        let Ok(fixes) = x11_dl::xfixes::Xlib::open() else {
+            return Self::none();
+        };
+        unsafe {
+            let display = (xlib.XOpenDisplay)(std::ptr::null());
+            if display.is_null() {
+                return Self::none();
+            }
+            let screen = (xlib.XDefaultScreen)(display);
+            let root = (xlib.XRootWindow)(display, screen);
+            let pid_atom = (xlib.XInternAtom)(
+                display,
+                b"_NET_WM_PID\0".as_ptr() as *const std::ffi::c_char,
+                0,
+            );
+            if pid_atom == 0 {
+                (xlib.XCloseDisplay)(display);
+                return Self::none();
+            }
+            let pid = std::process::id() as std::ffi::c_ulong;
+            let mut windows: Vec<x11_dl::xlib::Window> = Vec::new();
+            let mut root_return = 0 as x11_dl::xlib::Window;
+            let mut parent_return = 0 as x11_dl::xlib::Window;
+            let mut children: *mut x11_dl::xlib::Window = std::ptr::null_mut();
+            let mut child_count = 0u32;
+            if (xlib.XQueryTree)(
+                display,
+                root,
+                &mut root_return,
+                &mut parent_return,
+                &mut children,
+                &mut child_count,
+            ) != 0
+                && !children.is_null()
+            {
+                for index in 0..child_count as usize {
+                    let top = *children.add(index);
+                    let mut attributes: x11_dl::xlib::XWindowAttributes = std::mem::zeroed();
+                    if (xlib.XGetWindowAttributes)(display, top, &mut attributes) == 0
+                        || attributes.map_state != x11_dl::xlib::IsViewable
+                        || attributes.width <= 0
+                        || attributes.height <= 0
+                    {
+                        continue;
+                    }
+                    let mut top_x = 0i32;
+                    let mut top_y = 0i32;
+                    let mut child = 0 as x11_dl::xlib::Window;
+                    if (xlib.XTranslateCoordinates)(
+                        display,
+                        top,
+                        root,
+                        0,
+                        0,
+                        &mut top_x,
+                        &mut top_y,
+                        &mut child,
+                    ) == 0
+                    {
+                        continue;
+                    }
+                    let mut clients = Vec::new();
+                    collect_own_x11_windows(
+                        &xlib, display, top, root, pid, pid_atom, 0, &mut clients,
+                    );
+                    for (window, rect) in clients {
+                        if x >= rect.x
+                            && x < rect.x + rect.width
+                            && y >= rect.y
+                            && y < rect.y + rect.height
+                        {
+                            windows.push(window);
+                        }
+                    }
+                }
+                (xlib.XFree)(children as *mut std::ffi::c_void);
+            }
+            if windows.is_empty() {
+                (xlib.XCloseDisplay)(display);
+                return Self::none();
+            }
+            let region = (fixes.XFixesCreateRegion)(display, std::ptr::null_mut(), 0);
+            if region == 0 {
+                (xlib.XCloseDisplay)(display);
+                return Self::none();
+            }
+            for &window in &windows {
+                // XFixes ShapeInput = 2：置为空输入区域即点击穿透。
+                (fixes.XFixesSetWindowShapeRegion)(display, window, 2, 0, 0, region);
+            }
+            (xlib.XFlush)(display);
+            OWN_PASSTHROUGH_ACTIVE.with(|flag| flag.set(true));
+            Self {
+                owns_lock: true,
+                x11: Some(X11Passthrough {
+                    xlib,
+                    fixes,
+                    display,
+                    region,
+                    windows,
+                }),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for OwnWindowsPassthrough {
+    fn drop(&mut self) {
+        if !self.owns_lock {
+            return;
+        }
+        if let Some(state) = self.x11.as_ref() {
+            unsafe {
+                for &window in &state.windows {
+                    // region 传 0 恢复默认的整窗输入区域。
+                    (state.fixes.XFixesSetWindowShapeRegion)(state.display, window, 2, 0, 0, 0);
+                }
+                (state.xlib.XFlush)(state.display);
+                (state.fixes.XFixesDestroyRegion)(state.display, state.region);
+                (state.xlib.XCloseDisplay)(state.display);
+            }
+        }
+        OWN_PASSTHROUGH_ACTIVE.with(|flag| flag.set(false));
+    }
+}
+
 pub(crate) fn mouse_click(button: MouseButton, x: i32, y: i32) -> Result<()> {
+    let _passthrough = OwnWindowsPassthrough::at(x, y);
     mouse_down(button, x, y)?;
     mouse_up(button, x, y)?;
     Ok(())
 }
 
 pub(crate) fn mouse_double_click(button: MouseButton, x: i32, y: i32) -> Result<()> {
+    let _passthrough = OwnWindowsPassthrough::at(x, y);
     mouse_click(button, x, y)?;
     std::thread::sleep(std::time::Duration::from_millis(80));
     mouse_click(button, x, y)?;
@@ -2698,6 +3091,7 @@ pub(crate) fn mouse_double_click(button: MouseButton, x: i32, y: i32) -> Result<
 }
 
 pub(crate) fn mouse_down(button: MouseButton, x: i32, y: i32) -> Result<()> {
+    let _passthrough = OwnWindowsPassthrough::at(x, y);
     set_cursor_pos(x, y)?;
     match button {
         MouseButton::Left => send_mouse_event(MouseEvent::LeftDown),
@@ -2707,6 +3101,7 @@ pub(crate) fn mouse_down(button: MouseButton, x: i32, y: i32) -> Result<()> {
 }
 
 pub(crate) fn mouse_up(button: MouseButton, x: i32, y: i32) -> Result<()> {
+    let _passthrough = OwnWindowsPassthrough::at(x, y);
     set_cursor_pos(x, y)?;
     match button {
         MouseButton::Left => send_mouse_event(MouseEvent::LeftUp),
@@ -2716,6 +3111,7 @@ pub(crate) fn mouse_up(button: MouseButton, x: i32, y: i32) -> Result<()> {
 }
 
 pub(crate) fn mouse_scroll(x: i32, y: i32, steps: i32) -> Result<()> {
+    let _passthrough = OwnWindowsPassthrough::at(x, y);
     set_cursor_pos(x, y)?;
     send_mouse_wheel(steps)
 }
@@ -4193,6 +4589,27 @@ mod tests {
         assert_eq!(fit_normalized_size(-8, 600, 1000, 1000), (1000, 1000));
     }
 
+    /// 1080p 桌面使用截图原生像素即坐标（1:1），大屏才等比缩小，小屏不放大；
+    /// 坐标映射必须在首尾像素上精确对齐，避免 24px 小图标累积偏移。
+    #[test]
+    fn native_desktop_pixels_stay_one_to_one_with_coordinates() {
+        assert_eq!(fit_normalized_size(1920, 1080, 1920, 1080), (1920, 1080));
+        assert_eq!(fit_normalized_size(3840, 2160, 1920, 1080), (1920, 1080));
+        assert_eq!(fit_normalized_size(1366, 768, 1920, 1080), (1366, 768));
+        assert_eq!(fit_normalized_size(800, 600, 1920, 1080), (800, 600));
+
+        // 1920x1080 屏幕原生截图：像素坐标原样落到屏幕。
+        for value in [0, 1, 500, 1919] {
+            assert_eq!(map_coord(value, 1919, 1919), value);
+        }
+        // 4K 缩到 1920x1080 后，首尾像素仍精确映射到 3840x2160 屏幕两端。
+        assert_eq!(map_coord(0, 1919, 3839), 0);
+        assert_eq!(map_coord(1919, 1919, 3839), 3839);
+        // 超界输入钳到屏幕边缘，不会产生越界点击。
+        assert_eq!(map_coord(9999, 1919, 1919), 1919);
+        assert_eq!(map_coord(-5, 1919, 1919), 0);
+    }
+
     /// 持久化到用户目录的截图同样要有界，否则一次会话里每个动作都会
     /// 留一张约 150 KB 的副本，越用越多。
     #[test]
@@ -4219,7 +4636,7 @@ mod tests {
     }
 
     /// 生产默认值（config 的 norm_width/norm_height 缺省）用于真机校验。
-    const DEFAULT_NORM_WIDTH_FOR_TEST: i32 = 1280;
+    const DEFAULT_NORM_WIDTH_FOR_TEST: i32 = 1920;
 
     /// 真机校验：截图的实际像素尺寸必须等于按屏幕长宽比推导出的归一化尺寸，
     /// 而不是被拉伸成正方形。

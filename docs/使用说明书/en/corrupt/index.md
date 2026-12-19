@@ -1,0 +1,70 @@
+---
+title: Corrupt mode
+nav_title: Overview
+summary: Use the floating bar, voice and desktop tools for fast computer tasks. Configure the brain planner and speech recognition models first, then enable the mode and start the bar.
+updated_at: 2026-12-19
+---
+
+# Corrupt mode
+
+Corrupt mode is the experimental quick desktop entry in wunder Desktop. A floating bar stays at the top of the screen: speak or type one instruction, and the model operates the computer through desktop control, desktop plan, GUI locator and click-loop tools. It uses a small standalone prompt and does not load main-chat skills, long-term memory, workspace rules or goals, and it turns reasoning off for single tasks to shorten response time.
+
+The entry point currently lives in wunder Desktop. wunder Android and wunder Cloud share the same help manual, so all three forms can read this section; starting the bar, running tasks and stopping Corrupt mode happen in Desktop. Configuration is stored under `tools.automation` in `wunder.yaml` and shared by Desktop and CLI. The CLI can run the same local self-test with `wunder-cli dive-bench`.
+
+## Where to open it
+
+Open **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, the runtime log and a collapsed advanced section.
+
+<figure class="docs-preview-hero">
+  <img src="/docs/images/guide-desktop-corrupt-settings.png" alt="Corrupt settings in Desktop: Enable Corrupt mode is on, brain planner is set to the sample model and speech recognition is set to the sample ASR model">
+  <figcaption><strong>Corrupt settings</strong>: choose brain and speech first, then turn on <strong>Enable Corrupt mode</strong>. When the status reads ready, start the input bar.</figcaption>
+</figure>
+
+## Configure the brain planner model
+
+The brain understands the instruction, plans steps and decides which desktop tool to call next. It must be an available language model, and it must declare vision support to read screenshots.
+
+1. Open **Settings → Models** and click **Add model**.
+2. Set **Model type** to **Language model**, fill in the configuration name, provider preset, model name, service URL and API key, then click **Save**.
+3. Expand **Advanced settings** and make sure **Supports vision** is on. Save, then click **Default** if this model should be the default.
+4. Return to **Settings → Corrupt** and choose the saved model under **brain · planner model** in **Role routing**, or keep **Inherit current thread model**. Changes save automatically.
+
+<figure class="docs-preview-hero">
+  <img src="/docs/images/guide-desktop-model-setup.png" alt="Desktop model settings: model type is language model, with provider preset, model name, service URL and API key fields">
+  <figcaption><strong>Language model configuration</strong>: brain uses the enabled language model saved here. Turn on <strong>Supports vision</strong> under advanced settings when the model must read the screen.</figcaption>
+</figure>
+
+If sending an instruction reports that the default model does not declare vision support, switch to a vision-capable language model or enable **Supports vision** in model settings. When the brain model is deleted or becomes unavailable, the mode falls back to the current thread model.
+
+## Configure the speech recognition model
+
+Speech turns microphone recordings into text. It is separate from brain: changing the planner to a stronger language model does not configure speech recognition, and the reverse is also true.
+
+<figure class="docs-preview-hero">
+  <img src="/docs/images/guide-desktop-corrupt-asr-model.png" alt="Speech recognition model in Desktop model settings: model type is speech recognition, provider preset is whisper_cpp, model name is whisper-large-v3 and the service URL points to a local endpoint">
+  <figcaption><strong>Speech recognition model</strong>: choose the <strong>Speech recognition</strong> model type and fill in the provider preset, model name and service URL. A saved model appears in the Corrupt speech list.</figcaption>
+</figure>
+
+1. Open **Settings → Models** and click **Add model**.
+2. Set **Model type** to **Speech recognition**. The provider list is filtered to ASR presets such as `whisper_cpp`, `gufo` or `vllm_omni`; choose the one matching the service and fill in the model name, service URL and API key when needed.
+3. Click **Save**. Click **Default** if **Auto (default ASR)** should pick this model.
+4. Return to **Settings → Corrupt** and choose under **speech · speech recognition model** in **Role routing**:
+   - **Auto (default ASR)**: use the default speech recognition model from **Settings → Models**.
+   - **Specific model**: use only this ASR configuration in Corrupt mode.
+   - **Disable voice**: turn off the microphone entry; keyboard instructions still work.
+
+When no usable speech recognition model is configured, clicking the microphone asks you to add one in **Settings → Models**. To read replies aloud, also add a speech synthesis model in **Settings → Models**, set it as default, and turn on **Speak replies aloud** under interaction and confirmation.
+
+## Role routing and guardrails
+
+**Role routing** splits Corrupt mode into jobs:
+
+- **brain**: planner model, chooses steps and tool calls. It can inherit the current thread model or use a configured language model.
+- **speech**: speech recognition model, transcribes recordings. It can use the default ASR automatically, use a specific ASR configuration, or disable voice.
+- **decide**: local rules that choose the confirmation mode for desktop actions:
+  - `standard · local rules, confirm risky steps`: the default. Ordinary clicks run directly; risky actions such as sending, deleting, paying or submitting ask first.
+  - `confirm_all · confirm every step`: every desktop action asks first.
+  - `dry_run · plan only, never act`: generates a plan without moving the pointer or clicking.
+- **motor / verify**: optional GUI locator and verification endpoints under **Advanced settings**. When blank, brain supplies coordinates directly; when configured, desktop locate, click loops and text verification become available.
+
+Execution limits, plan steps, click-loop duration and the local self-test live under **Advanced settings** at the bottom of the page. The self-test only captures frames, checks change frames and OS predicates, never moves the mouse or clicks, and writes its report to `dive-bench` in the user directory.

@@ -61,64 +61,80 @@ fn start_isolated() -> Result<NativeDesktop, Box<dyn std::error::Error>> {
 fn preferences_validate_and_persist() {
     let _serial = serial();
     let runtime = start_isolated().expect("isolated runtime");
-    // 首次启动没有 update_source 字段：默认走 GitHub 源，不要求先登录云端。
-    assert_eq!(
-        runtime
-            .get_desktop_settings()
-            .expect("fresh settings")
-            .update_source,
-        "github"
-    );
+    // 首次启动没有 update_source / close_action / tray_notice_enabled 字段：
+    // 默认走 GitHub 源、关闭窗口最小化到托盘、显示驻留提示。
+    let fresh = runtime.get_desktop_settings().expect("fresh settings");
+    assert_eq!(fresh.update_source, "github");
+    assert_eq!(fresh.close_action, "tray");
+    assert!(fresh.tray_notice_enabled);
+    assert!(!fresh.autostart_enabled, "autostart must default to off");
     assert!(
         runtime
-            .save_preferences("dark", "enter", 14, "cloud")
+            .save_preferences("dark", "enter", 14, "cloud", "tray")
             .is_err(),
         "unknown theme"
     );
     assert!(
         runtime
-            .save_preferences("light", "space", 14, "cloud")
+            .save_preferences("light", "space", 14, "cloud", "tray")
             .is_err(),
         "unknown send key"
     );
     assert!(
         runtime
-            .save_preferences("light", "enter", 9, "cloud")
+            .save_preferences("light", "enter", 9, "cloud", "tray")
             .is_err(),
         "font size out of range"
     );
     let settings = runtime
-        .save_preferences("mountain", "none", 18, "github")
+        .save_preferences("mountain", "none", 18, "github", "exit")
         .expect("save");
     assert_eq!(settings.theme, "mountain");
     assert_eq!(settings.send_key, "none");
     assert_eq!(settings.font_size, 18);
     assert_eq!(settings.update_source, "github");
+    assert_eq!(settings.close_action, "exit");
     // The 桌面版 theme card writes these four ids; a rejected save leaves the
     // accent applied live but lost on the next start.
     for theme in ["terracotta", "forest", "mountain", "deep-sea"] {
         let saved = runtime
-            .save_preferences(theme, "none", 18, "cloud")
+            .save_preferences(theme, "none", 18, "cloud", "tray")
             .unwrap_or_else(|error| panic!("save {theme}: {error}"));
         assert_eq!(saved.theme, theme);
-        assert_eq!(runtime.get_desktop_settings().expect("reload").theme, theme);
+        let reloaded = runtime.get_desktop_settings().expect("reload");
+        assert_eq!(reloaded.theme, theme);
+        assert_eq!(reloaded.close_action, "tray");
     }
     let reloaded = runtime.get_desktop_settings().expect("reload");
     assert_eq!(reloaded.send_key, "none");
     assert_eq!(reloaded.font_size, 18);
     assert_eq!(reloaded.update_source, "cloud", "last save wins");
-    // Unknown values normalize to the default GitHub source instead of
-    // poisoning the settings file.
+    // Unknown values normalize to their defaults instead of poisoning the
+    // settings file.
     runtime
-        .save_preferences("deep-sea", "enter", 14, "  ")
-        .expect("blank source save");
-    assert_eq!(
-        runtime
-            .get_desktop_settings()
-            .expect("reload")
-            .update_source,
-        "github"
-    );
+        .save_preferences("deep-sea", "enter", 14, "  ", "  ")
+        .expect("blank source and close action save");
+    let normalized = runtime.get_desktop_settings().expect("reload");
+    assert_eq!(normalized.update_source, "github");
+    assert_eq!(normalized.close_action, "tray");
+    // The notice checkbox toggles only its own flag; later preference saves
+    // must preserve it.
+    runtime
+        .set_tray_notice_enabled(false)
+        .expect("disable tray notice");
+    runtime
+        .save_preferences("mountain", "enter", 16, "github", "exit")
+        .expect("save unrelated preferences");
+    let after = runtime.get_desktop_settings().expect("reload");
+    assert!(!after.tray_notice_enabled);
+    assert_eq!(after.close_action, "exit");
+    runtime
+        .set_tray_notice_enabled(true)
+        .expect("re-enable tray notice");
+    assert!(runtime
+        .get_desktop_settings()
+        .expect("reload")
+        .tray_notice_enabled);
 }
 
 #[test]
@@ -133,7 +149,7 @@ fn last_open_session_survives_preference_writes() {
         Some(second.id.as_str())
     );
     runtime
-        .save_preferences("mountain", "enter", 16, "github")
+        .save_preferences("mountain", "enter", 16, "github", "tray")
         .expect("save unrelated preferences");
     assert_eq!(
         runtime.last_open_session().as_deref(),

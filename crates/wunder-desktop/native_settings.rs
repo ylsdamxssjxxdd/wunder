@@ -78,6 +78,12 @@ pub struct DesktopSettings {
     pub font_size: i32,
     /// `cloud` (default) or `github`; empty persisted values read as `cloud`.
     pub update_source: String,
+    /// Main-window close behavior: `tray` (default) or `exit`.
+    pub close_action: String,
+    /// Whether the post-minimize tray notice is shown.
+    pub tray_notice_enabled: bool,
+    /// Whether the app is registered to start at user login.
+    pub autostart_enabled: bool,
     pub python_path: String,
     pub git_path: String,
     pub rg_path: String,
@@ -109,7 +115,6 @@ pub struct AutomationSettings {
     pub full_duplex: bool,
     pub voice_reply: bool,
     pub pause_on_user_input: bool,
-    pub hide_bar_while_running: bool,
     pub max_model_calls: usize,
     pub max_plan_steps: usize,
     pub step_settle_ms: u64,
@@ -136,7 +141,6 @@ pub struct AutomationEdit<'a> {
     pub full_duplex: bool,
     pub voice_reply: bool,
     pub pause_on_user_input: bool,
-    pub hide_bar_while_running: bool,
     pub max_model_calls: &'a str,
     pub max_plan_steps: &'a str,
     pub step_settle_ms: &'a str,
@@ -366,14 +370,16 @@ impl NativeDesktop {
         save_desktop_settings(&self.desktop.settings_path, &settings)
     }
 
-    /// Persisted UI preferences: accent palette, composer send key and chat
-    /// font size. The Slint shell renders every accepted value live.
+    /// Persisted UI preferences: accent palette, composer send key, chat font
+    /// size, update source and window-close behavior. The Slint shell renders
+    /// every accepted value live.
     pub fn save_preferences(
         &self,
         theme: &str,
         send_key: &str,
         font_size: i32,
         update_source: &str,
+        close_action: &str,
     ) -> Result<DesktopSettings> {
         let theme = theme.trim();
         // A profile saved before the neutral base stopped following the theme
@@ -402,6 +408,11 @@ impl NativeDesktop {
             "cloud" => "cloud",
             _ => "github",
         };
+        // 未知值按默认的最小化到托盘处理，避免配置被异常值卡死。
+        let close_action = match close_action.trim() {
+            "exit" => "exit",
+            _ => "tray",
+        };
         let _guard = self
             .settings_lock
             .lock()
@@ -411,10 +422,54 @@ impl NativeDesktop {
         settings.send_key = send_key.to_string();
         settings.font_size = font_size;
         settings.update_source = update_source.to_string();
+        settings.close_action = close_action.to_string();
         settings.updated_at = super::now_ts();
         save_desktop_settings(&self.desktop.settings_path, &settings)?;
         // Release the settings lock before re-reading through the façade:
         // get_desktop_settings takes the same non-reentrant mutex.
+        drop(_guard);
+        self.get_desktop_settings()
+    }
+
+    /// Persist whether the post-minimize tray notice is shown. The notice
+    /// itself toggles this flag, so it stays separate from the settings-page
+    /// preferences and never overwrites unrelated fields.
+    pub fn set_tray_notice_enabled(&self, enabled: bool) -> Result<()> {
+        let _guard = self
+            .settings_lock
+            .lock()
+            .map_err(|_| anyhow!("配置锁不可用"))?;
+        let mut settings = load_desktop_settings(&self.desktop.settings_path)?;
+        if settings.tray_notice_enabled == enabled {
+            return Ok(());
+        }
+        settings.tray_notice_enabled = enabled;
+        settings.updated_at = super::now_ts();
+        save_desktop_settings(&self.desktop.settings_path, &settings)
+    }
+
+    /// Toggle the per-user login autostart entry and persist the preference.
+    /// The OS entry is applied first; if writing it fails the settings file is
+    /// left unchanged, and a later settings-save failure rolls the OS entry
+    /// back to its previous state.
+    pub fn set_autostart_enabled(&self, enabled: bool) -> Result<DesktopSettings> {
+        let _guard = self
+            .settings_lock
+            .lock()
+            .map_err(|_| anyhow!("配置锁不可用"))?;
+        let mut settings = load_desktop_settings(&self.desktop.settings_path)?;
+        let previous = settings.autostart_enabled;
+        // Always apply, so enabling also refreshes the executable path after a
+        // move and disabling cleans up a stale entry.
+        crate::autostart::set_enabled(enabled)?;
+        if previous != enabled {
+            settings.autostart_enabled = enabled;
+            settings.updated_at = super::now_ts();
+            if let Err(error) = save_desktop_settings(&self.desktop.settings_path, &settings) {
+                let _ = crate::autostart::set_enabled(previous);
+                return Err(error);
+            }
+        }
         drop(_guard);
         self.get_desktop_settings()
     }
@@ -1172,7 +1227,6 @@ impl NativeDesktop {
             automation.full_duplex = edit.full_duplex;
             automation.voice_reply = edit.voice_reply;
             automation.pause_on_user_input = edit.pause_on_user_input;
-            automation.hide_bar_while_running = edit.hide_bar_while_running;
             automation.max_model_calls = max_model_calls;
             automation.max_plan_steps = max_plan_steps;
             automation.step_settle_ms = step_settle_ms;
@@ -1193,6 +1247,15 @@ impl NativeDesktop {
             }
             automation.watch_max_ms = watch_max_ms;
             automation.watch_max_clicks = watch_max_clicks;
+            Ok(())
+        })
+    }
+
+    /// 只切换堕落模式总开关，保留其余自动化配置。退出输入条时用它把
+    /// `automation.enabled` 持久化关掉，不拿设置页草稿覆盖已存内容。
+    pub fn set_automation_enabled(&self, enabled: bool) -> Result<DesktopSettings> {
+        self.update_settings(|config, _settings| {
+            config.tools.automation.enabled = enabled;
             Ok(())
         })
     }
@@ -1832,6 +1895,13 @@ fn project(
             // 空值（老设置文件、首次启动）走默认的 GitHub 源。
             _ => "github".to_string(),
         },
+        close_action: match persisted.close_action.trim() {
+            "exit" => "exit".to_string(),
+            // 空值或未知值走默认的最小化到托盘。
+            _ => "tray".to_string(),
+        },
+        tray_notice_enabled: persisted.tray_notice_enabled,
+        autostart_enabled: persisted.autostart_enabled,
         python_path: persisted.python_path.clone(),
         git_path: persisted.git_path.clone(),
         rg_path: persisted.rg_path.clone(),
@@ -1866,7 +1936,6 @@ fn project_automation(config: &wunder_server::config::AutomationConfig) -> Autom
         full_duplex: config.full_duplex,
         voice_reply: config.voice_reply,
         pause_on_user_input: config.pause_on_user_input,
-        hide_bar_while_running: config.hide_bar_while_running,
         max_model_calls: config.max_model_calls,
         max_plan_steps: config.max_plan_steps,
         step_settle_ms: config.step_settle_ms,

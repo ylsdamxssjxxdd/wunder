@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Start, run and stop | 使用说明书</title>
+  <meta name="description" content="Turn Corrupt mode on, show the input bar, run instructions, handle confirmations and interruptions, and exit cleanly.">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"en/corrupt/usage","language":"en","title":"Start, run and stop","summary":"Turn Corrupt mode on, show the input bar, run instructions, handle confirmations and interruptions, and exit cleanly.","updated_at":"2026-12-19","read_when":[],"source_docs":[],"tab":"Corrupt","group":"Basics","group_path":["Basics"],"url":"/docs/en/corrupt/usage/","headings":[{"id":"section-1","level":1,"text":"Start, run and stop"},{"id":"section-2","level":2,"text":"Enable Corrupt mode"},{"id":"section-3","level":2,"text":"Parts of the input bar"},{"id":"section-4","level":2,"text":"Send instructions and use voice"},{"id":"section-5","level":2,"text":"Confirmation, takeover and stopping a task"},{"id":"section-6","level":2,"text":"Exit Corrupt mode"},{"id":"section-7","level":2,"text":"Troubleshooting"}],"prev_slug":"en/corrupt/index","next_slug":null,"markdown":"# Start, run and stop\n\nEvery action in Corrupt mode revolves around the floating input bar. Finish the [brain and speech setup](/docs/en/corrupt/), then follow this order to start, use and exit.\n\n## Enable Corrupt mode\n\n1. Open **Settings → Corrupt** and confirm that **brain · planner model** and **speech · speech recognition model** are selected under **Role routing**.\n2. Set **Global hotkey** to the shortcut that shows the bar, for example `Ctrl+Shift+Space`. It must include a modifier key and saves when edited.\n3. Turn on **Enable Corrupt mode**. This registers the global hotkey, prepares the input bar and enables the desktop plan and locator tools; the status reads ready.\n4. Click **Start input bar**. The main window goes to the system tray, the bar appears centered at the top of the screen, the pointer becomes a crosshair and the locator overlay appears. The first minimize shows a tray hint with a **Do not show again** checkbox.\n\nYou can also skip the settings button: after enabling the mode, use the global hotkey to show or hide the bar, or choose **Corrupt** from the tray context menu. If the hotkey is unavailable, the settings status shows why and **Start input bar** still works.\n\n## Parts of the input bar\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-corrupt-bar.png?v=f467bc250fdb\" alt=\"Corrupt floating input bar: drag dots on the left, instruction field, microphone, send, collapse arrow and exit button\">\n  <figcaption><strong>Input bar<\/strong>: drag the dots to move it; type or dictate into the field; the controls on the right are voice, send, stop, hide and exit.<\/figcaption>\n<\/figure>\n\n- **Drag dots**: hold the two-column three-dot handle to move the bar. It remembers where you put it instead of always snapping back to top center.\n- **Instruction field**: type or paste what to do, then press Enter or click Send. The field is single-line, and each message is one instruction.\n- **Microphone**: with full-duplex enabled, click to pause or resume continuous listening. With full-duplex off, click to start recording and click again to stop and transcribe.\n- **Send**: submits the field to the Corrupt thread. When full-duplex is on and a task is running, a new instruction cancels the current turn and switches immediately.\n- **Stop**: a red square appears while running, listening or transcribing. Click it to stop the current task and return to idle.\n- **Down arrow**: hides the bar only. The mode, hotkey and model settings stay active; press the hotkey to bring the bar back.\n- **X**: exits Corrupt mode, turns off the master switch and unregisters the hotkey. See the exit flow below.\n\n## Send instructions and use voice\n\nTyped instructions suit precise actions, for example “maximize the current window, move the pointer to the search field and type sample text, but do not press Enter yet.” The model reads the latest screenshot and clicks at real screenshot coordinates; multi-step actions on one screen are batched into a desktop plan.\n\nVoice input needs a usable speech model:\n\n- **Full-duplex voice (on by default)**: listens continuously while the bar is visible. Speaking during a running task or a spoken reply interrupts it and switches to the new instruction. Click the microphone to pause listening and release the recording device; click again to resume.\n- **Half-duplex voice**: click the microphone to record and click again to stop and transcribe. With **Submit voice input automatically** on, non-empty transcripts are sent as instructions immediately; with it off, the text returns to the field for editing before sending.\n- **Speak replies aloud**: when enabled, the default text-to-speech model from **Settings → Models** reads the final reply aloud. Without a TTS model, nothing is spoken.\n\n## Confirmation, takeover and stopping a task\n\n- **Risk confirmation**: the default `standard` mode shows a confirmation area for sending, deleting, paying, submitting and other risky actions, with **Allow once**, **Allow for session** and **Skip**. `confirm_all` asks for every desktop action; `dry_run` only plans and performs no mouse or keyboard action.\n- **Stop the current task**: click the red stop button on the bar, or press `Esc` twice within 700 milliseconds. A single `Esc` clears the draft and records a key press without stopping the task.\n- **Manual takeover**: with **Pause on manual input** on, real manual mouse or keyboard input stops running plans and click loops so they do not fight the user for the desktop.\n- **Execution limits**: **Max model calls per instruction**, **Max steps per plan**, **Click loop max duration** and **Click loop max clicks** under advanced settings bound each instruction. Defaults are 40 calls, 12 steps, 30000 ms and 300 clicks. Reaching a limit stops further execution.\n- **Results and logs**: the bar does not show long replies. Progress and results go to **Settings → Corrupt → Runtime log**. The log lists recent instructions, tool calls, model output, status and errors, keeps the latest 200 entries, and has a **Clear log** button.\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-corrupt-log.png?v=429126a1e88d\" alt=\"Runtime log and advanced settings at the bottom of Corrupt settings in Desktop, with an empty-log hint to start the bar and send an instruction\">\n  <figcaption><strong>Runtime log and advanced settings<\/strong>: check the log for sent instructions, tool calls and blocked confirmations; execution limits, locator, verification and self-test live under advanced settings.<\/figcaption>\n<\/figure>\n\n## Exit Corrupt mode\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-corrupt-exit.png?v=677115e97725\" alt=\"Corrupt settings after clicking the bar exit button: Enable Corrupt mode is off, status is not running and Start input bar is disabled\">\n  <figcaption><strong>After exit<\/strong>: the master switch is off, status returns to not running and the hotkey is unregistered. Role routing and other settings stay, so the next run only needs the switch on again.<\/figcaption>\n<\/figure>\n\n1. Click **X** at the far right of the bar, or show the bar again with the hotkey and click X.\n2. Exiting immediately stops the running task and voice listening, closes the bar, unregisters the global hotkey, turns off **Enable Corrupt mode** and brings the main window back from the tray.\n3. Settings show the switch off, status **Not running** and **Start input bar** disabled. Model choices, hotkey, interaction and execution limits are kept.\n4. Next time, turn on the master switch and use the hotkey or **Start input bar**.\n\n## Troubleshooting\n\n- **Clicking the microphone says no speech recognition model is configured**: add a **Speech recognition** model in **Settings → Models**, then select it under speech in **Settings → Corrupt → Role routing** or make it the default ASR.\n- **Sending reports the default model does not declare vision support**: the brain language model has no vision support. Switch to a vision-capable model or enable **Supports vision** in advanced model settings.\n- **The global hotkey does nothing**: make sure it includes a modifier and is not taken by another app, or use **Start input bar** and the tray menu.\n- **The input bar disappears**: press the global hotkey or choose **Corrupt** from the tray menu. If you clicked X, the master switch is off; turn it on again in **Settings → Corrupt**.\n- **A task stops midway**: check whether manual mouse or keyboard input triggered the pause, whether an execution or step limit was reached, or inspect errors and confirmation entries in the runtime log.\n","source_path":"使用说明书/en/corrupt/usage.md"}</script>
+</body>
+</html>

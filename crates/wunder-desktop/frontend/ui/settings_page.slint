@@ -1,5 +1,6 @@
 import { I18n } from "i18n.slint";
-import { Theme, ToolCard, ModelCard, ProfileCard, FileCard, WorkspaceFileRow, CronCard, CronRunCard, ChannelCatalogCard, ChannelAccountCard, ChannelBindingCard, ChannelLogCard, LocalBackupRow } from "theme.slint";
+import { Theme, DiveLogRow, ToolCard, ModelCard, ProfileCard, FileCard, WorkspaceFileRow, CronCard, CronRunCard, ChannelCatalogCard, ChannelAccountCard, ChannelBindingCard, ChannelLogCard, LocalBackupRow } from "theme.slint";
+import { DiveLogView } from "dive_log.slint";
 import { Action, FormField, MiddleHeader, PageState, PageStateKind, ThemeCheck, ThemeSwitch, ThemeSlider } from "components.slint";
 import { TextEditBase } from "textedit-base.slint";
 import { TextFieldActivation, TextFieldMenu } from "text_field.slint";
@@ -720,7 +721,6 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> automation-full-duplex: true;
     in-out property <bool> automation-voice-reply: false;
     in-out property <bool> automation-pause-on-user-input: true;
-    in-out property <bool> automation-hide-bar: true;
     in-out property <string> automation-max-model-calls: "40";
     in-out property <string> automation-max-plan-steps: "12";
     in-out property <string> automation-step-settle-ms: "120";
@@ -738,9 +738,12 @@ export component SettingsPage inherits Rectangle {
     in property <string> automation-status;
     in-out property <string> automation-bench-result;
     in property <bool> automation-bench-running: false;
+    in property <[DiveLogRow]> dive-logs;
+    private property <bool> automation-advanced-open: false;
     callback save-automation();
     callback run-dive-bench();
     callback start-dive();
+    callback clear-dive-logs();
     // ---- cloud account (§6.1) ----
     // Login state, quota snapshot and the drafts are wired two-way to the
     // shell; the native side owns every cloud call and pushes results back.
@@ -935,9 +938,12 @@ export component SettingsPage inherits Rectangle {
     callback refresh();
     callback save-runtime();
     callback save-preferences();
+    callback set-autostart(bool);
     in-out property <string> theme;
     in-out property <string> send-key;
     in-out property <float> font-size: 14;
+    in-out property <string> close-action: "tray";
+    in-out property <bool> autostart-enabled: false;
     in property <string> status;
     // Tab ids are stable labels, not list positions: 0 general, 13 account,
     // 1 models, 2 MCP, 15 skills, 3 agent, 4 companion, 5 scheduled tasks,
@@ -1607,55 +1613,75 @@ export component SettingsPage inherits Rectangle {
                             SettingRow { label: I18n.st_auto_voice_reply; note: I18n.st_auto_voice_reply_note;
                                 ThemeSwitch { checked <=> root.automation-voice-reply; toggled => { root.save-automation(); } }
                             }
-                            SettingRow { label: I18n.st_auto_pause_input; note: I18n.st_auto_pause_input_note;
+                            SettingRow { label: I18n.st_auto_pause_input; note: I18n.st_auto_pause_input_note; last: true;
                                 ThemeSwitch { checked <=> root.automation-pause-on-user-input; toggled => { root.save-automation(); } }
                             }
-                            SettingRow { label: I18n.st_auto_hide_bar; note: I18n.st_auto_hide_bar_note; last: true;
-                                ThemeSwitch { checked <=> root.automation-hide-bar; toggled => { root.save-automation(); } }
-                            }
                         }
                         SettingsCard {
-                            SettingsCardHeader { title: I18n.st_auto_exec_title; }
-                            HorizontalLayout { spacing: 10px;
-                                FormField { horizontal-stretch: 1; label: I18n.st_auto_max_calls; text <=> root.automation-max-model-calls; committed => { root.save-automation(); } }
-                                FormField { horizontal-stretch: 1; label: I18n.st_auto_max_plan_steps; text <=> root.automation-max-plan-steps; committed => { root.save-automation(); } }
-                                FormField { horizontal-stretch: 1; label: I18n.st_auto_step_settle; text <=> root.automation-step-settle-ms; committed => { root.save-automation(); } }
-                            }
-                            HorizontalLayout { spacing: 10px; padding-top: 12px;
-                                FormField { horizontal-stretch: 1; label: I18n.st_auto_watch_ms; text <=> root.automation-watch-max-ms; committed => { root.save-automation(); } }
-                                FormField { horizontal-stretch: 1; label: I18n.st_auto_watch_clicks; text <=> root.automation-watch-max-clicks; committed => { root.save-automation(); } }
+                            SettingsCardHeader { title: I18n.st_auto_log_title; subtitle: I18n.st_auto_log_note; }
+                            HorizontalLayout { height: 26px;
                                 Rectangle { horizontal-stretch: 1; }
+                                Action { width: 96px; height: 26px; label: I18n.st_auto_log_clear; show-label: true; enabled: root.dive-logs.length > 0; clicked => { root.clear-dive-logs(); } }
+                            }
+                            DiveLogView {
+                                rows: root.dive-logs;
+                                panel-height: 320px;
+                                empty-hint: I18n.st_auto_log_empty;
                             }
                         }
                         SettingsCard {
-                            SettingsCardHeader { title: I18n.st_auto_locator_title; subtitle: I18n.st_auto_locator_note; }
-                            HorizontalLayout { spacing: 10px;
-                                FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_url; placeholder: "http://127.0.0.1:8000/v1"; text <=> root.automation-locator-url; committed => { root.save-automation(); } }
-                                FormField { width: 200px; label: I18n.st_auto_locator_model; text <=> root.automation-locator-model; committed => { root.save-automation(); } }
-                            }
-                            HorizontalLayout { spacing: 10px; padding-top: 12px;
-                                FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_key; secret: true; placeholder: root.automation-locator-key-set ? I18n.st_auto_key_set : I18n.st_auto_key_unset; text <=> root.automation-locator-key-draft; committed => { root.save-automation(); } }
-                                FormField { width: 200px; label: I18n.st_auto_locator_timeout; text <=> root.automation-locator-timeout-ms; committed => { root.save-automation(); } }
+                            FormFoldHead {
+                                icon: @image-url("../assets/icons/fa-sliders.svg");
+                                title: I18n.st_auto_advanced;
+                                hint: I18n.st_auto_advanced_hint;
+                                open: root.automation-advanced-open;
+                                toggled => { root.automation-advanced-open = !root.automation-advanced-open; }
                             }
                         }
-                        SettingsCard {
-                            SettingsCardHeader { title: I18n.st_auto_ocr_title; subtitle: I18n.st_auto_ocr_note; }
-                            HorizontalLayout { spacing: 10px;
-                                FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_url; placeholder: "http://127.0.0.1:8000/v1"; text <=> root.automation-ocr-url; committed => { root.save-automation(); } }
-                                FormField { width: 200px; label: I18n.st_auto_locator_model; text <=> root.automation-ocr-model; committed => { root.save-automation(); } }
+                        if root.automation-advanced-open : VerticalLayout { spacing: 14px;
+                            SettingsCard {
+                                SettingsCardHeader { title: I18n.st_auto_exec_title; }
+                                HorizontalLayout { spacing: 10px;
+                                    FormField { horizontal-stretch: 1; label: I18n.st_auto_max_calls; text <=> root.automation-max-model-calls; committed => { root.save-automation(); } }
+                                    FormField { horizontal-stretch: 1; label: I18n.st_auto_max_plan_steps; text <=> root.automation-max-plan-steps; committed => { root.save-automation(); } }
+                                    FormField { horizontal-stretch: 1; label: I18n.st_auto_step_settle; text <=> root.automation-step-settle-ms; committed => { root.save-automation(); } }
+                                }
+                                HorizontalLayout { spacing: 10px; padding-top: 12px;
+                                    FormField { horizontal-stretch: 1; label: I18n.st_auto_watch_ms; text <=> root.automation-watch-max-ms; committed => { root.save-automation(); } }
+                                    FormField { horizontal-stretch: 1; label: I18n.st_auto_watch_clicks; text <=> root.automation-watch-max-clicks; committed => { root.save-automation(); } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
                             }
-                            FormField { label: I18n.st_auto_locator_key; secret: true; placeholder: root.automation-ocr-key-set ? I18n.st_auto_key_set : I18n.st_auto_key_unset; text <=> root.automation-ocr-key-draft; committed => { root.save-automation(); } }
-                        }
-                        SettingsCard {
-                            SettingsCardHeader { title: I18n.st_auto_bench_title; subtitle: I18n.st_auto_bench_note; }
-                            SettingRow { label: I18n.st_auto_bench_status; note: root.automation-bench-running ? I18n.st_auto_bench_running : (root.automation-bench-result == "" ? I18n.st_auto_bench_idle : ""); last: true;
-                                Action { width: 140px; height: 34px; label: I18n.st_auto_bench_run; show-label: true; primary: true; enabled: !root.automation-bench-running; clicked => { root.run-dive-bench(); } }
+                            SettingsCard {
+                                SettingsCardHeader { title: I18n.st_auto_locator_title; subtitle: I18n.st_auto_locator_note; }
+                                HorizontalLayout { spacing: 10px;
+                                    FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_url; placeholder: "http://127.0.0.1:8000/v1"; text <=> root.automation-locator-url; committed => { root.save-automation(); } }
+                                    FormField { width: 200px; label: I18n.st_auto_locator_model; text <=> root.automation-locator-model; committed => { root.save-automation(); } }
+                                }
+                                HorizontalLayout { spacing: 10px; padding-top: 12px;
+                                    FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_key; secret: true; placeholder: root.automation-locator-key-set ? I18n.st_auto_key_set : I18n.st_auto_key_unset; text <=> root.automation-locator-key-draft; committed => { root.save-automation(); } }
+                                    FormField { width: 200px; label: I18n.st_auto_locator_timeout; text <=> root.automation-locator-timeout-ms; committed => { root.save-automation(); } }
+                                }
                             }
-                            if root.automation-bench-result != "" && !root.automation-bench-running : Text {
-                                text: root.automation-bench-result;
-                                color: Theme.text;
-                                font-size: Theme.font-sm;
-                                wrap: word-wrap;
+                            SettingsCard {
+                                SettingsCardHeader { title: I18n.st_auto_ocr_title; subtitle: I18n.st_auto_ocr_note; }
+                                HorizontalLayout { spacing: 10px;
+                                    FormField { horizontal-stretch: 1; label: I18n.st_auto_locator_url; placeholder: "http://127.0.0.1:8000/v1"; text <=> root.automation-ocr-url; committed => { root.save-automation(); } }
+                                    FormField { width: 200px; label: I18n.st_auto_locator_model; text <=> root.automation-ocr-model; committed => { root.save-automation(); } }
+                                }
+                                FormField { label: I18n.st_auto_locator_key; secret: true; placeholder: root.automation-ocr-key-set ? I18n.st_auto_key_set : I18n.st_auto_key_unset; text <=> root.automation-ocr-key-draft; committed => { root.save-automation(); } }
+                            }
+                            SettingsCard {
+                                SettingsCardHeader { title: I18n.st_auto_bench_title; subtitle: I18n.st_auto_bench_note; }
+                                SettingRow { label: I18n.st_auto_bench_status; note: root.automation-bench-running ? I18n.st_auto_bench_running : (root.automation-bench-result == "" ? I18n.st_auto_bench_idle : ""); last: true;
+                                    Action { width: 140px; height: 34px; label: I18n.st_auto_bench_run; show-label: true; primary: true; enabled: !root.automation-bench-running; clicked => { root.run-dive-bench(); } }
+                                }
+                                if root.automation-bench-result != "" && !root.automation-bench-running : Text {
+                                    text: root.automation-bench-result;
+                                    color: Theme.text;
+                                    font-size: Theme.font-sm;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                         HorizontalLayout { height: 34px; spacing: 10px;
@@ -1679,7 +1705,7 @@ export component SettingsPage inherits Rectangle {
                             }
                             ThemeModeRow { label: I18n.st_palette; note: I18n.st_palette_note; theme: root.theme;
                                 picked(name) => { root.theme = name; Theme.palette = name; root.save-preferences(); } }
-                            SettingRow { label: I18n.st_font_size; note: I18n.st_font_size_note; last: true;
+                            SettingRow { label: I18n.st_font_size; note: I18n.st_font_size_note;
                                 HorizontalLayout { spacing: root.compact ? 6px : 10px;
                                     Rectangle { width: root.compact ? 92px : 106px; height: 34px; border-radius: 17px; background: Theme.panel; border-width: 1px; border-color: Theme.border;
                                         Text { x: 0px; width: root.compact ? 28px : 32px; height: parent.height; text: "-"; color: root.font-size > 12 ? Theme.text : Theme.muted; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; }
@@ -1704,6 +1730,20 @@ export component SettingsPage inherits Rectangle {
                                         }
                                     }
                                 }
+                            }
+                            SettingRow { label: I18n.st_autostart; note: I18n.st_autostart_note;
+                                ThemeSwitch {
+                                    checked: root.autostart-enabled;
+                                    enabled: !root.saving && !root.loading;
+                                    toggled => {
+                                        root.autostart-enabled = !root.autostart-enabled;
+                                        root.set-autostart(root.autostart-enabled);
+                                    }
+                                }
+                            }
+                            SettingRow { label: I18n.st_close_action; note: I18n.st_close_action_note; last: true;
+                                ComboBox { width: 180px; height: 38px; model: [I18n.st_close_action_tray, I18n.st_close_action_exit]; current-index: root.close-action == "exit" ? 1 : 0;
+                                    selected(value) => { root.close-action = self.current-index == 1 ? "exit" : "tray"; root.save-preferences(); } }
                             }
                         }
                         // 软件更新：选定更新源后一键检测并更新全部有新版本的组件

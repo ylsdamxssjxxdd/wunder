@@ -2,8 +2,8 @@
 """Build the C6 halo icon family. Keep existing eva01 filenames for distributors.
 
 Run from a checkout with Pillow: python scripts/generate_eva01_icons.py
-The four authoritative small grids (16, 20, 24, 32) are checked in; 24/32 are
-exact nearest-neighbour upscales of 20 so every small size shares one silhouette.
+The four authoritative small grids (16, 20, 24, 32) are checked in; 24 is an
+exact nearest-neighbour upscale of 20, while 32 keeps its own detailed grid.
 """
 
 from __future__ import annotations

@@ -640,16 +640,6 @@
   "en": "Stops plans and click loops when real manual mouse or keyboard input is detected"
  },
  {
-  "key": "st_auto_hide_bar",
-  "zh": "运行时自动收起输入条",
-  "en": "Hide the input bar while running"
- },
- {
-  "key": "st_auto_hide_bar_note",
-  "zh": "任务运行期间收起，完成后或按热键召回",
-  "en": "Collapses while a task runs; recall it with the hotkey or when it finishes"
- },
- {
   "key": "st_auto_exec_title",
   "zh": "执行参数",
   "en": "Execution limits"
@@ -768,6 +758,36 @@
   "key": "st_auto_footer",
   "zh": "配置保存在 wunder.yaml 的 tools.automation，桌面版与命令行共用这一份。",
   "en": "Stored in wunder.yaml under tools.automation, shared by the desktop and CLI forms."
+ },
+ {
+  "key": "st_auto_log_title",
+  "zh": "运行日志",
+  "en": "Runtime log"
+ },
+ {
+  "key": "st_auto_log_note",
+  "zh": "记录输入条最近的指令、工具调用、模型输出、状态与错误，用于排查堕落模式的问题。",
+  "en": "Recent instructions, tool calls, model output, status and errors from the input bar, for troubleshooting Corrupt mode."
+ },
+ {
+  "key": "st_auto_log_empty",
+  "zh": "暂无运行日志。启动输入条并发送指令后，执行过程会显示在这里。",
+  "en": "No runtime log yet. Start the input bar and send an instruction; the run will appear here."
+ },
+ {
+  "key": "st_auto_log_clear",
+  "zh": "清空日志",
+  "en": "Clear log"
+ },
+ {
+  "key": "st_auto_advanced",
+  "zh": "高级配置",
+  "en": "Advanced settings"
+ },
+ {
+  "key": "st_auto_advanced_hint",
+  "zh": "执行参数、motor 定位、verify 校验与自测评分",
+  "en": "Execution limits, motor locator, verify endpoint and self-test"
  },
  {
   "key": "dive_placeholder",
@@ -4716,6 +4736,11 @@
   "en": "Got it"
  },
  {
+  "key": "tn_notice_dont_ask",
+  "zh": "不再提示",
+  "en": "Don't show again"
+ },
+ {
   "key": "tn_notice_quit",
   "zh": "退出程序",
   "en": "Quit"
@@ -6176,6 +6201,36 @@
   "key": "st_font_size_note",
   "zh": "聊天内容的字体大小",
   "en": "Font size for chat content"
+ },
+ {
+  "key": "st_autostart",
+  "zh": "开机自启",
+  "en": "Start on login"
+ },
+ {
+  "key": "st_autostart_note",
+  "zh": "登录系统后自动在后台启动到托盘；默认关闭。",
+  "en": "Launch in the background to the tray after signing in; off by default."
+ },
+ {
+  "key": "st_close_action",
+  "zh": "关闭主窗口时",
+  "en": "When closing the main window"
+ },
+ {
+  "key": "st_close_action_note",
+  "zh": "最小化到系统托盘会保持程序运行；直接退出会结束程序进程。",
+  "en": "Minimize to the system tray to keep the app running, or quit immediately and end the process."
+ },
+ {
+  "key": "st_close_action_tray",
+  "zh": "最小化到系统托盘",
+  "en": "Minimize to system tray"
+ },
+ {
+  "key": "st_close_action_exit",
+  "zh": "直接退出程序",
+  "en": "Quit immediately"
  },
  {
   "key": "st_workspace_root",

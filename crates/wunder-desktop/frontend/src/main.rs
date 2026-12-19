@@ -125,10 +125,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wunder_server::runtime_tuning::tune_allocator_for_large_buffers();
     let mut arguments = std::env::args_os().skip(1);
     let first_argument = arguments.next();
-    let mut instance = if matches!(
-        first_argument.as_deref().and_then(std::ffi::OsStr::to_str),
-        None | Some("--native" | "--demo")
-    ) {
+    let first_switch = first_argument.as_deref().and_then(std::ffi::OsStr::to_str);
+    let autostart_launch = first_switch == Some(wunder_desktop::AUTOSTART_ARG);
+    let mut instance = if matches!(first_switch, None | Some("--native" | "--demo"))
+        || autostart_launch
+    {
         match claim_for_launch()? {
             single_instance::Launch::Primary(instance) => Some(instance),
             single_instance::Launch::Activated => return Ok(()),
@@ -137,10 +138,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     wunder_desktop::install_local_home_env();
-    let start_native = matches!(
-        first_argument.as_deref().and_then(std::ffi::OsStr::to_str),
-        None | Some("--native")
-    ) && std::env::var_os("WUNDER_LANG_PROBE").is_none();
+    let start_native = (matches!(first_switch, None | Some("--native")) || autostart_launch)
+        && std::env::var_os("WUNDER_LANG_PROBE").is_none();
     if !start_native {
         wunder_desktop::native_backup::apply_pending_restore();
     }
@@ -191,12 +190,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let close_weak = app.as_weak();
     app.window().on_close_requested(move || {
         if let Some(app) = close_weak.upgrade() {
-            crate::window_placement::save_now(&app);
-            if crate::tray::hide(&app) {
-                return slint::CloseRequestResponse::KeepWindowShown;
-            }
+            close_main_window(&app);
         }
-        crate::shutdown::request_exit();
         slint::CloseRequestResponse::KeepWindowShown
     });
     let weak = app.as_weak();
@@ -380,7 +375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 草稿，直接呈现可用的高亮发送键，删掉文字即可看禁用态。
             app.set_draft("帮我整理这些示例资料".into());
         }
-        None | Some("--native") => {
+        None | Some("--native") | Some("--autostart") => {
             native_runtime::install(&app, native_startup.unwrap_or_else(native_runtime::start));
         }
         Some(_) => return Err("旧 bridge 参数已移除；请直接启动桌面程序".into()),
@@ -396,9 +391,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 因此放在窗口显示之前即可，首帧显示占位符、约一秒后落成真实读数。
     host_hud::install(&app);
     install_startup_stage_notes(&app);
-    show_main_window(&app)?;
-    startup_log("window_show_return", startup_boot);
-    apply_initial_window_geometry(&app);
+    if autostart_launch {
+        // A login launch stays resident in the tray and does not map the main
+        // window. The initial placement is applied when the user first opens
+        // it (tray click or a second launch through the single-instance path).
+        window_placement::defer_initial_geometry();
+        startup_log("window_autostart_hidden", startup_boot);
+    } else {
+        show_main_window(&app)?;
+        startup_log("window_show_return", startup_boot);
+        apply_initial_window_geometry(&app);
+    }
     if let Some(instance) = instance.as_mut() {
         #[cfg(windows)]
         instance.register_window(&app)?;
@@ -421,7 +424,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
     }
-    app.run()?;
+    if autostart_launch {
+        // `MainWindow::run()` shows the window unconditionally; a login launch
+        // must keep it hidden until the user asks for it.
+        slint::run_event_loop()?;
+    } else {
+        app.run()?;
+    }
     Ok(())
 }
 
@@ -690,8 +699,8 @@ pub(crate) fn show_main_window(app: &MainWindow) -> Result<(), slint::PlatformEr
     Ok(())
 }
 
-/// Custom-chrome gestures for the frameless workbench window. The close
-/// button shares the window-X path: hide to the tray when one is available.
+/// Custom-chrome gestures for the frameless workbench window. The close button
+/// shares the window-X path and follows the General close-action preference.
 fn install_window_chrome(app: &MainWindow) {
     let weak = app.as_weak();
     app.on_window_drag_requested(move || {
@@ -736,13 +745,20 @@ fn install_window_chrome(app: &MainWindow) {
     let weak = app.as_weak();
     app.on_window_close_requested(move || {
         if let Some(app) = weak.upgrade() {
-            crate::window_placement::save_now(&app);
-            if crate::tray::hide(&app) {
-                return;
-            }
+            close_main_window(&app);
         }
-        crate::shutdown::request_exit();
     });
+}
+
+/// Apply the General preference for the main-window close button and the OS
+/// close request. "tray" hides into the tray when one is available; "exit" (or
+/// a missing tray) goes through the shared process-exit path.
+fn close_main_window(app: &MainWindow) {
+    crate::window_placement::save_now(app);
+    if app.get_close_action() != "exit" && crate::tray::hide(app) {
+        return;
+    }
+    crate::shutdown::request_exit();
 }
 
 /// 启动里程碑默认落盘。桌面版没有控制台，也没有安装 tracing subscriber：
@@ -986,7 +1002,7 @@ const OPEN_WINDOW_MAX_H: f64 = 780.0;
 /// window managers ignore geometry requests while it is still withdrawn. Retry
 /// briefly after the first map, then leave the window alone so a later resize
 /// or move by the user is never snapped back.
-fn apply_initial_window_geometry(app: &MainWindow) {
+pub(crate) fn apply_initial_window_geometry(app: &MainWindow) {
     use slint::winit_030::WinitWindowAccessor;
     use std::cell::Cell;
     use std::rc::Rc;

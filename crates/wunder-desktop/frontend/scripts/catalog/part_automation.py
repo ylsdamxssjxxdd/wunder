@@ -33,8 +33,6 @@ ENTRIES = [
     ("st_auto_voice_reply_note", "任务完成后用 设置 → 模型 中的默认 TTS 模型朗读回复（需已配置 TTS 模型）", "Reads the final reply aloud with the default TTS model from Settings → Models (a TTS model must be configured)"),
     ("st_auto_pause_input", "用户动鼠标键盘即暂停", "Pause on manual input"),
     ("st_auto_pause_input_note", "执行计划或循环点击时检测到真实人工输入就停止", "Stops plans and click loops when real manual mouse or keyboard input is detected"),
-    ("st_auto_hide_bar", "运行时自动收起输入条", "Hide the input bar while running"),
-    ("st_auto_hide_bar_note", "任务运行期间收起，完成后或按热键召回", "Collapses while a task runs; recall it with the hotkey or when it finishes"),
     ("st_auto_exec_title", "执行参数", "Execution limits"),
     ("st_auto_max_calls", "每条指令模型调用上限", "Max model calls per instruction"),
     ("st_auto_max_plan_steps", "单次计划步数上限", "Max steps per plan"),
@@ -59,6 +57,12 @@ ENTRIES = [
     ("st_auto_bench_idle", "尚未自测", "Not run yet"),
     ("st_auto_save", "保存堕落设置", "Save Corrupt settings"),
     ("st_auto_footer", "配置保存在 wunder.yaml 的 tools.automation，桌面版与命令行共用这一份。", "Stored in wunder.yaml under tools.automation, shared by the desktop and CLI forms."),
+    ("st_auto_log_title", "运行日志", "Runtime log"),
+    ("st_auto_log_note", "记录输入条最近的指令、工具调用、模型输出、状态与错误，用于排查堕落模式的问题。", "Recent instructions, tool calls, model output, status and errors from the input bar, for troubleshooting Corrupt mode."),
+    ("st_auto_log_empty", "暂无运行日志。启动输入条并发送指令后，执行过程会显示在这里。", "No runtime log yet. Start the input bar and send an instruction; the run will appear here."),
+    ("st_auto_log_clear", "清空日志", "Clear log"),
+    ("st_auto_advanced", "高级配置", "Advanced settings"),
+    ("st_auto_advanced_hint", "执行参数、motor 定位、verify 校验与自测评分", "Execution limits, motor locator, verify endpoint and self-test"),
 
     # ---- Corrupt input bar ----
     ("dive_placeholder", "说一句话或输入要做的操作…", "Say or type what to do…"),

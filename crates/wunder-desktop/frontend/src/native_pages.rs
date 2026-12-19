@@ -390,10 +390,17 @@ fn bind_preferences(app: &MainWindow, api: Arc<NativeDesktop>) {
         let send_key = app.get_runtime_send_key().trim().to_string();
         let font_size = app.get_runtime_font_size().round() as i32;
         let update_source = app.get_update_source().trim().to_string();
+        let close_action = app.get_close_action().trim().to_string();
         let weak = app.as_weak();
         let api = prefs_api.clone();
         run_background(move || {
-            let result = api.save_preferences(&theme, &send_key, font_size, &update_source);
+            let result = api.save_preferences(
+                &theme,
+                &send_key,
+                font_size,
+                &update_source,
+                &close_action,
+            );
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_saving(false);
                 match result {
@@ -402,6 +409,40 @@ fn bind_preferences(app: &MainWindow, api: Arc<NativeDesktop>) {
                         app.set_status("偏好已保存".into());
                     }
                     Err(error) => show_error(&app, format!("无法保存偏好：{error}")),
+                }
+            });
+        });
+    });
+
+    let weak = app.as_weak();
+    let autostart_api = api.clone();
+    app.on_set_autostart(move |enabled| {
+        let Some(app) = weak.upgrade() else { return };
+        if app.get_saving() || app.get_settings_loading() {
+            return;
+        }
+        // The switch already flipped locally; persist the OS entry and fall
+        // back to the old position if registration fails.
+        app.set_saving(true);
+        let weak = app.as_weak();
+        let api = autostart_api.clone();
+        run_background(move || {
+            let result = api.set_autostart_enabled(enabled);
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                app.set_saving(false);
+                match result {
+                    Ok(settings) => {
+                        apply_settings(&app, settings);
+                        app.set_status(if enabled {
+                            "开机自启已开启".into()
+                        } else {
+                            "开机自启已关闭".into()
+                        });
+                    }
+                    Err(error) => {
+                        app.set_autostart_enabled(!enabled);
+                        show_error(&app, format!("无法设置开机自启：{error}"));
+                    }
                 }
             });
         });
@@ -1449,6 +1490,9 @@ pub(crate) fn apply_settings(app: &MainWindow, settings: DesktopSettings) {
     app.set_runtime_theme(settings.theme.clone().into());
     app.set_runtime_send_key(settings.send_key.into());
     app.set_update_source(settings.update_source.into());
+    app.set_close_action(settings.close_action.into());
+    app.set_autostart_enabled(settings.autostart_enabled);
+    crate::tray::set_notice_enabled(settings.tray_notice_enabled);
     app.set_runtime_font_size(settings.font_size as f32);
     // Theme tokens are bindings over the palette/font-scale globals, so the
     // whole shell re-renders in the new accent and chat font scale at once.

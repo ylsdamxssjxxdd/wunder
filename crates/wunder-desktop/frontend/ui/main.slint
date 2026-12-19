@@ -12,7 +12,7 @@ import { I18n } from "i18n.slint";
 // the root file get a public wrapper. The fields report focus through
 // components.slint / textedit-base.slint.
 export { TextFieldActivation } from "text_field.slint";
-import { DeviceScale, Theme, DesktopPage, Conversation, WorkspaceCard, SidebarRow, CloudThreadCard, WorkflowLine, WorkflowSection, ToolWorkflowEntry, TimelineRow, TimelineCounts, TurnStatMetric, TurnMark, PatchCard, PatchLine, ChatAttachment, FileCard, AgentCard, ToolCard, ModelCard, ProfileCard, TrajRow, TrajSpan, TrajTick, TrajBoundary, TrajTiming, TrajSection, TrajTab, TrajSearchHit, TrajTokenBar, CronCard, CronRunCard, ChannelCatalogCard, ChannelAccountCard, ChannelBindingCard, ChannelLogCard, AvatarOption, AvatarColorChip, CompanionCard, PlanStep, InquiryQuestion, QueueTurn, DraftRecall, InterlinkApproval, WorkspaceFileRow, CommandTask, SubagentItem, SplitContext, LocalBackupRow } from "theme.slint";
+import { DeviceScale, Theme, DesktopPage, Conversation, WorkspaceCard, SidebarRow, CloudThreadCard, WorkflowLine, WorkflowSection, ToolWorkflowEntry, TimelineRow, TimelineCounts, TurnStatMetric, TurnMark, PatchCard, PatchLine, ChatAttachment, FileCard, AgentCard, ToolCard, ModelCard, ProfileCard, TrajRow, TrajSpan, TrajTick, TrajBoundary, TrajTiming, TrajSection, TrajTab, TrajSearchHit, TrajTokenBar, CronCard, CronRunCard, ChannelCatalogCard, ChannelAccountCard, ChannelBindingCard, ChannelLogCard, DiveLogRow, AvatarOption, AvatarColorChip, CompanionCard, PlanStep, InquiryQuestion, QueueTurn, DraftRecall, InterlinkApproval, WorkspaceFileRow, CommandTask, SubagentItem, SplitContext, LocalBackupRow } from "theme.slint";
 // `sync_device_scale` writes the window's ratio into this global, which the
 // greeting mark uses to pick the asset that lands on the physical grid.
 export { DeviceScale }
@@ -61,7 +61,7 @@ import { WindowChrome, WindowFrame } from "window_chrome.slint";
 import { NarrowHeader, NarrowModelSheet } from "narrow_shell.slint";
 // `TimelineView` is deliberately absent: nothing in Rust names it, and an
 // exported component that does not inherit Window only earns a build warning.
-export { Theme, DesktopPage, Conversation, WorkspaceCard, SidebarRow, CloudThreadCard, WorkflowLine, WorkflowSection, ToolWorkflowEntry, ProcessEntry, TimelineRow, TimelineCounts, TurnStatMetric, PatchCard, PatchLine, ChatAttachment, FileCard, AgentCard, ToolCard, ModelCard, ProfileCard, TrajRow, TrajSpan, TrajTick, TrajBoundary, TrajTiming, TrajSection, TrajMdSection, TrajTab, CronCard, CronRunCard, ChannelCatalogCard, ChannelBindingCard, ChannelLogCard, AvatarOption, AvatarColorChip, CompanionCard, PlanStep, InterlinkApproval, WorkspaceFileRow, LocalBackupRow }
+export { Theme, DesktopPage, Conversation, WorkspaceCard, SidebarRow, CloudThreadCard, WorkflowLine, WorkflowSection, ToolWorkflowEntry, ProcessEntry, TimelineRow, TimelineCounts, TurnStatMetric, PatchCard, PatchLine, ChatAttachment, FileCard, AgentCard, ToolCard, ModelCard, ProfileCard, TrajRow, TrajSpan, TrajTick, TrajBoundary, TrajTiming, TrajSection, TrajMdSection, TrajTab, CronCard, CronRunCard, ChannelCatalogCard, ChannelBindingCard, ChannelLogCard, DiveLogRow, AvatarOption, AvatarColorChip, CompanionCard, PlanStep, InterlinkApproval, WorkspaceFileRow, LocalBackupRow }
 export { AppTray } from "tray.slint";
 export { TrayNotice } from "tray-notice.slint";
 export { CompletionNotice } from "completion-notice.slint";
@@ -733,6 +733,9 @@ export component MainWindow inherits Window {
     in-out property <string> runtime-theme;
     in-out property <string> runtime-send-key;
     in-out property <float> runtime-font-size: 14;
+    // Main-window close behavior: "tray" (default) or "exit".
+    in-out property <string> close-action: "tray";
+    in-out property <bool> autostart-enabled: false;
     in-out property <string> runtime-python;
     in-out property <string> runtime-git;
     in-out property <string> runtime-rg;
@@ -778,7 +781,6 @@ export component MainWindow inherits Window {
     in-out property <bool> automation-full-duplex: true;
     in-out property <bool> automation-voice-reply: false;
     in-out property <bool> automation-pause-on-user-input: true;
-    in-out property <bool> automation-hide-bar: true;
     in-out property <string> automation-max-model-calls: "40";
     in-out property <string> automation-max-plan-steps: "12";
     in-out property <string> automation-step-settle-ms: "120";
@@ -796,7 +798,9 @@ export component MainWindow inherits Window {
     in-out property <string> automation-status;
     in-out property <string> automation-bench-result;
     in-out property <bool> automation-bench-running: false;
+    in-out property <[DiveLogRow]> dive-logs;
     callback save-automation();
+    callback clear-dive-logs();
     callback start-dive();
     callback run-dive-bench();
     // The settings page's active category, shared with the smoke harness.
@@ -1353,6 +1357,7 @@ export component MainWindow inherits Window {
     callback provider-changed(previous: string, provider: string);
     callback probe-model-voices();
     callback save-preferences();
+    callback set-autostart(bool);
     callback open-prompt-preview();
     in-out property <bool> prompt-preview-open: false;
     // 线程渲染压测：设置页常规卡片的手动入口。
@@ -2469,7 +2474,10 @@ export component MainWindow inherits Window {
         theme <=> root.runtime-theme;
         send-key <=> root.runtime-send-key;
         font-size <=> root.runtime-font-size;
+        close-action <=> root.close-action;
+        autostart-enabled <=> root.autostart-enabled;
         save-preferences => { root.save-preferences(); }
+        set-autostart(enabled) => { root.set-autostart(enabled); }
         // ---- 自动化（Dive）----
         automation-enabled <=> root.automation-enabled;
         automation-hotkey <=> root.automation-hotkey;
@@ -2484,7 +2492,6 @@ export component MainWindow inherits Window {
         automation-full-duplex <=> root.automation-full-duplex;
         automation-voice-reply <=> root.automation-voice-reply;
         automation-pause-on-user-input <=> root.automation-pause-on-user-input;
-        automation-hide-bar <=> root.automation-hide-bar;
         automation-max-model-calls <=> root.automation-max-model-calls;
         automation-max-plan-steps <=> root.automation-max-plan-steps;
         automation-step-settle-ms <=> root.automation-step-settle-ms;
@@ -2502,7 +2509,9 @@ export component MainWindow inherits Window {
         automation-status <=> root.automation-status;
         automation-bench-result <=> root.automation-bench-result;
         automation-bench-running <=> root.automation-bench-running;
+        dive-logs: root.dive-logs;
         save-automation => { root.save-automation(); }
+        clear-dive-logs => { root.clear-dive-logs(); }
         start-dive => { root.start-dive(); }
         run-dive-bench => { root.run-dive-bench(); }
         settings-tab <=> root.settings-active-panel;

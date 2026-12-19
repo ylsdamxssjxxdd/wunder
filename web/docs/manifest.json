@@ -1,6 +1,6 @@
 {
   "generator": "wunder-static-docs-v1",
-  "generated_at": "2026-12-18T07:31:03.226530+00:00",
+  "generated_at": "2026-12-19T07:10:53.684103+00:00",
   "site": {
     "name": "使用说明书",
     "description": "wunder 使用说明书：从安装、连接模型到交付文件，按设备查操作步骤和常见问题。 / Help for wunder Desktop, Android, Cloud, CLI and Admin.",
@@ -654,6 +654,31 @@
                 ]
               }
             ]
+          },
+          {
+            "tab": "堕落",
+            "entry_url": "/docs/zh-CN/corrupt/",
+            "groups": [
+              {
+                "group": "入门",
+                "pages": [
+                  {
+                    "slug": "zh-CN/corrupt/index",
+                    "title": "堕落模式",
+                    "nav_title": "概览",
+                    "summary": "用悬浮输入条、语音和桌面工具快速操作电脑；先配好 brain 规划模型与语音识别模型，再开启并启动输入条。",
+                    "url": "/docs/zh-CN/corrupt/"
+                  },
+                  {
+                    "slug": "zh-CN/corrupt/usage",
+                    "title": "启用、执行与停止",
+                    "nav_title": "启用与停止",
+                    "summary": "开启堕落模式、唤出输入条、下达指令、处理确认与中断，并完整退出堕落模式。",
+                    "url": "/docs/zh-CN/corrupt/usage/"
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
@@ -1294,6 +1319,31 @@
                 ]
               }
             ]
+          },
+          {
+            "tab": "Corrupt",
+            "entry_url": "/docs/en/corrupt/",
+            "groups": [
+              {
+                "group": "Basics",
+                "pages": [
+                  {
+                    "slug": "en/corrupt/index",
+                    "title": "Corrupt mode",
+                    "nav_title": "Overview",
+                    "summary": "Use the floating bar, voice and desktop tools for fast computer tasks. Configure the brain planner and speech recognition models first, then enable the mode and start the bar.",
+                    "url": "/docs/en/corrupt/"
+                  },
+                  {
+                    "slug": "en/corrupt/usage",
+                    "title": "Start, run and stop",
+                    "nav_title": "Start and stop",
+                    "summary": "Turn Corrupt mode on, show the input bar, run instructions, handle confirmations and interruptions, and exit cleanly.",
+                    "url": "/docs/en/corrupt/usage/"
+                  }
+                ]
+              }
+            ]
           }
         ]
       }
@@ -1370,6 +1420,8 @@
     "zh-CN/interlink/cloud-control",
     "zh-CN/interlink/devices",
     "zh-CN/capabilities/interlink",
+    "zh-CN/corrupt/index",
+    "zh-CN/corrupt/usage",
     "en/forms/index",
     "en/forms/desktop-deploy",
     "en/forms/desktop-ui",
@@ -1439,7 +1491,9 @@
     "en/interlink/local-device",
     "en/interlink/cloud-control",
     "en/interlink/devices",
-    "en/capabilities/interlink"
+    "en/capabilities/interlink",
+    "en/corrupt/index",
+    "en/corrupt/usage"
   ],
   "generated_paths": [
     "index.html",
@@ -5126,9 +5180,111 @@
         }
       ],
       "prev_slug": "zh-CN/interlink/devices",
-      "next_slug": "en/forms/index",
+      "next_slug": "zh-CN/corrupt/index",
       "source_path": "zh-CN/capabilities/interlink.md",
       "output_path": "zh-CN/capabilities/interlink/index.html"
+    },
+    "zh-CN/corrupt/index": {
+      "slug": "zh-CN/corrupt/index",
+      "language": "zh-CN",
+      "title": "堕落模式",
+      "summary": "用悬浮输入条、语音和桌面工具快速操作电脑；先配好 brain 规划模型与语音识别模型，再开启并启动输入条。",
+      "updated_at": "2026-12-19",
+      "read_when": [],
+      "source_docs": [],
+      "tab": "堕落",
+      "group": "入门",
+      "group_path": [
+        "入门"
+      ],
+      "url": "/docs/zh-CN/corrupt/",
+      "headings": [
+        {
+          "id": "section-1",
+          "level": 1,
+          "text": "堕落模式"
+        },
+        {
+          "id": "section-2",
+          "level": 2,
+          "text": "设置入口"
+        },
+        {
+          "id": "section-3",
+          "level": 2,
+          "text": "配置 brain 规划模型"
+        },
+        {
+          "id": "section-4",
+          "level": 2,
+          "text": "配置 speech 语音识别模型"
+        },
+        {
+          "id": "section-5",
+          "level": 2,
+          "text": "角色路由与判定模式"
+        }
+      ],
+      "prev_slug": "zh-CN/capabilities/interlink",
+      "next_slug": "zh-CN/corrupt/usage",
+      "source_path": "zh-CN/corrupt/index.md",
+      "output_path": "zh-CN/corrupt/index.html"
+    },
+    "zh-CN/corrupt/usage": {
+      "slug": "zh-CN/corrupt/usage",
+      "language": "zh-CN",
+      "title": "启用、执行与停止",
+      "summary": "开启堕落模式、唤出输入条、下达指令、处理确认与中断，并完整退出堕落模式。",
+      "updated_at": "2026-12-19",
+      "read_when": [],
+      "source_docs": [],
+      "tab": "堕落",
+      "group": "入门",
+      "group_path": [
+        "入门"
+      ],
+      "url": "/docs/zh-CN/corrupt/usage/",
+      "headings": [
+        {
+          "id": "section-1",
+          "level": 1,
+          "text": "启用、执行与停止"
+        },
+        {
+          "id": "section-2",
+          "level": 2,
+          "text": "开启堕落模式"
+        },
+        {
+          "id": "section-3",
+          "level": 2,
+          "text": "输入条上的各个入口"
+        },
+        {
+          "id": "section-4",
+          "level": 2,
+          "text": "下达指令与使用语音"
+        },
+        {
+          "id": "section-5",
+          "level": 2,
+          "text": "确认、人工接管与停止当前任务"
+        },
+        {
+          "id": "section-6",
+          "level": 2,
+          "text": "退出堕落模式"
+        },
+        {
+          "id": "section-7",
+          "level": 2,
+          "text": "常见问题"
+        }
+      ],
+      "prev_slug": "zh-CN/corrupt/index",
+      "next_slug": "en/forms/index",
+      "source_path": "zh-CN/corrupt/usage.md",
+      "output_path": "zh-CN/corrupt/usage/index.html"
     },
     "en/forms/index": {
       "slug": "en/forms/index",
@@ -5171,7 +5327,7 @@
           "text": "4. Save the list in the same thread"
         }
       ],
-      "prev_slug": "zh-CN/capabilities/interlink",
+      "prev_slug": "zh-CN/corrupt/usage",
       "next_slug": "en/forms/desktop-deploy",
       "source_path": "en/forms/index.md",
       "output_path": "en/forms/index.html"
@@ -8796,9 +8952,111 @@
         }
       ],
       "prev_slug": "en/interlink/devices",
-      "next_slug": null,
+      "next_slug": "en/corrupt/index",
       "source_path": "en/capabilities/interlink.md",
       "output_path": "en/capabilities/interlink/index.html"
+    },
+    "en/corrupt/index": {
+      "slug": "en/corrupt/index",
+      "language": "en",
+      "title": "Corrupt mode",
+      "summary": "Use the floating bar, voice and desktop tools for fast computer tasks. Configure the brain planner and speech recognition models first, then enable the mode and start the bar.",
+      "updated_at": "2026-12-19",
+      "read_when": [],
+      "source_docs": [],
+      "tab": "Corrupt",
+      "group": "Basics",
+      "group_path": [
+        "Basics"
+      ],
+      "url": "/docs/en/corrupt/",
+      "headings": [
+        {
+          "id": "section-1",
+          "level": 1,
+          "text": "Corrupt mode"
+        },
+        {
+          "id": "section-2",
+          "level": 2,
+          "text": "Where to open it"
+        },
+        {
+          "id": "section-3",
+          "level": 2,
+          "text": "Configure the brain planner model"
+        },
+        {
+          "id": "section-4",
+          "level": 2,
+          "text": "Configure the speech recognition model"
+        },
+        {
+          "id": "section-5",
+          "level": 2,
+          "text": "Role routing and guardrails"
+        }
+      ],
+      "prev_slug": "en/capabilities/interlink",
+      "next_slug": "en/corrupt/usage",
+      "source_path": "en/corrupt/index.md",
+      "output_path": "en/corrupt/index.html"
+    },
+    "en/corrupt/usage": {
+      "slug": "en/corrupt/usage",
+      "language": "en",
+      "title": "Start, run and stop",
+      "summary": "Turn Corrupt mode on, show the input bar, run instructions, handle confirmations and interruptions, and exit cleanly.",
+      "updated_at": "2026-12-19",
+      "read_when": [],
+      "source_docs": [],
+      "tab": "Corrupt",
+      "group": "Basics",
+      "group_path": [
+        "Basics"
+      ],
+      "url": "/docs/en/corrupt/usage/",
+      "headings": [
+        {
+          "id": "section-1",
+          "level": 1,
+          "text": "Start, run and stop"
+        },
+        {
+          "id": "section-2",
+          "level": 2,
+          "text": "Enable Corrupt mode"
+        },
+        {
+          "id": "section-3",
+          "level": 2,
+          "text": "Parts of the input bar"
+        },
+        {
+          "id": "section-4",
+          "level": 2,
+          "text": "Send instructions and use voice"
+        },
+        {
+          "id": "section-5",
+          "level": 2,
+          "text": "Confirmation, takeover and stopping a task"
+        },
+        {
+          "id": "section-6",
+          "level": 2,
+          "text": "Exit Corrupt mode"
+        },
+        {
+          "id": "section-7",
+          "level": 2,
+          "text": "Troubleshooting"
+        }
+      ],
+      "prev_slug": "en/corrupt/index",
+      "next_slug": null,
+      "source_path": "en/corrupt/usage.md",
+      "output_path": "en/corrupt/usage/index.html"
     }
   }
 }

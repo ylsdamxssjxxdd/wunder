@@ -119,6 +119,18 @@ pub struct DesktopSettings {
     /// font tokens scaled by font_size / 14.
     #[serde(default = "default_font_size")]
     pub font_size: i32,
+    /// Main-window close behavior: `tray` (default; hide to the system tray
+    /// and keep running) or `exit` (quit immediately).
+    #[serde(default = "default_close_action")]
+    pub close_action: String,
+    /// Whether the transient "minimized to the tray" notice is shown after a
+    /// close-to-tray action. Missing fields in older settings default to true.
+    #[serde(default = "default_tray_notice_enabled")]
+    pub tray_notice_enabled: bool,
+    /// Start the desktop app automatically when the user signs in. Off by
+    /// default; toggling it writes/removes the per-user OS login entry.
+    #[serde(default)]
+    pub autostart_enabled: bool,
     #[serde(default)]
     pub lan_mesh: DesktopLanMeshSettings,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -166,6 +178,9 @@ impl Default for DesktopSettings {
             theme: default_theme(),
             send_key: default_send_key(),
             font_size: default_font_size(),
+            close_action: default_close_action(),
+            tray_notice_enabled: default_tray_notice_enabled(),
+            autostart_enabled: false,
             lan_mesh: DesktopLanMeshSettings::default(),
             last_open_session: String::new(),
             updated_at: now_ts(),
@@ -1265,6 +1280,14 @@ fn default_font_size() -> i32 {
     } else {
         14
     }
+}
+
+fn default_close_action() -> String {
+    "tray".to_string()
+}
+
+fn default_tray_notice_enabled() -> bool {
+    true
 }
 
 fn default_python_runtime_mode() -> String {
@@ -2745,8 +2768,8 @@ mod tests {
             defaults,
         );
 
-        assert_eq!(config.tools.desktop_control.norm_width, 1000);
-        assert_eq!(config.tools.desktop_control.norm_height, 1000);
+        assert_eq!(config.tools.desktop_control.norm_width, 1920);
+        assert_eq!(config.tools.desktop_control.norm_height, 1080);
     }
 
     #[test]

@@ -34,6 +34,8 @@ BLOCK_KEYS = {
     "Capabilities": "capabilities",
     "互通": "interlink",
     "Interlink": "interlink",
+    "堕落": "corrupt",
+    "Corrupt": "corrupt",
 }
 LANGUAGES = (("zh-CN", "manual.zh.md"), ("en", "manual.en.md"))
 

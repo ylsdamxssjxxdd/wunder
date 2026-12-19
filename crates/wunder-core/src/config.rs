@@ -1564,10 +1564,6 @@ pub struct AutomationConfig {
     #[serde(default = "default_automation_true")]
     #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
     pub pause_on_user_input: bool,
-    /// 任务运行期间自动收起输入条，完成后召回。
-    #[serde(default = "default_automation_true")]
-    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
-    pub hide_bar_while_running: bool,
     /// 每条指令允许的模型调用次数上限。
     #[serde(default = "default_automation_max_model_calls")]
     pub max_model_calls: usize,
@@ -1613,7 +1609,6 @@ impl Default for AutomationConfig {
             voice_reply: false,
             confirm_every_step: false,
             pause_on_user_input: true,
-            hide_bar_while_running: true,
             max_model_calls: default_automation_max_model_calls(),
             max_plan_steps: default_automation_max_plan_steps(),
             step_settle_ms: default_automation_step_settle_ms(),
@@ -2108,15 +2103,17 @@ fn default_browser_docker_downloads_root() -> String {
 }
 
 fn default_desktop_control_norm_width() -> i32 {
-    // Normalization keeps the screen aspect and fits inside this box, so a
-    // 1920x1080 desktop becomes 1280x720. 1280 is the width where ordinary UI
-    // text stays readable for the model without paying for a full-resolution
-    // frame on every observation.
-    1280
+    // Normalization keeps the screen aspect and fits inside this box, never
+    // enlarging a smaller screen. 1920x1080 is the largest 16:9 space that
+    // still fits the model vision budget (2500 32px patches: 60x34=2040), so
+    // a 1080p desktop reaches the model at native 1:1 pixels and 24px icons
+    // stay 24px. Larger screens scale down proportionally; smaller screens
+    // keep their native resolution.
+    1920
 }
 
 fn default_desktop_control_norm_height() -> i32 {
-    1000
+    1080
 }
 
 fn default_desktop_control_max_frames() -> usize {

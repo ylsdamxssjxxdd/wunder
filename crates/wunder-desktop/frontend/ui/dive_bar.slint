@@ -8,18 +8,19 @@ import { TextFieldMenu } from "text_field.slint";
 export component DiveBar inherits Window {
     no-frame: true;
     always-on-top: true;
-    background: transparent;
+    // 软件渲染在 Win32 上通过 GDI 输出，不保留 alpha；透明背景的圆角外会
+    // 显示成黑色直角。Windows 下由 Rust 置 true：窗口整块不透明，圆角轮廓
+    // 改由原生窗口 region 裁切（src/dive.rs，同主窗/完成提示）。其他平台
+    // 仍走透明窗口，保留抗锯齿圆角。
+    in-out property <bool> opaque-surface: false;
+    background: root.opaque-surface ? Theme.surface : transparent;
     title: "Corrupt";
 
     in-out property <string> draft: "";
     in-out property <string> phase: "idle";
-    in-out property <string> status-text: "";
-    in-out property <string> step-text: "";
-    in-out property <string> answer-text: "";
     in-out property <string> approval-id: "";
     in-out property <string> approval-summary: "";
     in-out property <bool> approval-visible: false;
-    in-out property <int> elapsed-seconds: 0;
     in-out property <bool> recording: false;
     // 全双工：持续监听期间允许在任务执行中输入/用语音打断。
     in-out property <bool> full-duplex: false;
@@ -35,26 +36,36 @@ export component DiveBar inherits Window {
     callback drag-move(length, length);
     callback drag-finished();
 
+    // 输入法组合区（preedit）也属于待发送文本：组合中点击发送不再被禁用，
+    // 也不再把用户正在组词的内容丢掉。
+    out property <string> submit-text: input.text + input.preedit-text;
+    out property <bool> send-enabled: root.submit-text != ""
+        && root.phase != "listening"
+        && root.phase != "transcribing"
+        && (root.phase != "running" || root.full-duplex);
+
     // 热键唤出时由 Rust 调用，键盘焦点直接落在输入框上。
     public function focus-input() {
         input.focus();
     }
 
     width: 660px;
-    height: card.preferred-height;
+    height: layout.preferred-height;
 
     card := Rectangle {
         width: parent.width;
-        height: parent.height;
+        height: layout.preferred-height;
         border-radius: Theme.radius-lg;
         background: Theme.surface;
-        border-width: 1px;
+        // 2px：窗口轮廓由 GDI region 硬裁，1px 描边的抗锯齿外半会被削掉，
+        // 圆角处只剩不到一个完整像素的覆盖率；2px 才能保证弧线上有实色。
+        border-width: 2px;
         border-color: Theme.border-strong;
-        drop-shadow-color: #00000030;
-        drop-shadow-blur: 16px;
-        drop-shadow-offset-y: 4px;
 
-        VerticalLayout {
+        layout := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
             padding: 10px;
             spacing: 8px;
 
@@ -75,17 +86,31 @@ export component DiveBar inherits Window {
                             root.drag-finished();
                         }
                     }
+                    // 拖动把手：两列三行圆点。原先中间一长条加两端点的画法
+                    // 在输入框左侧看起来像滚动条，改成点阵更明确是拖拽把手。
                     Rectangle {
-                        x: 6px; y: 11px; width: 4px; height: 12px;
-                        border-radius: 2px; background: Theme.muted;
+                        x: 4px; y: 10.5px; width: 3px; height: 3px;
+                        border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
                     }
                     Rectangle {
-                        x: 6px; y: 5px; width: 4px; height: 4px;
-                        border-radius: 2px; background: Theme.muted;
+                        x: 9px; y: 10.5px; width: 3px; height: 3px;
+                        border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
                     }
                     Rectangle {
-                        x: 6px; y: 25px; width: 4px; height: 4px;
-                        border-radius: 2px; background: Theme.muted;
+                        x: 4px; y: 15.5px; width: 3px; height: 3px;
+                        border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
+                    }
+                    Rectangle {
+                        x: 9px; y: 15.5px; width: 3px; height: 3px;
+                        border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
+                    }
+                    Rectangle {
+                        x: 4px; y: 20.5px; width: 3px; height: 3px;
+                        border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
+                    }
+                    Rectangle {
+                        x: 9px; y: 20.5px; width: 3px; height: 3px;
+                        border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
                     }
                 }
 
@@ -125,8 +150,13 @@ export component DiveBar inherits Window {
                                 && root.phase != "transcribing"
                                 && (root.phase != "running" || root.full-duplex);
                             // 回车走 Slint 的 accepted；key-pressed 返回 reject
-                            // 会拦掉字符输入，因此 Esc 交由窗口级处理。
-                            accepted => { root.submit(root.draft); }
+                            // 会拦掉字符输入，因此 Esc 交由窗口级处理。组合中的
+                            // 回车交给输入法提交词组。
+                            accepted => {
+                                if (input.preedit-text == "") {
+                                    root.submit(root.submit-text);
+                                }
+                            }
                         }
                     }
                 }
@@ -140,24 +170,56 @@ export component DiveBar inherits Window {
                     pulse: root.recording || (root.full-duplex && !root.voice-paused);
                     clicked => { root.toggle-mic(); }
                 }
-                Action {
-                    width: 80px;
+
+                // 发送：纯图标按钮。点击时先取合并后的文本再让输入框失焦，
+                // 避免组合区文本在 FocusOut 时被清空而要多点一次。
+                Rectangle {
+                    width: 34px;
                     height: 34px;
-                    show-label: true;
-                    primary: true;
-                    label: I18n.dive_send;
-                    enabled: root.draft != "" && (root.phase != "running" || root.full-duplex);
-                    clicked => { root.submit(root.draft); }
+                    border-radius: Theme.radius-sm;
+                    background: root.send-enabled
+                        ? (send-touch.has-hover ? Theme.accent-deep : Theme.accent-ink)
+                        : Theme.accent-ink.transparentize(0.6);
+                    accessible-role: button;
+                    accessible-label: I18n.dive_send;
+                    accessible-enabled: root.send-enabled;
+                    accessible-action-default => {
+                        if root.send-enabled {
+                            root.submit(root.submit-text);
+                            blur-target.focus();
+                        }
+                    }
+                    Image {
+                        x: (parent.width - 16px) / 2;
+                        y: (parent.height - 16px) / 2;
+                        width: 16px; height: 16px;
+                        source: @image-url("../assets/icons/send-hugeicons.svg");
+                        colorize: Theme.accent-contrast;
+                        image-fit: contain;
+                        opacity: root.send-enabled ? 1 : 0.75;
+                    }
+                    send-touch := TouchArea {
+                        enabled: root.send-enabled;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.submit(root.submit-text);
+                            blur-target.focus();
+                        }
+                    }
+                    if root.send-enabled : Tooltip { text: @markdown("\{I18n.dive_send}"); }
                 }
-                Action {
-                    width: 72px;
+
+                // 用条件实例化而不是 visible:false，隐藏时不占布局空间。
+                if (root.phase == "running" || root.phase == "listening" || root.phase == "transcribing") : Action {
+                    width: 34px;
                     height: 34px;
-                    show-label: true;
                     danger: true;
-                    visible: root.phase == "running" || root.phase == "listening" || root.phase == "transcribing";
+                    icon: @image-url("../assets/icons/stop.svg");
+                    icon-size: 12px;
                     label: I18n.dive_stop;
                     clicked => { root.stop-task(); }
                 }
+
                 Action {
                     width: 30px;
                     height: 34px;
@@ -174,50 +236,9 @@ export component DiveBar inherits Window {
                 }
             }
 
-            if (root.status-text != "" || root.step-text != "") : HorizontalLayout {
-                height: 20px;
-                spacing: 8px;
-                cross-axis-alignment: center;
-                Rectangle {
-                    width: 8px; height: 8px; border-radius: 4px;
-                    background: root.phase == "error" ? Theme.danger
-                        : root.phase == "done" ? Theme.success
-                        : root.phase == "running" ? Theme.accent : Theme.muted;
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.status-text;
-                    color: Theme.text;
-                    font-size: Theme.font-xs;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                if root.step-text != "" : Text {
-                    text: root.step-text;
-                    color: Theme.muted;
-                    font-size: Theme.font-xs;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-            }
-
-            if (root.answer-text != "" && root.phase != "running") : Rectangle {
-                height: min(72px, preview.preferred-height + 16px);
-                border-radius: Theme.radius-sm;
-                background: Theme.panel;
-                border-width: 1px;
-                border-color: Theme.border;
-                preview := Text {
-                    x: 8px; y: 8px;
-                    width: parent.width - 16px;
-                    text: root.answer-text;
-                    color: Theme.text;
-                    font-size: Theme.font-xs;
-                    wrap: word-wrap;
-                    overflow: elide;
-                }
-            }
-
+            // 底部不再展示状态行与回答预览：输入条保持单行高度，执行结果和
+            // 过程信息看设置页的「运行日志」或主聊天线程。确认区是必要的
+            // 交互，仍在需要用户拍板时出现。
             if root.approval-visible : Rectangle {
                 border-radius: Theme.radius-sm;
                 background: Theme.warning-bg;
@@ -263,7 +284,7 @@ export component DiveBar inherits Window {
         }
     }
 
-    FocusScope {
+    blur-target := FocusScope {
         key-pressed(event) => {
             if event.text == "\u{1b}" {
                 root.escape-pressed();

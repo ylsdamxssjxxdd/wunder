@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>启用、执行与停止 | 使用说明书</title>
+  <meta name="description" content="开启堕落模式、唤出输入条、下达指令、处理确认与中断，并完整退出堕落模式。">
+  <link rel="stylesheet" href="/docs/site.css?v=4ff78c6dc3b0">
+
+  <script type="module" src="/docs/site.js?v=4ff78c6dc3b0"></script>
+</head>
+<body>
+  <div class="docs-app">
+    <header class="docs-header">
+      <div class="docs-topbar">
+        <div class="docs-topbar-start">
+          <a class="docs-brand" href="/docs/">
+            <img class="docs-brand-mark" src="/docs/assets/eva01-head.svg?v=e7a4ec1fe140" alt="">
+            <span class="docs-brand-text">使用说明书</span>
+          </a>
+          <div class="docs-language-switcher" id="docs-language-switcher"></div>
+        </div>
+        <nav class="docs-tabs" id="docs-tabs" aria-label="主导航"></nav>
+        <div class="docs-topbar-end">
+          <label class="docs-search">
+            <span class="docs-search-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8.5" cy="8.5" r="5.75"></circle>
+                <path d="M12.7 12.7 17 17"></path>
+              </svg>
+            </span>
+            <input id="docs-search-input" type="search" placeholder="搜索..." aria-label="搜索文档">
+            <span class="docs-search-shortcut">Ctrl K</span>
+            <div class="docs-search-results" id="docs-search-results" hidden></div>
+          </label>
+          <button class="docs-theme-toggle" id="docs-theme-toggle" type="button" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" id="docs-sidebar"></aside>
+      <main class="docs-main">
+        <section class="docs-page-header" id="docs-page-header"></section>
+        <article class="docs-content" id="docs-content"></article>
+        <section class="docs-page-footer" id="docs-page-footer"></section>
+      </main>
+      <aside class="docs-toc" id="docs-toc-wrap">
+        <div class="docs-toc-card">
+          <div class="docs-toc-title">在此页面</div>
+          <nav id="docs-toc"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script id="docs-page-data" type="application/json">{"slug":"zh-CN/corrupt/usage","language":"zh-CN","title":"启用、执行与停止","summary":"开启堕落模式、唤出输入条、下达指令、处理确认与中断，并完整退出堕落模式。","updated_at":"2026-12-19","read_when":[],"source_docs":[],"tab":"堕落","group":"入门","group_path":["入门"],"url":"/docs/zh-CN/corrupt/usage/","headings":[{"id":"section-1","level":1,"text":"启用、执行与停止"},{"id":"section-2","level":2,"text":"开启堕落模式"},{"id":"section-3","level":2,"text":"输入条上的各个入口"},{"id":"section-4","level":2,"text":"下达指令与使用语音"},{"id":"section-5","level":2,"text":"确认、人工接管与停止当前任务"},{"id":"section-6","level":2,"text":"退出堕落模式"},{"id":"section-7","level":2,"text":"常见问题"}],"prev_slug":"zh-CN/corrupt/index","next_slug":"en/forms/index","markdown":"# 启用、执行与停止\n\n堕落模式的全部操作围绕一条悬浮输入条展开。先完成 [brain 与语音识别配置](/docs/zh-CN/corrupt/)，再按下面的顺序开启、使用和退出。\n\n## 开启堕落模式\n\n1. 打开「设置 → 堕落」，确认「角色路由」里的 **brain · 规划模型** 和 **speech · 语音识别模型** 已经选好。\n2. 在「全局热键」填入唤出输入条的快捷键，例如 `Ctrl+Shift+Space`。快捷键必须包含修饰键，修改后自动保存。\n3. 打开「开启堕落模式」开关。开启后会注册全局热键、显示输入条，并启用桌面计划与定位工具；状态变为「已就绪，按热键唤出输入条」。\n4. 点「启动输入条」。主窗口收进系统托盘，输入条出现在屏幕顶部居中位置，鼠标指针切换为十字准星，画面上出现定位引导层。首次收进托盘时会弹出提示，可勾选「不再提示」。\n\n也可以不点设置页按钮：开启总开关后，用全局热键显示或隐藏输入条，或从托盘右键菜单选「堕落模式」。如果热键不可用，设置页状态会显示原因，仍可点「启动输入条」进入。\n\n## 输入条上的各个入口\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-corrupt-bar.png?v=f467bc250fdb\" alt=\"堕落模式悬浮输入条：左侧拖动点阵、指令输入框、麦克风按钮、发送按钮、向下隐藏按钮和退出按钮\">\n  <figcaption><strong>输入条<\/strong>：左侧点阵用于拖动位置；输入框可直接打字或接收语音转写；右侧依次是语音、发送、停止、隐藏和退出。<\/figcaption>\n<\/figure>\n\n- **拖动点阵**：按住左侧两列三点拖动输入条，放下后记住位置；再次唤出不会强制吸回顶部居中。\n- **输入框**：输入或粘贴要做的操作，按回车或点发送按钮提交。输入框不支持换行，每条消息是一条独立指令。\n- **麦克风**：开启全双工时点击可暂停或恢复持续监听；关闭全双工时，点击开始录音，再点一次结束并转写。\n- **发送**：把输入框文字提交给当前堕落线程。全双工开启且任务正在执行时，发送新指令会取消当前轮次并立即切换。\n- **停止**：任务执行、录音或转写时出现红色方块按钮，点击后停止当前任务并回到空闲状态。\n- **向下箭头**：只隐藏输入条，不关闭堕落模式；总开关、热键和模型配置保持不变，再按热键即可唤回。\n- **×**：退出堕落模式，同时关闭总开关并注销热键，详见下面的退出流程。\n\n## 下达指令与使用语音\n\n文字指令适合精确操作，例如「最大化当前窗口，把光标移到搜索框并输入示例文本，先不要回车」。模型会读取最新截图，按截图里的真实坐标点击；在同一个屏幕上的多步操作会优先合并成一次桌面计划。\n\n语音输入需要可用的 speech 模型：\n\n- **全双工语音（默认开启）**：输入条显示期间持续监听。任务执行或语音播报回复时直接开口说话，会打断当前输出并切换成新指令；点击麦克风可暂停监听并释放录音设备，再次点击恢复。\n- **半双工语音**：点击麦克风开始录音，再次点击结束并转写。打开「语音说完自动发送」时，非空转写会直接作为指令提交；关闭时只把文字放回输入框，可修改后再发送。\n- **语音播报回复**：打开后，任务完成时用「设置 → 模型」里的默认语音合成模型朗读回复；没有配置 TTS 模型时不会朗读。\n\n## 确认、人工接管与停止当前任务\n\n- **风险确认**：默认的 `standard` 档位会对发送、删除、支付、提交等风险动作弹出确认区，按钮为「允许本次」「本会话允许」「跳过」。`confirm_all` 会把确认扩大到每一个桌面动作；`dry_run` 只规划，不执行任何鼠标键盘动作。\n- **停止当前任务**：点击输入条上的红色停止按钮，或在 700 毫秒内连续按两次 `Esc`。单次按 `Esc` 会清空输入草稿并记录一次按键，不会直接停止任务。\n- **人工接管**：打开「用户动鼠标键盘即暂停」后，真实的人工鼠标或键盘输入会让正在执行的计划和循环点击停下来，避免与用户争抢桌面。\n- **执行上限**：高级配置中的「每条指令模型调用上限」「单次计划步数上限」「循环点击最长时长」「循环点击次数上限」会限制单条指令的持续时间和动作规模，默认分别为 40 次、12 步、30000 毫秒和 300 次。达到上限会停止继续执行。\n- **查看结果与日志**：输入条不展示长回复，执行过程与结果写入「设置 → 堕落 → 运行日志」。日志按时间列出最近的指令、工具调用、模型输出、状态和错误，最多保留最近 200 条，可点「清空日志」。\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-corrupt-log.png?v=429126a1e88d\" alt=\"桌面版堕落设置页下方的运行日志和高级配置区域，日志为空时提示启动输入条并发送指令后显示执行过程\">\n  <figcaption><strong>运行日志与高级配置<\/strong>：排查指令是否发出、工具是否调用或被确认拦截时查看运行日志；执行参数、定位、校验和自测都在高级配置中。<\/figcaption>\n<\/figure>\n\n## 退出堕落模式\n\n<figure class=\"docs-preview-hero\">\n  <img src=\"/docs/images/guide-desktop-corrupt-exit.png?v=677115e97725\" alt=\"点击输入条退出按钮后的桌面版堕落设置页：开启堕落模式开关关闭，状态显示未运行，启动输入条按钮变灰\">\n  <figcaption><strong>退出后的状态<\/strong>：总开关关闭、状态回到「未运行」、热键被注销；角色路由和其余配置保留，下次只需重新打开开关。<\/figcaption>\n<\/figure>\n\n1. 点输入条最右侧的 **×**，或先把输入条隐藏后按热键唤回再点 ×。\n2. 退出会立即停止正在执行的任务和语音监听，关闭输入条，注销全局热键，把「开启堕落模式」总开关关闭，并把主窗口从托盘恢复到前台。\n3. 设置页会同步显示开关关闭、状态为「未运行」、「启动输入条」按钮不可用。模型选择、热键、交互与执行参数都不会被清空。\n4. 下次使用时打开总开关，再按热键或点「启动输入条」即可。\n\n## 常见问题\n\n- **点击麦克风提示未配置语音识别模型**：到「设置 → 模型」添加「语音识别」类型的模型，并在「设置 → 堕落 → 角色路由」的 speech 中选中它，或把它设为默认 ASR。\n- **提交时提示当前默认模型未声明支持视觉**：brain 使用的语言模型没有打开视觉支持。换一个支持视觉的模型，或在模型设置的高级设置里打开「支持视觉」。\n- **全局热键没有反应**：确认热键包含修饰键且未被其他软件占用；可以改成别的组合，或直接用设置页的「启动输入条」与托盘菜单。\n- **输入条消失**：按全局热键或从托盘右键菜单选「堕落模式」。如果之前点了 ×，总开关已经关闭，需要先在「设置 → 堕落」重新开启。\n- **任务中途停下**：检查是否检测到人工键鼠输入而触发暂停、是否达到高级配置里的调用或步数上限，或查看运行日志里的错误与确认记录。\n","source_path":"使用说明书/zh-CN/corrupt/usage.md"}</script>
+</body>
+</html>

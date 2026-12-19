@@ -336,8 +336,14 @@ fn convert_responses_content_part(part: &Value) -> Option<Value> {
                         return None;
                     }
                     let mut item = json!({ "type": "input_image", "image_url": url });
-                    if let Some(detail) = map.get("detail") {
-                        item["detail"] = detail.clone();
+                    let detail = map.get("detail").cloned().or_else(|| {
+                        map.get("image_url")
+                            .and_then(Value::as_object)
+                            .and_then(|object| object.get("detail"))
+                            .cloned()
+                    });
+                    if let Some(detail) = detail {
+                        item["detail"] = detail;
                     } else {
                         item["detail"] = json!("auto");
                     }

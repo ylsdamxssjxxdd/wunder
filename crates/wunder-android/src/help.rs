@@ -3,8 +3,8 @@
 //!
 //! 手册与桌面版帮助窗口共用同一份源文件（由 `scripts/build_help_manual.py`
 //! 从 `docs/使用说明书` 生成），每个主题由一行 `<!-- topic ... -->` 元数据分隔，
-//! 其余是标准 Markdown。手机上没有侧栏，目录由设置页按 使用入门 / 工具 / 能力 / 互通
-//! 四个分区折叠成一列；正文复用 `BlockView`，宽表横向平移。
+//! 其余是标准 Markdown。手机上没有侧栏，目录由设置页按 使用入门 / 工具 / 能力 / 互通 / 堕落
+//! 五个分区折叠成一列；正文复用 `BlockView`，宽表横向平移。
 //!
 //! 主题按需投影：打开一篇才解析一次。英文手册同样按需加载，切语言不重启。
 
@@ -14,12 +14,13 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// 目录的四个分区，与说明书、桌面版帮助窗口共用同一套分区键。
-const BLOCKS: [(&str, &str, &str); 4] = [
+/// 目录的五个分区，与说明书、桌面版帮助窗口共用同一套分区键。
+const BLOCKS: [(&str, &str, &str); 5] = [
     ("forms", "使用入门", "Get started"),
     ("tools", "工具", "Tools"),
     ("capabilities", "能力", "Capabilities"),
     ("interlink", "互通", "Interlink"),
+    ("corrupt", "堕落", "Corrupt"),
 ];
 
 const ROW_BLOCK: i32 = 0;
@@ -30,7 +31,7 @@ const ROW_TOPIC: i32 = 2;
 struct Topic {
     id: String,
     title: String,
-    /// 一级分区键：forms / tools / capabilities / interlink。
+    /// 一级分区键：forms / tools / capabilities / interlink / corrupt。
     block: String,
     /// 分区内的二级分组名：概览 / 桌面版 / 核心能力 …
     group: String,
@@ -172,7 +173,7 @@ struct Help {
     /// 下标 0 中文、1 英文；当前语言首次使用时才解析，切语言不重启。
     manuals: [Option<Rc<Manual>>; 2],
     zh: bool,
-    /// 各分区的展开状态；默认全部收起，手机上先看到三段目录。
+    /// 各分区的展开状态；默认全部收起，手机上先看到五个分区标题。
     expanded: [bool; BLOCKS.len()],
     /// 正在阅读的主题下标。
     open: Option<usize>,
@@ -475,10 +476,10 @@ mod tests {
     }
 
     #[test]
-    fn nav_rows_fold_into_four_sections() {
+    fn nav_rows_fold_into_five_sections() {
         let mut help = Help::new(true);
         let total = help.manual().topics.len();
-        // 默认四个分区都收起：整列只有分区标题，点开才铺主题。
+        // 默认五个分区都收起：整列只有分区标题，点开才铺主题。
         let rows = help.rows();
         assert_eq!(rows.len(), BLOCKS.len());
         assert!(rows.iter().all(|row| row.kind == ROW_BLOCK && !row.expanded));

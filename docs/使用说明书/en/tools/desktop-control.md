@@ -25,7 +25,7 @@ Use Desktop Control for graphical programs that have no command-line, file or we
 
 ## Actions and coordinates
 
-One call performs one action. Pointer actions need a position in the normalized coordinate space of the most recent screenshot. That space preserves the screen aspect ratio: read `normalized_width` and `normalized_height` from the previous result, for example a 1920x1080 screen maps to 1280x720; do not assume a fixed 1000x1000 grid. A position may be a box `[x1,y1,x2,y2]` or a center point `[cx,cy]`. Out-of-range coordinates are rejected rather than clamped.
+One call performs one action. Pointer actions take a position in the pixel coordinates of the most recent screenshot: `normalized_width` and `normalized_height` in the previous result are that screenshot's exact pixel size (a 1920x1080 desktop stays 1920x1080; only larger screens are scaled down, and smaller screens are never enlarged), so use the coordinates you see without any conversion. A position may be a box `[x1,y1,x2,y2]` or a center point `[cx,cy]`. Out-of-range coordinates are rejected rather than clamped.
 
 The 17 actions are left click, left double click, right click, middle click, left/right/middle hold, left/right/middle release, scroll up, scroll down, key press, type text, wait, move mouse and drag.
 

@@ -52,6 +52,7 @@ pub fn install(app: &crate::MainWindow, startup: mpsc::Sender<slint::Weak<crate:
 
 pub fn install_ready(app: &crate::MainWindow, runtime: Arc<NativeDesktop>) {
     app.set_startup_note("正在载入工作台…".into());
+    crate::tray::attach_runtime(runtime.clone());
     crate::native_chat::install(app, runtime.clone());
     crate::native_pages::install(app, runtime.clone());
     crate::update_ui::install(app, runtime.clone());
@@ -69,6 +70,7 @@ pub fn install_ready(app: &crate::MainWindow, runtime: Arc<NativeDesktop>) {
 pub fn install_ready_without_pets(app: &crate::MainWindow, runtime: Arc<NativeDesktop>) {
     // Toast windows count as overlays for the screenshot comparisons.
     crate::completion_notice::set_enabled(false);
+    crate::tray::attach_runtime(runtime.clone());
     crate::native_chat::install(app, runtime.clone());
     crate::native_pages::install(app, runtime.clone());
     crate::thread_background::install(app, runtime.clone());

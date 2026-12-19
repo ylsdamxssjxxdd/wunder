@@ -4,6 +4,9 @@
 
 use slint::ComponentHandle;
 use std::cell::RefCell;
+use std::sync::Arc;
+
+use wunder_desktop::NativeDesktop;
 
 use crate::{AppTray, MainWindow, TrayNotice};
 
@@ -18,11 +21,29 @@ thread_local! {
     /// it once to keep the notice out of the taskbar/pager, like the other
     /// auxiliary top-levels.
     static NOTICE_WINDOW_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the post-minimize notice should be shown. Mirrors the persisted
+    /// preference so the close path can decide synchronously.
+    static NOTICE_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Runtime handle for persisting the notice preference from the notice
+    /// window, which has no direct access to the settings-page wiring.
+    static API: RefCell<Option<Arc<NativeDesktop>>> = const { RefCell::new(None) };
 }
 
 /// Claim the pending notice window for the backend's window-attributes hook.
 pub(crate) fn take_notice_window() -> bool {
     NOTICE_WINDOW_PENDING.with(|pending| pending.replace(false))
+}
+
+/// Let the tray notice persist its "don't show again" choice through the same
+/// native façade as the settings page.
+pub fn attach_runtime(runtime: Arc<NativeDesktop>) {
+    API.with(|slot| *slot.borrow_mut() = Some(runtime));
+}
+
+/// Update the in-memory notice preference; `apply_settings` calls this on
+/// startup and after every preference projection.
+pub fn set_notice_enabled(enabled: bool) {
+    NOTICE_ENABLED.with(|slot| slot.set(enabled));
 }
 
 pub fn install(app: &MainWindow) {
@@ -117,7 +138,9 @@ pub fn uninstall() {
 }
 
 pub fn show_main(app: &MainWindow) {
-    let _ = app.show();
+    // Use the same chrome setup as a normal launch: an autostart session may
+    // have kept the window hidden from process start until now.
+    let _ = crate::show_main_window(app);
     // Slint remembers a shown window and skips the mapping command when asked
     // again, so a window unmapped behind its back (hidden-window capture) would
     // stay off the desktop forever. Cycle the platform state before focusing:
@@ -129,6 +152,9 @@ pub fn show_main(app: &MainWindow) {
     crate::native_window::restore_and_focus(app.window());
     app.window().request_redraw();
     hide_notice();
+    if crate::window_placement::take_deferred_initial_geometry() {
+        crate::apply_initial_window_geometry(app);
+    }
 }
 
 /// Hide the main window while retaining the live tray icon and event loop.
@@ -146,14 +172,14 @@ pub fn hide(app: &MainWindow) -> bool {
     if crate::native_window::minimize(app.window()) {
         app.set_status("已最小化到系统托盘；点击任务栏或托盘图标可恢复窗口".into());
         announce(HIDDEN_TOOLTIP);
-        show_notice();
+        show_notice(app);
         return true;
     }
     match app.hide() {
         Ok(()) => {
             app.set_status("已最小化到系统托盘；点击托盘图标可恢复窗口".into());
             announce(HIDDEN_TOOLTIP);
-            show_notice();
+            show_notice(app);
             true
         }
         Err(error) => {
@@ -191,7 +217,10 @@ fn hide_notice() {
 /// Show a compact, actionable reminder after the main window is moved to the
 /// tray. It is a normal Slint window so the behavior remains visible even when
 /// the desktop shell suppresses native notification balloons.
-fn show_notice() {
+fn show_notice(app: &MainWindow) {
+    if !NOTICE_ENABLED.with(|slot| slot.get()) {
+        return;
+    }
     let notice = NOTICE.with(|slot| {
         if slot.borrow().is_none() {
             // The adapter — and the native window — is created inside `new()`,
@@ -210,12 +239,33 @@ fn show_notice() {
                     let _ = notice.hide();
                 }
             });
+            let app_weak = app.as_weak();
+            notice.on_dont_ask_again_changed(move |dont_ask_again| {
+                let enabled = !dont_ask_again;
+                set_notice_enabled(enabled);
+                let Some(runtime) = API.with(|slot| slot.borrow().clone()) else {
+                    return;
+                };
+                let weak = app_weak.clone();
+                std::thread::spawn(move || {
+                    if let Err(error) = runtime.set_tray_notice_enabled(enabled) {
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            set_notice_enabled(!enabled);
+                            crate::native_pages::show_error(
+                                &app,
+                                format!("无法保存偏好：{error}"),
+                            );
+                        });
+                    }
+                });
+            });
             notice.on_quit(crate::shutdown::request_exit);
             *slot.borrow_mut() = Some(notice);
         }
         slot.borrow().as_ref().map(|notice| notice.clone_strong())
     });
     let Some(notice) = notice else { return };
+    notice.set_dont_ask_again(false);
 
     use slint::winit_030::WinitWindowAccessor;
     notice.window().with_winit_window(|native| {

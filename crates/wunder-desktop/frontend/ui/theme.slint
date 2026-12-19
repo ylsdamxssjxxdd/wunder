@@ -421,6 +421,9 @@ export struct ChannelCatalogCard { channel: string, name: string, description: s
 export struct ChannelAccountCard { channel: string, account-id: string, name: string, status: string, active: bool, configured: bool, peer-kind: string, agent-id: string, created-at: string, updated-at: string, summary: string, secret-set: bool, app-id: string, corp-id: string, wechat-agent-id: string, original-id: string, weixin-bot-id: string, weixin-user-id: string, bot-type: string, domain: string }
 export struct ChannelBindingCard { binding-id: string, peer-kind: string, peer-id: string, agent-id: string, enabled: bool }
 export struct ChannelLogCard { time: string, level: string, event: string, message: string }
+// Dive 运行日志一行，由 src/dive.rs 生成（单行纯文本，界面按宽度省略）。
+// tone: 0 状态 / 1 指令 / 2 模型 / 3 工具 / 4 错误 / 5 语音。
+export struct DiveLogRow { time: string, kind: string, tone: int, text: string }
 export struct AgentCard {
     goal-active: bool,
     id: string,

@@ -7,10 +7,11 @@
 
 use crate::config::Config;
 
-/// 桌面控制归一化坐标的下限。低于它时截图里的文字难以辨认，模型点击精度
-/// 会明显下降，因此配置文件里的更小值一律抬到下限。
-pub const DESKTOP_CONTROL_MIN_NORM_WIDTH: i32 = 1000;
-pub const DESKTOP_CONTROL_MIN_NORM_HEIGHT: i32 = 1000;
+/// 桌面控制归一化坐标的下限。低于 1920 宽时 1080p 截图会被压缩，24px
+/// 任务栏图标只剩十余像素，小目标点击容易偏；1920x1080 正好是 16:9 下
+/// 不触发模型视觉二次缩放的预算上限（60x34=2040 个 32px patch）。
+pub const DESKTOP_CONTROL_MIN_NORM_WIDTH: i32 = 1920;
+pub const DESKTOP_CONTROL_MIN_NORM_HEIGHT: i32 = 1080;
 
 /// 把本地形态（桌面版 / 命令行）的工具开关落到配置上。
 ///
@@ -98,16 +99,13 @@ mod tests {
     #[test]
     fn keeps_user_raised_normalized_size() {
         let mut config = Config::default();
-        config.tools.desktop_control.norm_width = 1600;
-        config.tools.desktop_control.norm_height = 900;
+        config.tools.desktop_control.norm_width = 2560;
+        config.tools.desktop_control.norm_height = 1440;
 
         apply_local_tool_defaults(&mut config);
 
-        assert_eq!(config.tools.desktop_control.norm_width, 1600);
-        assert_eq!(
-            config.tools.desktop_control.norm_height,
-            DESKTOP_CONTROL_MIN_NORM_HEIGHT
-        );
+        assert_eq!(config.tools.desktop_control.norm_width, 2560);
+        assert_eq!(config.tools.desktop_control.norm_height, 1440);
     }
 
     #[test]

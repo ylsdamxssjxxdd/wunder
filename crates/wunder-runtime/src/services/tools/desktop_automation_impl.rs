@@ -213,19 +213,19 @@ impl ScreenContext {
         (self.norm_width, self.norm_height)
     }
 
-    /// 归一化坐标 → 屏幕像素坐标。
+    /// 归一化坐标（即返回截图的像素坐标）→ 屏幕像素坐标。
     fn to_screen(&self, point: (i32, i32)) -> (i32, i32) {
         let max_x = (self.screen_width - 1).max(0);
         let max_y = (self.screen_height - 1).max(0);
         (
             dc::map_coord(
-                point.0.clamp(0, self.norm_width),
-                self.norm_width,
+                point.0,
+                (self.norm_width - 1).max(0),
                 max_x,
             ),
             dc::map_coord(
-                point.1.clamp(0, self.norm_height),
-                self.norm_height,
+                point.1,
+                (self.norm_height - 1).max(0),
                 max_y,
             ),
         )
@@ -940,7 +940,7 @@ async fn vision_chat(
             "role": "user",
             "content": [
                 {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": image_data_url}}
+                {"type": "image_url", "image_url": {"url": image_data_url, "detail": "high"}}
             ]
         }]
     });
