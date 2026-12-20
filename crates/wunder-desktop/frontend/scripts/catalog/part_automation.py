@@ -17,6 +17,8 @@ ENTRIES = [
     ("st_auto_roles_note", "对齐 DeskDive：brain 规划、speech 语音、decide 判定、motor 定位、verify 校验；每项可选已配置模型或内置模式", "Aligned with DeskDive: brain plans, speech listens, decide guards, motor locates, verify checks; each role picks a configured model or a built-in mode"),
     ("st_auto_role_brain", "brain · 规划模型", "brain · planner model"),
     ("st_auto_role_brain_default", "继承当前线程模型", "Inherit thread model"),
+    ("st_auto_role_brain_effort", "brain · 思考等级", "brain · thinking level"),
+    ("st_auto_brain_effort_auto", "自动（随模型默认）", "Auto (model default)"),
     ("st_auto_role_speech", "speech · 语音识别模型", "speech · speech recognition model"),
     ("st_auto_role_speech_auto", "自动（默认 ASR）", "Auto (default ASR)"),
     ("st_auto_role_speech_disabled", "禁用语音", "Disable voice"),

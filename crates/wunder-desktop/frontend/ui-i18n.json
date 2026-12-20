@@ -560,6 +560,16 @@
   "en": "Inherit thread model"
  },
  {
+  "key": "st_auto_role_brain_effort",
+  "zh": "brain · 思考等级",
+  "en": "brain · thinking level"
+ },
+ {
+  "key": "st_auto_brain_effort_auto",
+  "zh": "自动（随模型默认）",
+  "en": "Auto (model default)"
+ },
+ {
   "key": "st_auto_role_speech",
   "zh": "speech · 语音识别模型",
   "en": "speech · speech recognition model"

@@ -629,18 +629,26 @@ pub(crate) async fn build_chat_request(
     let tool_call_mode = normalize_tool_call_mode(request_overrides.tool_call_mode.as_deref())?;
     let request_approval_mode =
         normalize_optional_approval_mode(request_overrides.approval_mode.as_deref());
+    let config = state.config_store.get().await;
     let request_reasoning_effort =
-        normalize_reasoning_effort(request_overrides.reasoning_effort.as_deref()).or_else(|| {
-            normalize_reasoning_effort(Some(
-                &state
-                    .workspace
-                    .load_session_reasoning_effort(&user.user_id, &session_id),
-            ))
-        });
+        normalize_reasoning_effort(request_overrides.reasoning_effort.as_deref())
+            .or_else(|| {
+                // 堕落模式的 brain 思考等级：配置为空/auto 时不覆盖，
+                // 继续走会话与模型默认，与主聊天一致。
+                dive_mode
+                    .then(|| crate::services::dive::brain_reasoning_effort(&config))
+                    .flatten()
+            })
+            .or_else(|| {
+                normalize_reasoning_effort(Some(
+                    &state
+                        .workspace
+                        .load_session_reasoning_effort(&user.user_id, &session_id),
+                ))
+            });
     let agent_approval_mode = agent_record
         .as_ref()
         .map(|record| normalize_agent_approval_mode(Some(record.approval_mode.as_str())));
-    let config = state.config_store.get().await;
     let dive_approval_mode = if dive_mode && config.tools.automation.requires_step_approval() {
         // Dive 的 confirm_all（decide 本地规则）强制每次桌面控制动作走审批；
         // 标准模式下继续沿用智能体自身的审批策略。

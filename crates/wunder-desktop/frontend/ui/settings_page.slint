@@ -795,6 +795,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> automation-enabled: false;
     in-out property <string> automation-hotkey: "Ctrl+Shift+Space";
     in-out property <string> automation-brain-model;
+    in-out property <string> automation-brain-reasoning-effort;
     in-out property <string> automation-speech-model;
     in-out property <string> automation-voice-check-model;
     in-out property <string> automation-execution-mode: "standard";
@@ -1684,11 +1685,29 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 FormCombo {
                                     horizontal-stretch: 1;
+                                    label: I18n.st_auto_role_brain_effort;
+                                    items: [I18n.st_auto_brain_effort_auto, "none", "minimal", "low", "medium", "high", "xhigh"];
+                                    values: ["", "none", "minimal", "low", "medium", "high", "xhigh"];
+                                    value: root.automation-brain-reasoning-effort;
+                                    selected(value) => { root.automation-brain-reasoning-effort = value; root.save-automation(); }
+                                }
+                            }
+                            HorizontalLayout { spacing: 10px; padding-bottom: 8px;
+                                FormCombo {
+                                    horizontal-stretch: 1;
                                     label: I18n.st_auto_role_speech;
                                     items: root.automation-speech-model-labels;
                                     values: root.automation-speech-model-values;
                                     value: root.automation-speech-model;
                                     selected(value) => { root.automation-speech-model = value; root.save-automation(); }
+                                }
+                                FormCombo {
+                                    horizontal-stretch: 1;
+                                    label: I18n.st_auto_role_voice_check_model;
+                                    items: root.automation-voice-check-model-labels;
+                                    values: root.automation-voice-check-model-values;
+                                    value: root.automation-voice-check-model;
+                                    selected(value) => { root.automation-voice-check-model = value; root.save-automation(); }
                                 }
                             }
                             HorizontalLayout { spacing: 10px;
@@ -1700,14 +1719,7 @@ export component SettingsPage inherits Rectangle {
                                     value: root.automation-execution-mode;
                                     selected(value) => { root.automation-execution-mode = value; root.save-automation(); }
                                 }
-                                FormCombo {
-                                    horizontal-stretch: 1;
-                                    label: I18n.st_auto_role_voice_check_model;
-                                    items: root.automation-voice-check-model-labels;
-                                    values: root.automation-voice-check-model-values;
-                                    value: root.automation-voice-check-model;
-                                    selected(value) => { root.automation-voice-check-model = value; root.save-automation(); }
-                                }
+                                Rectangle { horizontal-stretch: 1; }
                             }
                         }
                         SettingsCard {

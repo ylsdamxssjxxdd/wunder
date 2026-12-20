@@ -771,6 +771,7 @@ export component MainWindow inherits Window {
     in-out property <bool> automation-enabled: false;
     in-out property <string> automation-hotkey: "Ctrl+Shift+Space";
     in-out property <string> automation-brain-model;
+    in-out property <string> automation-brain-reasoning-effort;
     in-out property <string> automation-speech-model;
     in-out property <string> automation-voice-check-model;
     in-out property <string> automation-execution-mode: "standard";
@@ -2490,6 +2491,7 @@ export component MainWindow inherits Window {
         automation-enabled <=> root.automation-enabled;
         automation-hotkey <=> root.automation-hotkey;
         automation-brain-model <=> root.automation-brain-model;
+        automation-brain-reasoning-effort <=> root.automation-brain-reasoning-effort;
         automation-speech-model <=> root.automation-speech-model;
         automation-voice-check-model <=> root.automation-voice-check-model;
         automation-execution-mode <=> root.automation-execution-mode;

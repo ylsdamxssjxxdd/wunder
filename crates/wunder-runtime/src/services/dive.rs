@@ -239,6 +239,14 @@ pub fn selected_brain_model(
         .or(fallback)
 }
 
+/// `brain` 思考等级：`tools.automation.brain_reasoning_effort` 为空/auto 时返回
+/// `None`，让请求沿用模型默认（与主聊天一致）；否则返回规范化后的等级。
+pub fn brain_reasoning_effort(config: &crate::config::Config) -> Option<String> {
+    crate::services::llm::normalize_reasoning_effort(Some(
+        config.tools.automation.brain_reasoning_effort.as_str(),
+    ))
+}
+
 /// `speech` 角色解析：`None` 表示自动选默认 ASR，`Some("")`? 这里直接返回
 /// 供 multimodal_models 使用的请求值。空字符串返回 `Ok(None)`，`disabled`
 /// 返回 `Err`，其余作为显式模型名校验。
@@ -352,6 +360,20 @@ mod tests {
             selected_brain_model(&config, None),
             None
         );
+    }
+
+    #[test]
+    fn brain_reasoning_effort_auto_follows_model_default() {
+        let mut config = crate::config::Config::default();
+        assert_eq!(brain_reasoning_effort(&config), None);
+        config.tools.automation.brain_reasoning_effort = "auto".to_string();
+        assert_eq!(brain_reasoning_effort(&config), None);
+        config.tools.automation.brain_reasoning_effort = "High".to_string();
+        assert_eq!(brain_reasoning_effort(&config), Some("high".to_string()));
+        config.tools.automation.brain_reasoning_effort = "none".to_string();
+        assert_eq!(brain_reasoning_effort(&config), Some("none".to_string()));
+        config.tools.automation.brain_reasoning_effort = "bogus".to_string();
+        assert_eq!(brain_reasoning_effort(&config), None);
     }
 
     #[test]

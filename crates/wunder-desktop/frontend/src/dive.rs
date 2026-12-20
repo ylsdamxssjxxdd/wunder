@@ -107,6 +107,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             enabled: false,
             hotkey: "Ctrl+Shift+Space".into(),
             brain_model: String::new(),
+            brain_reasoning_effort: String::new(),
             speech_model: String::new(),
             voice_check_model: String::new(),
             execution_mode: "standard".into(),
@@ -280,6 +281,7 @@ fn save_automation(app: &MainWindow) {
     let enabled = app.get_automation_enabled();
     let hotkey = app.get_automation_hotkey().to_string();
     let brain_model = app.get_automation_brain_model().to_string();
+    let brain_reasoning_effort = app.get_automation_brain_reasoning_effort().to_string();
     let speech_model = app.get_automation_speech_model().to_string();
     let voice_check_model = app.get_automation_voice_check_model().to_string();
     let execution_mode = app.get_automation_execution_mode().to_string();
@@ -308,6 +310,7 @@ fn save_automation(app: &MainWindow) {
             enabled,
             hotkey: &hotkey,
             brain_model: &brain_model,
+            brain_reasoning_effort: &brain_reasoning_effort,
             speech_model: &speech_model,
             voice_check_model: &voice_check_model,
             execution_mode: &execution_mode,
@@ -354,6 +357,7 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_enabled(automation.enabled);
     app.set_automation_hotkey(automation.hotkey.clone().into());
     app.set_automation_brain_model(automation.brain_model.clone().into());
+    app.set_automation_brain_reasoning_effort(automation.brain_reasoning_effort.clone().into());
     app.set_automation_speech_model(automation.speech_model.clone().into());
     app.set_automation_voice_check_model(automation.voice_check_model.clone().into());
     app.set_automation_execution_mode(automation.execution_mode.clone().into());
@@ -638,6 +642,10 @@ fn sync_automation_draft(app: &MainWindow, state: &Rc<RefCell<State>>) {
     settings.enabled = app.get_automation_enabled();
     settings.hotkey = app.get_automation_hotkey().trim().to_string();
     settings.brain_model = app.get_automation_brain_model().trim().to_string();
+    settings.brain_reasoning_effort = app
+        .get_automation_brain_reasoning_effort()
+        .trim()
+        .to_string();
     settings.speech_model = app.get_automation_speech_model().trim().to_string();
     settings.voice_check_model = app.get_automation_voice_check_model().trim().to_string();
     if !execution_mode.is_empty() {
@@ -1279,12 +1287,6 @@ fn submit(bar: &DiveBar, state: &Rc<RefCell<State>>, raw: &str) {
     start_task(bar, state, text);
 }
 
-/// Dive 固定关闭模型思考（对齐 DeskDive 的 Fast 模式）：单次请求覆盖模型与
-/// 会话默认的思考等级，保证桌面快操的速度；普通聊天不受影响。
-fn dive_reasoning_effort() -> Option<String> {
-    Some("none".to_string())
-}
-
 /// 当前 Dive 线程已归档或被删除时，原生发送会同步返回这两个稳定标记；
 /// 直接换新线程重试，不再把旧线程一直当作可用会话反复报错。
 fn stale_session_error(message: &str) -> bool {
@@ -1344,7 +1346,9 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
         session_id: session,
         content: text.clone(),
         client_message_id: None,
-        reasoning_effort: dive_reasoning_effort(),
+        // 思考等级由运行时按 tools.automation.brain_reasoning_effort 解析；
+        // 这里不强行覆盖，留空即沿用模型默认（与主聊天一致）。
+        reasoning_effort: None,
         dive: true,
         inquiry_turn_id: None,
         attachments: Vec::new(),
@@ -2422,11 +2426,6 @@ fn tick(state: &Rc<RefCell<State>>) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn dive_requests_disable_thinking() {
-        assert_eq!(super::dive_reasoning_effort(), Some("none".to_string()));
-    }
-
     #[test]
     fn archived_or_missing_dive_thread_requests_a_new_session() {
         assert!(super::stale_session_error("THREAD_ARCHIVED: 线程已归档"));

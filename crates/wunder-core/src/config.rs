@@ -1539,6 +1539,10 @@ pub struct AutomationConfig {
     /// `brain` 角色：Dive 线程使用的 LLM 模型键；空 = 继承线程/默认模型。
     #[serde(default)]
     pub brain_model: String,
+    /// `brain` 思考等级：空/auto = 跟随模型默认（与主聊天一致），
+    /// 其余为 none/minimal/low/medium/high/xhigh。
+    #[serde(default)]
+    pub brain_reasoning_effort: String,
     /// `speech` 角色：语音识别模型键；空 = 自动选默认 ASR，`disabled` = 关闭语音。
     #[serde(default)]
     pub speech_model: String,
@@ -1619,6 +1623,7 @@ impl Default for AutomationConfig {
             enabled: false,
             hotkey: default_automation_hotkey(),
             brain_model: String::new(),
+            brain_reasoning_effort: String::new(),
             speech_model: String::new(),
             execution_mode: String::new(),
             voice_auto_submit: true,

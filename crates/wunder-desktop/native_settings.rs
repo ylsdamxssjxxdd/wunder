@@ -109,6 +109,7 @@ pub struct AutomationSettings {
     pub enabled: bool,
     pub hotkey: String,
     pub brain_model: String,
+    pub brain_reasoning_effort: String,
     pub speech_model: String,
     pub voice_check_model: String,
     pub execution_mode: String,
@@ -139,6 +140,7 @@ pub struct AutomationEdit<'a> {
     pub enabled: bool,
     pub hotkey: &'a str,
     pub brain_model: &'a str,
+    pub brain_reasoning_effort: &'a str,
     pub speech_model: &'a str,
     pub voice_check_model: &'a str,
     pub execution_mode: &'a str,
@@ -1190,6 +1192,7 @@ impl NativeDesktop {
         let ocr_base_url = edit.ocr_base_url.trim().trim_end_matches('/').to_string();
         let ocr_model = edit.ocr_model.trim().to_string();
         let brain_model = edit.brain_model.trim().to_string();
+        let brain_reasoning_effort = normalize_brain_reasoning_effort(edit.brain_reasoning_effort)?;
         let speech_model = edit.speech_model.trim().to_string();
         let voice_check_model = edit.voice_check_model.trim().to_string();
         let extra_prompt = edit.extra_prompt.trim().to_string();
@@ -1241,6 +1244,7 @@ impl NativeDesktop {
             automation.enabled = edit.enabled;
             automation.hotkey = hotkey;
             automation.brain_model = brain_model;
+            automation.brain_reasoning_effort = brain_reasoning_effort;
             automation.speech_model = speech_model;
             automation.voice_check_model = voice_check_model;
             automation.execution_mode = execution_mode.to_string();
@@ -1545,6 +1549,21 @@ fn optional_image_size(raw: &str, label: &str) -> Result<Option<String>> {
         bail!("{label}格式应为 宽x高，例如 1024x1024");
     }
     Ok(Some(text))
+}
+
+/// brain 思考等级：空/auto/default/inherit 归一为“自动”（空串），
+/// 其余必须是 llm 层认识的等级。
+fn normalize_brain_reasoning_effort(raw: &str) -> Result<String> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || raw.eq_ignore_ascii_case("auto")
+        || raw.eq_ignore_ascii_case("default")
+        || raw.eq_ignore_ascii_case("inherit")
+    {
+        return Ok(String::new());
+    }
+    wunder_server::llm::normalize_reasoning_effort(Some(raw))
+        .ok_or_else(|| anyhow!("brain 思考等级无效：{raw}"))
 }
 
 fn optional_choice(raw: &str, name: &str, allowed: &[&str]) -> Result<Option<String>> {
@@ -1959,6 +1978,10 @@ fn project_automation(config: &wunder_server::config::AutomationConfig) -> Autom
         enabled: config.enabled,
         hotkey: config.hotkey.clone(),
         brain_model: config.brain_model.clone(),
+        brain_reasoning_effort: wunder_server::llm::normalize_reasoning_effort(Some(
+            &config.brain_reasoning_effort,
+        ))
+        .unwrap_or_default(),
         speech_model: config.speech_model.clone(),
         voice_check_model: config.voice_check_model.clone(),
         execution_mode: config.effective_execution_mode().to_string(),
@@ -2255,13 +2278,24 @@ impl NativeDesktop {
 
 #[cfg(test)]
 mod automation_hotkey_tests {
-    use super::normalize_hotkey;
+    use super::{normalize_brain_reasoning_effort, normalize_hotkey};
 
     #[test]
     fn accepts_modifier_chords_and_normalizes_case() {
         assert_eq!(normalize_hotkey("ctrl+shift+space").unwrap(), "Ctrl+Shift+Space");
         assert_eq!(normalize_hotkey("Alt+F5").unwrap(), "Alt+F5");
         assert_eq!(normalize_hotkey("meta+enter").unwrap(), "Meta+Enter");
+    }
+
+    #[test]
+    fn normalizes_brain_reasoning_effort() {
+        assert_eq!(normalize_brain_reasoning_effort("").unwrap(), "");
+        assert_eq!(normalize_brain_reasoning_effort(" auto ").unwrap(), "");
+        assert_eq!(normalize_brain_reasoning_effort("DEFAULT").unwrap(), "");
+        assert_eq!(normalize_brain_reasoning_effort("High").unwrap(), "high");
+        assert_eq!(normalize_brain_reasoning_effort("x-high").unwrap(), "xhigh");
+        assert_eq!(normalize_brain_reasoning_effort("none").unwrap(), "none");
+        assert!(normalize_brain_reasoning_effort("bogus").is_err());
     }
 
     #[test]
