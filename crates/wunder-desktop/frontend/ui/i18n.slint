@@ -131,8 +131,8 @@ export global I18n {
     out property <string> st_auto_prompt_save: zh ? "保存提示词" : "Save prompt";
     out property <string> st_auto_voice_submit: zh ? "语音说完自动发送" : "Submit voice input automatically";
     out property <string> st_auto_voice_submit_note: zh ? "关闭后转写文字只放回输入框，需要手动发送" : "When off, transcripts go back into the input box and wait for manual send";
-    out property <string> st_auto_full_duplex: zh ? "全双工语音（持续监听与打断）" : "Full-duplex voice (continuous listening and barge-in)";
-    out property <string> st_auto_full_duplex_note: zh ? "堕落模式期间持续监听：任务执行或语音播报时直接开口即可打断并切换到新指令" : "Listens continuously during Corrupt; speak while a task runs or while a reply plays to interrupt and switch";
+    out property <string> st_auto_full_duplex: zh ? "全双工语音（持续监听）" : "Full-duplex voice (continuous listening)";
+    out property <string> st_auto_full_duplex_note: zh ? "堕落模式期间持续监听：任务执行时语音会排队，语音播报时开口只停止播报，不打断当前任务" : "Listens continuously during Corrupt; speech during a task is queued, and speaking during a reply only stops playback without interrupting the task";
     out property <string> st_auto_voice_reply: zh ? "语音播报回复" : "Speak replies aloud";
     out property <string> st_auto_voice_reply_note: zh ? "任务完成后用 设置 → 模型 中的默认 TTS 模型朗读回复（需已配置 TTS 模型）" : "Reads the final reply aloud with the default TTS model from Settings → Models (a TTS model must be configured)";
     out property <string> st_auto_pause_input: zh ? "用户动鼠标键盘即暂停" : "Pause on manual input";

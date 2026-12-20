@@ -271,11 +271,6 @@ impl Orchestrator {
             prepared.client_message_id.clone(),
         )
         .with_committer(self.committer.clone());
-        let emitter = if self.dive_mode_prepared(&prepared) {
-            emitter.without_text_output()
-        } else {
-            emitter
-        };
         emitter.bind_turn(
             &prepared.thread_turn_id.expect("accepted turn").to_string(),
             prepared.thread_user_round.expect("accepted round"),
@@ -327,12 +322,7 @@ impl Orchestrator {
         } else {
             emitter
         };
-        let emitter = if self.dive_mode_prepared(&prepared) {
-            emitter.without_text_output()
-        } else {
-            emitter
-        }
-        .with_committer(self.committer.clone());
+        let emitter = emitter.with_committer(self.committer.clone());
         emitter.bind_turn(
             &prepared.thread_turn_id.expect("accepted turn").to_string(),
             prepared.thread_user_round.expect("accepted round"),

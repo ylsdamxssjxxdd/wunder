@@ -1587,12 +1587,9 @@ impl Orchestrator {
                     ));
                 }
                 if planned_calls.is_empty() {
-                    if dive_mode {
-                        // Dive only accepts tool calls. A round with no tool
-                        // call means "nothing more to operate": end the turn
-                        // right here, drop any assistant prose, and skip both
-                        // the empty-output recovery request and final-answer
-                        // persistence.
+                    if dive_mode && content.trim().is_empty() {
+                        // Dive 允许模型用正文收尾；只有模型选择什么都不说时才
+                        // 直接结束，避免为保留极简模式而触发补问或报错。
                         answer.clear();
                         stop_reason = Some("model_response".to_string());
                         break;
@@ -1685,13 +1682,7 @@ impl Orchestrator {
                     break;
                 }
 
-                // Dive 不接收正文：带工具调用的回合也把助手文本从历史与投影里丢掉，
-                // 只保留工具调用本身，后续请求不再被无意义旁白污染。
-                let assistant_content = if dive_mode {
-                    String::new()
-                } else {
-                    content.clone()
-                };
+                let assistant_content = content.clone();
                 let assistant_reasoning = reasoning.clone();
                 let assistant_history = build_assistant_history_snapshot(
                     tool_calls_payload.as_ref(),

@@ -1,6 +1,6 @@
-//! 语音转写文本的本地可用性判定：区分明确指令、环境闲聊/填充词以及需要
-//! 进一步确认的文本。规则参考 DeskDive 的 `LocalDecider`，用于全双工语音
-//! 输入时挡掉噪声转写，避免把无意义内容自动发给模型。
+//! 语音转写文本的本地可用性判定：区分明确指令、环境闲聊/填充词以及其余
+//! 文本。规则参考 DeskDive 的 `LocalDecider`，用于全双工语音输入时挡掉
+//! 环境闲聊与填充词，避免把噪声自动发给模型。
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Addressability {
@@ -18,7 +18,7 @@ fn normalized(text: &str) -> String {
 }
 
 /// 对转写文本做本地分类：`Ignore` 为填充词/环境闲聊，直接丢弃；
-/// `Command` 为明确指令；其余为 `Uncertain`，只进入输入框等待确认。
+/// `Command` 为明确指令；其余为 `Uncertain`，开启自动发送时同样提交给模型。
 pub fn classify(transcript: &str) -> Addressability {
     let text = normalized(transcript);
     let mut phrase = text.as_str();

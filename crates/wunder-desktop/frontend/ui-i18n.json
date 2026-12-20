@@ -646,13 +646,13 @@
  },
  {
   "key": "st_auto_full_duplex",
-  "zh": "全双工语音（持续监听与打断）",
-  "en": "Full-duplex voice (continuous listening and barge-in)"
+  "zh": "全双工语音（持续监听）",
+  "en": "Full-duplex voice (continuous listening)"
  },
  {
   "key": "st_auto_full_duplex_note",
-  "zh": "堕落模式期间持续监听：任务执行或语音播报时直接开口即可打断并切换到新指令",
-  "en": "Listens continuously during Corrupt; speak while a task runs or while a reply plays to interrupt and switch"
+  "zh": "堕落模式期间持续监听：任务执行时语音会排队，语音播报时开口只停止播报，不打断当前任务",
+  "en": "Listens continuously during Corrupt; speech during a task is queued, and speaking during a reply only stops playback without interrupting the task"
  },
  {
   "key": "st_auto_voice_reply",

@@ -767,10 +767,10 @@ async fn finish_request_success_honours_turn_cancelled_before_commit() {
     );
 }
 
-// 堕落模式只接受工具调用：模型只返回正文（没有工具调用）时本轮正常结束，
-// 不进入重试/报错路径；回答为空，状态落为 completed。
+// 堕落模式允许模型用正文收尾：只返回正文（没有工具调用）时保留正文作为
+// 回答并正常结束，不进入二次请求或报错路径。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dive_mode_completes_when_model_returns_text_only() {
+async fn dive_mode_returns_text_output() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let app = Router::new().route(
@@ -828,11 +828,19 @@ async fn dive_mode_completes_when_model_returns_text_only() {
     let stream = state.kernel.orchestrator.stream(request).await.unwrap();
     tokio::pin!(stream);
     let mut final_answer = None;
+    let mut streamed_content = None;
     while let Some(event) = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("dive turn must finish")
     {
         let event = event.unwrap();
+        if event.event == "llm_output" {
+            streamed_content = event
+                .data
+                .pointer("/data/content")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
         if event.event == "final" {
             final_answer = event
                 .data
@@ -841,7 +849,8 @@ async fn dive_mode_completes_when_model_returns_text_only() {
                 .map(str::to_string);
         }
     }
-    assert_eq!(final_answer.as_deref(), Some(""));
+    assert_eq!(streamed_content.as_deref(), Some("无需回复的正文"));
+    assert_eq!(final_answer.as_deref(), Some("无需回复的正文"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let turn = state
         .storage

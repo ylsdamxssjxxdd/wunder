@@ -70,7 +70,7 @@ export component DiveBar inherits Window {
         input.focus();
     }
 
-    width: 560px;
+    width: 480px;
     height: layout.preferred-height;
 
     // 键盘事件都包在这一层 FocusScope 里：Esc 处理位于输入框的祖先链上，
@@ -114,7 +114,7 @@ export component DiveBar inherits Window {
                 cross-axis-alignment: center;
 
                 drag := TouchArea {
-                    width: 16px;
+                    width: 28px;
                     height: 34px;
                     mouse-cursor: grab;
                     pointer-event(event) => {
@@ -134,40 +134,36 @@ export component DiveBar inherits Window {
                     // 监听中：左侧状态图标变蓝，三根声波柱随采集到的音量起伏，
                     // 静音时也保留轻微呼吸，表示仍在持续收集声音。
                     if root.listening : Rectangle {
-                        x: 1.5px; width: 3px;
+                        x: 4px; width: 4px;
                         y: (parent.height - self.height) / 2;
                         height: 4px + 20px * root.voice-level-1;
-                        border-radius: 1.5px;
+                        border-radius: 2px;
                         background: Theme.info;
                         animate height { duration: 120ms; easing: ease-out; }
                     }
                     if root.listening : Rectangle {
-                        x: 6.5px; width: 3px;
+                        x: 12px; width: 4px;
                         y: (parent.height - self.height) / 2;
                         height: 4px + 20px * root.voice-level-2;
-                        border-radius: 1.5px;
+                        border-radius: 2px;
                         background: Theme.info;
                         animate height { duration: 120ms; easing: ease-out; }
                     }
                     if root.listening : Rectangle {
-                        x: 11.5px; width: 3px;
+                        x: 20px; width: 4px;
                         y: (parent.height - self.height) / 2;
                         height: 4px + 20px * root.voice-level-3;
-                        border-radius: 1.5px;
+                        border-radius: 2px;
                         background: Theme.info;
                         animate height { duration: 120ms; easing: ease-out; }
                     }
                     // 非监听状态：两列三行圆点，明确是拖拽把手。
                     if !root.listening : Rectangle {
-                        x: 4px; y: 10.5px; width: 3px; height: 3px;
-                        border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
-                    }
-                    if !root.listening : Rectangle {
                         x: 9px; y: 10.5px; width: 3px; height: 3px;
                         border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
                     }
                     if !root.listening : Rectangle {
-                        x: 4px; y: 15.5px; width: 3px; height: 3px;
+                        x: 16px; y: 10.5px; width: 3px; height: 3px;
                         border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
                     }
                     if !root.listening : Rectangle {
@@ -175,11 +171,15 @@ export component DiveBar inherits Window {
                         border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
                     }
                     if !root.listening : Rectangle {
-                        x: 4px; y: 20.5px; width: 3px; height: 3px;
+                        x: 16px; y: 15.5px; width: 3px; height: 3px;
                         border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
                     }
                     if !root.listening : Rectangle {
                         x: 9px; y: 20.5px; width: 3px; height: 3px;
+                        border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
+                    }
+                    if !root.listening : Rectangle {
+                        x: 16px; y: 20.5px; width: 3px; height: 3px;
                         border-radius: 1.5px; background: Theme.muted; opacity: 0.65;
                     }
                 }

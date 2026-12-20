@@ -41,7 +41,10 @@ const TAB_TIMING: i32 = 5;
 const GROUP_MESSAGES: &str = "messages";
 const TEXT_PREVIEW_SOURCE_LIMIT: usize = 2048;
 const TEXT_PREVIEW_LIMIT: usize = 512;
-const SECTION_BODY_LIMIT: usize = 16_384;
+/// Detail sections are opened one row at a time for inspection/debugging, so
+/// they keep a much larger body than the ledger preview. The hard ceiling is
+/// the 2 MiB chunked detail read in the native façade.
+const SECTION_BODY_LIMIT: usize = 512 * 1024;
 /// Detail rows kept in the native ledger. Older pages replace the newest tail
 /// once this bound is reached; the overview tiles remain global, so scrolling
 /// upward never requires retaining the whole thread in the Slint model.
@@ -415,7 +418,7 @@ fn summarize_tool_result(payload: &Value) -> String {
     if let Some(data) = payload.get("data") {
         match data {
             Value::String(text) => return text.clone(),
-            Value::Object(_) => {
+            Value::Object(map) => {
                 for key in ["result", "output", "content", "text"] {
                     if let Some(nested) = data.get(key).and_then(Value::as_str) {
                         return nested.to_string();
@@ -424,6 +427,15 @@ fn summarize_tool_result(payload: &Value) -> String {
                 if let Some(summary) = data.get("summary").and_then(Value::as_str) {
                     return summary.to_string();
                 }
+                // Structured results (image metadata, listings, search hits)
+                // have no text field; show the complete structured payload
+                // instead of falling back to the row's 240-byte preview.
+                if !map.is_empty() {
+                    return serde_json::to_string_pretty(data).unwrap_or_default();
+                }
+            }
+            Value::Array(items) if !items.is_empty() => {
+                return serde_json::to_string_pretty(data).unwrap_or_default();
             }
             _ => {}
         }
@@ -432,7 +444,17 @@ fn summarize_tool_result(payload: &Value) -> String {
         .get("result")
         .or_else(|| payload.get("output"))
         .or_else(|| payload.get("content"));
-    fallback.map(content_to_text).unwrap_or_default()
+    if let Some(text) = fallback
+        .map(content_to_text)
+        .filter(|text| !text.trim().is_empty())
+    {
+        return text;
+    }
+    payload
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_default()
 }
 
 /// Command tools answer with `results[].stdout/stderr` instead of one text
@@ -477,7 +499,7 @@ fn command_output(payload: &Value) -> Option<String> {
         if let Some(code) = exit.filter(|code| *code != 0) {
             out.push_str(&format!("(exit {code})"));
         }
-        if out.chars().count() > 8_000 {
+        if out.chars().count() > SECTION_BODY_LIMIT {
             break;
         }
     }
@@ -2915,10 +2937,19 @@ fn bounded_body(text: &str) -> String {
     }
 }
 
+fn looks_like_json_body(text: &str) -> bool {
+    matches!(
+        text.trim_start().as_bytes().first(),
+        Some(b'{') | Some(b'[')
+    )
+}
+
 // Markdown 文档类详情（输出/结果/思考/输入）：把 body 一次性投影成 [MdBlock]
 // 交给 BlockView 渲染。
 fn md_section(title: &str, body: String) -> TrajMdSection {
-    let blocks = crate::message_blocks::from_text(&body);
+    // A detail section is a static document, not a streaming transcript:
+    // render_full keeps the whole body instead of the chat 16 KiB tail window.
+    let blocks = ModelRc::new(VecModel::from(crate::message_blocks::render_full(&body)));
     TrajMdSection {
         title: title.into(),
         body: body.into(),
@@ -3113,7 +3144,16 @@ fn project_details(app: &MainWindow, state: &State, model: &SnapshotModel, texts
                 .or(cell.output_detail.as_deref())
                 .unwrap_or_default();
             if !body.is_empty() {
-                sections.push(md_section(label(zh, "结果", "Result"), bounded_body(body)));
+                let title = label(zh, "结果", "Result");
+                let body = bounded_body(body);
+                // Structured tool results are JSON documents, not Markdown:
+                // keep them verbatim in the monospace plain-text section so
+                // indentation survives and copy/select-all stay available.
+                if looks_like_json_body(&body) {
+                    sections.push(plain_section(title, body));
+                } else {
+                    sections.push(md_section(title, body));
+                }
             }
         }
         TAB_SCHEMA => {
@@ -4953,6 +4993,54 @@ mod tests {
         assert!(tool.input_detail.as_deref().unwrap().contains("count"));
         assert!(tool.schema_detail.as_deref().unwrap().contains("object"));
         assert_eq!(tool.result.as_deref(), Some("Fixture result"));
+    }
+
+    #[test]
+    fn structured_tool_detail_replaces_row_preview_with_complete_data() {
+        let preview = "{\"dimensions\":{\"height\":112,\"width\":684},\"media_kind\":\"image\"}";
+        let mut cell = build_cell(
+            &json!({"item_id": "fixture-image-tool"}),
+            &json!({"tool": "fixture_read_image", "result": preview}),
+            KIND_TOOL,
+            0,
+        );
+        assert_eq!(cell.result.as_deref(), Some(preview));
+        apply_detail(
+            &mut cell,
+            &json!({
+                "tool": "fixture_read_image",
+                "data": {
+                    "path": "fixture.png",
+                    "resolved_path": "/fixture/resolved/fixture.png",
+                    "media_kind": "image",
+                    "dimensions": {"height": 112, "width": 684},
+                    "result": {
+                        "kind": "image",
+                        "frame_count": 1,
+                        "attachments": [{"name": "fixture.png", "bytes": 123}]
+                    }
+                }
+            }),
+        );
+        let result = cell.result.expect("hydrated result");
+        assert!(result.chars().count() > 240);
+        assert!(looks_like_json_body(&result));
+        let parsed: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(parsed["resolved_path"], "/fixture/resolved/fixture.png");
+        assert_eq!(parsed["result"]["attachments"][0]["name"], "fixture.png");
+    }
+
+    #[test]
+    fn detail_section_renders_the_whole_long_body() {
+        let body = format!("HEADMARKER {} TAILMARKER", "x".repeat(20_000));
+        assert!(body.len() > 16 * 1024);
+        let section = md_section("Fixture", body);
+        let text = (0..section.blocks.row_count())
+            .filter_map(|index| section.blocks.row_data(index))
+            .map(|block| block.plain.as_str().to_string())
+            .collect::<String>();
+        assert!(text.contains("HEADMARKER"), "detail dropped the head");
+        assert!(text.contains("TAILMARKER"), "detail dropped the tail");
     }
 
     #[test]

@@ -1429,12 +1429,13 @@ fn decide_approval(bar: &DiveBar, state: &Rc<RefCell<State>>, decision: &str) {
     }
 }
 
-/// 语音转写后是否直接提交：只在设置开启且本地判定为明确指令时自动执行；
-/// 环境闲聊与填充词已在事件入口丢弃，其余不确定文本只放进输入框等待确认。
+/// 语音转写后是否直接提交：设置开启时，除环境闲聊与填充词外的语音都自动
+/// 提交；关闭时所有有效转写只放进输入框，由用户修改后手动发送。
 fn voice_should_auto_submit(enabled: bool, text: &str) -> bool {
     enabled
+        && !text.trim().is_empty()
         && crate::voice_address::classify(text)
-            == crate::voice_address::Addressability::Command
+            != crate::voice_address::Addressability::Ignore
 }
 
 /// 任务执行期间收到的语音不打断当前动作，按到达顺序暂存；上限内丢弃最早
@@ -2335,13 +2336,13 @@ mod tests {
     }
 
     #[test]
-    fn voice_auto_submit_requires_clear_command() {
+    fn voice_auto_submit_only_skips_chatter() {
         use super::voice_should_auto_submit;
-        // 明确指令才自动提交；填充词和非指令文本不会直接发给模型。
+        // 开启自动发送时，除环境闲聊与填充词外的转写都直接提交。
         assert!(!voice_should_auto_submit(true, "好"));
         assert!(voice_should_auto_submit(true, "打开"));
         assert!(voice_should_auto_submit(true, "打开设置页面"));
-        assert!(!voice_should_auto_submit(true, "今天下午三点开会"));
+        assert!(voice_should_auto_submit(true, "今天下午三点开会"));
         assert!(!voice_should_auto_submit(false, "打开设置页面"));
         assert!(!voice_should_auto_submit(true, "   "));
     }
@@ -2349,20 +2350,20 @@ mod tests {
     #[test]
     fn top_center_position_centers_on_the_active_monitor_at_any_scale() {
         use super::top_center_position;
-        // 1080p 100%：560 宽输入条水平居中，距顶 24。
+        // 1080p 100%：480 宽输入条水平居中，距顶 24。
         assert_eq!(
-            top_center_position((0, 0), (1920, 1080), (560, 160), 1.0),
-            (680, 24)
+            top_center_position((0, 0), (1920, 1080), (480, 160), 1.0),
+            (720, 24)
         );
-        // 150% DPI：物理宽 840，顶距 36。
+        // 150% DPI：物理宽 720，顶距 36。
         assert_eq!(
-            top_center_position((0, 0), (1920, 1080), (840, 240), 1.5),
-            (540, 36)
+            top_center_position((0, 0), (1920, 1080), (720, 240), 1.5),
+            (600, 36)
         );
         // 副屏在主屏右侧：位置按副屏原点平移。
         assert_eq!(
-            top_center_position((1920, 0), (2560, 1440), (840, 240), 1.5),
-            (2780, 36)
+            top_center_position((1920, 0), (2560, 1440), (720, 240), 1.5),
+            (2840, 36)
         );
         // 输入条比显示器还宽时贴左，不越出显示器左边界。
         assert_eq!(

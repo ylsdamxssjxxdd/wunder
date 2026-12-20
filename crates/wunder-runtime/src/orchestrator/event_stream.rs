@@ -62,8 +62,6 @@ pub(super) struct EventEmitter {
     user_id: String,
     queue: Option<mpsc::Sender<StreamSignal>>,
     emit_item_deltas: bool,
-    /// Dive 模式只接受工具调用：模型正文既不推给界面也不落线程条目。
-    suppress_text_output: bool,
     storage: Option<Arc<dyn StorageBackend>>,
     monitor: Arc<MonitorState>,
     is_admin: bool,
@@ -127,11 +125,6 @@ impl EventEmitter {
         self
     }
 
-    pub(super) fn without_text_output(mut self) -> Self {
-        self.suppress_text_output = true;
-        self
-    }
-
     pub(super) fn session_id(&self) -> &str {
         &self.session_id
     }
@@ -150,7 +143,6 @@ impl EventEmitter {
             user_id,
             queue,
             emit_item_deltas: true,
-            suppress_text_output: false,
             storage,
             monitor,
             is_admin,
@@ -279,9 +271,6 @@ impl EventEmitter {
         let _emit_guard = self.emit_lock.lock().await;
         let timestamp = Utc::now();
         let mut data = self.with_client_message_id(data);
-        if self.suppress_text_output {
-            strip_assistant_text(event_type, &mut data);
-        }
         if let Some(map) = data.as_object_mut() {
             if let Some(context) = self.turn_context.lock().as_object() {
                 for (key, value) in context {
@@ -299,34 +288,29 @@ impl EventEmitter {
         self.assign_process_order(event_type, &mut data);
         // Incremental text and progress are live-only. The completed event
         // below contains the semantic body used to restore a reopened thread.
-        // Suppressed text output (Dive) never becomes an assistant item.
-        let assistant_item_suppressed =
-            self.suppress_text_output && event_type == "llm_output";
-        if !assistant_item_suppressed {
-            if let Some(item) =
-                crate::services::thread_log::event_item(&self.session_id, event_type, &data)
-            {
-                if let Some(committer) = self.committer.clone() {
-                    let owner = self.user_id.clone();
-                    match committer.commit_item(&owner, &item).await {
-                        Ok(Some(receipt)) => {
-                            let change_event = StreamEvent {
-                                event: "thread_change".into(),
-                                data: enrich_event_payload(
-                                    receipt,
-                                    Some(&self.session_id),
-                                    timestamp,
-                                ),
-                                // Change cursor and transport event IDs are distinct.
-                                // Reusing the following event's ID would deduplicate it.
-                                id: None,
-                                timestamp: Some(timestamp),
-                            };
-                            self.enqueue_event(&change_event, true).await;
-                        }
-                        Ok(None) => {}
-                        Err(error) => warn!("persist thread item failed: {error}"),
+        if let Some(item) =
+            crate::services::thread_log::event_item(&self.session_id, event_type, &data)
+        {
+            if let Some(committer) = self.committer.clone() {
+                let owner = self.user_id.clone();
+                match committer.commit_item(&owner, &item).await {
+                    Ok(Some(receipt)) => {
+                        let change_event = StreamEvent {
+                            event: "thread_change".into(),
+                            data: enrich_event_payload(
+                                receipt,
+                                Some(&self.session_id),
+                                timestamp,
+                            ),
+                            // Change cursor and transport event IDs are distinct.
+                            // Reusing the following event's ID would deduplicate it.
+                            id: None,
+                            timestamp: Some(timestamp),
+                        };
+                        self.enqueue_event(&change_event, true).await;
                     }
+                    Ok(None) => {}
+                    Err(error) => warn!("persist thread item failed: {error}"),
                 }
             }
         }
@@ -337,8 +321,7 @@ impl EventEmitter {
         if matches!(
             event_type,
             "tool_call" | "tool_result" | "llm_output" | "compaction"
-        ) && !assistant_item_suppressed
-        {
+        ) {
             if let Some(item) =
                 crate::services::thread_log::event_item(&self.session_id, event_type, &data)
             {
@@ -773,28 +756,6 @@ fn enrich_event_payload(data: Value, session_id: Option<&str>, timestamp: DateTi
     Value::Object(map)
 }
 
-/// Dive 只接受工具调用：从模型输出事件里移除助手正文，保留用量、工具调用等字段。
-fn strip_assistant_text(event_type: &str, data: &mut Value) {
-    let Some(map) = data.as_object_mut() else {
-        return;
-    };
-    match event_type {
-        "llm_output_delta" => {
-            map.remove("delta");
-            map.remove("reasoning_delta");
-        }
-        "llm_output" => {
-            if map.contains_key("content") {
-                map.insert("content".to_string(), Value::String(String::new()));
-            }
-            if map.contains_key("reasoning") {
-                map.insert("reasoning".to_string(), Value::String(String::new()));
-            }
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,34 +773,6 @@ mod tests {
         assert!(!should_backpressure_online_stream_event("progress"));
     }
 
-    #[test]
-    fn dive_text_suppression_drops_prose_but_keeps_tool_payloads() {
-        let mut delta = json!({
-            "delta": "好的，我来点击",
-            "reasoning_delta": "思考",
-            "model_round": 1,
-        });
-        strip_assistant_text("llm_output_delta", &mut delta);
-        assert!(delta.get("delta").is_none());
-        assert!(delta.get("reasoning_delta").is_none());
-        assert_eq!(delta["model_round"], 1);
-
-        let mut output = json!({
-            "content": "已经完成操作。",
-            "reasoning": "思考",
-            "tool_calls": [{"id": "call-1"}],
-            "usage": {"total": 10},
-        });
-        strip_assistant_text("llm_output", &mut output);
-        assert_eq!(output["content"], "");
-        assert_eq!(output["reasoning"], "");
-        assert_eq!(output["tool_calls"][0]["id"], "call-1");
-        assert_eq!(output["usage"]["total"], 10);
-
-        let mut tool = json!({"tool": "desktop_control", "content": "screen"});
-        strip_assistant_text("tool_result", &mut tool);
-        assert_eq!(tool["content"], "screen");
-    }
 }
 
 fn inject_client_message_id(data: Value, client_message_id: Option<&str>) -> Value {
