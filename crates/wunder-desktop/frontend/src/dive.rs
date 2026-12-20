@@ -2003,7 +2003,9 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
 fn queue_tts(state: &Rc<RefCell<State>>) {
     let (enabled, text, api) = {
         let s = state.borrow();
-        let text: String = s.answer.trim().chars().take(600).collect();
+        // 先把 emoji、Markdown、代码块等清掉再截断，避免噪声占满 600 字额度。
+        let cleaned = wunder_server::speech_text::sanitize_for_speech(&s.answer);
+        let text: String = cleaned.chars().take(600).collect();
         (s.settings.voice_reply, text, s.api.clone())
     };
     if !enabled || text.trim().is_empty() || !api.has_tts_model() {

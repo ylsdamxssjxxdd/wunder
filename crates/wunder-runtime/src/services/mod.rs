@@ -55,6 +55,7 @@ pub mod read_image_display;
 pub mod runtime;
 pub mod skill_archive;
 pub mod skills;
+pub mod speech_text;
 pub mod stream_events;
 pub mod stress_thread;
 pub(crate) mod subagent_models;

@@ -63,7 +63,8 @@ pub use services::{
     admin_skills, agent_management, attachment, browser, cloud, cron, cron_schedule,
     default_agent_protocol, default_tool_profile, desktop_lan, dive, doc2md, drawio, goal, history,
     interlink, knowledge, llm, local_tool_defaults, mcp, memory, multimodal_models, onlyoffice,
-    org_units, presence, prompting, ragflow_knowledge, runtime, skills, system_mcp, tools,
+    org_units, presence, prompting, ragflow_knowledge, runtime, skills, speech_text, system_mcp,
+    tools,
     user_access, user_leveling, user_prompt_templates, user_store, user_tools, user_world,
     vector_knowledge, virtual_llm, workspace,
 };

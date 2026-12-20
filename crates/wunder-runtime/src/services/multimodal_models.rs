@@ -245,8 +245,14 @@ pub struct VideoGenerationResponse {
 
 pub async fn synthesize_speech(
     config: &Config,
-    request: SpeechSynthesisRequest,
+    mut request: SpeechSynthesisRequest,
 ) -> Result<SpeechSynthesisResponse> {
+    request.text = crate::services::speech_text::sanitize_for_speech(&request.text);
+    if request.text.is_empty() {
+        return Err(anyhow!(
+            "tts input is empty after removing markdown, links and emoji"
+        ));
+    }
     let (_name, model_config) = resolve_tts_model(config, request.model_name.as_deref())
         .ok_or_else(|| anyhow!("tts model is not configured"))?;
     synthesize_speech_with_model(&model_config, &request).await
