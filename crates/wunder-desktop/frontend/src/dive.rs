@@ -63,8 +63,22 @@ struct State {
     credits: i64,
     /// 任务执行期间收到、尚未交付给模型的语音指令（按到达顺序，完成后合并发送）。
     pending_voice: VecDeque<String>,
+    /// 最近的指令与模型回复摘要，供任务中语音可寻址性复核参考。
+    recent_dialogue: VecDeque<String>,
+    /// 进行中的语音语义复核；新语音开口或任务切换时丢弃旧结果。
+    voice_check: Option<VoiceCheck>,
+    voice_check_seq: u64,
     /// 监听图标声波动画相位，由 40ms 时钟推进；未监听时归零。
     voice_anim: f32,
+}
+
+const MAX_RECENT_DIALOGUE: usize = 6;
+
+/// 后台语音复核请求：序号用于丢弃过时结果，`transcript` 为待复核文本。
+struct VoiceCheck {
+    seq: u64,
+    transcript: String,
+    rx: Receiver<Result<String, String>>,
 }
 
 fn state() -> Option<Rc<RefCell<State>>> {
@@ -100,6 +114,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             voice_reply: false,
             extra_prompt: String::new(),
             wake_word: String::new(),
+            voice_address_check: false,
             pause_on_user_input: true,
             max_model_calls: 40,
             max_plan_steps: 12,
@@ -135,6 +150,9 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         context_capacity: None,
         credits: 0,
         pending_voice: VecDeque::new(),
+        recent_dialogue: VecDeque::new(),
+        voice_check: None,
+        voice_check_seq: 0,
         voice_anim: 0.0,
     }));
     {
@@ -268,6 +286,7 @@ fn save_automation(app: &MainWindow) {
     let voice_reply = app.get_automation_voice_reply();
     let extra_prompt = app.get_automation_extra_prompt().to_string();
     let wake_word = app.get_automation_wake_word().to_string();
+    let voice_address_check = app.get_automation_voice_address_check();
     let pause_on_user_input = app.get_automation_pause_on_user_input();
     let max_model_calls = app.get_automation_max_model_calls().to_string();
     let max_plan_steps = app.get_automation_max_plan_steps().to_string();
@@ -294,6 +313,7 @@ fn save_automation(app: &MainWindow) {
             voice_reply,
             extra_prompt: &extra_prompt,
             wake_word: &wake_word,
+            voice_address_check,
             pause_on_user_input,
             max_model_calls: &max_model_calls,
             max_plan_steps: &max_plan_steps,
@@ -338,6 +358,7 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_voice_reply(automation.voice_reply);
     app.set_automation_extra_prompt(automation.extra_prompt.clone().into());
     app.set_automation_wake_word(automation.wake_word.clone().into());
+    app.set_automation_voice_address_check(automation.voice_address_check);
     app.set_automation_pause_on_user_input(automation.pause_on_user_input);
     app.set_automation_max_model_calls(automation.max_model_calls.to_string().into());
     app.set_automation_max_plan_steps(automation.max_plan_steps.to_string().into());
@@ -537,6 +558,9 @@ fn exit_dive_mode(app: Option<MainWindow>, state: &Rc<RefCell<State>>) {
         s.settings.enabled = false;
         s.hotkey = None;
         s.hotkey_name.clear();
+        s.recent_dialogue.clear();
+        s.voice_check = None;
+        s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
     }
     // 退出即结束本次堕落会话；下次开启走新线程。
     reset_session_identity(state);
@@ -608,6 +632,7 @@ fn sync_automation_draft(app: &MainWindow, state: &Rc<RefCell<State>>) {
     settings.voice_reply = app.get_automation_voice_reply();
     settings.extra_prompt = app.get_automation_extra_prompt().trim().to_string();
     settings.wake_word = app.get_automation_wake_word().trim().to_string();
+    settings.voice_address_check = app.get_automation_voice_address_check();
     settings.pause_on_user_input = app.get_automation_pause_on_user_input();
     if let Ok(value) = app.get_automation_max_model_calls().trim().parse::<usize>() {
         settings.max_model_calls = value.clamp(1, 200);
@@ -1293,6 +1318,12 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
     }
     state.borrow_mut().tts_rx = None;
     let instruction = text.clone();
+    {
+        let mut s = state.borrow_mut();
+        s.voice_check = None;
+        s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
+    }
+    push_recent_dialogue(state, format!("user: {}", clip_chars(&instruction, 200)));
     let input = |session: String| NativeChatInput {
         session_id: session,
         content: text.clone(),
@@ -1378,6 +1409,8 @@ fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
         s.running = false;
         s.approval_id.clear();
         s.pending_voice.clear();
+        s.voice_check = None;
+        s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
         (stream, session, was, api)
     };
     if let Some(stream) = stream {
@@ -1436,6 +1469,157 @@ fn voice_should_auto_submit(enabled: bool, text: &str) -> bool {
         && !text.trim().is_empty()
         && crate::voice_address::classify(text)
             != crate::voice_address::Addressability::Ignore
+}
+
+/// 任务执行期间允许通过语音触发的动作（对齐 DeskDive 的 Running/Reviewing 处理）。
+/// 只识别明确的停止/取消口令，其余语音按可寻址性判定处理。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunningVoiceAction {
+    Stop,
+    Cancel,
+}
+
+fn running_voice_action(text: &str) -> Option<RunningVoiceAction> {
+    let collapsed = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cleaned = collapsed
+        .trim_end_matches(['.', '!', '。', '！', ',', '，', ';', '；'])
+        .trim()
+        .to_lowercase();
+    match cleaned.as_str() {
+        "停止" | "停" | "停下" | "停一下" | "stop" | "emergency stop" => {
+            Some(RunningVoiceAction::Stop)
+        }
+        "取消" | "cancel" => Some(RunningVoiceAction::Cancel),
+        _ => None,
+    }
+}
+
+fn push_recent_dialogue(state: &Rc<RefCell<State>>, line: String) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut s = state.borrow_mut();
+    if s.recent_dialogue.len() >= MAX_RECENT_DIALOGUE {
+        s.recent_dialogue.pop_front();
+    }
+    s.recent_dialogue.push_back(trimmed.to_string());
+}
+
+/// 任务执行中通过本地判定或模型复核的语音进入排队，等当前回合结束再合并提交。
+fn queue_running_voice(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    {
+        let mut s = state.borrow_mut();
+        queue_pending_voice(&mut s.pending_voice, &trimmed);
+    }
+    bar.set_draft("".into());
+    push_log(
+        state,
+        LOG_TONE_STATUS,
+        "语音",
+        format!("已排队，待当前动作完成后执行：{trimmed}"),
+    );
+    set_status(bar, "语音已排队，当前任务继续…");
+}
+
+/// 本地规则无法确定的任务中语音，交给 brain 模型在后台做一次可寻址性复核。
+fn start_voice_address_check(bar: &DiveBar, state: &Rc<RefCell<State>>, transcript: String) {
+    let (api, recent, seq) = {
+        let mut s = state.borrow_mut();
+        s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
+        let seq = s.voice_check_seq;
+        s.voice_check = None;
+        (
+            s.api.clone(),
+            s.recent_dialogue.iter().cloned().collect::<Vec<_>>(),
+            seq,
+        )
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let check_text = transcript.clone();
+    std::thread::spawn(move || {
+        let result = api.classify_voice_address(check_text, recent);
+        let _ = tx.send(result);
+    });
+    state.borrow_mut().voice_check = Some(VoiceCheck {
+        seq,
+        transcript: transcript.clone(),
+        rx,
+    });
+    push_log(
+        state,
+        LOG_TONE_VOICE,
+        "语音",
+        format!("正在复核语音：{transcript}"),
+    );
+    set_status(bar, "正在判断语音是否在对你说话…");
+}
+
+fn poll_voice_check(bar: &DiveBar, state: &Rc<RefCell<State>>) {
+    let ready = {
+        let mut s = state.borrow_mut();
+        let Some(check) = s.voice_check.take() else {
+            return;
+        };
+        let seq = check.seq;
+        match check.rx.try_recv() {
+            Ok(result) => Some((seq, check.transcript, result)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                s.voice_check = Some(check);
+                None
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((
+                seq,
+                check.transcript,
+                Err("语音复核线程已退出".to_string()),
+            )),
+        }
+    };
+    let Some((seq, transcript, result)) = ready else {
+        return;
+    };
+    if seq != state.borrow().voice_check_seq {
+        return;
+    }
+    match result {
+        Ok(verdict) if verdict.eq_ignore_ascii_case("command") => {
+            if state.borrow().running && state.borrow().approval_id.is_empty() {
+                push_log(
+                    state,
+                    LOG_TONE_VOICE,
+                    "语音",
+                    format!("复核通过，语音已接受：{transcript}"),
+                );
+                queue_running_voice(bar, state, transcript);
+            } else {
+                push_log(
+                    state,
+                    LOG_TONE_VOICE,
+                    "语音",
+                    format!("任务状态已变化，已忽略语音：{transcript}"),
+                );
+            }
+        }
+        Ok(verdict) => push_log(
+            state,
+            LOG_TONE_VOICE,
+            "语音",
+            format!("复核未通过（{verdict}），已忽略语音：{transcript}"),
+        ),
+        Err(error) => push_log(
+            state,
+            LOG_TONE_VOICE,
+            "语音",
+            format!("语音复核失败，已忽略：{transcript}（{error}）"),
+        ),
+    }
 }
 
 /// 任务执行期间收到的语音不打断当前动作，按到达顺序暂存；上限内丢弃最早
@@ -1937,7 +2121,12 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
         match event {
             crate::voice_duplex::DuplexEvent::SpeechOnset => {
                 // 检测到开口只停掉播报，让麦克风听清人声；正在执行的任务
-                // 继续跑，不因语音而取消。
+                // 继续跑，不因语音而取消。新的开口同时取消上一段未完成的复核。
+                {
+                    let mut s = state.borrow_mut();
+                    s.voice_check = None;
+                    s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
+                }
                 let playback = state.borrow_mut().playback.take();
                 if let Some(mut playback) = playback {
                     playback.stop();
@@ -1951,7 +2140,7 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                     }
                 }
                 if state.borrow().running {
-                    set_status(bar, "检测到语音，当前任务继续，完成后执行补充指令");
+                    set_status(bar, "检测到语音，当前任务继续；说「停止」或「取消」可中断任务");
                 } else {
                     set_status(bar, "正在聆听…");
                 }
@@ -1961,11 +2150,26 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 if spoken.is_empty() {
                     continue;
                 }
+                let wake_word = state.borrow().settings.wake_word.clone();
+                let addressed = crate::voice_address::strip_wake_word(&spoken, &wake_word);
+                // 任务执行中先检查紧急口令：有唤醒词时去掉后再匹配，没有唤醒词时直接匹配。
+                if state.borrow().running {
+                    let stop_candidate = addressed.unwrap_or(spoken.as_str());
+                    if let Some(action) = running_voice_action(stop_candidate) {
+                        stop_current(
+                            bar,
+                            state,
+                            match action {
+                                RunningVoiceAction::Stop => "已停止",
+                                RunningVoiceAction::Cancel => "已取消",
+                            },
+                        );
+                        continue;
+                    }
+                }
                 // 唤醒词（对齐 DeskDive 的 addressed）：设置为空时不启用；
                 // 非空时只处理以唤醒词开头的语音，并把唤醒词从指令中去掉。
-                let wake_word = state.borrow().settings.wake_word.clone();
-                let Some(addressed) = crate::voice_address::strip_wake_word(&spoken, &wake_word)
-                else {
+                let Some(addressed) = addressed else {
                     push_log(
                         state,
                         LOG_TONE_VOICE,
@@ -1977,6 +2181,44 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 let trimmed = addressed.trim().to_string();
                 if trimmed.is_empty() {
                     push_log(state, LOG_TONE_VOICE, "语音", "已检测到唤醒词，等待指令");
+                    continue;
+                }
+                if state.borrow().running {
+                    if !state.borrow().approval_id.is_empty() {
+                        push_log(
+                            state,
+                            LOG_TONE_VOICE,
+                            "语音",
+                            format!("等待确认期间已忽略语音：{trimmed}"),
+                        );
+                        continue;
+                    }
+                    match crate::voice_address::classify(&trimmed) {
+                        crate::voice_address::Addressability::Ignore => {
+                            push_log(
+                                state,
+                                LOG_TONE_VOICE,
+                                "语音",
+                                format!("已忽略环境语音：{trimmed}"),
+                            );
+                        }
+                        crate::voice_address::Addressability::Command => {
+                            push_log(state, LOG_TONE_VOICE, "语音", format!("识别结果：{trimmed}"));
+                            queue_running_voice(bar, state, trimmed);
+                        }
+                        crate::voice_address::Addressability::Uncertain => {
+                            if state.borrow().settings.voice_address_check {
+                                start_voice_address_check(bar, state, trimmed);
+                            } else {
+                                push_log(
+                                    state,
+                                    LOG_TONE_VOICE,
+                                    "语音",
+                                    format!("任务执行中，无法确定是否在对你说话，已忽略：{trimmed}"),
+                                );
+                            }
+                        }
+                    }
                     continue;
                 }
                 let address = crate::voice_address::classify(&trimmed);
@@ -1995,23 +2237,6 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                     &trimmed,
                 );
                 if auto {
-                    if state.borrow().running {
-                        // 任务中收到语音：不打断当前动作，先排队；等本回合
-                        // 结束后与执行结果一并交给模型继续执行。
-                        {
-                            let mut s = state.borrow_mut();
-                            queue_pending_voice(&mut s.pending_voice, &trimmed);
-                        }
-                        bar.set_draft("".into());
-                        push_log(
-                            state,
-                            LOG_TONE_STATUS,
-                            "语音",
-                            format!("已排队，待当前动作完成后执行：{trimmed}"),
-                        );
-                        set_status(bar, "语音已排队，当前任务继续…");
-                        continue;
-                    }
                     bar.set_draft(trimmed.clone().into());
                     start_task(bar, state, trimmed);
                 } else {
@@ -2082,6 +2307,7 @@ fn tick(state: &Rc<RefCell<State>>) {
         let _ = state.borrow_mut().playback.take();
     }
     tick_duplex(&bar, state);
+    poll_voice_check(&bar, state);
     update_listening_indicator(&bar, state);
     let mut finished: Option<Result<(), String>> = None;
     let mut events: Vec<NativeChatEvent> = Vec::new();
@@ -2133,6 +2359,8 @@ fn tick(state: &Rc<RefCell<State>>) {
             s.stream = None;
             s.running = false;
             s.approval_id.clear();
+            s.voice_check = None;
+            s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
             let message = pending_voice_message(&s.pending_voice);
             s.pending_voice.clear();
             message
@@ -2145,6 +2373,7 @@ fn tick(state: &Rc<RefCell<State>>) {
                 let answer = state.borrow().answer.trim().to_string();
                 set_phase(&bar, "done");
                 if !answer.is_empty() {
+                    push_recent_dialogue(state, format!("assistant: {}", clip_chars(&answer, 300)));
                     push_log(state, LOG_TONE_MODEL, "模型", answer);
                 }
                 set_status(&bar, "已完成");
@@ -2295,6 +2524,23 @@ mod tests {
         assert_eq!(queue.front().map(String::as_str), Some("第2条"));
         let expected_last = format!("第{}条", MAX_PENDING_VOICE + 1);
         assert_eq!(queue.back().map(String::as_str), Some(expected_last.as_str()));
+    }
+
+    #[test]
+    fn running_voice_only_accepts_stop_and_cancel() {
+        use super::{running_voice_action, RunningVoiceAction};
+        assert_eq!(running_voice_action("停止"), Some(RunningVoiceAction::Stop));
+        assert_eq!(running_voice_action(" 停一下。 "), Some(RunningVoiceAction::Stop));
+        assert_eq!(running_voice_action("STOP!"), Some(RunningVoiceAction::Stop));
+        assert_eq!(
+            running_voice_action("Emergency   stop."),
+            Some(RunningVoiceAction::Stop)
+        );
+        assert_eq!(running_voice_action("取消"), Some(RunningVoiceAction::Cancel));
+        assert_eq!(running_voice_action("Cancel"), Some(RunningVoiceAction::Cancel));
+        assert_eq!(running_voice_action("今天下午三点开会"), None);
+        assert_eq!(running_voice_action("帮我把窗口最大化"), None);
+        assert_eq!(running_voice_action(""), None);
     }
 
     #[test]

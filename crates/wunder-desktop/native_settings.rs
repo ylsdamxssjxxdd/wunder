@@ -116,6 +116,7 @@ pub struct AutomationSettings {
     pub voice_reply: bool,
     pub extra_prompt: String,
     pub wake_word: String,
+    pub voice_address_check: bool,
     pub pause_on_user_input: bool,
     pub max_model_calls: usize,
     pub max_plan_steps: usize,
@@ -144,6 +145,7 @@ pub struct AutomationEdit<'a> {
     pub voice_reply: bool,
     pub extra_prompt: &'a str,
     pub wake_word: &'a str,
+    pub voice_address_check: bool,
     pub pause_on_user_input: bool,
     pub max_model_calls: &'a str,
     pub max_plan_steps: &'a str,
@@ -1234,6 +1236,7 @@ impl NativeDesktop {
             automation.voice_reply = edit.voice_reply;
             automation.extra_prompt = extra_prompt;
             automation.wake_word = wake_word;
+            automation.voice_address_check = edit.voice_address_check;
             automation.pause_on_user_input = edit.pause_on_user_input;
             automation.max_model_calls = max_model_calls;
             automation.max_plan_steps = max_plan_steps;
@@ -1945,6 +1948,7 @@ fn project_automation(config: &wunder_server::config::AutomationConfig) -> Autom
         voice_reply: config.voice_reply,
         extra_prompt: config.extra_prompt.clone(),
         wake_word: config.wake_word.clone(),
+        voice_address_check: config.voice_address_check,
         pause_on_user_input: config.pause_on_user_input,
         max_model_calls: config.max_model_calls,
         max_plan_steps: config.max_plan_steps,

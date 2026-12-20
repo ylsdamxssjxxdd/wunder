@@ -722,6 +722,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> automation-voice-reply: false;
     in-out property <string> automation-extra-prompt;
     in-out property <string> automation-wake-word;
+    in-out property <bool> automation-voice-address-check: false;
     in-out property <bool> automation-pause-on-user-input: true;
     in-out property <string> automation-max-model-calls: "40";
     in-out property <string> automation-max-plan-steps: "12";
@@ -1611,6 +1612,9 @@ export component SettingsPage inherits Rectangle {
                             }
                             SettingRow { label: I18n.st_auto_voice_submit; note: I18n.st_auto_voice_submit_note;
                                 ThemeSwitch { checked <=> root.automation-voice-auto-submit; toggled => { root.save-automation(); } }
+                            }
+                            SettingRow { label: I18n.st_auto_voice_address_check; note: I18n.st_auto_voice_address_check_note;
+                                ThemeSwitch { checked <=> root.automation-voice-address-check; toggled => { root.save-automation(); } }
                             }
                             SettingRow { label: I18n.st_auto_full_duplex; note: I18n.st_auto_full_duplex_note;
                                 ThemeSwitch { checked <=> root.automation-full-duplex; toggled => { root.save-automation(); } }

@@ -45,6 +45,124 @@ Prefer the desktop plan tool for multi-step actions on one screen.
 To circle, box, label or point at something on the desktop without clicking, call desktop_control with action=annotate (shapes: rect/ellipse/arrow with optional label); the marks are temporary and clear themselves. Measure the bbox from the latest screenshot before annotating, then inspect the returned screenshot: if the mark misses the target, re-measure and annotate again instead of reporting success.
 Check tool results before deciding the task is done; when no further tool call is needed, stop and give a brief text summary.";
 
+/// 任务执行期间对本地无法确定的语音做一次可寻址性复核时的系统提示词。
+/// 模型只返回一个判定词，避免额外解释消耗上下文。
+pub const VOICE_ADDRESS_SYSTEM_PROMPT: &str = "\
+You judge whether a live speech transcript is addressed to the desktop assistant and asks it to act on the computer.
+
+Use the recent lines only as context for what the assistant and user have been doing.
+- Answer COMMAND when the transcript is clearly spoken to the assistant and asks for an action or answer related to the current computer task.
+- Answer IGNORE when it is background speech, talking to someone else, media audio, noise, filler words, or a conversation unrelated to the assistant.
+- Answer UNCERTAIN when you cannot tell.
+
+Reply with exactly one word: COMMAND, IGNORE, or UNCERTAIN.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceAddressVerdict {
+    Command,
+    Ignore,
+    Uncertain,
+}
+
+impl VoiceAddressVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::Ignore => "ignore",
+            Self::Uncertain => "uncertain",
+        }
+    }
+
+    pub fn parse(reply: &str) -> Self {
+        let text = reply.trim().to_ascii_lowercase();
+        if text.starts_with("command") {
+            Self::Command
+        } else if text.starts_with("ignore") {
+            Self::Ignore
+        } else {
+            Self::Uncertain
+        }
+    }
+}
+
+/// 可选的任务中语音可寻址性复核：用当前 brain 模型（或默认 LLM）判断一条
+/// 本地规则无法确定的转写是否确实在对助手说话。调用超时或失败由调用方按忽略处理。
+pub async fn semantic_voice_address(
+    config: &crate::config::Config,
+    transcript: &str,
+    recent_lines: &[String],
+) -> Result<VoiceAddressVerdict, String> {
+    let transcript = transcript.trim();
+    if transcript.is_empty() {
+        return Ok(VoiceAddressVerdict::Ignore);
+    }
+    let default_name = (!config.llm.default.trim().is_empty()).then(|| config.llm.default.clone());
+    let model_name = selected_brain_model(config, default_name);
+    let mut llm_config = crate::services::knowledge::resolve_llm_config(config, model_name.as_deref())
+        .ok_or_else(|| "未配置可用的语言模型".to_string())?;
+    llm_config.max_rounds = Some(1);
+    llm_config.stream = Some(false);
+    llm_config.temperature = Some(0.0);
+    llm_config.max_output = Some(16);
+    llm_config.reasoning_effort = Some("none".to_string());
+
+    let recent: Vec<String> = recent_lines
+        .iter()
+        .rev()
+        .take(6)
+        .rev()
+        .map(|line| {
+            let trimmed = line.trim();
+            if trimmed.chars().count() > 240 {
+                let mut clipped: String = trimmed.chars().take(240).collect();
+                clipped.push('…');
+                clipped
+            } else {
+                trimmed.to_string()
+            }
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+    let context = if recent.is_empty() {
+        "(none)".to_string()
+    } else {
+        recent.join("\n")
+    };
+    let user_content = format!("Recent lines:\n{context}\n\nTranscript:\n{transcript}");
+    let messages = vec![
+        crate::services::llm::ChatMessage {
+            role: "system".to_string(),
+            content: serde_json::json!(VOICE_ADDRESS_SYSTEM_PROMPT),
+            reasoning_content: None,
+            anthropic_thinking_blocks: None,
+            responses_reasoning: None,
+            tool_calls: None,
+            tool_call_id: None,
+        },
+        crate::services::llm::ChatMessage {
+            role: "user".to_string(),
+            content: serde_json::json!(user_content),
+            reasoning_content: None,
+            anthropic_thinking_blocks: None,
+            responses_reasoning: None,
+            tool_calls: None,
+            tool_call_id: None,
+        },
+    ];
+    let client = crate::services::llm::build_llm_client(
+        &llm_config,
+        crate::http_client::new(),
+    );
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        client.complete(&messages),
+    )
+    .await
+    .map_err(|_| "语音可寻址性复核超时".to_string())?
+    .map_err(|error| error.to_string())?;
+    Ok(VoiceAddressVerdict::parse(&response.content))
+}
+
 /// 请求或会话是否带 Dive 模式标记。
 pub fn is_dive_request(overrides: Option<&Value>) -> bool {
     overrides
@@ -198,6 +316,27 @@ mod tests {
         assert_eq!(
             selected_brain_model(&config, None),
             None
+        );
+    }
+
+    #[test]
+    fn voice_address_reply_parsing_is_conservative() {
+        assert_eq!(
+            VoiceAddressVerdict::parse("command"),
+            VoiceAddressVerdict::Command
+        );
+        assert_eq!(
+            VoiceAddressVerdict::parse(" IGNORE\n"),
+            VoiceAddressVerdict::Ignore
+        );
+        assert_eq!(
+            VoiceAddressVerdict::parse("uncertain"),
+            VoiceAddressVerdict::Uncertain
+        );
+        assert_eq!(VoiceAddressVerdict::parse(""), VoiceAddressVerdict::Uncertain);
+        assert_eq!(
+            VoiceAddressVerdict::parse("maybe command"),
+            VoiceAddressVerdict::Uncertain
         );
     }
 

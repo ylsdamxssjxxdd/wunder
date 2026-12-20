@@ -2764,6 +2764,22 @@ impl NativeDesktop {
         Ok(text)
     }
 
+    /// 任务执行中对本地无法确定的语音做一次模型可寻址性复核。
+    /// 返回 `command` / `ignore` / `uncertain`；调用在后台线程执行，避免阻塞 UI。
+    pub fn classify_voice_address(
+        &self,
+        transcript: String,
+        recent_lines: Vec<String>,
+    ) -> Result<String, String> {
+        let config = self.runtime.block_on(self.state().config_store.get());
+        let verdict = self.runtime.block_on(wunder_server::dive::semantic_voice_address(
+            &config,
+            &transcript,
+            &recent_lines,
+        ))?;
+        Ok(verdict.as_str().to_string())
+    }
+
     /// Dive 是否配置了可用的默认 TTS 模型（设置 → 模型 中的默认 tts 或首个 tts）。
     pub fn has_tts_model(&self) -> bool {
         let config = self.runtime.block_on(self.state().config_store.get());

@@ -13,7 +13,7 @@ The entry point currently lives in wunder Desktop. wunder Android and wunder Clo
 
 ## Where to open it
 
-Open **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, extra prompt, the runtime log and a collapsed advanced section. **Wake word** sits at the top of interaction and confirmation, and **Extra prompt** has its own card; both are blank by default.
+Open **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, extra prompt, the runtime log and a collapsed advanced section. **Wake word** sits at the top of interaction and confirmation, which also holds the **Semantic check for voice during tasks** switch (off by default); **Extra prompt** has its own card. Wake word and extra prompt are blank by default.
 
 <figure class="docs-preview-hero">
   <img src="/docs/images/guide-desktop-corrupt-settings.png" alt="Corrupt settings in Desktop: Enable Corrupt mode is on, brain planner is set to the sample model and speech recognition is set to the sample ASR model">
@@ -79,5 +79,7 @@ Both settings live under **Settings → Corrupt** and are stored with the rest o
 - With one or more wake words set, only transcripts that start with a wake word continue. Speech without a wake word is logged as ignored and is not sent to the model.
 - Separate multiple wake words with commas, Chinese enumeration commas, semicolons or line breaks. A Chinese wake word can be followed directly by a command; an English wake word is case-insensitive and must be followed by whitespace, punctuation or the end of the transcript, so `hey` does not match the start of `heyyou`.
 - After a match, the wake word and the separator after it are stripped and the rest becomes the instruction. Saying only the wake word just logs that the wake word was detected and waits for a command. The remaining text passes through local classification first: background chatter and filler words are ignored, and the rest follows **Submit voice input automatically** and is either submitted or placed in the input field.
+
+**Semantic check for voice during tasks** sits in **Interaction and confirmation** and is off by default. While a task runs, clear commands from local classification are queued in order, background chatter is ignored, and during a confirmation prompt everything except stop and cancel is ignored. Uncertain speech is sent to the current brain model for an addressability check only when this option is on, and is queued only if accepted. While a task runs, stop and cancel phrases interrupt it immediately.
 
 **Extra prompt** adds requirements the model should follow during desktop operation. Click **Save prompt** or move focus out of the field to save. The text is trimmed and appended as the last block of the Corrupt system prompt; a blank value adds nothing. A thread freezes its system prompt on the first request, so editing the extra prompt while idle makes the next instruction start a new Corrupt thread. A running task keeps the old thread and rotates after it finishes. The extra prompt applies only to Corrupt mode and does not affect main chat.

@@ -645,6 +645,16 @@
   "en": "When off, transcripts go back into the input box and wait for manual send"
  },
  {
+  "key": "st_auto_voice_address_check",
+  "zh": "任务中语音语义复核",
+  "en": "Semantic check for voice during tasks"
+ },
+ {
+  "key": "st_auto_voice_address_check_note",
+  "zh": "开启后任务执行中对本地无法确定的语音调用 brain 模型判断是否在对你说话，通过后排队；关闭时只接受明确指令与停止/取消",
+  "en": "When on, voice during a task that local rules cannot classify is checked by the brain model for whether it addresses the assistant, then queued if accepted; when off only clear commands and stop/cancel are accepted"
+ },
+ {
   "key": "st_auto_full_duplex",
   "zh": "全双工语音（持续监听）",
   "en": "Full-duplex voice (continuous listening)"

@@ -34,6 +34,8 @@ ENTRIES = [
     ("st_auto_prompt_save", "保存提示词", "Save prompt"),
     ("st_auto_voice_submit", "语音说完自动发送", "Submit voice input automatically"),
     ("st_auto_voice_submit_note", "关闭后转写文字只放回输入框，需要手动发送", "When off, transcripts go back into the input box and wait for manual send"),
+    ("st_auto_voice_address_check", "任务中语音语义复核", "Semantic check for voice during tasks"),
+    ("st_auto_voice_address_check_note", "开启后任务执行中对本地无法确定的语音调用 brain 模型判断是否在对你说话，通过后排队；关闭时只接受明确指令与停止/取消", "When on, voice during a task that local rules cannot classify is checked by the brain model for whether it addresses the assistant, then queued if accepted; when off only clear commands and stop/cancel are accepted"),
     ("st_auto_full_duplex", "全双工语音（持续监听）", "Full-duplex voice (continuous listening)"),
     ("st_auto_full_duplex_note", "堕落模式期间持续监听：任务执行时语音会排队，语音播报时开口只停止播报，不打断当前任务", "Listens continuously during Corrupt; speech during a task is queued, and speaking during a reply only stops playback without interrupting the task"),
     ("st_auto_voice_reply", "语音播报回复", "Speak replies aloud"),
