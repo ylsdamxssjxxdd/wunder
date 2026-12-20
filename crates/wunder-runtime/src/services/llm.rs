@@ -110,6 +110,7 @@ const DEFAULT_FIREWORKS_BASE_URL: &str = "https://api.fireworks.ai/inference/v1"
 const DEFAULT_NVIDIA_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
 const DEFAULT_PERPLEXITY_BASE_URL: &str = "https://api.perplexity.ai";
 const DEFAULT_VLLM_OMNI_BASE_URL: &str = "http://127.0.0.1:8000/v1";
+const DEFAULT_LAYA_BASE_URL: &str = "http://127.0.0.1:8000";
 const DEFAULT_GUFO_BASE_URL: &str = "http://127.0.0.1:8080/v1";
 const DEFAULT_WHISPER_CPP_BASE_URL: &str = "http://127.0.0.1:8080";
 const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
@@ -138,6 +139,7 @@ pub enum ModelType {
     Tts,
     Image,
     Video,
+    Decision,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +176,7 @@ pub fn normalize_model_type(value: Option<&str>) -> ModelType {
         "video" | "text_to_video" | "text2video" | "video_generation" | "movie" | "animation" => {
             ModelType::Video
         }
+        "decision" | "decide" | "decision_model" | "decision_engine" => ModelType::Decision,
         _ => ModelType::Llm,
     }
 }
@@ -200,6 +203,10 @@ pub fn is_image_model(config: &LlmModelConfig) -> bool {
 
 pub fn is_video_model(config: &LlmModelConfig) -> bool {
     normalize_model_type(config.model_type.as_deref()) == ModelType::Video
+}
+
+pub fn is_decision_model(config: &LlmModelConfig) -> bool {
+    normalize_model_type(config.model_type.as_deref()) == ModelType::Decision
 }
 
 pub fn normalize_tool_call_mode(value: Option<&str>) -> ToolCallMode {

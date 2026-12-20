@@ -711,12 +711,15 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> automation-hotkey: "Ctrl+Shift+Space";
     in-out property <string> automation-brain-model;
     in-out property <string> automation-speech-model;
+    in-out property <string> automation-voice-check-model;
     in-out property <string> automation-execution-mode: "standard";
     in property <[string]> automation-execution-mode-values: ["standard", "confirm_all", "dry_run"];
     in property <[string]> automation-brain-model-labels: [];
     in property <[string]> automation-brain-model-values: [];
     in property <[string]> automation-speech-model-labels: [];
     in property <[string]> automation-speech-model-values: [];
+    in property <[string]> automation-voice-check-model-labels: [];
+    in property <[string]> automation-voice-check-model-values: [];
     in-out property <bool> automation-voice-auto-submit: true;
     in-out property <bool> automation-full-duplex: true;
     in-out property <bool> automation-voice-reply: false;
@@ -1241,6 +1244,7 @@ export component SettingsPage inherits Rectangle {
         kind == "tts" ? @image-url("../assets/icons/fa-wave-square.svg") :
         kind == "image" ? @image-url("../assets/icons/fa-image.svg") :
         kind == "video" ? @image-url("../assets/icons/fa-film.svg") :
+        kind == "decision" ? @image-url("../assets/icons/fa-route.svg") :
         @image-url("../assets/icons/brain.svg");
     }
     function apply-font-size() {
@@ -1602,7 +1606,14 @@ export component SettingsPage inherits Rectangle {
                                     value: root.automation-execution-mode;
                                     selected(value) => { root.automation-execution-mode = value; root.save-automation(); }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
+                                FormCombo {
+                                    horizontal-stretch: 1;
+                                    label: I18n.st_auto_role_voice_check_model;
+                                    items: root.automation-voice-check-model-labels;
+                                    values: root.automation-voice-check-model-values;
+                                    value: root.automation-voice-check-model;
+                                    selected(value) => { root.automation-voice-check-model = value; root.save-automation(); }
+                                }
                             }
                         }
                         SettingsCard {
@@ -2252,8 +2263,8 @@ export component SettingsPage inherits Rectangle {
                                             FormCombo {
                                                 label: I18n.st_model_type_label;
                                                 enabled: !root.cloud-locked;
-                                                items: [I18n.st_type_llm, I18n.st_type_embedding, I18n.st_type_asr, I18n.st_type_tts, I18n.st_type_image, I18n.st_type_video];
-                                                values: ["llm", "embedding", "asr", "tts", "image", "video"];
+                                                items: [I18n.st_type_llm, I18n.st_type_embedding, I18n.st_type_asr, I18n.st_type_tts, I18n.st_type_image, I18n.st_type_video, I18n.st_type_decision];
+                                                values: ["llm", "embedding", "asr", "tts", "image", "video", "decision"];
                                                 value <=> root.model-type-draft;
                                                 selected(kind) => { root.align-provider-to-type(kind); }
                                             }
@@ -2321,7 +2332,7 @@ export component SettingsPage inherits Rectangle {
                                         }
                                     }
                                     // 高级设置：生成参数、能力与类型专属参数默认折叠。
-                                    if root.model-type-draft != "embedding" : SettingsCard {
+                                    if root.model-type-draft != "embedding" && root.model-type-draft != "decision" : SettingsCard {
                                         FormFoldHead {
                                             icon: @image-url("../assets/icons/fa-sliders.svg");
                                             title: I18n.st_model_advanced;

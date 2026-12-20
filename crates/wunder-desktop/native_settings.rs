@@ -110,6 +110,7 @@ pub struct AutomationSettings {
     pub hotkey: String,
     pub brain_model: String,
     pub speech_model: String,
+    pub voice_check_model: String,
     pub execution_mode: String,
     pub voice_auto_submit: bool,
     pub full_duplex: bool,
@@ -139,6 +140,7 @@ pub struct AutomationEdit<'a> {
     pub hotkey: &'a str,
     pub brain_model: &'a str,
     pub speech_model: &'a str,
+    pub voice_check_model: &'a str,
     pub execution_mode: &'a str,
     pub voice_auto_submit: bool,
     pub full_duplex: bool,
@@ -693,7 +695,7 @@ impl NativeDesktop {
         let kind = edit.model_type.trim();
         if !matches!(
             kind,
-            "llm" | "embedding" | "asr" | "tts" | "image" | "video"
+            "llm" | "embedding" | "asr" | "tts" | "image" | "video" | "decision"
         ) {
             bail!("模型类型无效");
         }
@@ -1189,6 +1191,7 @@ impl NativeDesktop {
         let ocr_model = edit.ocr_model.trim().to_string();
         let brain_model = edit.brain_model.trim().to_string();
         let speech_model = edit.speech_model.trim().to_string();
+        let voice_check_model = edit.voice_check_model.trim().to_string();
         let extra_prompt = edit.extra_prompt.trim().to_string();
         let wake_word = edit.wake_word.trim().to_string();
         let execution_mode = match edit.execution_mode.trim().to_ascii_lowercase().as_str() {
@@ -1224,11 +1227,22 @@ impl NativeDesktop {
                     bail!("speech 模型不存在或不是语音识别模型：{speech_model}");
                 }
             }
+            if !voice_check_model.is_empty() {
+                let valid = config
+                    .llm
+                    .models
+                    .get(&voice_check_model)
+                    .is_some_and(|model| wunder_server::llm::is_decision_model(model));
+                if !valid {
+                    bail!("语义复核模型不存在或不是决策模型：{voice_check_model}");
+                }
+            }
             let automation = &mut config.tools.automation;
             automation.enabled = edit.enabled;
             automation.hotkey = hotkey;
             automation.brain_model = brain_model;
             automation.speech_model = speech_model;
+            automation.voice_check_model = voice_check_model;
             automation.execution_mode = execution_mode.to_string();
             automation.confirm_every_step = execution_mode == "confirm_all";
             automation.voice_auto_submit = edit.voice_auto_submit;
@@ -1564,6 +1578,7 @@ fn clear_default(llm: &mut LlmConfig, kind: &str) {
         "tts" => llm.default_tts = None,
         "image" => llm.default_image = None,
         "video" => llm.default_video = None,
+        "decision" => llm.default_decision = None,
         _ => llm.default = String::new(),
     }
 }
@@ -1575,6 +1590,7 @@ fn default_for<'a>(llm: &'a LlmConfig, kind: &str) -> &'a str {
         "tts" => llm.default_tts.as_deref(),
         "image" => llm.default_image.as_deref(),
         "video" => llm.default_video.as_deref(),
+        "decision" => llm.default_decision.as_deref(),
         _ => Some(llm.default.as_str()),
     }
     .unwrap_or_default()
@@ -1587,6 +1603,7 @@ fn set_default(llm: &mut LlmConfig, kind: &str, key: String) {
         "tts" => llm.default_tts = Some(key),
         "image" => llm.default_image = Some(key),
         "video" => llm.default_video = Some(key),
+        "decision" => llm.default_decision = Some(key),
         _ => llm.default = key,
     }
 }
@@ -1603,6 +1620,7 @@ fn retarget_model_default(llm: &mut LlmConfig, old: &str, new: &str) {
         &mut llm.default_tts,
         &mut llm.default_image,
         &mut llm.default_video,
+        &mut llm.default_decision,
     ] {
         if slot.as_deref() == Some(old) {
             *slot = Some(new.to_string());
@@ -1942,6 +1960,7 @@ fn project_automation(config: &wunder_server::config::AutomationConfig) -> Autom
         hotkey: config.hotkey.clone(),
         brain_model: config.brain_model.clone(),
         speech_model: config.speech_model.clone(),
+        voice_check_model: config.voice_check_model.clone(),
         execution_mode: config.effective_execution_mode().to_string(),
         voice_auto_submit: config.voice_auto_submit,
         full_duplex: config.full_duplex,

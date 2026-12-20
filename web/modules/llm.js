@@ -76,6 +76,9 @@ const PROVIDER_PRESETS_BY_TYPE = {
   video: [
     { id: "vllm_omni", label: "vllm-omni", baseUrl: "http://127.0.0.1:8000/v1" },
   ],
+  decision: [
+    { id: "laya", label: "laya", baseUrl: "http://127.0.0.1:8000" },
+  ],
 };
 const PROVIDER_PRESET_MAP = new Map(
   Object.values(PROVIDER_PRESETS_BY_TYPE)
@@ -91,6 +94,7 @@ const PROVIDER_BADGES = {
   zai: ["GLM", "provider-badge-zai"], minimax: ["MM", "provider-badge-minimax"], xai: ["X", "provider-badge-xai"],
   cerebras: ["CB", "provider-badge-cerebras"], deepinfra: ["DI", "provider-badge-deepinfra"], fireworks: ["FW", "provider-badge-fireworks"],
   nvidia: ["NV", "provider-badge-nvidia"], perplexity: ["PP", "provider-badge-perplexity"], ollama: ["OL", "provider-badge-ollama"], lmstudio: ["LS", "provider-badge-lmstudio"],
+  laya: ["LA", "provider-badge-compatible"],
   [VIRTUAL_REPLAY_PROVIDER_ID]: ["VM", "provider-badge-virtual"], cloud: ["CL", "provider-badge-cloud"],
 };
 const PROVIDER_ICONS = {
@@ -492,7 +496,7 @@ const normalizeReasoningEffort = (value) => {
   return "";
 };
 
-const MODEL_TYPE_OPTIONS = new Set(["llm", "embedding", "asr", "tts", "image", "video"]);
+const MODEL_TYPE_OPTIONS = new Set(["llm", "embedding", "asr", "tts", "image", "video", "decision"]);
 const normalizeModelType = (value) => {
   const raw = String(value || "").trim().toLowerCase();
   if (!raw) {
@@ -542,6 +546,14 @@ const normalizeModelType = (value) => {
   ) {
     return "video";
   }
+  if (
+    normalized === "decision" ||
+    normalized === "decide" ||
+    normalized === "decision_model" ||
+    normalized === "decision_engine"
+  ) {
+    return "decision";
+  }
   return MODEL_TYPE_OPTIONS.has(normalized) ? normalized : "llm";
 };
 
@@ -569,8 +581,13 @@ const resolveDefaultModelNameByType = (desiredName, modelType, models, order) =>
   return order.find((name) => normalizeModelType(models[name]?.model_type) === normalizedType) || "";
 };
 
-const getDefaultProviderIdForType = (modelType) =>
-  normalizeModelType(modelType) === "llm" ? DEFAULT_PROVIDER_ID : "vllm_omni";
+const getDefaultProviderIdForType = (modelType) => {
+  const normalized = normalizeModelType(modelType);
+  if (normalized === "llm") {
+    return DEFAULT_PROVIDER_ID;
+  }
+  return normalized === "decision" ? "laya" : "vllm_omni";
+};
 
 const isVirtualReplayProvider = (provider) =>
   normalizeProviderId(provider) === VIRTUAL_REPLAY_PROVIDER_ID;
@@ -1070,6 +1087,12 @@ const normalizeLlmSet = (raw) => {
     normalizedModels,
     order
   );
+  const defaultDecisionName = resolveDefaultModelNameByType(
+    llm.default_decision,
+    "decision",
+    normalizedModels,
+    order
+  );
   return {
     defaultName,
     defaultEmbeddingName,
@@ -1077,6 +1100,7 @@ const normalizeLlmSet = (raw) => {
     defaultTtsName,
     defaultImageName,
     defaultVideoName,
+    defaultDecisionName,
     models: normalizedModels,
     order,
   };
@@ -1377,7 +1401,8 @@ const updateDetailHeader = () => {
       (modelType === "asr" && activeName === state.llm.defaultAsrName) ||
       (modelType === "tts" && activeName === state.llm.defaultTtsName) ||
       (modelType === "image" && activeName === state.llm.defaultImageName) ||
-      (modelType === "video" && activeName === state.llm.defaultVideoName);
+      (modelType === "video" && activeName === state.llm.defaultVideoName) ||
+      (modelType === "decision" && activeName === state.llm.defaultDecisionName);
     if (isDefault) {
       parts.push(t("llm.default"));
     }
@@ -1401,7 +1426,8 @@ const updateDetailHeader = () => {
       (modelType === "asr" && activeName === state.llm.defaultAsrName) ||
       (modelType === "tts" && activeName === state.llm.defaultTtsName) ||
       (modelType === "image" && activeName === state.llm.defaultImageName) ||
-      (modelType === "video" && activeName === state.llm.defaultVideoName);
+      (modelType === "video" && activeName === state.llm.defaultVideoName) ||
+      (modelType === "decision" && activeName === state.llm.defaultDecisionName);
     elements.llmSetDefaultBtn.disabled = isDefault;
     elements.llmSetDefaultBtn.classList.toggle("llm-default-btn", isDefault);
   }
@@ -1448,7 +1474,9 @@ const renderLlmList = () => {
             ? "fa-image"
             : modelType === "video"
               ? "fa-film"
-              : "fa-robot";
+              : modelType === "decision"
+                ? "fa-route"
+                : "fa-robot";
     icon.className = `fa-solid ${iconClass} llm-type-icon is-${modelType}`;
     const titleText = document.createElement("span");
     titleText.className = "llm-list-item-name";
@@ -1461,7 +1489,8 @@ const renderLlmList = () => {
       (modelType === "asr" && name === state.llm.defaultAsrName) ||
       (modelType === "tts" && name === state.llm.defaultTtsName) ||
       (modelType === "image" && name === state.llm.defaultImageName) ||
-      (modelType === "video" && name === state.llm.defaultVideoName);
+      (modelType === "video" && name === state.llm.defaultVideoName) ||
+      (modelType === "decision" && name === state.llm.defaultDecisionName);
     if (isDefault) {
       const badge = document.createElement("span");
       badge.className = "llm-default-tag";
@@ -2078,6 +2107,7 @@ const applyLlmSet = (raw, options = {}) => {
   state.llm.defaultTtsName = normalized.defaultTtsName;
   state.llm.defaultImageName = normalized.defaultImageName;
   state.llm.defaultVideoName = normalized.defaultVideoName;
+  state.llm.defaultDecisionName = normalized.defaultDecisionName;
   state.llm.virtualLogs = normalizeVirtualReplayLogs(raw?.virtual_replay?.enabled_logs);
   state.llm.virtualLogsLoaded = true;
   state.llm.loaded = true;
@@ -2177,6 +2207,9 @@ const commitActiveConfigEdits = () => {
     if (state.llm.defaultVideoName === activeName) {
       state.llm.defaultVideoName = desiredName;
     }
+    if (state.llm.defaultDecisionName === activeName) {
+      state.llm.defaultDecisionName = desiredName;
+    }
     delete state.llm.nameEdits[activeName];
   } else {
     state.llm.configs[activeName] = currentConfig;
@@ -2217,6 +2250,12 @@ const commitActiveConfigEdits = () => {
   state.llm.defaultVideoName = resolveDefaultModelNameByType(
     state.llm.defaultVideoName,
     "video",
+    state.llm.configs,
+    state.llm.order
+  );
+  state.llm.defaultDecisionName = resolveDefaultModelNameByType(
+    state.llm.defaultDecisionName,
+    "decision",
     state.llm.configs,
     state.llm.order
   );
@@ -2289,11 +2328,18 @@ const buildLlmPayload = () => {
     state.llm.configs,
     state.llm.order
   );
+  const defaultDecisionName = resolveDefaultModelNameByType(
+    state.llm.defaultDecisionName,
+    "decision",
+    state.llm.configs,
+    state.llm.order
+  );
   state.llm.defaultEmbeddingName = defaultEmbeddingName;
   state.llm.defaultAsrName = defaultAsrName;
   state.llm.defaultTtsName = defaultTtsName;
   state.llm.defaultImageName = defaultImageName;
   state.llm.defaultVideoName = defaultVideoName;
+  state.llm.defaultDecisionName = defaultDecisionName;
   return {
     default: defaultName,
     default_embedding: defaultEmbeddingName || undefined,
@@ -2301,6 +2347,7 @@ const buildLlmPayload = () => {
     default_tts: defaultTtsName || undefined,
     default_image: defaultImageName || undefined,
     default_video: defaultVideoName || undefined,
+    default_decision: defaultDecisionName || undefined,
     virtual_replay: {
       enabled_logs: state.llm.virtualLogs,
     },
@@ -2408,6 +2455,14 @@ const handleDeleteConfig = async () => {
       state.llm.order
     );
   }
+  if (state.llm.defaultDecisionName === activeName) {
+    state.llm.defaultDecisionName = resolveDefaultModelNameByType(
+      "",
+      "decision",
+      state.llm.configs,
+      state.llm.order
+    );
+  }
   state.llm.activeName = state.llm.defaultName || state.llm.order[0] || "";
   renderLlmList();
   if (state.llm.activeName && state.llm.configs[state.llm.activeName]) {
@@ -2453,6 +2508,8 @@ const handleSetDefault = () => {
     state.llm.defaultImageName = activeName;
   } else if (modelType === "video") {
     state.llm.defaultVideoName = activeName;
+  } else if (modelType === "decision") {
+    state.llm.defaultDecisionName = activeName;
   } else {
     state.llm.defaultName = activeName;
   }
@@ -2573,6 +2630,14 @@ const handleModelTypeChange = () => {
     state.llm.defaultVideoName = resolveDefaultModelNameByType(
       "",
       "video",
+      state.llm.configs,
+      state.llm.order
+    );
+  }
+  if (modelType !== "decision" && state.llm.defaultDecisionName === activeName) {
+    state.llm.defaultDecisionName = resolveDefaultModelNameByType(
+      "",
+      "decision",
       state.llm.configs,
       state.llm.order
     );

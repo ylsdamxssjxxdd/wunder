@@ -575,6 +575,16 @@
   "en": "Disable voice"
  },
  {
+  "key": "st_auto_role_voice_check_model",
+  "zh": "semantic · 语义复核模型",
+  "en": "semantic · semantic check model"
+ },
+ {
+  "key": "st_auto_role_voice_check_default",
+  "zh": "跟随 brain 模型",
+  "en": "Follow brain model"
+ },
+ {
   "key": "st_auto_role_decide",
   "zh": "decide · 判定与执行模式（本地规则）",
   "en": "decide · guardrails and execution mode (local)"
@@ -651,8 +661,8 @@
  },
  {
   "key": "st_auto_voice_address_check_note",
-  "zh": "开启后任务执行中对本地无法确定的语音调用 brain 模型判断是否在对你说话，通过后排队；关闭时只接受明确指令与停止/取消",
-  "en": "When on, voice during a task that local rules cannot classify is checked by the brain model for whether it addresses the assistant, then queued if accepted; when off only clear commands and stop/cancel are accepted"
+  "zh": "开启后任务执行中对本地无法确定的语音调用所选决策模型（未选择时用 brain 模型）判断是否在对你说话，通过后排队；关闭时只接受明确指令与停止/取消",
+  "en": "When on, voice during a task that local rules cannot classify is checked by the selected decision model (or the brain model when none is selected) for whether it addresses the assistant, then queued if accepted; when off only clear commands and stop/cancel are accepted"
  },
  {
   "key": "st_auto_full_duplex",
@@ -6389,8 +6399,8 @@
  },
  {
   "key": "st_models_subtitle",
-  "zh": "配置对话、嵌入、声转文、语音、绘图与视频模型。不同类型只展示实际需要的参数，保存后立即生效。",
-  "en": "Configure chat, embedding, ASR, TTS, image and video models. Each type only shows the parameters it needs; changes apply right after saving."
+  "zh": "配置对话、嵌入、声转文、语音、绘图、视频与决策模型。不同类型只展示实际需要的参数，保存后立即生效。",
+  "en": "Configure chat, embedding, ASR, TTS, image, video and decision models. Each type only shows the parameters it needs; changes apply right after saving."
  },
  {
   "key": "st_models_no_info",
@@ -6471,6 +6481,11 @@
   "key": "st_type_video",
   "zh": "视频生成",
   "en": "Video generation"
+ },
+ {
+  "key": "st_type_decision",
+  "zh": "决策模型",
+  "en": "Decision model"
  },
  {
   "key": "st_model_advanced",

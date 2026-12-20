@@ -302,7 +302,7 @@ pub fn install(app: &MainWindow) {
             || provider.is_empty()
             || !matches!(
                 kind.as_str(),
-                "llm" | "embedding" | "asr" | "tts" | "image" | "video"
+                "llm" | "embedding" | "asr" | "tts" | "image" | "video" | "decision"
             )
         {
             app.set_status("请填写模型配置，并选择有效的模型类型".into());

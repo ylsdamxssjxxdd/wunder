@@ -117,6 +117,8 @@ export global I18n {
     out property <string> st_auto_role_speech: zh ? "speech · 语音识别模型" : "speech · speech recognition model";
     out property <string> st_auto_role_speech_auto: zh ? "自动（默认 ASR）" : "Auto (default ASR)";
     out property <string> st_auto_role_speech_disabled: zh ? "禁用语音" : "Disable voice";
+    out property <string> st_auto_role_voice_check_model: zh ? "semantic · 语义复核模型" : "semantic · semantic check model";
+    out property <string> st_auto_role_voice_check_default: zh ? "跟随 brain 模型" : "Follow brain model";
     out property <string> st_auto_role_decide: zh ? "decide · 判定与执行模式（本地规则）" : "decide · guardrails and execution mode (local)";
     out property <string> st_auto_exec_standard: zh ? "standard · 本地规则，风险动作确认" : "standard · local rules, confirm risky steps";
     out property <string> st_auto_exec_confirm_all: zh ? "confirm_all · 每步都确认" : "confirm_all · confirm every step";
@@ -132,7 +134,7 @@ export global I18n {
     out property <string> st_auto_voice_submit: zh ? "语音说完自动发送" : "Submit voice input automatically";
     out property <string> st_auto_voice_submit_note: zh ? "关闭后转写文字只放回输入框，需要手动发送" : "When off, transcripts go back into the input box and wait for manual send";
     out property <string> st_auto_voice_address_check: zh ? "任务中语音语义复核" : "Semantic check for voice during tasks";
-    out property <string> st_auto_voice_address_check_note: zh ? "开启后任务执行中对本地无法确定的语音调用 brain 模型判断是否在对你说话，通过后排队；关闭时只接受明确指令与停止/取消" : "When on, voice during a task that local rules cannot classify is checked by the brain model for whether it addresses the assistant, then queued if accepted; when off only clear commands and stop/cancel are accepted";
+    out property <string> st_auto_voice_address_check_note: zh ? "开启后任务执行中对本地无法确定的语音调用所选决策模型（未选择时用 brain 模型）判断是否在对你说话，通过后排队；关闭时只接受明确指令与停止/取消" : "When on, voice during a task that local rules cannot classify is checked by the selected decision model (or the brain model when none is selected) for whether it addresses the assistant, then queued if accepted; when off only clear commands and stop/cancel are accepted";
     out property <string> st_auto_full_duplex: zh ? "全双工语音（持续监听）" : "Full-duplex voice (continuous listening)";
     out property <string> st_auto_full_duplex_note: zh ? "堕落模式期间持续监听：任务执行时语音会排队，语音播报时开口只停止播报，不打断当前任务" : "Listens continuously during Corrupt; speech during a task is queued, and speaking during a reply only stops playback without interrupting the task";
     out property <string> st_auto_voice_reply: zh ? "语音播报回复" : "Speak replies aloud";
@@ -1265,7 +1267,7 @@ export global I18n {
     out property <string> st_models_empty: zh ? "尚未配置模型" : "No models configured";
     out property <string> st_models_list_title: zh ? "配置列表" : "Config list";
     out property <string> st_models_save: zh ? "保存配置" : "Save config";
-    out property <string> st_models_subtitle: zh ? "配置对话、嵌入、声转文、语音、绘图与视频模型。不同类型只展示实际需要的参数，保存后立即生效。" : "Configure chat, embedding, ASR, TTS, image and video models. Each type only shows the parameters it needs; changes apply right after saving.";
+    out property <string> st_models_subtitle: zh ? "配置对话、嵌入、声转文、语音、绘图、视频与决策模型。不同类型只展示实际需要的参数，保存后立即生效。" : "Configure chat, embedding, ASR, TTS, image, video and decision models. Each type only shows the parameters it needs; changes apply right after saving.";
     out property <string> st_models_no_info: zh ? "暂无信息" : "No info";
     out property <string> st_models_default_badge: zh ? "默认" : "Default";
     out property <string> st_pick_model: zh ? "选择左侧模型查看配置" : "Pick a model on the left to view its settings";
@@ -1282,6 +1284,7 @@ export global I18n {
     out property <string> st_type_tts: zh ? "语音合成" : "Text-to-speech";
     out property <string> st_type_image: zh ? "图像生成" : "Image generation";
     out property <string> st_type_video: zh ? "视频生成" : "Video generation";
+    out property <string> st_type_decision: zh ? "决策模型" : "Decision model";
     out property <string> st_model_advanced: zh ? "高级设置" : "Advanced settings";
     out property <string> st_model_advanced_hint: zh ? "温度、输出、能力与类型专属参数" : "Temperature, limits, capabilities and type-specific options";
     out property <string> st_model_subagent_group: zh ? "子智能体" : "Subagents";

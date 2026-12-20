@@ -120,6 +120,7 @@ export const state = {
     defaultTtsName: "",
     defaultImageName: "",
     defaultVideoName: "",
+    defaultDecisionName: "",
     activeName: "",
     nameEdits: {},
     virtualLogs: [],

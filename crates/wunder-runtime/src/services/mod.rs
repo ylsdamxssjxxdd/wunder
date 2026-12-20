@@ -18,6 +18,7 @@ pub mod cloud;
 pub mod companions;
 pub mod cron;
 pub mod cron_schedule;
+pub mod decision;
 pub mod default_agent_protocol;
 pub mod default_agent_sync;
 pub mod default_tool_profile;

@@ -191,8 +191,8 @@ ENTRIES = [
     ("st_models_empty", "尚未配置模型", "No models configured"),
     ("st_models_list_title", "配置列表", "Config list"),
     ("st_models_save", "保存配置", "Save config"),
-    ("st_models_subtitle", "配置对话、嵌入、声转文、语音、绘图与视频模型。不同类型只展示实际需要的参数，保存后立即生效。",
-     "Configure chat, embedding, ASR, TTS, image and video models. Each type only shows the parameters it needs; changes apply right after saving."),
+    ("st_models_subtitle", "配置对话、嵌入、声转文、语音、绘图、视频与决策模型。不同类型只展示实际需要的参数，保存后立即生效。",
+     "Configure chat, embedding, ASR, TTS, image, video and decision models. Each type only shows the parameters it needs; changes apply right after saving."),
     ("st_models_no_info", "暂无信息", "No info"),
     ("st_models_default_badge", "默认", "Default"),
     ("st_pick_model", "选择左侧模型查看配置", "Pick a model on the left to view its settings"),
@@ -210,6 +210,7 @@ ENTRIES = [
     ("st_type_tts", "语音合成", "Text-to-speech"),
     ("st_type_image", "图像生成", "Image generation"),
     ("st_type_video", "视频生成", "Video generation"),
+    ("st_type_decision", "决策模型", "Decision model"),
     ("st_model_advanced", "高级设置", "Advanced settings"),
     ("st_model_advanced_hint", "温度、输出、能力与类型专属参数", "Temperature, limits, capabilities and type-specific options"),
     # 子智能体能力组：默认子智能体是全局单一席位，最大数目缺省 4、上限 64。

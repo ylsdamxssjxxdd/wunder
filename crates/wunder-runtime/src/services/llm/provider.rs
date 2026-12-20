@@ -13,7 +13,8 @@ use super::{
     DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
     DEFAULT_PERPLEXITY_BASE_URL, DEFAULT_QWEN_BASE_URL, DEFAULT_SILICONFLOW_BASE_URL,
     DEFAULT_TOGETHER_BASE_URL, DEFAULT_VLLM_OMNI_BASE_URL, DEFAULT_WHISPER_CPP_BASE_URL,
-    DEFAULT_XAI_BASE_URL, DEFAULT_ZAI_BASE_URL, MESSAGES_RESOURCE, OPENAI_COMPAT_RESOURCE_SUFFIXES,
+    DEFAULT_XAI_BASE_URL, DEFAULT_ZAI_BASE_URL, DEFAULT_LAYA_BASE_URL, MESSAGES_RESOURCE,
+    OPENAI_COMPAT_RESOURCE_SUFFIXES,
 };
 
 pub fn normalize_provider(provider: Option<&str>) -> String {
@@ -53,6 +54,7 @@ pub fn normalize_provider(provider: Option<&str>) -> String {
         "nvidia" | "nvidia_nim" => "nvidia".to_string(),
         "perplexity" => "perplexity".to_string(),
         "vllm_omni" => "vllm_omni".to_string(),
+        "laya" | "laya_serve" | "laya-serve" => "laya".to_string(),
         "vllmomni" => "vllm_omni".to_string(),
         "vllm_omni_api" => "vllm_omni".to_string(),
         "gufo" => "gufo".to_string(),
@@ -116,6 +118,7 @@ pub const PROVIDER_PRESETS: &[(&str, &str)] = &[
     ("nvidia", DEFAULT_NVIDIA_BASE_URL),
     ("perplexity", DEFAULT_PERPLEXITY_BASE_URL),
     ("vllm_omni", DEFAULT_VLLM_OMNI_BASE_URL),
+    ("laya", DEFAULT_LAYA_BASE_URL),
     ("gufo", DEFAULT_GUFO_BASE_URL),
     ("whisper_cpp", DEFAULT_WHISPER_CPP_BASE_URL),
     ("ollama", DEFAULT_OLLAMA_BASE_URL),
@@ -371,6 +374,7 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "mistral" => Some(DEFAULT_MISTRAL_BASE_URL),
         "together" => Some(DEFAULT_TOGETHER_BASE_URL),
         "vllm_omni" => Some(DEFAULT_VLLM_OMNI_BASE_URL),
+        "laya" => Some(DEFAULT_LAYA_BASE_URL),
         "gufo" => Some(DEFAULT_GUFO_BASE_URL),
         "whisper_cpp" => Some(DEFAULT_WHISPER_CPP_BASE_URL),
         "ollama" => Some(DEFAULT_OLLAMA_BASE_URL),
@@ -392,6 +396,10 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
 pub fn is_openai_compatible_provider(provider: &str) -> bool {
     let normalized = normalize_provider(Some(provider));
     if normalized == "anthropic" {
+        return false;
+    }
+    // 决策模型（Laya）只提供 /v1/systemone，不是 OpenAI 兼容对话端点。
+    if normalized == "laya" {
         return false;
     }
     if normalized == "openai_compatible" {

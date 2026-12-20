@@ -4477,6 +4477,7 @@ component ModelsPage inherits Rectangle {
                         : model.model-type == "tts" ? "TTS"
                         : model.model-type == "image" ? "IMG"
                         : model.model-type == "video" ? "VID"
+                        : model.model-type == "decision" ? "DEC"
                         : "LLM";
                     is-default: model.is-default;
                     disabled: model.disabled;
@@ -4547,7 +4548,7 @@ component ModelEditorPage inherits Rectangle {
     callback open-picker(int, string, string);
 
     pure function type-label(value: string) -> string {
-        return value == "embedding" ? I18n.st_type_embedding : value == "asr" ? I18n.st_type_asr : value == "tts" ? I18n.st_type_tts : value == "image" ? I18n.st_type_image : value == "video" ? I18n.st_type_video : I18n.st_type_llm;
+        return value == "embedding" ? I18n.st_type_embedding : value == "asr" ? I18n.st_type_asr : value == "tts" ? I18n.st_type_tts : value == "image" ? I18n.st_type_image : value == "video" ? I18n.st_type_video : value == "decision" ? I18n.st_type_decision : I18n.st_type_llm;
     }
     pure function effort-label(value: string) -> string {
         return value == "" ? I18n.st_param_default_option : value;
@@ -5675,8 +5676,8 @@ export component MobileSettings inherits Rectangle {
             root.picker-options = ["zh-CN", "en-US"];
             root.picker-values = ["zh-CN", "en-US"];
         } else if (id == 4) {
-            root.picker-options = [I18n.st_type_llm, I18n.st_type_embedding, I18n.st_type_asr, I18n.st_type_tts, I18n.st_type_image, I18n.st_type_video];
-            root.picker-values = ["llm", "embedding", "asr", "tts", "image", "video"];
+            root.picker-options = [I18n.st_type_llm, I18n.st_type_embedding, I18n.st_type_asr, I18n.st_type_tts, I18n.st_type_image, I18n.st_type_video, I18n.st_type_decision];
+            root.picker-values = ["llm", "embedding", "asr", "tts", "image", "video", "decision"];
         } else if (id == 5) {
             // 提供方只列当前类型能用的预设（与管理端一致）。
             root.picker-options = ModelPresets.for-type(root.draft.model-type);

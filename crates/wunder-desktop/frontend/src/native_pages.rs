@@ -1923,6 +1923,7 @@ mod tests {
             vec!["vllm_omni".to_string(), "gufo".to_string()]
         );
         assert_eq!(names("video"), vec!["vllm_omni".to_string()]);
+        assert_eq!(names("decision"), vec!["laya".to_string()]);
         assert_eq!(
             names("tts"),
             vec!["vllm_omni".to_string(), "gufo".to_string()]
@@ -1944,6 +1945,11 @@ mod tests {
         assert_eq!(names(""), names("llm"), "an empty type reads as llm");
         assert_eq!(presets.invoke_default_provider("image".into()), "vllm_omni");
         assert_eq!(presets.invoke_default_provider("asr".into()), "vllm_omni");
+        assert_eq!(presets.invoke_default_provider("decision".into()), "laya");
+        assert_eq!(
+            presets.invoke_base_url("laya".into()),
+            "http://127.0.0.1:8000"
+        );
         assert_eq!(
             presets.invoke_default_provider("llm".into()),
             "openai_compatible"

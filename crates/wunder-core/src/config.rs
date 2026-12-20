@@ -571,6 +571,9 @@ pub struct LlmConfig {
     pub default_image: Option<String>,
     #[serde(default)]
     pub default_video: Option<String>,
+    /// 决策模型默认键（Laya `/v1/systemone` 接口）。
+    #[serde(default)]
+    pub default_decision: Option<String>,
     #[serde(default)]
     pub models: HashMap<String, LlmModelConfig>,
     #[serde(default)]
@@ -1561,11 +1564,14 @@ pub struct AutomationConfig {
     /// 唤醒词：空 = 不启用；非空时只处理以该词开头的语音，多个用逗号分隔。
     #[serde(default)]
     pub wake_word: String,
-    /// 任务执行中对本地无法确定的语音，额外调用 brain 模型做一次可寻址性复核。
+    /// 任务执行中对本地无法确定的语音，额外调用模型做一次可寻址性复核。
     /// 关闭时任务执行中只接受明确指令与停止/取消，其余语音直接忽略。
     #[serde(default)]
     #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
     pub voice_address_check: bool,
+    /// 语义复核模型键：空 = 沿用 brain / 默认语言模型；指向决策模型时走决策模型接口。
+    #[serde(default)]
+    pub voice_check_model: String,
     /// 旧版「每个动作都确认」开关；新配置以 `execution_mode = "confirm_all"` 为准，
     /// 保留字段只为兼容既有 `wunder.yaml`。
     #[serde(default)]
@@ -1621,6 +1627,7 @@ impl Default for AutomationConfig {
             extra_prompt: String::new(),
             wake_word: String::new(),
             voice_address_check: false,
+            voice_check_model: String::new(),
             confirm_every_step: false,
             pause_on_user_input: true,
             max_model_calls: default_automation_max_model_calls(),
@@ -4197,13 +4204,16 @@ storage:
         assert!(parsed.wake_word.is_empty());
         assert!(!defaults.voice_address_check);
         assert!(!parsed.voice_address_check);
+        assert!(defaults.voice_check_model.is_empty());
+        assert!(parsed.voice_check_model.is_empty());
         let parsed: AutomationConfig = serde_json::from_str(
-            r#"{"extra_prompt": "Always verify the window title.", "wake_word": "小舰", "voice_address_check": true}"#,
+            r#"{"extra_prompt": "Always verify the window title.", "wake_word": "小舰", "voice_address_check": true, "voice_check_model": "laya-local"}"#,
         )
         .expect("prompt override");
         assert_eq!(parsed.extra_prompt, "Always verify the window title.");
         assert_eq!(parsed.wake_word, "小舰");
         assert!(parsed.voice_address_check);
+        assert_eq!(parsed.voice_check_model, "laya-local");
     }
 
     #[test]

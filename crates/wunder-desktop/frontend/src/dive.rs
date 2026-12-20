@@ -108,6 +108,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             hotkey: "Ctrl+Shift+Space".into(),
             brain_model: String::new(),
             speech_model: String::new(),
+            voice_check_model: String::new(),
             execution_mode: "standard".into(),
             voice_auto_submit: true,
             full_duplex: true,
@@ -280,6 +281,7 @@ fn save_automation(app: &MainWindow) {
     let hotkey = app.get_automation_hotkey().to_string();
     let brain_model = app.get_automation_brain_model().to_string();
     let speech_model = app.get_automation_speech_model().to_string();
+    let voice_check_model = app.get_automation_voice_check_model().to_string();
     let execution_mode = app.get_automation_execution_mode().to_string();
     let voice_auto_submit = app.get_automation_voice_auto_submit();
     let full_duplex = app.get_automation_full_duplex();
@@ -307,6 +309,7 @@ fn save_automation(app: &MainWindow) {
             hotkey: &hotkey,
             brain_model: &brain_model,
             speech_model: &speech_model,
+            voice_check_model: &voice_check_model,
             execution_mode: &execution_mode,
             voice_auto_submit,
             full_duplex,
@@ -352,6 +355,7 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_hotkey(automation.hotkey.clone().into());
     app.set_automation_brain_model(automation.brain_model.clone().into());
     app.set_automation_speech_model(automation.speech_model.clone().into());
+    app.set_automation_voice_check_model(automation.voice_check_model.clone().into());
     app.set_automation_execution_mode(automation.execution_mode.clone().into());
     app.set_automation_voice_auto_submit(automation.voice_auto_submit);
     app.set_automation_full_duplex(automation.full_duplex);
@@ -426,19 +430,25 @@ thread_local! {
 }
 
 /// 把角色路由的模型下拉选项投影到界面：brain 来自 LLM 模型，speech 来自
-/// ASR 模型，并在首项保留「继承默认 / 自动 / 禁用」等内置模式。
+/// ASR 模型，语义复核来自决策模型，并在首项保留“继承默认 / 自动 / 禁用”等内置模式。
 pub fn refresh_role_options(app: &MainWindow) {
     let i18n = app.global::<crate::I18n>();
     let brain_default = i18n.get_st_auto_role_brain_default().to_string();
     let speech_auto = i18n.get_st_auto_role_speech_auto().to_string();
     let speech_disabled = i18n.get_st_auto_role_speech_disabled().to_string();
+    let voice_check_default = i18n.get_st_auto_role_voice_check_default().to_string();
     let mut brain_labels: Vec<slint::SharedString> = vec![brain_default.clone().into()];
     let mut brain_values: Vec<slint::SharedString> = vec![String::new().into()];
     let mut speech_labels: Vec<slint::SharedString> =
         vec![speech_auto.clone().into(), speech_disabled.clone().into()];
     let mut speech_values: Vec<slint::SharedString> =
         vec![String::new().into(), "disabled".into()];
-    let mut key = format!("{brain_default}\x1f{speech_auto}\x1f{speech_disabled}");
+    let mut voice_check_labels: Vec<slint::SharedString> =
+        vec![voice_check_default.clone().into()];
+    let mut voice_check_values: Vec<slint::SharedString> = vec![String::new().into()];
+    let mut key = format!(
+        "{brain_default}\x1f{speech_auto}\x1f{speech_disabled}\x1f{voice_check_default}"
+    );
     for item in app.get_models().iter() {
         if item.disabled {
             continue;
@@ -454,6 +464,9 @@ pub fn refresh_role_options(app: &MainWindow) {
         } else if item.model_type.eq_ignore_ascii_case("asr") {
             speech_labels.push(key_name.clone().into());
             speech_values.push(key_name.into());
+        } else if item.model_type.eq_ignore_ascii_case("decision") {
+            voice_check_labels.push(key_name.clone().into());
+            voice_check_values.push(key_name.into());
         }
     }
     if ROLE_OPTIONS_KEY.with(|cached| cached.borrow().as_str() == key) {
@@ -464,6 +477,8 @@ pub fn refresh_role_options(app: &MainWindow) {
     app.set_automation_brain_model_values(crate::native_pages::model_from(brain_values));
     app.set_automation_speech_model_labels(crate::native_pages::model_from(speech_labels));
     app.set_automation_speech_model_values(crate::native_pages::model_from(speech_values));
+    app.set_automation_voice_check_model_labels(crate::native_pages::model_from(voice_check_labels));
+    app.set_automation_voice_check_model_values(crate::native_pages::model_from(voice_check_values));
 }
 
 fn refresh_hotkey(app: &MainWindow, state: &Rc<RefCell<State>>, automation: &AutomationSettings) {
@@ -624,6 +639,7 @@ fn sync_automation_draft(app: &MainWindow, state: &Rc<RefCell<State>>) {
     settings.hotkey = app.get_automation_hotkey().trim().to_string();
     settings.brain_model = app.get_automation_brain_model().trim().to_string();
     settings.speech_model = app.get_automation_speech_model().trim().to_string();
+    settings.voice_check_model = app.get_automation_voice_check_model().trim().to_string();
     if !execution_mode.is_empty() {
         settings.execution_mode = execution_mode.to_string();
     }

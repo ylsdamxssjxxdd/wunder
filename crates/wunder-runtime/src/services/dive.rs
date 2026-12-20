@@ -85,7 +85,23 @@ impl VoiceAddressVerdict {
     }
 }
 
-/// 可选的任务中语音可寻址性复核：用当前 brain 模型（或默认 LLM）判断一条
+/// 可选的语音可寻址性复核问题的指令与选项（Laya `choice`）。
+pub const VOICE_ADDRESS_QUESTION_ID: &str = "voice_address";
+pub const VOICE_ADDRESS_INSTRUCTIONS: &str = "Decide whether the live speech transcript is addressed to the desktop assistant and asks it to act on the computer. Use the recent lines only as context for what the assistant and user have been doing.";
+pub const VOICE_ADDRESS_CRITERIA: &[(&str, &str)] = &[
+    (
+        "command",
+        "clearly spoken to the assistant and asks for an action or answer related to the current computer task",
+    ),
+    (
+        "ignore",
+        "background speech, talking to someone else, media audio, noise, filler words, or a conversation unrelated to the assistant",
+    ),
+    ("uncertain", "not enough evidence to tell"),
+];
+
+/// 可选的任务中语音可寻址性复核：在角色路由中选择了决策模型时走决策模型
+/// 接口（Laya `/v1/systemone`），否则用当前 brain 模型（或默认 LLM）判断一条
 /// 本地规则无法确定的转写是否确实在对助手说话。调用超时或失败由调用方按忽略处理。
 pub async fn semantic_voice_address(
     config: &crate::config::Config,
@@ -96,16 +112,6 @@ pub async fn semantic_voice_address(
     if transcript.is_empty() {
         return Ok(VoiceAddressVerdict::Ignore);
     }
-    let default_name = (!config.llm.default.trim().is_empty()).then(|| config.llm.default.clone());
-    let model_name = selected_brain_model(config, default_name);
-    let mut llm_config = crate::services::knowledge::resolve_llm_config(config, model_name.as_deref())
-        .ok_or_else(|| "未配置可用的语言模型".to_string())?;
-    llm_config.max_rounds = Some(1);
-    llm_config.stream = Some(false);
-    llm_config.temperature = Some(0.0);
-    llm_config.max_output = Some(16);
-    llm_config.reasoning_effort = Some("none".to_string());
-
     let recent: Vec<String> = recent_lines
         .iter()
         .rev()
@@ -129,6 +135,35 @@ pub async fn semantic_voice_address(
         recent.join("\n")
     };
     let user_content = format!("Recent lines:\n{context}\n\nTranscript:\n{transcript}");
+
+    let decision_key = config.tools.automation.voice_check_model.trim();
+    if !decision_key.is_empty() {
+        if let Some(model) = crate::services::decision::decision_model(config, decision_key) {
+            let choice = model
+                .choice(
+                    &user_content,
+                    VOICE_ADDRESS_QUESTION_ID,
+                    VOICE_ADDRESS_INSTRUCTIONS,
+                    VOICE_ADDRESS_CRITERIA,
+                )
+                .await?;
+            return Ok(match choice.as_str() {
+                "command" => VoiceAddressVerdict::Command,
+                "ignore" => VoiceAddressVerdict::Ignore,
+                _ => VoiceAddressVerdict::Uncertain,
+            });
+        }
+    }
+
+    let default_name = (!config.llm.default.trim().is_empty()).then(|| config.llm.default.clone());
+    let model_name = selected_brain_model(config, default_name);
+    let mut llm_config = crate::services::knowledge::resolve_llm_config(config, model_name.as_deref())
+        .ok_or_else(|| "未配置可用的语言模型".to_string())?;
+    llm_config.max_rounds = Some(1);
+    llm_config.stream = Some(false);
+    llm_config.temperature = Some(0.0);
+    llm_config.max_output = Some(16);
+    llm_config.reasoning_effort = Some("none".to_string());
     let messages = vec![
         crate::services::llm::ChatMessage {
             role: "system".to_string(),
@@ -350,6 +385,74 @@ mod tests {
         assert_eq!(
             speech_model_request(&config),
             Ok(Some("my-asr".to_string()))
+        );
+    }
+
+    /// 实测：连接本机 Laya `/v1/systemone` 上的微调决策模型，用 wunder 实际发送的
+    /// choice 问题与解析逻辑跑完整评测集。需要先启动 laya-serve，并设置
+    /// `LAYA_E2E_BASE_URL`、`LAYA_E2E_MODEL`（默认 voice-check）与 `LAYA_E2E_DATA`。
+    #[tokio::test]
+    #[ignore = "requires a running laya-serve decision model"]
+    async fn semantic_voice_address_e2e_against_live_laya() {
+        let base_url = std::env::var("LAYA_E2E_BASE_URL")
+            .expect("set LAYA_E2E_BASE_URL, e.g. http://127.0.0.1:8010");
+        let model_name =
+            std::env::var("LAYA_E2E_MODEL").unwrap_or_else(|_| "voice-check".to_string());
+        let data_path = std::env::var("LAYA_E2E_DATA").expect("set LAYA_E2E_DATA to eval.jsonl");
+        let mut config = crate::config::Config::default();
+        config.llm.models.insert(
+            "laya-e2e".to_string(),
+            crate::config::LlmModelConfig {
+                provider: Some("laya".to_string()),
+                model_type: Some("decision".to_string()),
+                base_url: Some(base_url),
+                model: Some(model_name),
+                timeout_s: Some(10),
+                ..Default::default()
+            },
+        );
+        config.tools.automation.voice_check_model = "laya-e2e".to_string();
+        let model = crate::services::decision::decision_model(&config, "laya-e2e")
+            .expect("resolve decision model");
+        let raw = std::fs::read_to_string(&data_path).expect("read eval data");
+        let mut total = 0usize;
+        let mut correct = 0usize;
+        let mut errors = Vec::new();
+        for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+            let row: Value = serde_json::from_str(line).expect("parse eval row");
+            let state = row["state"].as_str().expect("state");
+            let gold = row["expected"]["voice_address"]
+                .as_str()
+                .expect("expected voice_address");
+            let choice = model
+                .choice(
+                    state,
+                    VOICE_ADDRESS_QUESTION_ID,
+                    VOICE_ADDRESS_INSTRUCTIONS,
+                    VOICE_ADDRESS_CRITERIA,
+                )
+                .await
+                .expect("decision request");
+            total += 1;
+            if choice == gold {
+                correct += 1;
+            } else {
+                errors.push((gold.to_string(), choice));
+            }
+        }
+        let accuracy = correct as f64 / total.max(1) as f64;
+        eprintln!("wunder -> laya voice_check accuracy: {correct}/{total} = {accuracy:.4}");
+        for (gold, pred) in errors.iter().take(10) {
+            eprintln!("  miss: gold={gold} pred={pred}");
+        }
+        assert!(total > 0, "empty eval data");
+        let min_accuracy: f64 = std::env::var("LAYA_E2E_MIN_ACCURACY")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0.70);
+        assert!(
+            accuracy >= min_accuracy,
+            "fine-tuned decision model accuracy below threshold {min_accuracy}: {accuracy:.4}"
         );
     }
 }

@@ -772,11 +772,14 @@ export component MainWindow inherits Window {
     in-out property <string> automation-hotkey: "Ctrl+Shift+Space";
     in-out property <string> automation-brain-model;
     in-out property <string> automation-speech-model;
+    in-out property <string> automation-voice-check-model;
     in-out property <string> automation-execution-mode: "standard";
     in-out property <[string]> automation-brain-model-labels: [];
     in-out property <[string]> automation-brain-model-values: [];
     in-out property <[string]> automation-speech-model-labels: [];
     in-out property <[string]> automation-speech-model-values: [];
+    in-out property <[string]> automation-voice-check-model-labels: [];
+    in-out property <[string]> automation-voice-check-model-values: [];
     in-out property <bool> automation-voice-auto-submit: true;
     in-out property <bool> automation-full-duplex: true;
     in-out property <bool> automation-voice-reply: false;
@@ -1213,7 +1216,7 @@ export component MainWindow inherits Window {
     in property <string> model-subagent-max-error;
     in-out property <string> model-api-mode-draft: "chat_completions";
     in-out property <string> model-tool-call-mode-draft;
-    in property <[string]> model-type-presets: ["llm", "embedding", "asr", "tts", "image", "video"];
+    in property <[string]> model-type-presets: ["llm", "embedding", "asr", "tts", "image", "video", "decision"];
     in-out property <[string]> virtual-replay-logs: [];
     in-out property <bool> stopping: false;
     in-out property <bool> recording: false;
@@ -2486,11 +2489,14 @@ export component MainWindow inherits Window {
         automation-hotkey <=> root.automation-hotkey;
         automation-brain-model <=> root.automation-brain-model;
         automation-speech-model <=> root.automation-speech-model;
+        automation-voice-check-model <=> root.automation-voice-check-model;
         automation-execution-mode <=> root.automation-execution-mode;
         automation-brain-model-labels: root.automation-brain-model-labels;
         automation-brain-model-values: root.automation-brain-model-values;
         automation-speech-model-labels: root.automation-speech-model-labels;
         automation-speech-model-values: root.automation-speech-model-values;
+        automation-voice-check-model-labels: root.automation-voice-check-model-labels;
+        automation-voice-check-model-values: root.automation-voice-check-model-values;
         automation-voice-auto-submit <=> root.automation-voice-auto-submit;
         automation-full-duplex <=> root.automation-full-duplex;
         automation-voice-reply <=> root.automation-voice-reply;

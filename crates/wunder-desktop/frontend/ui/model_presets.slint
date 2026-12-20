@@ -11,6 +11,7 @@ export global ModelPresets {
     out property <[string]> tts-presets: ["vllm_omni", "gufo"];
     out property <[string]> image-presets: ["vllm_omni", "gufo"];
     out property <[string]> video-presets: ["vllm_omni"];
+    out property <[string]> decision-presets: ["laya"];
 
     // 提供方预设按模型类型收敛；空类型按语言模型处理（与后端默认一致）。
     public pure function for-type(kind: string) -> [string] {
@@ -18,12 +19,15 @@ export global ModelPresets {
         kind == "asr" ? asr-presets :
         kind == "tts" ? tts-presets :
         kind == "image" ? image-presets :
-        kind == "video" ? video-presets : llm-presets
+        kind == "video" ? video-presets :
+        kind == "decision" ? decision-presets : llm-presets
     }
 
-    // 切换模型类型时的兜底提供方：语言模型用通用兼容协议，其余只有 vllm_omni。
+    // 切换模型类型时的兜底提供方：语言模型用通用兼容协议，决策模型是 laya，
+    // 其余只有 vllm_omni。
     public pure function default-provider(kind: string) -> string {
-        kind == "" || kind == "llm" ? "openai_compatible" : "vllm_omni"
+        kind == "" || kind == "llm" ? "openai_compatible" :
+        kind == "decision" ? "laya" : "vllm_omni"
     }
 
     // 地址必须与 wunder-runtime `provider_default_base_url` 保持一致，否则
@@ -50,6 +54,7 @@ export global ModelPresets {
         name == "nvidia" ? "https://integrate.api.nvidia.com/v1" :
         name == "perplexity" ? "https://api.perplexity.ai" :
         name == "vllm_omni" ? "http://127.0.0.1:8000/v1" :
+        name == "laya" ? "http://127.0.0.1:8000" :
         name == "gufo" ? "http://127.0.0.1:8080/v1" :
         name == "whisper_cpp" ? "http://127.0.0.1:8080" :
         name == "ollama" ? "http://127.0.0.1:11434/v1" :
