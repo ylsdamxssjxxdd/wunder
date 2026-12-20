@@ -1275,6 +1275,10 @@ component QueueTool inherits Rectangle {
 // release past the 6px threshold (same contract as the sidebar rows).
 component QueueRow inherits Rectangle {
     in property <QueueTurn> turn;
+    // 列表序号与总数：拖拽落位按指针相对首行的位置换算插入缝，不再把行高
+    // 当位移单位直接四舍五入。
+    in property <int> row-index: 0;
+    in property <int> row-count: 0;
     // 手机上没有拖动排序与「插话」，只留文本与撤回：那两枚控件在触屏上
     // 没有对应动作，显示出来只会变成点了没反应的按钮。
     in property <bool> mobile: false;
@@ -1282,19 +1286,36 @@ component QueueRow inherits Rectangle {
     callback edit(string);
     callback remove(string);
     callback move-by(string, int);
+    // 行高 28 + 行距 2 = 节距 30：与 QueueStrip 的卡体布局和下方插入缝共用。
+    private property <length> row-pitch: 30px;
     height: 28px;
     // The row is a fixed 28px line; nothing it holds may paint outside it.
     clip: true;
     private property <length> drag-start: 0px;
     private property <bool> dragging: false;
-    private property <bool> drop-before: DragPreview.active
+    // 队列拖拽独占 scope 2：否则与侧栏（0）/模型列表（1）共用全局状态，
+    // 会点亮别处的浮标或插入缝。
+    private property <bool> drop-before: DragPreview.active && DragPreview.scope == 2
         && DragPreview.source-y != root.absolute-position.y
         && DragPreview.pointer-y >= root.absolute-position.y
         && DragPreview.pointer-y < root.absolute-position.y + root.height / 2;
-    private property <bool> drop-after: DragPreview.active
+    private property <bool> drop-after: DragPreview.active && DragPreview.scope == 2
         && DragPreview.source-y != root.absolute-position.y
         && DragPreview.pointer-y >= root.absolute-position.y + root.height / 2
         && DragPreview.pointer-y < root.absolute-position.y + root.height;
+    // 按指针相对首行顶缘的行号与条目中心判定插入缝（与上方高亮同源），
+    // 换算成移除原条目后的最终槽位差再交给引擎。
+    pure function drop-delta() -> int {
+        let count = root.row-count;
+        if count <= 0 { return 0; }
+        let first-top = DragPreview.source-y - root.row-index * root.row-pitch;
+        let pointer = DragPreview.pointer-y - first-top;
+        let slot = clamp(Math.floor(pointer / root.row-pitch), 0, count - 1);
+        let within = pointer - slot * root.row-pitch;
+        let insert = slot + (within >= root.height / 2 ? 1 : 0);
+        let target = insert - (root.row-index < insert ? 1 : 0);
+        return target - root.row-index;
+    }
     border-radius: Theme.radius-sm;
     background: root.dragging ? Theme.accent-soft : drop-before || drop-after ? Theme.hover : transparent;
     accessible-role: list-item;
@@ -1309,28 +1330,32 @@ component QueueRow inherits Rectangle {
                     root.drag-start = self.mouse-y;
                     root.dragging = false;
                     DragPreview.active = false;
+                    DragPreview.scope = 2;
                     DragPreview.source-y = root.absolute-position.y;
                     DragPreview.pointer-y = root.absolute-position.y + self.mouse-y;
                 }
                 if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
                     if root.dragging {
-                        root.move-by(root.turn.queue-id, round((self.mouse-y - root.drag-start) / root.height));
+                        DragPreview.pointer-y = root.absolute-position.y + self.mouse-y;
+                        root.move-by(root.turn.queue-id, root.drop-delta());
                     }
                     root.dragging = false;
                     DragPreview.active = false;
                     DragPreview.source-y = -1px;
+                    DragPreview.scope = 0;
                 }
                 if event.kind == PointerEventKind.cancel {
                     root.dragging = false;
                     DragPreview.active = false;
                     DragPreview.source-y = -1px;
+                    DragPreview.scope = 0;
                 }
             }
         }
         moved => {
-            if !root.mobile {
+            if !root.mobile && self.pressed && DragPreview.scope == 2 {
                 DragPreview.pointer-y = root.absolute-position.y + self.mouse-y;
-                if self.pressed && abs(self.mouse-y - root.drag-start) > 6px {
+                if abs(self.mouse-y - root.drag-start) > 6px {
                     root.dragging = true;
                     DragPreview.active = true;
                 }
@@ -1436,8 +1461,10 @@ export component QueueStrip inherits Rectangle {
             // 触屏上没有拖动排序，这句提示只在桌面出现。
             if !root.mobile : Text { text: I18n.cp_queue_hint; color: Theme.border-strong; font-size: Theme.font-2xs; vertical-alignment: center; }
         }
-        for turn in root.turns : QueueRow {
+        for turn[index] in root.turns : QueueRow {
             turn: turn;
+            row-index: index;
+            row-count: root.turns.length;
             mobile: root.mobile;
             interject(queue-id) => { root.interject(queue-id); }
             edit(queue-id) => { root.edit(queue-id); }

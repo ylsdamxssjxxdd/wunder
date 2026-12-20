@@ -478,6 +478,12 @@ export component FormField inherits Rectangle {
     // moves it with the caret — Slint's own LineEditBase scrolls the same way.
     private property <length> editor-shift: 0px;
     height: root.error == "" ? 62px : 78px;
+    // 让宿主在表单之外把焦点交给输入框（例如探测返回后展开候选）。
+    public function focus-input() {
+        if root.enabled && !root.read-only {
+            editor.focus();
+        }
+    }
     init => {
         if root.auto-focus && root.enabled && !root.read-only {
             editor.focus();

@@ -48,9 +48,9 @@ export global SidebarMetrics {
 // while every other row can still expose the insertion seam under it.
 export global DragPreview {
     in-out property <bool> active: false;
-    // 手势所属的列表：0 = 侧栏会话树，1 = 设置页模型列表。两处共用这套拖拽
-    // 状态，靠 scope 隔开——否则拖模型行会被侧栏当成在拖线程（浮标、插入缝、
-    // 落点解析全部串台）。
+    // 手势所属的列表：0 = 侧栏会话树，1 = 设置页模型列表，2 = 输入区发送
+    // 队列。几处共用这套拖拽状态，靠 scope 隔开——否则拖模型行或队列行会被
+    // 侧栏当成在拖线程（浮标、插入缝、落点解析全部串台）。
     in-out property <int> scope: 0;
     in-out property <length> pointer-y: 0px;
     in-out property <length> pointer-x: 0px;

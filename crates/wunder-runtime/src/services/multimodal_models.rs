@@ -45,7 +45,46 @@ fn tts_voice_cache() -> &'static dashmap::DashMap<String, String> {
     CACHE.get_or_init(dashmap::DashMap::new)
 }
 
-pub async fn probe_tts_voices(
+fn tts_voice_cache_key(base_url: &str, model: &str) -> String {
+    format!(
+        "{}|{}",
+        base_url.trim().trim_end_matches('/'),
+        model.trim()
+    )
+}
+
+fn remember_default_tts_voice(base_url: &str, model: &str, voices: &[String]) {
+    if let Some(first) = voices.first() {
+        tts_voice_cache().insert(tts_voice_cache_key(base_url, model), first.clone());
+    }
+}
+
+fn parse_tts_voices(body: &Value) -> Vec<String> {
+    body.get("voices")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    Value::String(value) => Some(value.trim().to_string()),
+                    Value::Object(map) => map
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .or_else(|| map.get("id").and_then(Value::as_str))
+                        .map(str::trim)
+                        .map(ToString::to_string),
+                    _ => None,
+                })
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+/// Fetch the complete voice list from the upstream endpoint without consulting
+/// the default-voice cache. Probing is an explicit user action and must always
+/// report every available voice, never just the cached fallback voice.
+async fn fetch_tts_voices(
     base_url: &str,
     api_key: &str,
     model: &str,
@@ -55,10 +94,6 @@ pub async fn probe_tts_voices(
     let trimmed_model = model.trim();
     if trimmed_base.is_empty() || trimmed_model.is_empty() {
         return Ok(Vec::new());
-    }
-    let cache_key = format!("{}|{}", trimmed_base.trim_end_matches('/'), trimmed_model);
-    if let Some(cached) = tts_voice_cache().get(&cache_key) {
-        return Ok(vec![cached.value().clone()]);
     }
     let endpoint = build_openai_model_resource_endpoint(trimmed_base, AUDIO_VOICES_RESOURCE)
         .ok_or_else(|| anyhow!("tts voices endpoint is invalid"))?;
@@ -80,31 +115,25 @@ pub async fn probe_tts_voices(
         ));
     }
     let body: Value = response.json().await.context("parse tts voices response")?;
-    let mut voices = body
-        .get("voices")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| match item {
-                    Value::String(value) => Some(value.trim().to_string()),
-                    Value::Object(map) => map
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .or_else(|| map.get("id").and_then(Value::as_str))
-                        .map(str::trim)
-                        .map(ToString::to_string),
-                    _ => None,
-                })
-                .filter(|value| !value.is_empty())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let mut voices = parse_tts_voices(&body);
     voices.sort();
     voices.dedup();
-    if let Some(first) = voices.first() {
-        tts_voice_cache().insert(cache_key, first.clone());
+    Ok(voices)
+}
+
+pub async fn probe_tts_voices(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    timeout_s: u64,
+) -> Result<Vec<String>> {
+    let trimmed_base = base_url.trim();
+    let trimmed_model = model.trim();
+    if trimmed_base.is_empty() || trimmed_model.is_empty() {
+        return Ok(Vec::new());
     }
+    let voices = fetch_tts_voices(trimmed_base, api_key, trimmed_model, timeout_s).await?;
+    remember_default_tts_voice(trimmed_base, trimmed_model, &voices);
     Ok(voices)
 }
 
@@ -1967,7 +1996,7 @@ async fn resolve_tts_voice(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("");
-    let cache_key = format!("{}|{}", base_url.trim_end_matches('/'), model);
+    let cache_key = tts_voice_cache_key(base_url, model);
     if let Some(cached) = tts_voice_cache().get(&cache_key) {
         return Ok(Some(cached.value().clone()));
     }
@@ -3335,5 +3364,40 @@ mod tests {
         // 放大留给上游：本地不额外放大输入图，避免白烧 CPU 与画质。
         assert_eq!(prepared.resized_input, None);
         assert_eq!(request.size.as_deref(), Some("1280x1280"));
+    }
+
+    #[tokio::test]
+    async fn probe_tts_voices_returns_full_list_every_time() {
+        use axum::{routing::get, Json, Router};
+
+        let app = Router::new().route(
+            "/v1/audio/voices",
+            get(|| async {
+                Json(serde_json::json!({
+                    "voices": [
+                        {"name": "alloy"},
+                        {"id": "echo"},
+                        "fable",
+                        {"name": "onyx"}
+                    ]
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base_url = format!("http://{address}/v1");
+
+        let first = super::probe_tts_voices(&base_url, "", "tts-probe-model", 5)
+            .await
+            .expect("first probe");
+        let second = super::probe_tts_voices(&base_url, "", "tts-probe-model", 5)
+            .await
+            .expect("second probe");
+
+        assert_eq!(first, vec!["alloy", "echo", "fable", "onyx"]);
+        // The default-voice cache must never truncate an explicit probe.
+        assert_eq!(second, first);
+        server.abort();
     }
 }

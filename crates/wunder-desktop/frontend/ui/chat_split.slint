@@ -115,7 +115,7 @@ component SplitPane inherits Rectangle {
 export component ChatSplitWorkspace inherits Rectangle {
     in-out property <int> count: 2;
     private property <int> effective-count: count == 2 && session-0 != "" && session-1 != ""
-        && DragPreview.active && DragPreview.pointer-x >= drop-x ? 4 : count;
+        && DragPreview.active && DragPreview.scope == 0 && DragPreview.pointer-x >= drop-x ? 4 : count;
     in-out property <float> column-ratio: 0.5;
     in-out property <float> row-ratio: 0.5;
     in-out property <string> session-0;

@@ -48,6 +48,11 @@ pub(crate) fn clear_model_candidates(app: &MainWindow) {
     app.set_model_candidate_options(slint::ModelRc::default());
 }
 
+/// 清空探测到的音色候选：切换/投影模型时旧模型的音色不能留在新表单里。
+pub(crate) fn clear_model_voice_options(app: &MainWindow) {
+    app.set_model_voice_options(slint::ModelRc::default());
+}
+
 /// 名称输入变化后重排候选：匹配项提前，其余顺序不变。
 fn rank_model_candidates(app: &MainWindow) {
     let ranked = MODEL_CANDIDATE_SOURCE.with(|source| {
@@ -353,6 +358,7 @@ fn bind_model_probes(app: &MainWindow, api: Arc<NativeDesktop>) {
             let _ = weak.upgrade_in_event_loop(move |app| match result {
                 Ok(voices) => {
                     if voices.is_empty() {
+                        clear_model_voice_options(&app);
                         app.set_status("提供方未返回语音列表".into());
                         show_toast(&app, "提供方未返回语音列表。".into(), 1);
                     } else {
@@ -367,6 +373,7 @@ fn bind_model_probes(app: &MainWindow, api: Arc<NativeDesktop>) {
                         } else {
                             String::new()
                         };
+                        app.set_model_voice_options(string_model(voices.clone()));
                         app.set_status(format!("语音列表探测成功：{} 项", voices.len()).into());
                         show_toast(&app, format!("{preview}{more}"), 1);
                     }

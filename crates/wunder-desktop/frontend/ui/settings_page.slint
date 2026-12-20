@@ -464,12 +464,16 @@ component FormCombo inherits VerticalLayout {
     Rectangle { height: 5px; }
 }
 
-component ModelNameCandidateField inherits Rectangle {
+component ModelCandidateField inherits Rectangle {
     in-out property <string> text;
+    in property <string> label: I18n.model_name_label;
     in property <string> placeholder;
     in property <bool> read-only: false;
     in property <bool> enabled: true;
     in property <[string]> options: [];
+    // 选项刚从上游拿到时把焦点交给字段，让候选浮层直接展开；模型名称
+    // 字段自己靠焦点触发，不开启这一项，避免打字重排时反复抢焦点。
+    in property <bool> auto-open: false;
     callback probe();
     callback selected(string);
     private property <bool> field-focused: false;
@@ -500,6 +504,12 @@ component ModelNameCandidateField inherits Rectangle {
     changed watch-x => { root.state(root.menu-open, root.menu-x, root.menu-y, root.menu-width, root.field-height, root.rows); }
     changed watch-y => { root.state(root.menu-open, root.menu-x, root.menu-y, root.menu-width, root.field-height, root.rows); }
     changed menu-open => { root.state(root.menu-open, root.menu-x, root.menu-y, root.menu-width, root.field-height, root.rows); }
+    changed options => {
+        if root.auto-open && root.options.length > 0 && root.enabled && !root.read-only {
+            root.dismissed = false;
+            field.focus-input();
+        }
+    }
     width: 240px;
     height: field.height;
 
@@ -508,7 +518,7 @@ component ModelNameCandidateField inherits Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
-        label: I18n.model_name_label;
+        label: root.label;
         placeholder: root.placeholder;
         read-only: root.read-only;
         enabled: root.enabled;
@@ -529,6 +539,63 @@ component ModelNameCandidateField inherits Rectangle {
         // (picking another model in the list) must not pop the candidates back.
         edited => { root.dismissed = false; }
         committed => { root.dismissed = true; }
+    }
+}
+
+// 候选浮层：画在设置页根层、锚在字段下方，不参与表单布局。模型名称与
+// 音色共用它，展开时下面的控件不会被推走。
+component CandidateMenu inherits Rectangle {
+    in property <[string]> options;
+    in property <string> current;
+    callback picked(string);
+    callback held-changed(bool);
+    private property <int> hover-index: -1;
+    border-radius: Theme.radius-sm;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-color: #00000024; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    clip: true;
+    ScrollView {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        VerticalLayout {
+            padding: 1px;
+            for option[index] in root.options : Rectangle {
+                height: 30px;
+                background: root.hover-index == index
+                    ? Theme.hover
+                    : option == root.current ? Theme.accent-soft : transparent;
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: option;
+                    color: option == root.current ? Theme.accent-deep : Theme.text;
+                    font-size: Theme.font-sm;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if self.has-hover {
+                            root.hover-index = index;
+                            root.held-changed(true);
+                        } else if root.hover-index == index {
+                            root.hover-index = -1;
+                            root.held-changed(false);
+                        }
+                    }
+                    moved => { root.hover-index = index; root.held-changed(true); }
+                    clicked => { root.picked(option); }
+                }
+            }
+        }
     }
 }
 
@@ -651,6 +718,24 @@ export component SettingsPage inherits Rectangle {
     private property <length> model-badge-height: 18px * Theme.font-scale;
     private property <length> model-default-star-size: 12px * Theme.font-scale;
     private property <length> model-cloud-badge-width: (I18n.zh ? 28px : 44px) * Theme.font-scale;
+    // 模型配置列表的行高与节距：条目 58px + 行距 6px。拖拽落位、紧凑布局
+    // 高度都按这一组数算，避免多处各写一份 58/64 后走样。
+    private property <length> model-row-height: 58px;
+    private property <length> model-row-pitch: 64px;
+    // DragRow 报来的 move-by 在这里是「指针相对列表顶缘的像素位移」：模型
+    // 行自身就是列表条目，DragRow 的 source-y 落在列表内容顶缘（不像侧栏
+    // 行还有外层行格）。按条目中心判定插入缝（与 DragRow 画出的缝一致），
+    // 再扣掉先移除原条目造成的下标偏移，返回 from→to 的槽位差。
+    pure function model-drop-delta(index: int, travel: int) -> int {
+        let count = root.models.length;
+        if count <= 0 { return 0; }
+        let travel-px = travel * 1px;
+        let slot = clamp(Math.floor(travel-px / root.model-row-pitch), 0, count - 1);
+        let within = travel-px - slot * root.model-row-pitch;
+        let insert = slot + (within >= root.model-row-height / 2 ? 1 : 0);
+        let target = insert - (index < insert ? 1 : 0);
+        return target - index;
+    }
     callback delete-model(string);
     in-out property <string> workspace-root;
     in-out property <string> language;
@@ -925,6 +1010,8 @@ export component SettingsPage inherits Rectangle {
     // 提供方下拉只列当前类型可用的预设（与管理端 PROVIDER_PRESETS_BY_TYPE 一致）。
     property <[string]> model-provider-options: ModelPresets.for-type(root.model-type-draft);
     in property <[string]> model-candidate-options: [];
+    // 探测到的音色列表：与模型名称候选一样走根层浮层，字段里既能手填也能点选。
+    in property <[string]> model-voice-options: [];
     // 模型名称候选浮层：字段在 `if` 作用域里，id 出不来，由它把「展开 +
     // 锚点 + 尺寸」推到这里，页面根层据此画出不参与表单布局的浮层。
     private property <bool> model-name-open: false;
@@ -934,6 +1021,13 @@ export component SettingsPage inherits Rectangle {
     private property <length> model-name-width: 240px;
     private property <length> model-name-height: 62px;
     private property <int> model-name-rows: 0;
+    private property <bool> model-voice-open: false;
+    private property <bool> model-voice-held: false;
+    private property <length> model-voice-x: 0px;
+    private property <length> model-voice-y: 0px;
+    private property <length> model-voice-width: 240px;
+    private property <length> model-voice-height: 62px;
+    private property <int> model-voice-rows: 0;
     in property <[string]> model-type-presets;
     in property <[string]> virtual-replay-logs;
     callback probe-model-context();
@@ -2122,7 +2216,7 @@ export component SettingsPage inherits Rectangle {
                         x: 8px; y: 8px;
                         width: root.compact ? parent.width - 16px : 236px;
                         height: root.compact
-                            ? (root.selected-key == "" ? parent.height - 16px : min(parent.height * 0.42, 58px + root.models.length * 64px))
+                            ? (root.selected-key == "" ? parent.height - 16px : min(parent.height * 0.42, root.model-row-height + root.models.length * root.model-row-pitch))
                             : parent.height - 16px;
                         VerticalLayout { padding: 12px; spacing: 10px;
                             HorizontalLayout { height: 30px; spacing: 6px;
@@ -2132,9 +2226,9 @@ export component SettingsPage inherits Rectangle {
                                 Action { icon: @image-url("../assets/icons/plus.svg"); label: I18n.model_editor_add; show-label: true; primary: true; enabled: !root.loading && !root.saving; clicked => { root.create-model(); } }
                             }
                             ScrollView { vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
-                                VerticalLayout { alignment: start; spacing: 6px;
+                                VerticalLayout { alignment: start; spacing: root.model-row-pitch - root.model-row-height;
                                     for model[index] in root.models : DragRow {
-                                        height: 58px;
+                                        height: root.model-row-height;
                                         // 模型列表与侧栏共用拖拽行：kind/scope 把它
                                         // 们隔成两个拖拽组，拖模型不会被侧栏当成在拖
                                         // 线程（浮标、插入缝、落点都不串台）。
@@ -2145,9 +2239,9 @@ export component SettingsPage inherits Rectangle {
                                         selected: root.selected-model == index;
                                         activate => { root.select-model(index); }
                                         // DragRow 报的是像素位移；行高 58 + 行距 6 =
-                                        // 一格 64px，换算成槽位后由原生落位，和插入缝
-                                        // 用的是同一套几何。
-                                        move-by(delta) => { root.move-model(index, round((DragPreview.pointer-y - DragPreview.source-y) / 64px)); }
+                                        // 一格 64px，按列表几何换算成槽位差后由原生
+                                        // 落位，与插入缝用同一套判定。
+                                        move-by(travel) => { root.move-model(index, root.model-drop-delta(index, travel)); }
                                         clip: true;
                                         Image { x: 10px; y: (parent.height - 18px) / 2; width: 18px; height: 18px; source: root.model-icon(model.model-type); colorize: Theme.accent-ink; }
                                         // 名称可用宽度 = 行宽 - 图标与内边距 - 右侧标记宽度；
@@ -2190,7 +2284,7 @@ export component SettingsPage inherits Rectangle {
                         visible: !root.compact || root.selected-key != "";
                         x: root.compact ? 8px : 258px;
                         y: root.compact
-                            ? 22px + (root.selected-key == "" ? parent.height - 16px : min(parent.height * 0.42, 58px + root.models.length * 64px))
+                            ? 22px + (root.selected-key == "" ? parent.height - 16px : min(parent.height * 0.42, root.model-row-height + root.models.length * root.model-row-pitch))
                             : 8px;
                         width: root.compact ? parent.width - 16px : parent.width - 266px;
                         height: max(0px, parent.height - self.y - 8px);
@@ -2282,7 +2376,7 @@ export component SettingsPage inherits Rectangle {
                                                         root.provider-changed(previous, provider);
                                                     }
                                                 }
-                                                name-field := ModelNameCandidateField {
+                                                name-field := ModelCandidateField {
                                                     horizontal-stretch: 1;
                                                     placeholder: I18n.model_name_placeholder;
                                                     read-only: root.cloud-locked;
@@ -2408,7 +2502,28 @@ export component SettingsPage inherits Rectangle {
                                             if root.model-type-draft == "tts" : VerticalLayout {
                                                 spacing: 12px;
                                                 HorizontalLayout { spacing: 10px;
-                                                    FormField { horizontal-stretch: 1; label: I18n.st_param_tts_voice; placeholder: I18n.st_param_model_default; text <=> root.model-tts-voice-draft; }
+                                                    ModelCandidateField {
+                                                        horizontal-stretch: 1;
+                                                        label: I18n.st_param_tts_voice;
+                                                        placeholder: I18n.st_param_model_default;
+                                                        read-only: root.cloud-locked;
+                                                        text <=> root.model-tts-voice-draft;
+                                                        options: root.model-voice-options;
+                                                        auto-open: true;
+                                                        held <=> root.model-voice-held;
+                                                        state(shown, ax, ay, aw, ah, rows) => {
+                                                            root.model-voice-open = shown;
+                                                            root.model-voice-x = ax;
+                                                            root.model-voice-y = ay;
+                                                            root.model-voice-width = aw;
+                                                            root.model-voice-height = ah;
+                                                            root.model-voice-rows = rows;
+                                                            if !shown {
+                                                                root.model-voice-held = false;
+                                                            }
+                                                        }
+                                                        selected(voice) => { root.model-tts-voice-draft = voice; }
+                                                    }
                                                     FormCombo {
                                                         horizontal-stretch: 1;
                                                         label: I18n.st_param_tts_format;
@@ -3045,62 +3160,29 @@ export component SettingsPage inherits Rectangle {
         }
     // 模型名称候选浮层：画在设置页根层、锚在输入框下方，不参与表单布局。
     // 展开时下面的控件不再移位，光标也始终留在输入框里。
-    if root.model-name-open : name-menu := Rectangle {
-        private property <int> hover-index: -1;
+    if root.model-name-open : CandidateMenu {
         x: root.model-name-x - root.absolute-position.x;
         y: root.model-name-y - root.absolute-position.y + root.model-name-height + 2px;
         width: root.model-name-width;
         height: root.model-name-rows * 30px + 4px;
-        border-radius: Theme.radius-sm;
-        background: Theme.surface;
-        border-width: 1px;
-        border-color: Theme.border-strong;
-        drop-shadow-color: #00000024; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
-        clip: true;
-        ScrollView {
-            x: 1px;
-            y: 1px;
-            width: parent.width - 2px;
-            height: parent.height - 2px;
-            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-            VerticalLayout {
-                padding: 1px;
-                for option[index] in root.model-candidate-options : Rectangle {
-                    height: 30px;
-                    background: name-menu.hover-index == index
-                        ? Theme.hover
-                        : option == root.model-name-draft ? Theme.accent-soft : transparent;
-                    Text {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: parent.height;
-                        text: option;
-                        color: option == root.model-name-draft ? Theme.accent-deep : Theme.text;
-                        font-size: Theme.font-sm;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    option-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        changed has-hover => {
-                            if self.has-hover {
-                                name-menu.hover-index = index;
-                                root.model-name-held = true;
-                            } else if name-menu.hover-index == index {
-                                name-menu.hover-index = -1;
-                                root.model-name-held = false;
-                            }
-                        }
-                        moved => { name-menu.hover-index = index; root.model-name-held = true; }
-                        clicked => {
-                            root.model-name-draft = option;
-                            root.select-model-candidate(option);
-                        }
-                    }
-                }
-            }
+        options: root.model-candidate-options;
+        current: root.model-name-draft;
+        picked(option) => {
+            root.model-name-draft = option;
+            root.select-model-candidate(option);
         }
+        held-changed(value) => { root.model-name-held = value; }
+    }
+    // 音色候选浮层：与模型名称同一套骨架，探测成功后点击音色框即可点选。
+    if root.model-voice-open : CandidateMenu {
+        x: root.model-voice-x - root.absolute-position.x;
+        y: root.model-voice-y - root.absolute-position.y + root.model-voice-height + 2px;
+        width: root.model-voice-width;
+        height: root.model-voice-rows * 30px + 4px;
+        options: root.model-voice-options;
+        current: root.model-tts-voice-draft;
+        picked(option) => { root.model-tts-voice-draft = option; }
+        held-changed(value) => { root.model-voice-held = value; }
     }
     if root.data-restore-confirm : Rectangle { background: Theme.overlay; TouchArea { clicked => { root.data-restore-confirm = false; } scroll-event(event) => { return accept; } }
         Rectangle { width: min(420px, parent.width - 44px); height: 196px; border-radius: Theme.radius-lg; background: Theme.surface; border-width: 1px; border-color: Theme.border; TouchArea { }

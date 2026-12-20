@@ -1167,6 +1167,7 @@ export component MainWindow inherits Window {
     in-out property <string> model-provider-draft;
     in-out property <string> model-name-draft;
     in-out property <[string]> model-candidate-options: [];
+    in-out property <[string]> model-voice-options: [];
     in-out property <string> model-base-url-draft;
     in-out property <string> model-token-draft;
     in-out property <bool> model-token-set: false;
@@ -2421,6 +2422,7 @@ export component MainWindow inherits Window {
         model-key-draft <=> root.model-key-draft;
         model-provider-draft <=> root.model-provider-draft;
         model-candidate-options: root.model-candidate-options;
+        model-voice-options: root.model-voice-options;
         model-type-presets: root.model-type-presets;
         virtual-replay-logs: root.virtual-replay-logs;
         model-name-draft <=> root.model-name-draft;
