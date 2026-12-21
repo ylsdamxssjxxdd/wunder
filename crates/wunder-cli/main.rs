@@ -159,7 +159,6 @@ fn init_tracing() {
 async fn handle_dive_bench(runtime: &CliRuntime, command: DiveBenchCommand) -> Result<()> {
     #[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
     {
-        let config = runtime.state.config_store.get().await;
         let cases = match command.cases.as_ref() {
             Some(path) => {
                 let raw = fs::read_to_string(path)
@@ -173,10 +172,13 @@ async fn handle_dive_bench(runtime: &CliRuntime, command: DiveBenchCommand) -> R
             output: command.output.clone(),
             frames: command.frames,
             with_pointer: command.with_pointer,
+            plan_steps: command.plan_steps,
+            fast_samples: command.fast_samples,
+            live_repeats: command.live_repeats,
             cases,
             expect_text: command.expect_text.clone(),
         };
-        let report = wunder_server::tools::dive_bench::run_dive_bench(&config, &options)
+        let report = wunder_server::tools::dive_bench::run_dive_bench_with_state(&runtime.state, &options)
             .await
             .map_err(|error| anyhow!("dive bench failed: {error}"))?;
         if command.json {

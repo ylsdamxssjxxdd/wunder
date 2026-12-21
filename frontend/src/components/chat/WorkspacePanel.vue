@@ -608,13 +608,18 @@ import {
   copyWunderWorkspaceEntry,
   createWunderWorkspaceDir,
   downloadWunderWorkspaceArchive,
+  downloadWunderWorkspaceArchiveNative,
   downloadWunderWorkspaceFile,
+  downloadWunderWorkspaceFileNative,
   fetchWunderWorkspaceContent,
+  MAX_WORKSPACE_UPLOAD_BYTES,
   moveWunderWorkspaceEntry,
   saveWunderWorkspaceFile,
   searchWunderWorkspace,
-  uploadWunderWorkspace
+  uploadWunderWorkspace,
+  uploadWunderWorkspaceFileRaw
 } from '@/api/workspace';
+import type { QueryParams } from '@/api/types';
 
 import DrawioEditorDialog from '@/components/chat/DrawioEditorDialog.vue';
 import OnlyOfficeEditorDialog from '@/components/chat/OnlyOfficeEditorDialog.vue';
@@ -1051,8 +1056,6 @@ const WORKSPACE_DIAGRAM_FILE_ICON = `${WORKSPACE_DOC_ICON_BASE}/processon_flow.p
 const WORKSPACE_DRAWIO_FILE_ICON = `${WORKSPACE_DOC_ICON_BASE}/processon_flow.png`;
 const WORKSPACE_ICON_IDLE_TIMEOUT = 1200;
 const MAX_TEXT_PREVIEW_SIZE = 512 * 1024;
-// Align the client-side guard with Wunder's workspace upload limit.
-const MAX_WORKSPACE_UPLOAD_BYTES = 1024 * 1024 * 1024;
 const WORKSPACE_SEARCH_DEBOUNCE_MS = 300;
 const WORKSPACE_AUTO_REFRESH_DEBOUNCE_MS = 400;
 const WORKSPACE_SETTLE_REFRESH_DELAY_MS = 1400;
@@ -3082,13 +3085,55 @@ const uploadWorkspaceFiles = async (
   if (!ensureWritableFileSystem()) return;
   const { refreshTree = true, relativePaths = [] } = options;
   const fileList = Array.from(files);
-  const totalBytes = fileList.reduce((sum: number, file) => sum + (Number(file?.size) || 0), 0);
-  // Keep client-side validation aligned with the workspace upload limit.
-  if (totalBytes > MAX_WORKSPACE_UPLOAD_BYTES) {
+  // 单文件上限 1 GB（与后端 MAX_WORKSPACE_UPLOAD_BYTES 对齐），不再按批次总大小拦截。
+  const oversized = fileList.find((file) => Number(file?.size) > MAX_WORKSPACE_UPLOAD_BYTES);
+  if (oversized) {
     throw new Error(
       t('workspace.upload.tooLarge', { limit: formatBytes(MAX_WORKSPACE_UPLOAD_BYTES) })
     );
   }
+  if (isWorkspaceFileSystem.value) {
+    const normalizedTarget = normalizeWorkspacePath(targetPath);
+    const totalBytes = fileList.reduce((sum: number, file) => sum + (Number(file?.size) || 0), 0);
+    let completedBytes = 0;
+    beginUploadProgress();
+    try {
+      for (let index = 0; index < fileList.length; index += 1) {
+        const file = fileList[index];
+        const params = withFsParams({
+          path: normalizedTarget,
+          name: file.name
+        }) as QueryParams;
+        const relativePath = normalizeWorkspacePath(relativePaths[index] || '');
+        if (relativePath) params.relative_path = relativePath;
+        const response = await uploadWunderWorkspaceFileRaw(params, file, {
+          onUploadProgress: (event) => {
+            const loaded = completedBytes + (Number(event.loaded) || 0);
+            updateTransferProgress('upload', {
+              ...event,
+              loaded,
+              total: totalBytes || Number(event.total) || 0
+            } as AxiosProgressEvent);
+          }
+        });
+        const payload =
+          response?.data && typeof response.data === 'object'
+            ? (response.data as Record<string, unknown>)
+            : {};
+        if (payload.ok === false) {
+          throw new Error(String(payload.message || t('workspace.upload.failed')));
+        }
+        completedBytes += Number(file.size) || 0;
+      }
+    } finally {
+      endUploadProgress();
+    }
+    if (refreshTree) {
+      await refreshWorkspacePathWithFallback(normalizedTarget);
+    }
+    return;
+  }
+  // 自定义 fileSystem 适配器仍沿用原有 multipart 上传契约。
   const formData = new FormData();
   formData.append('path', normalizeWorkspacePath(targetPath));
   appendFsFormData(formData);
@@ -3605,6 +3650,14 @@ const downloadEntry = async (entry) => {
       ElMessage.info(t('workspace.download.archivePreparing', {
         name: entry.name || t('workspace.download.folder')
       }));
+      if (isWorkspaceFileSystem.value) {
+        await downloadWunderWorkspaceArchiveNative(
+          withFsParams({ path: entry.path }),
+          `${entry.name || t('workspace.download.folder')}.zip`
+        );
+        ElMessage.success(resolveWorkspaceArchiveSuccessText());
+        return;
+      }
       const response = await activeFileSystem.value.downloadArchive(withFsParams({ path: entry.path }), {
         onDownloadProgress: (event) => updateTransferProgress('download', event)
       });
@@ -3619,6 +3672,14 @@ const downloadEntry = async (entry) => {
     ElMessage.info(t('workspace.download.preparing', {
       name: entry.name || t('workspace.download.defaultName')
     }));
+    if (isWorkspaceFileSystem.value) {
+      await downloadWunderWorkspaceFileNative(
+        withFsParams({ path: entry.path }),
+        entry.name || t('workspace.download.defaultName')
+      );
+      ElMessage.success(t('workspace.download.success'));
+      return;
+    }
     const response = await activeFileSystem.value.downloadFile(withFsParams({ path: entry.path }), {
       onDownloadProgress: (event) => updateTransferProgress('download', event)
     });
@@ -3641,6 +3702,11 @@ const downloadArchive = async () => {
     ElMessage.info(t('workspace.download.archivePreparing', {
       name: t('workspace.download.defaultName')
     }));
+    if (isWorkspaceFileSystem.value) {
+      await downloadWunderWorkspaceArchiveNative(withFsParams({}), 'workspace.zip');
+      ElMessage.success(resolveWorkspaceArchiveSuccessText());
+      return;
+    }
     const response = await activeFileSystem.value.downloadArchive(withFsParams({}), {
       onDownloadProgress: (event) => updateTransferProgress('download', event)
     });

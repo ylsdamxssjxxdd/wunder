@@ -915,6 +915,18 @@ pub struct DiveBenchCommand {
     #[arg(long, default_value_t = false)]
     pub with_pointer: bool,
 
+    /// Steps per native desktop-plan batch; 0 skips plan timing / 每批计划步数，0 跳过。
+    #[arg(long, default_value_t = 0)]
+    pub plan_steps: usize,
+
+    /// Zero-model native fast-action samples; 0 skips / 零模型快指令样本数，0 跳过。
+    #[arg(long, default_value_t = 0)]
+    pub fast_samples: usize,
+
+    /// Repetitions per live-model task; 0 skips / 每类真实模型任务重复次数，0 跳过。
+    #[arg(long, default_value_t = 0)]
+    pub live_repeats: usize,
+
     /// Print score.json to stdout / 输出评分 JSON。
     #[arg(long, default_value_t = false)]
     pub json: bool,

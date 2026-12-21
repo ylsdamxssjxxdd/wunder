@@ -7,7 +7,7 @@
 //! **原截图**的像素坐标，模型读数后可以直接把同一个坐标系交给后续动作。
 
 use super::BBox;
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use image::{Rgba, RgbaImage};
 
 /// 左侧 y 刻度带宽度（像素）。
@@ -34,16 +34,36 @@ const TEXT_SCALE: u32 = 2;
 
 /// 5x7 点阵数字（每行 5 位，最高位在左）。刻度只画数字，够用且无字体依赖。
 const DIGITS: [[u8; 7]; 10] = [
-    [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-    [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-    [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+    [
+        0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+    ],
+    [
+        0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+    ],
+    [
+        0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+    ],
+    [
+        0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+    ],
+    [
+        0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+    ],
+    [
+        0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+    ],
+    [
+        0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+    ],
+    [
+        0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+    ],
+    [
+        0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+    ],
+    [
+        0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+    ],
 ];
 
 /// 一次放大观察的区域与输出尺寸。坐标全部在原截图的像素空间里。
@@ -126,14 +146,9 @@ pub(crate) fn render_zoom_rgba(source: &RgbaImage, plan: &ZoomPlan) -> Result<Ve
     if RULER_LEFT + content_w != plan.out_width || RULER_TOP + content_h != plan.out_height {
         return Err(anyhow!("zoom plan size does not match the rendered image"));
     }
-    let crop = image::imageops::crop_imm(
-        source,
-        plan.x1 as u32,
-        plan.y1 as u32,
-        region_w,
-        region_h,
-    )
-    .to_image();
+    let crop =
+        image::imageops::crop_imm(source, plan.x1 as u32, plan.y1 as u32, region_w, region_h)
+            .to_image();
     let scaled = image::imageops::resize(
         &crop,
         content_w,
@@ -183,8 +198,8 @@ fn draw_ruler_label_x(canvas: &mut RgbaImage, value: i32, line_x: u32) {
     let text = value.to_string();
     let width = text_width(&text, TEXT_SCALE);
     let text_height = 7 * TEXT_SCALE;
-    let x = (line_x as i32 - width as i32 / 2)
-        .clamp(0, (canvas.width() as i32 - width as i32).max(0));
+    let x =
+        (line_x as i32 - width as i32 / 2).clamp(0, (canvas.width() as i32 - width as i32).max(0));
     let y = ((RULER_TOP.saturating_sub(text_height)) / 2) as i32;
     draw_text(canvas, &text, x, y, TEXT_SCALE, RULER_FG);
 }
@@ -338,10 +353,11 @@ mod tests {
             "grid line must be cyan blended over content: {sample:?}"
         );
         // 顶部与左侧刻度带里都有亮色数字像素。
-        let top_bright = (0..RULER_TOP).any(|y| (0..plan.out_width).any(|x| out.get_pixel(x, y)[0] > 150));
+        let top_bright =
+            (0..RULER_TOP).any(|y| (0..plan.out_width).any(|x| out.get_pixel(x, y)[0] > 150));
         assert!(top_bright, "top ruler must contain a label");
-        let left_bright = (0..plan.out_height)
-            .any(|y| (0..RULER_LEFT).any(|x| out.get_pixel(x, y)[0] > 150));
+        let left_bright =
+            (0..plan.out_height).any(|y| (0..RULER_LEFT).any(|x| out.get_pixel(x, y)[0] > 150));
         assert!(left_bright, "left ruler must contain a label");
     }
 }

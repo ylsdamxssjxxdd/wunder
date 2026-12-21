@@ -2,7 +2,7 @@
 title: Start, run and stop
 nav_title: Start and stop
 summary: Turn Corrupt mode on, show the input bar, run instructions, handle confirmations and interruptions, and exit cleanly.
-updated_at: 2026-12-19
+updated_at: 2026-12-21
 ---
 
 # Start, run and stop
@@ -35,11 +35,14 @@ After enabling the mode, use the global hotkey to show or hide the bar. The tray
 
 Typed instructions suit precise actions, for example “maximize the current window, move the pointer to the search field and type sample text, but do not press Enter yet.” The model reads the latest screenshot and clicks at real screenshot coordinates; multi-step actions on one screen are batched into a desktop plan.
 
+Complete deterministic instructions for scrolling, quantified scrolling, explicit-coordinate pointer moves, paging, tab switching, page zoom, play/pause and relative volume changes use a local fast path with no screenshot or model call. Compound requests, controls that need locating, state-dependent operations and risky actions still use the model. `confirm_all` keeps per-action approval, while `dry_run` only plans. Models that stream tool calls can execute each complete action before the full reply arrives, without running the same call twice. When the user explicitly requests exactly one action, the turn finishes as soon as that input is applied; repeated waits stop when the screen stays unchanged.
+
 Voice input needs a usable speech model:
 
 - **Full-duplex voice (on by default)**: listens continuously while the bar is visible or a task is running, and the drag handle shows a blue waveform. Speaking during a running task or a spoken reply only stops the spoken reply so the microphone can hear the voice; the current task keeps running. While a task runs, only explicit stop or cancel phrases such as “stop”, “cancel”, “停止” or “取消” interrupt it; during a confirmation prompt all other speech is ignored. Other speech passes local classification first: clear commands are queued in arrival order (up to 8 entries, oldest dropped on overflow) and merged with line breaks into one instruction after the current turn ends; background chatter is ignored; uncertain speech is checked by the decision model picked in role routing (or the brain model when left blank) only when **Semantic check for voice during tasks** is on, and queued only if accepted. When queued speech exists, no spoken reply is played for the finished turn; clicking Stop clears the queue and drops any unfinished semantic check. Turning full-duplex voice off stops microphone capture and leaves keyboard input only.
 - **Semantic check for voice during tasks**: off by default. When on, uncertain speech during a running task gets one check by the selected model (the semantic check model in role routing, or the current brain model when blank) and is queued only if the model decides it addresses the assistant. When a decision model is configured (model type **Decision model**, provider `laya`, endpoint such as `http://127.0.0.1:8000`), it uses Laya's `/v1/systemone` interface and picks among `command`, `ignore` and `uncertain`.
 - **Submit voice input automatically**: when on, every transcript that passes the wake word gate and is not background chatter or filler words is sent automatically; when off, valid transcripts return to the field for editing and manual sending.
+- **Early execution for idempotent actions**: a 250 ms speculative transcript can execute a whitelisted action such as zoom reset before the utterance is final. At 600 ms, the committed transcript is deduplicated by utterance ID and action fingerprint. Clicks, typing, scrolling and risky actions still wait for the final transcript; more speech, Stop or a correction invalidates the speculative result.
 - **Wake word**: when set under **Interaction and confirmation**, only speech starting with a wake word is processed. See **Wake word and extra prompt** in the [Corrupt mode overview](index.md).
 - **Speak replies aloud**: when enabled, the default text-to-speech model from **Settings → Models** reads the final reply aloud. Without a TTS model, nothing is spoken.
 

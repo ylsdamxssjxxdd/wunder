@@ -1,17 +1,17 @@
-use super::{ToolContext, build_model_tool_success};
 use super::desktop_frame_gate;
+use super::{build_model_tool_success, ToolContext};
 use crate::config::{Config, DesktopControlConfig};
 use crate::core::blocking;
 use crate::schemas::ToolSpec;
 use crate::storage::USER_PRIVATE_CONTAINER_ID;
-use anyhow::{Result, anyhow};
-use base64::Engine;
+use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::STANDARD;
-use serde_json::{Value, json};
+use base64::Engine;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-use tokio::time::{Duration, sleep};
+use tokio::time::{sleep, Duration};
 use tracing::warn;
 
 mod desktop_zoom;
@@ -356,9 +356,7 @@ fn action_allowed_fields(action: DesktopAction) -> &'static [&'static str] {
         DesktopAction::DragDrop => &["bbox", "action", "to_bbox", "duration_ms"],
         DesktopAction::Annotate => &["action", "shapes", "ttl_ms"],
         DesktopAction::ClearAnnotations => &["action"],
-        DesktopAction::ScrollDown | DesktopAction::ScrollUp => {
-            &["bbox", "action", "scroll_steps"]
-        }
+        DesktopAction::ScrollDown | DesktopAction::ScrollUp => &["bbox", "action", "scroll_steps"],
         _ => &["bbox", "action"],
     }
 }
@@ -442,8 +440,8 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 pub(crate) struct DesktopControlArgs {
-    /// `wait` and `press_key` never move the pointer, so a coordinate is
-    /// optional there; every pointer action still requires one.
+    /// `wait` and `press_key` never move the pointer. Scrolling without a
+    /// coordinate uses the current pointer position.
     pub(crate) bbox: Option<BBox>,
     pub(crate) action: DesktopAction,
     pub(crate) action_raw: String,
@@ -1147,7 +1145,12 @@ fn annotation_pixels_present(
     }
     let pixel = |x: u32, y: u32| -> [u8; 4] {
         let offset = ((y * width + x) * 4) as usize;
-        [rgba[offset], rgba[offset + 1], rgba[offset + 2], rgba[offset + 3]]
+        [
+            rgba[offset],
+            rgba[offset + 1],
+            rgba[offset + 2],
+            rgba[offset + 3],
+        ]
     };
     probes.iter().all(|probe| {
         let [x1, y1, x2, y2] = probe.rect;
@@ -1340,8 +1343,7 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                         data["observation_change_ratio"] =
                             json!((change_ratio * 1000.0).round() / 1000.0);
                     }
-                    data["screenshot_path"] =
-                        json!(screenshot.path.to_string_lossy().to_string());
+                    data["screenshot_path"] = json!(screenshot.path.to_string_lossy().to_string());
                     data["screenshot_artifact"] = json!({
                         "id": screenshot.download_url,
                         "mime": screenshot.mime,
@@ -1401,26 +1403,20 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
     // 小目标在放大图里量出精确像素 bbox 后，再用同一个坐标系去点击。
     if payload.action == DesktopAction::Zoom {
         let norm = (norm_width, norm_height);
-        let (full, settled_ms, stable, change_ratio) = capture_stable_screenshot(
-            &config,
-            false,
-            Some((screen_width, screen_height)),
-            norm,
-        )
-        .await?;
-        let bbox = payload.bbox.as_ref().ok_or_else(|| {
-            anyhow!(crate::i18n::prompt_t(
-                "tool.desktop_control.bbox_required"
-            ))
-        })?;
+        let (full, settled_ms, stable, change_ratio) =
+            capture_stable_screenshot(&config, false, Some((screen_width, screen_height)), norm)
+                .await?;
+        let bbox = payload
+            .bbox
+            .as_ref()
+            .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_control.bbox_required")))?;
         let plan = desktop_zoom::plan_zoom(bbox, norm_width, norm_height)?;
         let full_width = full.width;
         let full_height = full.height;
         let signature = full.signature;
         let full_rgba = full.rgba;
-        let zoom_frame = blocking::run_cpu(
-            "desktop_zoom_render",
-            move || -> Result<CapturedFrame> {
+        let zoom_frame =
+            blocking::run_cpu("desktop_zoom_render", move || -> Result<CapturedFrame> {
                 let source =
                     image::RgbaImage::from_raw(full_width as u32, full_height as u32, full_rgba)
                         .ok_or_else(|| anyhow!("open screenshot failed"))?;
@@ -1433,9 +1429,8 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                     norm_height,
                     signature,
                 })
-            },
-        )
-        .await?;
+            })
+            .await?;
         let screenshot = finalize_screenshot(zoom_frame).await?;
         cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
         persist_screenshot_to_user_container(context, &screenshot).await;
@@ -1477,8 +1472,7 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
             "followup_prompt": followup_prompt,
         });
         if !stable {
-            data["observation_change_ratio"] =
-                json!((change_ratio * 1000.0).round() / 1000.0);
+            data["observation_change_ratio"] = json!((change_ratio * 1000.0).round() / 1000.0);
         }
         return Ok(build_model_tool_success(
             "desktop_control",
@@ -1499,6 +1493,13 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                 map_coord(cx_norm, (norm_width - 1).max(0), screen_max_x),
                 map_coord(cy_norm, (norm_height - 1).max(0), screen_max_y),
             )
+        }
+        None if matches!(
+            payload.action,
+            DesktopAction::ScrollDown | DesktopAction::ScrollUp
+        ) =>
+        {
+            cursor_pos().unwrap_or((0, 0))
         }
         None => (0, 0),
     };
@@ -1762,8 +1763,7 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                 Ok(screenshot) => {
                     cleanup_old_frames(&screenshot.path, config.max_frames.max(2));
                     persist_screenshot_to_user_container(context, &screenshot).await;
-                    data["screenshot_path"] =
-                        json!(screenshot.path.to_string_lossy().to_string());
+                    data["screenshot_path"] = json!(screenshot.path.to_string_lossy().to_string());
                     data["screenshot_artifact"] = json!({
                         "id": screenshot.download_url,
                         "mime": screenshot.mime,
@@ -1800,10 +1800,7 @@ pub async fn build_followup_user_message(result_data: &Value) -> Result<Option<V
     let Some(payload) = parse_followup_payload(result_data)? else {
         return Ok(None);
     };
-    let current_data_url = match payload
-        .frame_token
-        .and_then(get_frame_data_url)
-    {
+    let current_data_url = match payload.frame_token.and_then(get_frame_data_url) {
         Some(url) => url.to_string(),
         None => read_screenshot_data_url(&payload.current_path).await?,
     };
@@ -1938,6 +1935,8 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
         }
         DesktopAction::Wait
         | DesktopAction::PressKey
+        | DesktopAction::ScrollDown
+        | DesktopAction::ScrollUp
         | DesktopAction::TypeText
         | DesktopAction::Annotate
         | DesktopAction::ClearAnnotations => {}
@@ -2364,7 +2363,11 @@ pub(crate) async fn persist_screenshot_to_user_container(
     // Copy the already encoded bytes into the session directory with the same
     // readable serial as the process temp frame; no re-encoding or re-reading.
     let encoded = Arc::clone(&screenshot.encoded);
-    let ext = if screenshot.mime == "image/png" { "png" } else { "jpg" };
+    let ext = if screenshot.mime == "image/png" {
+        "png"
+    } else {
+        "jpg"
+    };
     let target_dir = directory.clone();
     let saved = blocking::run_cpu("desktop_screenshot_persist", move || -> Result<PathBuf> {
         Ok(crate::services::workspace_temp::write_sequenced_file(
@@ -2502,13 +2505,9 @@ pub(crate) fn finalize_screenshot_blocking(frame: CapturedFrame) -> Result<Deskt
     }
     let ext = if mime == "image/png" { "png" } else { "jpg" };
     let dir = resolve_temp_dir()?.join("desktop_control");
-    let path = crate::services::workspace_temp::write_sequenced_file(
-        &dir,
-        "desktop_shot_",
-        ext,
-        &encoded,
-    )
-    .map_err(|err| anyhow!(format!("write screenshot failed: {err}")))?;
+    let path =
+        crate::services::workspace_temp::write_sequenced_file(&dir, "desktop_shot_", ext, &encoded)
+            .map_err(|err| anyhow!(format!("write screenshot failed: {err}")))?;
     let filename = path
         .file_name()
         .and_then(|value| value.to_str())
@@ -2717,8 +2716,8 @@ fn own_window_rects() -> Vec<PixelRect> {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible,
+        EnumWindows, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible,
     };
 
     // EnumWindows 按 Z 序自顶向下枚举：先遇到的外部窗口在本进程窗口之上，
@@ -3165,9 +3164,9 @@ pub(crate) fn active_window_snapshot() -> super::desktop_frame_gate::OsSnapshot 
 pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
-        CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HDC,
-        ReleaseDC, RGBQUAD, SRCCOPY, SelectObject,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
+        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
+        HDC, RGBQUAD, SRCCOPY,
     };
 
     let (width, height) = screen_metrics()?;
@@ -3180,11 +3179,7 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .filter(|len| *len > 0 && *len <= i32::MAX as usize)
-        .ok_or_else(|| {
-            anyhow!(crate::i18n::prompt_t(
-                "tool.desktop_control.capture_failed"
-            ))
-        })?;
+        .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_control.capture_failed")))?;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -3224,14 +3219,7 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
         // 与 DeskDive 相同：直接创建 32 位 top-down DIB 段并 BitBlt，省掉
         // CreateCompatibleBitmap + GetDIBits 的二次拷贝。全部是 Win7 已有 GDI API。
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(
-            screen_dc,
-            &info,
-            DIB_RGB_COLORS,
-            &mut bits,
-            0,
-            0,
-        );
+        let bitmap = CreateDIBSection(screen_dc, &info, DIB_RGB_COLORS, &mut bits, 0, 0);
         if bitmap == 0 || bits.is_null() {
             DeleteDC(mem_dc);
             ReleaseDC(HWND::default(), screen_dc);
@@ -3284,10 +3272,8 @@ pub(crate) fn capture_screen_rgba() -> Result<(i32, i32, Vec<u8>)> {
 type XCompositeQueryFn =
     unsafe extern "C" fn(*mut x11_dl::xlib::Display, *mut i32, *mut i32) -> i32;
 #[cfg(target_os = "linux")]
-type XCompositeGetOverlayFn = unsafe extern "C" fn(
-    *mut x11_dl::xlib::Display,
-    x11_dl::xlib::Window,
-) -> x11_dl::xlib::Window;
+type XCompositeGetOverlayFn =
+    unsafe extern "C" fn(*mut x11_dl::xlib::Display, x11_dl::xlib::Window) -> x11_dl::xlib::Window;
 #[cfg(target_os = "linux")]
 type XCompositeReleaseOverlayFn =
     unsafe extern "C" fn(*mut x11_dl::xlib::Display, x11_dl::xlib::Window);
@@ -3301,21 +3287,21 @@ fn x11_composite_api() -> Option<(
     XCompositeGetOverlayFn,
     XCompositeReleaseOverlayFn,
 )> {
-    static API: std::sync::OnceLock<Option<(
-        XCompositeQueryFn,
-        XCompositeGetOverlayFn,
-        XCompositeReleaseOverlayFn,
-    )>> = std::sync::OnceLock::new();
+    static API: std::sync::OnceLock<
+        Option<(
+            XCompositeQueryFn,
+            XCompositeGetOverlayFn,
+            XCompositeReleaseOverlayFn,
+        )>,
+    > = std::sync::OnceLock::new();
     *API.get_or_init(|| unsafe {
         let handle = libc::dlopen(b"libXcomposite.so.1\0".as_ptr().cast(), libc::RTLD_LAZY);
         if handle.is_null() {
             return None;
         }
         let query = libc::dlsym(handle, b"XCompositeQueryExtension\0".as_ptr().cast());
-        let get_overlay =
-            libc::dlsym(handle, b"XCompositeGetOverlayWindow\0".as_ptr().cast());
-        let release =
-            libc::dlsym(handle, b"XCompositeReleaseOverlayWindow\0".as_ptr().cast());
+        let get_overlay = libc::dlsym(handle, b"XCompositeGetOverlayWindow\0".as_ptr().cast());
+        let release = libc::dlsym(handle, b"XCompositeReleaseOverlayWindow\0".as_ptr().cast());
         if query.is_null() || get_overlay.is_null() || release.is_null() {
             return None;
         }
@@ -3365,8 +3351,7 @@ struct XShmSegmentInfo {
 }
 
 #[cfg(target_os = "linux")]
-type XShmQueryExtensionFn =
-    unsafe extern "C" fn(*mut x11_dl::xlib::Display) -> std::ffi::c_int;
+type XShmQueryExtensionFn = unsafe extern "C" fn(*mut x11_dl::xlib::Display) -> std::ffi::c_int;
 #[cfg(target_os = "linux")]
 type XShmAttachFn =
     unsafe extern "C" fn(*mut x11_dl::xlib::Display, *mut XShmSegmentInfo) -> std::ffi::c_int;
@@ -3422,7 +3407,11 @@ fn x11_shm_api() -> Option<XShmApi> {
         let detach = libc::dlsym(handle, b"XShmDetach\0".as_ptr().cast());
         let create = libc::dlsym(handle, b"XShmCreateImage\0".as_ptr().cast());
         let get = libc::dlsym(handle, b"XShmGetImage\0".as_ptr().cast());
-        if query.is_null() || attach.is_null() || detach.is_null() || create.is_null() || get.is_null()
+        if query.is_null()
+            || attach.is_null()
+            || detach.is_null()
+            || create.is_null()
+            || get.is_null()
         {
             return None;
         }
@@ -3439,8 +3428,7 @@ fn x11_shm_api() -> Option<XShmApi> {
 #[cfg(target_os = "linux")]
 static X11_SHM_GUARD: Mutex<()> = Mutex::new(());
 #[cfg(target_os = "linux")]
-static X11_TRAP_ERROR: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static X11_TRAP_ERROR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn x11_trap_error_handler(
@@ -3559,14 +3547,7 @@ unsafe fn x11_capture_shm(
         libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
         return None;
     }
-    let got = get_image(
-        display,
-        drawable,
-        image,
-        0,
-        0,
-        !0 as std::ffi::c_ulong,
-    ) != 0;
+    let got = get_image(display, drawable, image, 0, 0, !0 as std::ffi::c_ulong) != 0;
     let result = if got {
         x11_image_pixels_to_rgba(&*image, width, height).map(|rgba| (width, height, rgba))
     } else {
@@ -3774,9 +3755,8 @@ impl OwnWindowsPassthrough {
         use windows_sys::Win32::System::Threading::GetCurrentProcessId;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-            SetLayeredWindowAttributes, SetWindowPos, LWA_ALPHA, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED,
-            WS_EX_TRANSPARENT,
+            SetLayeredWindowAttributes, SetWindowPos, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED, WS_EX_TRANSPARENT,
         };
         if OWN_PASSTHROUGH_ACTIVE.with(|flag| flag.get()) {
             return Self::none();
@@ -3946,21 +3926,21 @@ impl OwnWindowsPassthrough {
                     let mut top_y = 0i32;
                     let mut child = 0 as x11_dl::xlib::Window;
                     if (xlib.XTranslateCoordinates)(
-                        display,
-                        top,
-                        root,
-                        0,
-                        0,
-                        &mut top_x,
-                        &mut top_y,
-                        &mut child,
+                        display, top, root, 0, 0, &mut top_x, &mut top_y, &mut child,
                     ) == 0
                     {
                         continue;
                     }
                     let mut clients = Vec::new();
                     collect_own_x11_windows(
-                        &xlib, display, top, root, pid, pid_atom, 0, &mut clients,
+                        &xlib,
+                        display,
+                        top,
+                        root,
+                        pid,
+                        pid_atom,
+                        0,
+                        &mut clients,
                     );
                     for (window, rect) in clients {
                         if x >= rect.x
@@ -4157,7 +4137,7 @@ fn text_input_segments(text: &str) -> Vec<TextSegment> {
 #[cfg(windows)]
 pub(crate) fn send_unicode_text(text: &str) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
+        SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
         VK_RETURN, VK_TAB,
     };
     let keyboard_input = |vk: u16, scan: u16, flags: u32| INPUT {
@@ -4575,6 +4555,14 @@ fn build_vk_for_key(key: &str) -> Option<VkCode> {
         "up" | "arrowup" => Some(0x26),
         "down" | "arrowdown" => Some(0x28),
         "space" => Some(0x20),
+        "+" | "=" => Some(0xBB),
+        "-" => Some(0xBD),
+        "mute" => Some(0xAD),
+        "volumedown" => Some(0xAE),
+        "volumeup" => Some(0xAF),
+        "medianext" => Some(0xB0),
+        "mediaprevious" => Some(0xB1),
+        "mediaplaypause" => Some(0xB3),
         "win" | "meta" | "super" => Some(0x5B),
         _ => None,
     };
@@ -4625,7 +4613,7 @@ fn key_up(key: VkCode) -> Result<()> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod x11_text_input_tests {
-    use super::{TextSegment, text_input_segments, x11_unicode_keysym};
+    use super::{text_input_segments, x11_unicode_keysym, TextSegment};
 
     #[test]
     fn unicode_keysyms_follow_the_x11_convention() {
@@ -4770,7 +4758,7 @@ enum VkCode {
 #[cfg(windows)]
 fn send_key_event(key: VkCode, key_up: bool) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
+        SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
         VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
     };
     let vk: u16 = match key {
@@ -4851,6 +4839,14 @@ fn x11_key_name(value: u16) -> Option<String> {
         0x26 => "Up".to_string(),
         0x28 => "Down".to_string(),
         0x20 => "space".to_string(),
+        0xBB => "equal".to_string(),
+        0xBD => "minus".to_string(),
+        0xAD => "XF86AudioMute".to_string(),
+        0xAE => "XF86AudioLowerVolume".to_string(),
+        0xAF => "XF86AudioRaiseVolume".to_string(),
+        0xB0 => "XF86AudioNext".to_string(),
+        0xB1 => "XF86AudioPrev".to_string(),
+        0xB3 => "XF86AudioPlay".to_string(),
         0x5B => "Super_L".to_string(),
         value if (0x70..=0x87).contains(&value) => format!("F{}", value - 0x70 + 1),
         value if matches!(value, 0x30..=0x39 | 0x41..=0x5A | 0x61..=0x7A) => {
@@ -4890,6 +4886,10 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_UP
             | VK_DOWN
     )
+}
+
+pub(crate) fn move_pointer(x: i32, y: i32) -> Result<()> {
+    set_cursor_pos(x, y)
 }
 
 #[cfg(windows)]
@@ -4982,8 +4982,9 @@ enum MouseEvent {
 #[cfg(windows)]
 fn send_mouse_event(event: MouseEvent) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-        MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
+        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+        MOUSEINPUT,
     };
     let flags = match event {
         MouseEvent::LeftDown => MOUSEEVENTF_LEFTDOWN,
@@ -5047,7 +5048,7 @@ fn send_mouse_event(_event: MouseEvent) -> Result<()> {
 #[cfg(windows)]
 fn send_mouse_wheel(steps: i32) -> Result<()> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     let delta = steps * 120;
     let input = INPUT {
@@ -5249,22 +5250,18 @@ mod tests {
                 .unwrap_or_default(),
             "check desktop"
         );
-        assert!(
-            content[1]
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .contains(&format!("[image_path:{}]", current_path.display()))
-        );
-        assert!(
-            content[2]
-                .get("image_url")
-                .and_then(Value::as_object)
-                .and_then(|obj| obj.get("url"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .starts_with("data:image/png;base64,")
-        );
+        assert!(content[1]
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .contains(&format!("[image_path:{}]", current_path.display())));
+        assert!(content[2]
+            .get("image_url")
+            .and_then(Value::as_object)
+            .and_then(|obj| obj.get("url"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .starts_with("data:image/png;base64,"));
         let projection = crate::services::image_context::sent_inline_image_projection(
             std::slice::from_ref(&message),
         );
@@ -5288,7 +5285,10 @@ mod tests {
             .expect("build followup")
             .expect("message");
         let content = message["content"].as_array().expect("content array");
-        assert_eq!(content[2]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
+        assert_eq!(
+            content[2]["image_url"]["url"],
+            "data:image/jpeg;base64,AAAA"
+        );
     }
 
     #[test]
@@ -5513,7 +5513,8 @@ mod tests {
         assert_eq!(probes[0].rect, [34, 14, 126, 86]);
         assert_eq!(probes[1].color, HUD_MARK_AMBER);
 
-        let mut image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_pixel(1280, 720, Rgba([0, 0, 0, 255]));
+        let mut image =
+            ImageBuffer::<Rgba<u8>, Vec<u8>>::from_pixel(1280, 720, Rgba([0, 0, 0, 255]));
         for x in 40..120 {
             image.put_pixel(x, 20, Rgba([0x38, 0xBD, 0xF8, 255]));
         }
@@ -5528,7 +5529,12 @@ mod tests {
         for x in 100..140 {
             image.put_pixel(x, 70, Rgba([0xFF, 0xD1, 0x66, 255]));
         }
-        assert!(annotation_pixels_present(image.as_raw(), 1280, 720, &probes));
+        assert!(annotation_pixels_present(
+            image.as_raw(),
+            1280,
+            720,
+            &probes
+        ));
     }
 
     #[test]
@@ -5648,43 +5654,35 @@ mod tests {
     /// 该约束与归一化空间的具体尺寸无关。
     #[test]
     fn bbox_out_of_bounds_rejects_coordinates_past_the_current_extent() {
-        assert!(
-            !BBox {
-                x1: 0,
-                y1: 0,
-                x2: 1000,
-                y2: 563
-            }
-            .out_of_bounds(1000, 563)
-        );
-        assert!(
-            BBox {
-                x1: 0,
-                y1: 0,
-                x2: 1000,
-                y2: 564
-            }
-            .out_of_bounds(1000, 563)
-        );
-        assert!(
-            BBox {
-                x1: 1001,
-                y1: 0,
-                x2: 1001,
-                y2: 0
-            }
-            .out_of_bounds(1000, 563)
-        );
+        assert!(!BBox {
+            x1: 0,
+            y1: 0,
+            x2: 1000,
+            y2: 563
+        }
+        .out_of_bounds(1000, 563));
+        assert!(BBox {
+            x1: 0,
+            y1: 0,
+            x2: 1000,
+            y2: 564
+        }
+        .out_of_bounds(1000, 563));
+        assert!(BBox {
+            x1: 1001,
+            y1: 0,
+            x2: 1001,
+            y2: 0
+        }
+        .out_of_bounds(1000, 563));
         // 非默认尺寸的归一化空间同样适用。
-        assert!(
-            BBox {
-                x1: 500,
-                y1: 700,
-                x2: 500,
-                y2: 700
-            }
-            .out_of_bounds(800, 600)
-        );
+        assert!(BBox {
+            x1: 500,
+            y1: 700,
+            x2: 500,
+            y2: 700
+        }
+        .out_of_bounds(800, 600));
     }
 
     /// 归一化空间必须保留屏幕长宽比：16:9 桌面不能被压成正方形，
@@ -5807,11 +5805,10 @@ mod tests {
         assert_eq!(shot.rgba.len(), (norm_w * norm_h * 4) as usize);
     }
 
-
-    /// wait 与 press_key 不移动指针，因此不需要坐标；其他动作缺坐标必须报错，
-    /// 而不是默认点到屏幕左上角。
+    /// wait 与 press_key 不移动指针；滚动缺坐标时使用当前位置，其他指针动作
+    /// 缺坐标必须报错，不能默认点到屏幕左上角。
     #[test]
-    fn coordinate_is_optional_only_for_pointer_free_actions() {
+    fn coordinate_is_optional_for_pointer_free_actions_and_current_position_scroll() {
         let wait = parse_desktop_control_args(&json!({"action": "wait", "delay_ms": 200}))
             .expect("wait without bbox");
         assert!(wait.bbox.is_none());
@@ -5823,16 +5820,15 @@ mod tests {
         // type_text targets the current focus when no bbox is given, so it no
         // longer forces a synthetic click on the text field.
         assert!(parse_desktop_control_args(&json!({"action": "type_text", "text": "hi"})).is_ok());
-        assert!(
-            parse_desktop_control_args(
-                &json!({"action": "type_text", "bbox": [10, 20, 30, 40], "text": "hi"})
-            )
-            .is_ok()
-        );
-        assert!(
+        assert!(parse_desktop_control_args(
+            &json!({"action": "type_text", "bbox": [10, 20, 30, 40], "text": "hi"})
+        )
+        .is_ok());
+        let scroll =
             parse_desktop_control_args(&json!({"action": "scroll_down", "scroll_steps": 3}))
-                .is_err()
-        );
+                .expect("scroll at the current pointer");
+        assert!(scroll.bbox.is_none());
+        assert_eq!(scroll.scroll_steps, 3);
     }
 
     #[test]
@@ -5867,8 +5863,9 @@ mod tests {
         }
         assert!(properties["action"]["description"]
             .as_str()
-            .is_some_and(|text| !text.trim().is_empty()
-                && text != "tool.spec.desktop_control.args.action"));
+            .is_some_and(
+                |text| !text.trim().is_empty() && text != "tool.spec.desktop_control.args.action"
+            ));
         // Every action field is declared once on the root object via $refs.
         for (field, def) in [
             ("bbox", "bbox"),

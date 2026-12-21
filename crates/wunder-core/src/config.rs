@@ -1591,7 +1591,7 @@ pub struct AutomationConfig {
     /// `桌面计划` 单次最多执行的步骤数。
     #[serde(default = "default_automation_max_plan_steps")]
     pub max_plan_steps: usize,
-    /// 批内每步动作后的短暂稳定等待（毫秒）。
+    /// 批内需要观测的步骤执行后的短暂稳定等待（毫秒）。
     #[serde(default = "default_automation_step_settle_ms")]
     pub step_settle_ms: u64,
     /// 可选界面定位模型端点（OpenAI 兼容 `/chat/completions`，视觉）。

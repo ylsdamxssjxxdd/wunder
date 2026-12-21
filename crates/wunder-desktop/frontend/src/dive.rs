@@ -65,6 +65,8 @@ struct State {
     pending_voice: VecDeque<String>,
     /// 最近的指令与模型回复摘要，供任务中语音可寻址性复核参考。
     recent_dialogue: VecDeque<String>,
+    /// 已提前执行的幂等快动作；定稿用 utterance ID 与动作指纹去重。
+    early_fast: Option<EarlyFastAction>,
     /// 进行中的语音语义复核；新语音开口或任务切换时丢弃旧结果。
     voice_check: Option<VoiceCheck>,
     voice_check_seq: u64,
@@ -79,6 +81,17 @@ struct VoiceCheck {
     seq: u64,
     transcript: String,
     rx: Receiver<Result<String, String>>,
+}
+
+struct EarlyFastAction {
+    utterance_id: u64,
+    fingerprint: String,
+}
+
+fn early_matches_commit(early: &EarlyFastAction, id: u64, text: &str) -> bool {
+    early.utterance_id == id
+        && wunder_server::dive_fast::parse_dive_fast_action(text)
+            .is_some_and(|action| action.fingerprint() == early.fingerprint)
 }
 
 fn state() -> Option<Rc<RefCell<State>>> {
@@ -153,6 +166,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         credits: 0,
         pending_voice: VecDeque::new(),
         recent_dialogue: VecDeque::new(),
+        early_fast: None,
         voice_check: None,
         voice_check_seq: 0,
         voice_anim: 0.0,
@@ -1342,6 +1356,37 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
         s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
     }
     push_recent_dialogue(state, format!("user: {}", clip_chars(&instruction, 200)));
+    match api.try_dive_fast_action(instruction.clone()) {
+        Ok(Some(outcome)) => {
+            bar.set_draft("".into());
+            bar.set_approval_visible(false);
+            push_log(state, LOG_TONE_USER, "指令", instruction);
+            push_log(
+                state,
+                LOG_TONE_TOOL,
+                "快路",
+                format!("{} · 0 次模型调用 · {}ms", outcome.action, outcome.elapsed_ms),
+            );
+            {
+                let mut s = state.borrow_mut();
+                s.running = false;
+                s.answer = outcome.summary.clone();
+                s.tool_calls = 0;
+                s.approval_id.clear();
+            }
+            set_phase(bar, "idle");
+            set_status(bar, outcome.summary);
+            sync_dive_cursor(state);
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            push_log(state, LOG_TONE_USER, "指令", instruction);
+            set_phase(bar, "error");
+            set_status(bar, format!("快指令执行失败：{error}"));
+            return;
+        }
+    }
     let input = |session: String| NativeChatInput {
         session_id: session,
         content: text.clone(),
@@ -1429,6 +1474,7 @@ fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
         s.running = false;
         s.approval_id.clear();
         s.pending_voice.clear();
+        s.early_fast = None;
         s.voice_check = None;
         s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
         (stream, session, was, api)
@@ -2146,6 +2192,7 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 // 继续跑，不因语音而取消。新的开口同时取消上一段未完成的复核。
                 {
                     let mut s = state.borrow_mut();
+                    s.early_fast = None;
                     s.voice_check = None;
                     s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
                 }
@@ -2167,11 +2214,53 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                     set_status(bar, "正在聆听…");
                 }
             }
-            crate::voice_duplex::DuplexEvent::Text(text) => {
+            crate::voice_duplex::DuplexEvent::EarlyText { id, text } => {
+                let eligible = {
+                    let s = state.borrow();
+                    s.settings.voice_auto_submit && !s.running && s.approval_id.is_empty()
+                };
+                if !eligible || state.borrow().early_fast.is_some() {
+                    continue;
+                }
+                let spoken = text.trim().to_string();
+                let wake_word = state.borrow().settings.wake_word.clone();
+                let Some(addressed) = crate::voice_address::strip_wake_word(&spoken, &wake_word) else {
+                    continue;
+                };
+                let trimmed = addressed.trim().to_string();
+                if trimmed.is_empty()
+                    || crate::voice_address::classify(&trimmed)
+                        == crate::voice_address::Addressability::Ignore
+                {
+                    continue;
+                }
+                let api = state.borrow().api.clone();
+                match api.try_dive_early_fast_action(trimmed.clone()) {
+                    Ok(Some(outcome)) => {
+                        state.borrow_mut().early_fast = Some(EarlyFastAction {
+                            utterance_id: id,
+                            fingerprint: outcome.fingerprint.clone(),
+                        });
+                        push_log(
+                            state,
+                            LOG_TONE_TOOL,
+                            "提前快路",
+                            format!("{} · 0 次模型调用 · {}ms", outcome.action, outcome.elapsed_ms),
+                        );
+                        set_status(bar, format!("{}（提前执行）", outcome.summary));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        push_log(state, LOG_TONE_ERROR, "提前快路", format!("未执行：{error}"));
+                    }
+                }
+            }
+            crate::voice_duplex::DuplexEvent::Text { id, text } => {
                 let spoken = text.trim().to_string();
                 if spoken.is_empty() {
                     continue;
                 }
+                let early_fast = state.borrow_mut().early_fast.take();
                 let wake_word = state.borrow().settings.wake_word.clone();
                 let addressed = crate::voice_address::strip_wake_word(&spoken, &wake_word);
                 // 任务执行中先检查紧急口令：有唤醒词时去掉后再匹配，没有唤醒词时直接匹配。
@@ -2258,6 +2347,14 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                     state.borrow().settings.voice_auto_submit,
                     &trimmed,
                 );
+                let duplicate_early = early_fast
+                    .as_ref()
+                    .is_some_and(|early| early_matches_commit(early, id, &trimmed));
+                if auto && duplicate_early {
+                    push_log(state, LOG_TONE_VOICE, "语音", "定稿与提前动作一致，已去重");
+                    set_status(bar, "已完成（提前执行）");
+                    continue;
+                }
                 if auto {
                     bar.set_draft(trimmed.clone().into());
                     start_task(bar, state, trimmed);
@@ -2608,6 +2705,19 @@ mod tests {
         assert!(voice_should_auto_submit(true, "今天下午三点开会"));
         assert!(!voice_should_auto_submit(false, "打开设置页面"));
         assert!(!voice_should_auto_submit(true, "   "));
+    }
+
+    #[test]
+    fn early_action_deduplicates_only_the_same_utterance_and_fingerprint() {
+        use super::{early_matches_commit, EarlyFastAction};
+        let early = EarlyFastAction {
+            utterance_id: 7,
+            fingerprint: "key:ctrl+0:1".into(),
+        };
+        assert!(early_matches_commit(&early, 7, "重置缩放"));
+        assert!(!early_matches_commit(&early, 8, "重置缩放"));
+        assert!(!early_matches_commit(&early, 7, "放大页面"));
+        assert!(!early_matches_commit(&early, 7, "重置缩放然后点击搜索"));
     }
 
     #[test]

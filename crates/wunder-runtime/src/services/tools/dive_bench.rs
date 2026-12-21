@@ -15,15 +15,18 @@
 use super::desktop_automation_impl;
 use super::desktop_control_impl as dc;
 use super::desktop_frame_gate::{self, ChangeReason, FrameGateState, OsSnapshot};
+use super::ToolContext;
 use crate::config::Config;
+use crate::state::AppState;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const BENCH_VERSION: u32 = 1;
+pub const BENCH_VERSION: u32 = 2;
 
 /// 定位用例：`x`/`y` 使用定位端点返回的同一截图像素空间（1080p 桌面为 1920×1080）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +45,12 @@ pub struct DiveBenchOptions {
     pub frames: usize,
     /// 是否执行真实指针移动自检（会移动当前鼠标指针）。
     pub with_pointer: bool,
+    /// 每批真实计划包含的移动步骤数；0 表示不跑批量计划。
+    pub plan_steps: usize,
+    /// 零模型快指令的真实原生调用样本数；0 表示跳过。
+    pub fast_samples: usize,
+    /// 真实模型任务的每类重复次数；0 表示不调用在线模型。
+    pub live_repeats: usize,
     /// 可选的定位基线用例。
     pub cases: Vec<GroundingBenchCase>,
     /// 可选的 OCR 期望文字。
@@ -54,6 +63,9 @@ impl Default for DiveBenchOptions {
             output: PathBuf::from("dive-bench-out"),
             frames: 20,
             with_pointer: false,
+            plan_steps: 0,
+            fast_samples: 0,
+            live_repeats: 0,
             cases: Vec::new(),
             expect_text: None,
         }
@@ -160,7 +172,13 @@ fn failed(metric: &str, error: &str) -> DiveBenchSample {
     }
 }
 
-fn check_case(samples: &mut Vec<DiveBenchSample>, metric: &str, case: &str, passed: bool, details: Value) {
+fn check_case(
+    samples: &mut Vec<DiveBenchSample>,
+    metric: &str,
+    case: &str,
+    passed: bool,
+    details: Value,
+) {
     let mut sample = DiveBenchSample {
         metric: metric.to_string(),
         profile: "fixture".to_string(),
@@ -186,7 +204,7 @@ fn percentiles(mut values: Vec<f64>) -> (Option<f64>, Option<f64>) {
     (rank(50), rank(95))
 }
 
-fn summarize(samples: &[DiveBenchSample]) -> Vec<DiveBenchSummary> {
+pub(crate) fn summarize(samples: &[DiveBenchSample]) -> Vec<DiveBenchSummary> {
     let mut groups: BTreeMap<(&str, &str, Option<&str>), Vec<&DiveBenchSample>> = BTreeMap::new();
     for sample in samples {
         groups
@@ -201,10 +219,18 @@ fn summarize(samples: &[DiveBenchSample]) -> Vec<DiveBenchSummary> {
     groups
         .into_iter()
         .map(|((metric, profile, cache), group)| {
-            let times: Vec<f64> = group.iter().filter_map(|sample| sample.latency_ms).collect();
+            let times: Vec<f64> = group
+                .iter()
+                .filter_map(|sample| sample.latency_ms)
+                .collect();
             let measured = times.len();
             let (p50_ms, p95_ms) = percentiles(times);
-            let count = |status: &str| group.iter().filter(|sample| sample.status == status).count();
+            let count = |status: &str| {
+                group
+                    .iter()
+                    .filter(|sample| sample.status == status)
+                    .count()
+            };
             let passed = count("passed");
             let failed = count("failed");
             let skipped = count("skipped");
@@ -215,8 +241,10 @@ fn summarize(samples: &[DiveBenchSample]) -> Vec<DiveBenchSummary> {
                     .filter(|sample| sample.details["verdict"] == value)
                     .count()
             };
-            let accuracy = if matches!(metric, "grounding" | "verify_ocr" | "os_gui")
-                && measured > 0
+            let accuracy = if matches!(
+                metric,
+                "grounding" | "verify_ocr" | "os_gui" | "plan_batch" | "fast_action" | "live_task"
+            ) && measured > 0
             {
                 Some(passed as f64 / measured as f64)
             } else {
@@ -257,7 +285,7 @@ fn fmt_opt(value: Option<f64>) -> String {
     value.map(|number| format!("{number}")).unwrap_or_default()
 }
 
-fn write_reports(
+pub(crate) fn write_reports(
     output: &Path,
     samples: &[DiveBenchSample],
     summary: &[DiveBenchSummary],
@@ -330,11 +358,15 @@ fn dimension_score(
 }
 
 fn build_score(summary: &[DiveBenchSummary]) -> Value {
-    let dimensions: [(&str, &[&str]); 4] = [
+    let dimensions: [(&str, &[&str]); 5] = [
         ("perception", &["capture_raw", "capture", "os_snapshot"]),
-        ("frame_gate", &["frame_gate", "frame_gate_fixture", "verify_os_fixture"]),
+        (
+            "frame_gate",
+            &["frame_gate", "frame_gate_fixture", "verify_os_fixture"],
+        ),
         ("verify", &["grounding", "verify_ocr"]),
-        ("control", &["os_gui"]),
+        ("control", &["os_gui", "plan_batch", "fast_action"]),
+        ("live", &["live_task"]),
     ];
     let mut dimension_scores = serde_json::Map::new();
     let mut available: Vec<f64> = Vec::new();
@@ -348,14 +380,19 @@ fn build_score(summary: &[DiveBenchSummary]) -> Value {
                 );
             }
             _ => {
-                dimension_scores.insert(name.into(), json!({"score": Value::Null, "passed": 0, "failed": 0}));
+                dimension_scores.insert(
+                    name.into(),
+                    json!({"score": Value::Null, "passed": 0, "failed": 0}),
+                );
             }
         }
     }
     let overall = if available.is_empty() {
         None
     } else {
-        Some(round1(available.iter().sum::<f64>() / available.len() as f64))
+        Some(round1(
+            available.iter().sum::<f64>() / available.len() as f64,
+        ))
     };
     let p50_for = |metric: &str| {
         summary
@@ -376,6 +413,11 @@ fn build_score(summary: &[DiveBenchSummary]) -> Value {
             "grounding": p50_for("grounding"),
             "verify_ocr": p50_for("verify_ocr"),
             "os_gui": p50_for("os_gui"),
+            "plan_batch": p50_for("plan_batch"),
+            "fast_action": p50_for("fast_action"),
+            "live_task": p50_for("live_task"),
+            "live_ttft": p50_for("live_ttft"),
+            "live_first_action": p50_for("live_first_action"),
         },
         "notes": [
             "grounding x/y use the locator endpoint's normalized pixel space",
@@ -393,8 +435,17 @@ fn synth_rgba(width: usize, height: usize, value: u8) -> Vec<u8> {
     rgba
 }
 
-fn fixture_signature(width: usize, height: usize, value: u8) -> super::desktop_control_impl::FrameSignature {
-    super::desktop_control_impl::frame_signature(&synth_rgba(width, height, value), width, height, &[])
+fn fixture_signature(
+    width: usize,
+    height: usize,
+    value: u8,
+) -> super::desktop_control_impl::FrameSignature {
+    super::desktop_control_impl::frame_signature(
+        &synth_rgba(width, height, value),
+        width,
+        height,
+        &[],
+    )
 }
 
 fn run_gate_fixtures(samples: &mut Vec<DiveBenchSample>) {
@@ -577,7 +628,196 @@ fn run_predicate_fixtures(samples: &mut Vec<DiveBenchSample>) {
     );
 }
 
-async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBenchReport> {
+fn run_fast_actions(
+    config: &Config,
+    options: &DiveBenchOptions,
+    samples: &mut Vec<DiveBenchSample>,
+) {
+    if options.fast_samples == 0 {
+        samples.push(skipped("fast_action", "Pass --fast-samples to enable"));
+        return;
+    }
+    let mut config = config.clone();
+    config.tools.desktop_control.enabled = true;
+    config.tools.automation.enabled = true;
+    config.tools.automation.execution_mode = "standard".into();
+    const CASES: &[(&str, &str)] = &[
+        ("重置缩放", "zoom_reset"),
+        ("下一个标签页", "next_tab"),
+        ("上一个标签页", "previous_tab"),
+        ("新建标签页", "new_tab"),
+        ("刷新页面", "refresh"),
+        ("返回上一页", "back"),
+        ("前进", "forward"),
+        ("放大页面", "zoom_in"),
+        ("缩小页面", "zoom_out"),
+        ("继续播放", "media_play_pause"),
+        ("声音大一点", "volume_up"),
+        ("音量小一点", "volume_down"),
+        ("向下滚动", "scroll_down"),
+        ("向上滚一点", "scroll_up_small"),
+        (
+            "在当前位置向下滚动5格，只执行这一步，不要解释。",
+            "scroll_down",
+        ),
+        (
+            "将鼠标移动到截图坐标(400,360)，只执行这一步，不要解释。",
+            "move_mouse",
+        ),
+    ];
+    for index in 0..options.fast_samples {
+        let (text, expected) = CASES[index % CASES.len()];
+        let started = Instant::now();
+        match crate::services::dive_fast::try_execute_dive_fast_action(&config, text) {
+            Ok(Some(result)) => {
+                let position_ok = expected != "move_mouse" || dc::cursor_pos() == Some((400, 360));
+                let passed = result.action == expected && !result.dry_run && position_ok;
+                let mut sample = timed("fast_action", started.elapsed());
+                sample.profile = "zero_model".into();
+                sample.status = if passed {
+                    "passed".into()
+                } else {
+                    "failed".into()
+                };
+                sample.details = json!({
+                    "action": result.action,
+                    "expected_action": expected,
+                    "model_calls": 0,
+                    "wrong_action_count": usize::from(!passed),
+                    "verdict": if passed { "confirmed" } else { "contradicted" },
+                });
+                samples.push(sample);
+            }
+            Ok(None) => samples.push(failed("fast_action", "command was not matched")),
+            Err(error) => samples.push(failed("fast_action", &error.to_string())),
+        }
+    }
+}
+
+async fn run_plan_batches(
+    state: &Arc<AppState>,
+    config: &Config,
+    options: &DiveBenchOptions,
+    samples: &mut Vec<DiveBenchSample>,
+) {
+    if options.plan_steps == 0 {
+        samples.push(skipped("plan_batch", "Pass --plan-steps to enable"));
+        return;
+    }
+    if !options.with_pointer {
+        samples.push(skipped(
+            "plan_batch",
+            "Pointer test disabled; pass --with-pointer to enable",
+        ));
+        return;
+    }
+    let mut config = config.clone();
+    config.tools.desktop_control.enabled = true;
+    config.tools.automation.enabled = true;
+    config.tools.automation.pause_on_user_input = false;
+    let (screen_width, screen_height) = match dc::screen_size() {
+        Ok(size) => size,
+        Err(error) => {
+            samples.push(failed("plan_batch", &error.to_string()));
+            return;
+        }
+    };
+    let (norm_width, norm_height) = dc::fit_normalized_size(
+        screen_width,
+        screen_height,
+        config.tools.desktop_control.norm_width.max(1),
+        config.tools.desktop_control.norm_height.max(1),
+    );
+    let http = crate::http_client::new();
+    let skills = state.skills.read().await;
+    let context = ToolContext {
+        user_id: "dive-bench",
+        session_id: "dive-bench-plan",
+        workspace_id: "dive-bench",
+        agent_id: None,
+        model_name: None,
+        user_round: None,
+        model_round: None,
+        is_admin: true,
+        storage: state.storage.clone(),
+        orchestrator: Some(state.kernel.orchestrator.clone()),
+        monitor: Some(state.monitor.clone()),
+        workspace: state.workspace.clone(),
+        lsp_manager: state.lsp_manager.clone(),
+        config: &config,
+        skills: &skills,
+        gateway: Some(state.control.gateway.clone()),
+        user_world: Some(state.projection.user_world.clone()),
+        cron_wake_signal: None,
+        user_tool_manager: Some(state.user_tool_manager.clone()),
+        user_tool_bindings: None,
+        user_tool_store: Some(state.user_tool_store.as_ref()),
+        request_config_overrides: None,
+        allow_roots: None,
+        read_roots: None,
+        command_sessions: Some(state.control.command_sessions.clone()),
+        event_emitter: None,
+        http: &http,
+    };
+    let step_count = options.plan_steps.clamp(1, 24);
+    for batch in 0..options.frames {
+        let steps: Vec<Value> = (0..step_count)
+            .map(|index| {
+                let x = (200 + (index as i32 % 4) * 200).min(norm_width - 1);
+                let y = (200 + (index as i32 / 4) * 160).min(norm_height - 1);
+                json!({"action":"move_mouse", "bbox":[x, y], "duration_ms":0})
+            })
+            .collect();
+        let last = steps.last().expect("at least one plan step")["bbox"].clone();
+        let last_x = last[0].as_i64().unwrap_or(0) as i32;
+        let last_y = last[1].as_i64().unwrap_or(0) as i32;
+        let expected = (
+            dc::map_coord(last_x, (norm_width - 1).max(0), (screen_width - 1).max(0)),
+            dc::map_coord(last_y, (norm_height - 1).max(0), (screen_height - 1).max(0)),
+        );
+        let started = Instant::now();
+        match desktop_automation_impl::tool_desktop_plan(&context, &json!({"steps": steps})).await {
+            Ok(result) => {
+                let data = &result["data"];
+                let actual = dc::cursor_pos();
+                let error = actual.map(|(x, y)| {
+                    (((x - expected.0) as f64).powi(2) + ((y - expected.1) as f64).powi(2)).sqrt()
+                });
+                let executed = data["executed_steps"].as_u64().unwrap_or(0) as usize;
+                let passed = executed == step_count
+                    && data["stop_reason"].as_str() == Some("completed")
+                    && error.is_some_and(|value| value <= 1.0);
+                let mut sample = timed("plan_batch", started.elapsed());
+                sample.profile = "native_plan".into();
+                sample.status = if passed {
+                    "passed".into()
+                } else {
+                    "failed".into()
+                };
+                sample.error_px = error.map(round3);
+                sample.details = json!({
+                    "batch": batch + 1,
+                    "action_count": step_count,
+                    "executed_steps": executed,
+                    "wrong_action_count": usize::from(!passed),
+                    "stop_reason": data["stop_reason"],
+                    "capture_count": data["capture_count"],
+                    "expected": expected,
+                    "actual": actual,
+                    "verdict": if passed { "confirmed" } else { "contradicted" },
+                });
+                samples.push(sample);
+            }
+            Err(error) => samples.push(failed("plan_batch", &error.to_string())),
+        }
+    }
+}
+
+async fn run_impl(
+    config: &Config,
+    options: &DiveBenchOptions,
+    state: Option<&Arc<AppState>>,
+) -> Result<DiveBenchReport> {
     let output = options.output.clone();
     let desktop = config.tools.desktop_control.clone();
     let automation = config.tools.automation.clone();
@@ -607,7 +847,13 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
     let mut frames: Vec<(dc::CapturedFrame, OsSnapshot)> = Vec::new();
     for _ in 0..frame_count {
         let start = Instant::now();
-        match dc::capture_screenshot(timeout, Some((screen_width, screen_height)), (norm_width, norm_height)).await {
+        match dc::capture_screenshot(
+            timeout,
+            Some((screen_width, screen_height)),
+            (norm_width, norm_height),
+        )
+        .await
+        {
             Ok(shot) => {
                 let capture_elapsed = start.elapsed();
                 let encoded = dc::frame_data_url(&shot).await;
@@ -662,6 +908,7 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
 
     run_gate_fixtures(&mut samples);
     run_predicate_fixtures(&mut samples);
+    run_fast_actions(config, options, &mut samples);
 
     if options.cases.is_empty() {
         samples.push(skipped("grounding", "No grounding cases provided"));
@@ -720,9 +967,13 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
         let first_data_url = dc::frame_data_url(first).await?;
         match desktop_automation_impl::ocr_screenshot(&automation, first, &first_data_url).await {
             Ok(text) => {
-                let expected = options.expect_text.as_deref().map(str::trim).filter(|v| !v.is_empty());
-                let present = expected
-                    .map(|needle| text.to_lowercase().contains(&needle.to_lowercase()));
+                let expected = options
+                    .expect_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
+                let present =
+                    expected.map(|needle| text.to_lowercase().contains(&needle.to_lowercase()));
                 let passed = present.unwrap_or(!text.trim().is_empty());
                 let mut sample = timed("verify_ocr", start.elapsed());
                 sample.profile = profile;
@@ -745,8 +996,23 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
         samples.push(skipped("verify_ocr", "No captured frame"));
     }
 
+    if let Some(state) = state {
+        run_plan_batches(state, config, options, &mut samples).await;
+    } else if options.plan_steps > 0 {
+        samples.push(skipped(
+            "plan_batch",
+            "AppState is required for native plan benchmarking",
+        ));
+    }
+
     if options.with_pointer {
-        let points = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75), (0.5, 0.5)];
+        let points = [
+            (0.25, 0.25),
+            (0.75, 0.25),
+            (0.75, 0.75),
+            (0.25, 0.75),
+            (0.5, 0.5),
+        ];
         for (nx, ny) in points {
             let target_x = (nx * (screen_width - 1).max(0) as f64).round() as i32;
             let target_y = (ny * (screen_height - 1).max(0) as f64).round() as i32;
@@ -775,13 +1041,32 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
             samples.push(sample);
         }
     } else {
-        samples.push(skipped("os_gui", "Pointer test disabled; pass --with-pointer to enable"));
+        samples.push(skipped(
+            "os_gui",
+            "Pointer test disabled; pass --with-pointer to enable",
+        ));
     }
 
-    samples.push(skipped("verify_visual", "Visual verifier role not configured"));
-    samples.push(skipped("brain_ttft", "Measured by the agent runtime, not this local bench"));
-    samples.push(skipped("vla_handshake", "Continuous motor not available in Dive"));
-    samples.push(skipped("vla_step", "Continuous motor not available in Dive"));
+    samples.push(skipped(
+        "verify_visual",
+        "Visual verifier role not configured",
+    ));
+    samples.push(skipped(
+        "brain_ttft",
+        "Measured by the agent runtime, not this local bench",
+    ));
+    samples.push(skipped(
+        "vla_handshake",
+        "Continuous motor not available in Dive",
+    ));
+    samples.push(skipped(
+        "vla_step",
+        "Continuous motor not available in Dive",
+    ));
+
+    if options.live_repeats > 0 {
+        super::dive_live_bench::run(config, options, &mut samples).await;
+    }
 
     let summary = summarize(&samples);
     let score = build_score(&summary);
@@ -795,8 +1080,20 @@ async fn run_impl(config: &Config, options: &DiveBenchOptions) -> Result<DiveBen
 }
 
 /// 运行 Dive 自测并写出报告目录。
-pub async fn run_dive_bench(config: &Config, options: &DiveBenchOptions) -> Result<DiveBenchReport> {
-    run_impl(config, options).await
+pub async fn run_dive_bench(
+    config: &Config,
+    options: &DiveBenchOptions,
+) -> Result<DiveBenchReport> {
+    run_impl(config, options, None).await
+}
+
+/// 带正式应用状态的自测入口；额外支持真实 `desktop_plan` 批次测量。
+pub async fn run_dive_bench_with_state(
+    state: &Arc<AppState>,
+    options: &DiveBenchOptions,
+) -> Result<DiveBenchReport> {
+    let config = state.config_store.get().await;
+    run_impl(&config, options, Some(state)).await
 }
 
 #[cfg(test)]

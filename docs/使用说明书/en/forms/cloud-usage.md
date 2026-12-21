@@ -45,7 +45,7 @@ The Cloud runs in a browser, and each account maps to one Cloud workspace and on
 ## Workspace and files
 
 - Each Cloud account has one fixed Cloud workspace; file tools read and write only inside that folder. Files are not cleaned up automatically: uploads and generated files stay on the Server.
-- **Upload**: choose the upload button in the working directory toolbar to pick files (uploaded to the current folder), or drag files and folders onto the working directory. One upload batch can total up to 1 GB; chat attachments can total up to 200 MB per upload, and a chat attachment that must be saved long-term into the workspace is capped at 10 MB each.
+- **Upload**: choose the upload button in the working directory toolbar to pick files (uploaded to the current folder), or drag files and folders onto the working directory. Each workspace file can be up to 1 GB (streamed upload without buffering in page memory); chat attachments can total up to 200 MB per upload, and a chat attachment that must be saved long-term into the workspace is capped at 10 MB each.
 - **Search and clear**: the magnifier searches by file name; the broom clears the entire working directory and deletes all files and subfolders permanently; refresh reloads the tree.
 - **Multi-select**: Ctrl / ⌘ click toggles one item, Shift click selects a range; the context menu then downloads or deletes the selection in bulk.
 - **Context menu**: files offer Refresh, Preview, Download, New folder, New file, Move up one level, Rename, Quote in chat, Properties and Delete; folders also offer Open and Download as zip; empty space offers refresh, new items, download the current folder as zip or clear.

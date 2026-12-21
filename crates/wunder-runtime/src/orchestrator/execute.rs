@@ -1,4 +1,5 @@
 use super::context::normalize_model_context_message;
+use super::dive_stream::DiveStreamExecutor;
 use super::empty_output_guard::EmptyOutputGuard;
 use super::retry_governor::{RetryGovernor, SuccessProgressGovernor};
 use super::tool_calls::ToolCall;
@@ -283,12 +284,13 @@ enum ToolEventForward {
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
-struct ToolEventForwarder {
+#[derive(Clone)]
+pub(super) struct ToolEventForwarder {
     tx: mpsc::Sender<ToolEventForward>,
 }
 
 impl ToolEventForwarder {
-    fn new(emitter: EventEmitter, round_info: RoundInfo) -> Self {
+    pub(super) fn new(emitter: EventEmitter, round_info: RoundInfo) -> Self {
         let (tx, mut rx) = mpsc::channel::<ToolEventForward>(STREAM_EVENT_QUEUE_SIZE);
         long_task::spawn("orchestrator.execute.tool_event_forwarder", async move {
             while let Some(message) = rx.recv().await {
@@ -311,7 +313,7 @@ impl ToolEventForwarder {
         Self { tx }
     }
 
-    fn emitter(&self, stream: bool) -> ToolEventEmitter {
+    pub(super) fn emitter(&self, stream: bool) -> ToolEventEmitter {
         let tx = self.tx.clone();
         ToolEventEmitter::new(
             move |event_type, data| {
@@ -336,7 +338,7 @@ impl ToolEventForwarder {
         )
     }
 
-    async fn flush(&self) {
+    pub(super) async fn flush(&self) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         if self.tx.send(ToolEventForward::Flush(tx)).await.is_ok() {
             let _ = rx.await;
@@ -369,6 +371,8 @@ impl Orchestrator {
         let question = prepared.question.clone();
         let dive_mode = crate::services::dive::is_dive_request(prepared.config_overrides.as_ref())
             || self.workspace.load_session_dive_mode(&user_id, &session_id);
+        let dive_single_action =
+            dive_mode && crate::services::dive::requests_single_action(&question);
         let display_question_override =
             extract_channel_display_question_override(prepared.config_overrides.as_ref());
         let hide_start_question = subagents::config_flag(
@@ -869,6 +873,7 @@ impl Orchestrator {
                 .load_session_context_limit_hint_async(&user_id, &session_id)
                 .await;
             let mut pending_audio = Vec::new();
+            let mut dive_wait_no_change_streak = 0u32;
             loop {
                 self.yield_queue_slot(&session_id, &emitter, last_round_info).await?;
                 if let Some(max_rounds) = max_rounds {
@@ -1167,10 +1172,46 @@ impl Orchestrator {
                         turn.max(0) as u64,
                     );
                 }
+                let stream_actions_enabled = dive_mode
+                    && prepared.stream
+                    && !virtual_model
+                    && tools_payload.is_some_and(|tools| !tools.is_empty())
+                    && !config.tools.automation.requires_step_approval()
+                    && llm_config.thinking_token_budget.is_none();
+                let mut early_executor = if stream_actions_enabled {
+                    let event_forwarder = ToolEventForwarder::new(emitter.clone(), round_info);
+                    let event_emitter = event_forwarder.emitter(prepared.stream);
+                    Some(Arc::new(DiveStreamExecutor::new(
+                        self.clone(),
+                        config.clone(),
+                        user_id.clone(),
+                        session_id.clone(),
+                        prepared.workspace_id.clone(),
+                        prepared.agent_id.clone(),
+                        Some(llm_name.clone()),
+                        is_admin,
+                        round_info,
+                        skills_snapshot.clone(),
+                        user_tool_bindings.clone(),
+                        tool_roots.clone(),
+                        prepared.config_overrides.clone(),
+                        allowed_tool_names.clone(),
+                        function_tooling.clone(),
+                        emitter.clone(),
+                        event_forwarder,
+                        event_emitter,
+                        prepared.approval_tx.clone(),
+                        active_turn.turn_id.clone(),
+                    )))
+                } else {
+                    None
+                };
                 let (mut content, reasoning, usage, mut tool_calls_payload, round_speed, mut output) = loop {
                     let history_len = messages.len();
                     messages.append(&mut pending_audio);
-                    let response = Box::pin(self.call_llm(
+                    let response = if let Some(executor) = early_executor.as_mut() {
+                        let mut callback = |payload| executor.clone().execute(payload);
+                        Box::pin(self.call_llm_with_actions(
                             &apply_context_window_limit_hint(
                                 &llm_config,
                                 merge_context_window_limit_hint(context_window_limit_hint, adaptive_recovery_limit_hint),
@@ -1187,8 +1228,31 @@ impl Orchestrator {
                             tools_payload,
                             empty_output_guard.config_override(&llm_config),
                             Some(question.as_str()),
+                            Some(&mut callback),
                         ))
-                        .await;
+                        .await
+                    } else {
+                        Box::pin(self.call_llm_with_actions(
+                            &apply_context_window_limit_hint(
+                                &llm_config,
+                                merge_context_window_limit_hint(context_window_limit_hint, adaptive_recovery_limit_hint),
+                            ),
+                            &messages,
+                            &user_id,
+                            is_admin,
+                            &emitter,
+                            &session_id,
+                            prepared.stream,
+                            round_info,
+                            true,
+                            true,
+                            tools_payload,
+                            empty_output_guard.config_override(&llm_config),
+                            Some(question.as_str()),
+                            None,
+                        ))
+                        .await
+                    };
                     if response.is_err() {
                         pending_audio = messages.split_off(history_len);
                     } else {
@@ -1203,6 +1267,10 @@ impl Orchestrator {
                         }
                         Err(err)
                             if should_recover_from_context_overflow(&err)
+                                && early_executor
+                                    .as_ref()
+                                    .map(|executor| executor.completed_ids().is_empty())
+                                    .unwrap_or(true)
                                 && overflow_recovery_attempts
                                     < MAX_CONTEXT_OVERFLOW_RECOVERY_ATTEMPTS =>
                         {
@@ -1780,9 +1848,25 @@ impl Orchestrator {
                 let question_panel_name = resolve_tool_name("question_panel");
                 let read_tool_name = resolve_tool_name("read_file");
 
+                let early_ids = early_executor
+                    .as_ref()
+                    .map(|executor| executor.completed_ids())
+                    .unwrap_or_default();
                 let mut exec_calls: Vec<PlannedToolCall> = Vec::new();
                 let mut stop_after_index: Option<usize> = None;
                 for planned in planned_calls {
+                    if let Some(call_id) = planned.call.id.as_deref().filter(|id| early_ids.contains(*id)) {
+                        let unchanged = early_executor
+                            .as_ref()
+                            .and_then(|executor| executor.raw_arguments(call_id))
+                            .is_some_and(|arguments| arguments == planned.call.arguments);
+                        if !unchanged {
+                            return Err(OrchestratorError::internal(format!(
+                                "streamed tool call {call_id} changed after early execution"
+                            )));
+                        }
+                        continue;
+                    }
                     if planned.name == question_panel_name {
                         exec_calls.push(planned);
                         stop_after_index = Some(exec_calls.len().saturating_sub(1));
@@ -1977,7 +2061,10 @@ impl Orchestrator {
                 let mut should_finish = false;
                 let mut failure_reroute_notice: Option<Value> = None;
                 let mut no_progress_notice: Option<Value> = None;
-                if !exec_calls.is_empty() {
+                let has_early_outcomes = early_executor
+                    .as_ref()
+                    .is_some_and(|executor| executor.has_outcomes());
+                if !exec_calls.is_empty() || has_early_outcomes {
                     let mut cached_recall_outcomes = Vec::new();
                     let mut executable_calls = Vec::new();
                     for planned in exec_calls.drain(..) {
@@ -2003,7 +2090,7 @@ impl Orchestrator {
                         }
                     }
 
-                    let mut outcomes = if executable_calls.is_empty() {
+                    let outcomes = if executable_calls.is_empty() {
                         Vec::new()
                     } else {
                         let outcomes = Box::pin(self.execute_tool_calls_parallel(
@@ -2030,6 +2117,13 @@ impl Orchestrator {
                                 return Err(error);
                             }
                         }
+                    };
+                    let mut outcomes = if let Some(executor) = early_executor.as_mut() {
+                        let mut early = executor.take_outcomes();
+                        early.extend(outcomes);
+                        early
+                    } else {
+                        outcomes
                     };
                     outcomes.extend(cached_recall_outcomes);
                     let observation_budgets = resolve_observation_token_budgets(
@@ -2070,6 +2164,22 @@ impl Orchestrator {
                             ..
                         } = call;
                         let args = arguments;
+                        let dive_single_action_completed = dive_single_action
+                            && crate::services::dive::single_action_applied(
+                                &name,
+                                &args,
+                                result.ok,
+                                &result.data,
+                            );
+                        let dive_wait_no_progress =
+                            crate::services::dive::record_wait_without_change(
+                                dive_mode,
+                                &name,
+                                &args,
+                                result.ok,
+                                &result.data,
+                                &mut dive_wait_no_change_streak,
+                            );
                         let tool_function_name = function_name
                             .as_deref()
                             .map(str::trim)
@@ -2740,6 +2850,24 @@ impl Orchestrator {
                                     break;
                                 }
                             }
+                        }
+
+                        if dive_single_action_completed {
+                            stop_reason = Some("desktop_single_action_completed".to_string());
+                            stop_meta = Some(json!({
+                                "type": "desktop_single_action_completed",
+                                "action": args.get("action").cloned().unwrap_or(Value::Null),
+                            }));
+                            should_finish = true;
+                        }
+                        if dive_wait_no_progress {
+                            answer = "当前画面未变化，无需继续等待。".to_string();
+                            stop_reason = Some("desktop_wait_no_progress".to_string());
+                            stop_meta = Some(json!({
+                                "type": "desktop_wait_no_progress",
+                                "unchanged_waits": dive_wait_no_change_streak,
+                            }));
+                            should_finish = true;
                         }
 
                         if let Err(error) = self.ensure_not_cancelled(&session_id) {

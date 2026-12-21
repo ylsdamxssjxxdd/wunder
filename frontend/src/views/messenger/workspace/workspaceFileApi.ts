@@ -9,29 +9,30 @@
  *   per-user root and the parameter is converged away on the server.
  */
 
-import type { AxiosProgressEvent } from 'axios';
-
 import {
   batchWorkspaceAction,
   clearWorkspace,
   createWorkspaceDir,
   deleteWorkspaceEntry,
-  downloadWorkspaceArchive,
   downloadWorkspaceFile,
+  downloadWunderWorkspaceArchiveNative,
+  downloadWunderWorkspaceFileNative,
   fetchWorkspaceContent,
   fetchWorkspaceStats,
   listWorkspaceEntries,
   moveWorkspaceEntry,
   saveWorkspaceFile,
   searchWorkspace,
-  uploadWorkspace
+  uploadWunderWorkspaceFileRaw,
+  MAX_WORKSPACE_UPLOAD_BYTES
 } from '@/api/workspace';
 import type { QueryParams } from '@/api/types';
+import { t } from '@/i18n';
 import { resolveApiError } from '@/utils/apiError';
-import { saveBlobAsDownload } from '@/utils/downloadBlob';
 import type { DownloadFeedbackOptions } from '@/utils/downloadBlob';
 import { getFilenameFromHeaders } from '@/utils/workspaceResourceCards';
 import {
+  formatWorkspaceBytes,
   joinWorkspacePath,
   normalizeWorkspaceEntries,
   normalizeWorkspaceRelativePath,
@@ -265,39 +266,17 @@ export type WorkspaceDownloadOptions = DownloadFeedbackOptions & {
   onProgress?: (loaded: number, total: number) => void;
 };
 
-// 慢速大文件由用户主动取消，不用固定超时中断请求。
-const downloadRequestConfig = (options: WorkspaceDownloadOptions) => ({
-  timeout: 0,
-  signal: options.signal,
-  onDownloadProgress: (event: AxiosProgressEvent) => {
-    options.onProgress?.(Math.max(0, Number(event.loaded) || 0), Math.max(0, Number(event.total) || 0));
-  }
-});
-
-/** 单个文件/打包目录的落盘出口：只下载，不打开、不交给本机程序。 */
-const triggerBlobDownload = (
-  blob: Blob,
-  filename: string,
-  options: DownloadFeedbackOptions = {}
-): void => {
-  saveBlobAsDownload(blob, filename, options);
-};
-
 export const downloadWorkspacePath = async (
   path: string,
   fallbackName?: string,
   options: WorkspaceDownloadOptions = {}
 ): Promise<void> => {
   const normalized = normalizeWorkspaceRelativePath(path);
-  const response = await downloadWorkspaceFile(
+  await downloadWunderWorkspaceFileNative(
     { path: normalized },
-    downloadRequestConfig(options)
+    fallbackName || normalized.split('/').pop() || 'download',
+    { signal: options.signal }
   );
-  const filename = resolveDownloadFilename(
-    response.headers,
-    fallbackName || normalized.split('/').pop() || 'download'
-  );
-  triggerBlobDownload(response.data as Blob, filename, options);
 };
 
 export const downloadWorkspaceDirectoryArchive = async (
@@ -306,15 +285,12 @@ export const downloadWorkspaceDirectoryArchive = async (
   options: WorkspaceDownloadOptions = {}
 ): Promise<void> => {
   const normalized = normalizeWorkspaceRelativePath(path);
-  const response = await downloadWorkspaceArchive(
+  const fallback = normalized ? normalized.split('/').pop() || 'workspace' : 'workspace';
+  await downloadWunderWorkspaceArchiveNative(
     { path: normalized },
-    downloadRequestConfig(options)
+    fallbackName || `${fallback}.zip`,
+    { signal: options.signal }
   );
-  const filename = resolveDownloadFilename(
-    response.headers,
-    fallbackName || `${normalized ? normalized.split('/').pop() : 'workspace'}.zip`
-  );
-  triggerBlobDownload(response.data as Blob, filename, options);
 };
 
 export const fetchWorkspacePathBlob = async (
@@ -334,7 +310,7 @@ export const fetchWorkspacePathBlob = async (
   };
 };
 
-export const uploadWorkspaceEntry = (
+export const uploadWorkspaceEntry = async (
   file: File,
   targetPath: string,
   options: {
@@ -343,28 +319,33 @@ export const uploadWorkspaceEntry = (
     onProgress?: (loaded: number, total: number) => void;
   } = {}
 ): Promise<WorkspaceActionOutcome> => {
-  const formData = new FormData();
-  formData.append('path', normalizeWorkspaceRelativePath(targetPath));
-  formData.append('files', file, file.name);
+  if (Number(file?.size) > MAX_WORKSPACE_UPLOAD_BYTES) {
+    throw new Error(
+      t('workspace.upload.tooLarge', { limit: formatWorkspaceBytes(MAX_WORKSPACE_UPLOAD_BYTES) })
+    );
+  }
+  const params: QueryParams = {
+    path: normalizeWorkspaceRelativePath(targetPath),
+    name: file.name
+  };
   const relativePath = String(options.relativePath || '').trim();
   if (relativePath) {
-    formData.append('relative_paths', relativePath);
+    params.relative_path = relativePath;
   }
-  return uploadWorkspace(formData, {
+  const response = await uploadWunderWorkspaceFileRaw(params, file, {
     signal: options.signal,
-    onUploadProgress: (event: AxiosProgressEvent) => {
+    onUploadProgress: (event) => {
       if (!options.onProgress) return;
       const total = Number(event.total) || Number(file.size) || 0;
       const loaded = Number(event.loaded) || 0;
       options.onProgress(loaded, total);
     }
-  }).then((response) => {
-    const payload = asRecord(response?.data);
-    const files = Array.isArray(payload.files) ? payload.files.map((item) => String(item || '')) : [];
-    return {
-      ok: payload.ok !== false,
-      message: String(payload.message || ''),
-      files
-    };
   });
+  const payload = asRecord(response?.data);
+  const files = Array.isArray(payload.files) ? payload.files.map((item) => String(item || '')) : [];
+  return {
+    ok: payload.ok !== false,
+    message: String(payload.message || ''),
+    files
+  };
 };

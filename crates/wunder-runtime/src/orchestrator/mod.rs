@@ -70,6 +70,9 @@ mod compaction_policy;
 mod config;
 pub mod constants;
 mod context;
+mod dive_stream;
+#[cfg(all(test, feature = "sqlite-storage"))]
+mod dive_stream_tests;
 mod empty_output_guard;
 #[cfg(all(test, feature = "sqlite-storage"))]
 mod empty_output_tests;

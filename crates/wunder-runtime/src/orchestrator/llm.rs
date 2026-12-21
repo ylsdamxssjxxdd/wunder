@@ -1,5 +1,8 @@
 use super::execute_support::normalize_terminal_final_response;
 use super::stream_timeout::StreamActivity;
+use futures::future::BoxFuture;
+
+pub(super) type DiveToolCallback<'a> = dyn FnMut(Value) -> BoxFuture<'a, Result<()>> + Send + 'a;
 use super::*;
 use crate::core::llm_speed::LlmSpeedSummary;
 use crate::services::llm::output::OutputDiagnostics;
@@ -588,6 +591,52 @@ impl Orchestrator {
         stream: bool,
         round_info: RoundInfo,
         emit_events: bool,
+        emit_quota_events: bool,
+        tools: Option<&[Value]>,
+        llm_config_override: Option<LlmModelConfig>,
+        user_question: Option<&str>,
+    ) -> Result<
+        (
+            String,
+            String,
+            TokenUsage,
+            Option<Value>,
+            LlmSpeedSummary,
+            OutputDiagnostics,
+        ),
+        OrchestratorError,
+    > {
+        self.call_llm_with_actions(
+            llm_config,
+            messages,
+            user_id,
+            is_admin,
+            emitter,
+            session_id,
+            stream,
+            round_info,
+            emit_events,
+            emit_quota_events,
+            tools,
+            llm_config_override,
+            user_question,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn call_llm_with_actions<'a>(
+        &self,
+        llm_config: &LlmModelConfig,
+        messages: &[Value],
+        user_id: &str,
+        is_admin: bool,
+        emitter: &EventEmitter,
+        session_id: &str,
+        stream: bool,
+        round_info: RoundInfo,
+        emit_events: bool,
         _emit_quota_events: bool,
         tools: Option<&[Value]>,
         llm_config_override: Option<LlmModelConfig>,
@@ -595,6 +644,7 @@ impl Orchestrator {
         // 简拼强制派生）每轮都会重新解析它；压缩改写过的历史消息不能作为来源，
         // 否则同一回合跑到中途会换一份计划，轮次数不再等于用户给的数字。
         user_question: Option<&str>,
+        early_tool_callback: Option<&'a mut DiveToolCallback<'a>>,
     ) -> Result<
         (
             String,
@@ -1249,6 +1299,8 @@ impl Orchestrator {
                 return Ok((content, reasoning, usage, tool_calls, round_speed, output));
             }
         }
+        let mut early_tool_callback = early_tool_callback;
+        let mut early_action_executed = false;
         let mut attempt = 0u32;
         let mut last_err: anyhow::Error;
         let call_started_at = Instant::now();
@@ -1297,7 +1349,25 @@ impl Orchestrator {
                     }
                 };
                 let fut = async {
-                    if tools.is_some() {
+                    if let Some(callback) = early_tool_callback.as_deref_mut() {
+                        client
+                            .stream_complete_with_callback_with_tools_and_actions(
+                                &chat_messages.messages,
+                                tools,
+                                on_delta,
+                                |payload| {
+                                    let future = callback(payload);
+                                    async move {
+                                        let result = future.await;
+                                        if result.is_ok() {
+                                            early_action_executed = true;
+                                        }
+                                        result
+                                    }
+                                },
+                            )
+                            .await
+                    } else if tools.is_some() {
                         client
                             .stream_complete_with_callback_with_tools(
                                 &chat_messages.messages,
@@ -1493,7 +1563,7 @@ impl Orchestrator {
                     }
                     let failure_kind = classify_llm_error(&err);
                     let max_attempts = resolve_llm_max_attempts(failure_kind);
-                    let should_retry = attempt < max_attempts;
+                    let should_retry = !early_action_executed && attempt < max_attempts;
                     let retry_delay = resolve_llm_retry_delay(attempt, failure_kind);
                     let http_status = err.chain().find_map(|source| {
                         source

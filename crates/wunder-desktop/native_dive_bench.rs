@@ -18,18 +18,20 @@ impl NativeDesktop {
     /// 运行与 `wunder-cli dive-bench` 相同的自测（被动观测，不移动鼠标），
     /// 报告写到用户目录的 `dive-bench/`。
     pub fn run_dive_bench(&self, frames: usize) -> Result<DiveBenchView> {
-        let config = self.runtime.block_on(self.state().config_store.get());
         let output = self.desktop.wunder_home.join("dive-bench");
         let options = wunder_server::tools::dive_bench::DiveBenchOptions {
             output: output.clone(),
             frames: frames.clamp(3, 30),
             with_pointer: false,
+            plan_steps: 0,
+            fast_samples: 0,
+            live_repeats: 0,
             cases: Vec::new(),
             expect_text: None,
         };
-        let report = self.runtime.block_on(wunder_server::tools::dive_bench::run_dive_bench(
-            &config, &options,
-        ))?;
+        let report = self.runtime.block_on(
+            wunder_server::tools::dive_bench::run_dive_bench_with_state(self.state(), &options),
+        )?;
         Ok(project_view(&report, &output))
     }
 }

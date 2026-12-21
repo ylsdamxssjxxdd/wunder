@@ -81,6 +81,17 @@ async fn send_request(
     token: Option<&str>,
     payload: Option<Value>,
 ) -> (StatusCode, Vec<u8>) {
+    let (status, _headers, bytes) = send_request_with_headers(app, method, path, token, payload).await;
+    (status, bytes)
+}
+
+async fn send_request_with_headers(
+    app: &Router,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+    payload: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(token) = token {
         builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
@@ -97,10 +108,39 @@ async fn send_request(
         .await
         .expect("send request");
     let status = response.status();
+    let headers = response.headers().clone();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("read response body");
-    (status, bytes.to_vec())
+    (status, headers, bytes.to_vec())
+}
+
+async fn send_raw_request(
+    app: &Router,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut builder = Request::builder().method(method).uri(path);
+    if let Some(token) = token {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
+    }
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body)).expect("build request"))
+        .await
+        .expect("send request");
+    let status = response.status();
+    let response_headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("read response body");
+    (status, response_headers, bytes.to_vec())
 }
 
 async fn login(context: &TestContext) -> String {
@@ -316,4 +356,182 @@ async fn cross_user_workspace_paths_return_forbidden_instead_of_auth_required() 
     let body: Value = serde_json::from_slice(&bytes).expect("error body");
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(body["error"]["code"], json!("AUTH_REQUIRED"));
+}
+
+#[tokio::test]
+async fn raw_upload_streams_file_and_ticket_download_supports_range() {
+    let context = build_context("raw_upload_user").await;
+    let token = login(&context).await;
+    let content = b"hello workspace streaming upload\n";
+
+    let (status, _headers, bytes) = send_raw_request(
+        &context.app,
+        Method::PUT,
+        "/wunder/workspace/upload?path=temp&name=hello.txt",
+        Some(&token),
+        &[("content-type", "application/octet-stream")],
+        content.to_vec(),
+    )
+    .await;
+    let body: Value = serde_json::from_slice(&bytes).expect("upload body");
+    assert_eq!(status, StatusCode::OK, "raw upload failed: {body}");
+    assert_eq!(body["ok"], json!(true));
+    assert_eq!(body["files"], json!(["temp/hello.txt"]));
+
+    // Exchange the authenticated session for a short-lived file ticket.
+    let (status, _headers, bytes) = send_request_with_headers(
+        &context.app,
+        Method::POST,
+        "/wunder/workspace/download/ticket",
+        Some(&token),
+        Some(json!({ "path": "temp/hello.txt", "archive": false })),
+    )
+    .await;
+    let ticket: Value = serde_json::from_slice(&bytes).expect("ticket body");
+    assert_eq!(status, StatusCode::OK, "ticket failed: {ticket}");
+    assert_eq!(ticket["filename"], json!("hello.txt"));
+    assert!(ticket["expires_in"].as_u64().unwrap_or(0) > 0);
+    let download_token = ticket["token"].as_str().expect("download token").to_string();
+
+    // Native browser download: no Authorization header, full response headers.
+    let download_path = format!(
+        "/wunder/workspace/download?download_token={}",
+        urlencoding(&download_token)
+    );
+    let (status, headers, bytes) =
+        send_request_with_headers(&context.app, Method::GET, &download_path, None, None).await;
+    assert_eq!(status, StatusCode::OK, "ticket download failed");
+    assert_eq!(bytes, content);
+    assert_eq!(headers.get("accept-ranges").and_then(|v| v.to_str().ok()), Some("bytes"));
+    assert_eq!(
+        headers.get("content-length").and_then(|v| v.to_str().ok()),
+        Some(content.len().to_string().as_str())
+    );
+
+    // Range request powers resumable/partial browser downloads.
+    let (status, headers, bytes) = send_raw_request(
+        &context.app,
+        Method::GET,
+        &download_path,
+        None,
+        &[("range", "bytes=0-4")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT, "range download failed");
+    assert_eq!(bytes, b"hello");
+    assert_eq!(
+        headers.get("content-range").and_then(|v| v.to_str().ok()),
+        Some(format!("bytes 0-4/{}", content.len()).as_str())
+    );
+    assert_eq!(headers.get("content-length").and_then(|v| v.to_str().ok()), Some("5"));
+
+    // Unsatisfiable range is a clean 416 with the total size.
+    let (status, headers, _bytes) = send_raw_request(
+        &context.app,
+        Method::GET,
+        &download_path,
+        None,
+        &[("range", "bytes=999-1000")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        headers.get("content-range").and_then(|v| v.to_str().ok()),
+        Some(format!("bytes */{}", content.len()).as_str())
+    );
+
+    // Invalid token is rejected without leaking the file.
+    let (status, _headers, _bytes) = send_request_with_headers(
+        &context.app,
+        Method::GET,
+        "/wunder/workspace/download?download_token=not-a-real-token",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Archive tickets are scoped to the archive endpoint and cannot download files.
+    let (status, _headers, bytes) = send_request_with_headers(
+        &context.app,
+        Method::POST,
+        "/wunder/workspace/download/ticket",
+        Some(&token),
+        Some(json!({ "path": "temp", "archive": true })),
+    )
+    .await;
+    let archive_ticket: Value = serde_json::from_slice(&bytes).expect("archive ticket body");
+    assert_eq!(status, StatusCode::OK, "archive ticket failed: {archive_ticket}");
+    let archive_token = archive_ticket["token"].as_str().expect("archive token").to_string();
+    let (status, _headers, _bytes) = send_request_with_headers(
+        &context.app,
+        Method::GET,
+        &format!("/wunder/workspace/download?download_token={}", urlencoding(&archive_token)),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, headers, bytes) = send_request_with_headers(
+        &context.app,
+        Method::GET,
+        &format!("/wunder/workspace/archive?download_token={}", urlencoding(&archive_token)),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "archive download failed");
+    assert!(bytes.starts_with(b"PK"), "archive is not a zip: {bytes:?}");
+    assert_eq!(
+        headers.get("accept-ranges").and_then(|v| v.to_str().ok()),
+        Some("none")
+    );
+    assert!(headers.get("content-length").is_some());
+}
+
+#[tokio::test]
+async fn raw_upload_enforces_auth_and_declared_size_limit() {
+    let context = build_context("raw_upload_guard_user").await;
+    let token = login(&context).await;
+
+    let (status, _headers, _bytes) = send_raw_request(
+        &context.app,
+        Method::PUT,
+        "/wunder/workspace/upload?path=&name=noauth.txt",
+        None,
+        &[("content-type", "application/octet-stream")],
+        b"denied".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Declared Content-Length beyond 1 GiB is rejected before reading the body.
+    let (status, _headers, _bytes) = send_raw_request(
+        &context.app,
+        Method::PUT,
+        "/wunder/workspace/upload?path=&name=too-big.bin",
+        Some(&token),
+        &[
+            ("content-type", "application/octet-stream"),
+            ("content-length", "1073741825"),
+        ],
+        b"x".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+fn urlencoding(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }

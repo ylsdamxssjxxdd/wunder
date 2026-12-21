@@ -124,6 +124,9 @@ mod settings;
 #[path = "native_dive_bench.rs"]
 mod dive_bench;
 pub use dive_bench::DiveBenchView;
+#[path = "native_dive_fast.rs"]
+mod dive_fast;
+pub use dive_fast::NativeDiveFastOutcome;
 #[path = "native_supplement.rs"]
 mod supplement;
 #[path = "native_update.rs"]

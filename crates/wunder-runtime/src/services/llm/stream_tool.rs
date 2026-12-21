@@ -670,6 +670,31 @@ pub(super) fn resolve_stream_tool_call_arguments(call: &StreamToolCall) -> Strin
     }
 }
 
+/// Chat Completions 增量参数已经形成完整 JSON 对象时生成一次提前调用。
+/// 快照和最终帧不参与提前执行，避免把服务端后续修订当成新动作。
+pub(super) fn stream_tool_call_from_delta(call: &StreamToolCall) -> Option<Value> {
+    let name = call.name_delta.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let raw = call.arguments_delta.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let arguments = serde_json::from_str::<Value>(raw).ok()?;
+    if !arguments.is_object() {
+        return None;
+    }
+    let mut payload = json!({
+        "type": "function",
+        "function": {"name": name, "arguments": raw},
+    });
+    if let Some(id) = call.id.as_ref().or(call.source_id.as_ref()) {
+        payload["id"] = Value::String(id.clone());
+    }
+    Some(payload)
+}
+
 pub(super) fn finalize_stream_tool_calls(acc: &[StreamToolCall]) -> Option<Value> {
     let mut output = Vec::new();
     for call in acc {
@@ -720,5 +745,46 @@ pub(super) fn finalize_stream_tool_calls(acc: &[StreamToolCall]) -> Option<Value
         None
     } else {
         Some(Value::Array(output))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn early_action_waits_for_complete_delta_json() {
+        let mut call = StreamToolCall {
+            id: Some("call_1".into()),
+            name_delta: "desktop_plan".into(),
+            arguments_delta: "{\"steps\":[".into(),
+            ..Default::default()
+        };
+        assert!(stream_tool_call_from_delta(&call).is_none());
+        call.arguments_delta.push_str("{\"action\":\"wait\"}]}");
+        let payload = stream_tool_call_from_delta(&call).expect("complete call");
+        assert_eq!(payload["id"], "call_1");
+        assert_eq!(payload["function"]["name"], "desktop_plan");
+        assert!(payload["function"]["arguments"]
+            .as_str()
+            .expect("raw arguments")
+            .contains("\"wait\""));
+    }
+
+    #[test]
+    fn early_action_ignores_snapshots_and_non_objects() {
+        let snapshot_only = StreamToolCall {
+            name_delta: "desktop_plan".into(),
+            arguments_snapshot: Some("{}".into()),
+            ..Default::default()
+        };
+        assert!(stream_tool_call_from_delta(&snapshot_only).is_none());
+        let scalar = StreamToolCall {
+            name_delta: "desktop_plan".into(),
+            arguments_delta: "[]".into(),
+            ..Default::default()
+        };
+        assert!(stream_tool_call_from_delta(&scalar).is_none());
     }
 }

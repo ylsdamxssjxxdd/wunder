@@ -1,8 +1,8 @@
 //! Dive 桌面快操的运行时工具：批量计划、界面定位与循环点击。
 //!
 //! 三个工具都建立在 `desktop_control_impl` 的截屏与原生输入之上：
-//! - `桌面计划`（`desktop_plan`）：一次模型调用执行同屏多步，批内只在
-//!   边界截一次图；逐步做轻量校验，失败、用户接管或人工输入即停。
+//! - `桌面计划`（`desktop_plan`）：一次模型调用执行同屏多步，只在首尾和
+//!   显式验证步骤抓帧；失败、取消、用户接管或人工输入即停。
 //! - `桌面定位`（`desktop_locate`）：调用可选的兼容视觉端点，按描述返回
 //!   归一化坐标与（可选）OCR 文本。
 //! - `桌面循环点击`（`desktop_watch_click`）：定位 + 点击的本地闭环，带
@@ -44,8 +44,8 @@ const WATCH_MAX_INTERVAL_MS: u64 = 5_000;
 const WATCH_MAX_IDLE_CLICKS: usize = 3;
 /// 连续相同动作且画面没有变化时的重复拦截阈值。
 const REPEAT_BLOCK_LIMIT: usize = 3;
-/// 连续指针动作之间至少留出的缓冲时间（类似 DeskDive 的 Calm 缓冲）。
-const CALM_BEFORE_POINTER_MS: u64 = 200;
+/// 连续指针动作的最小事件间隔；应用级等待由显式验证与批末观测承担。
+const CALM_BEFORE_POINTER_MS: u64 = 30;
 
 pub fn automation_tools_enabled(config: &Config) -> bool {
     dc::desktop_tools_enabled(config) && config.tools.automation.enabled
@@ -468,6 +468,17 @@ fn parse_plan_steps(args: &Value, max_steps: usize) -> Result<Vec<PlanStep>> {
     Ok(parsed)
 }
 
+fn step_needs_observation(steps: &[PlanStep], index: usize) -> bool {
+    let Some(step) = steps.get(index) else {
+        return false;
+    };
+    index + 1 == steps.len()
+        || step.requires_change
+        || step.expect_window_change
+        || step.expect_title.is_some()
+        || step.expect_text.is_some()
+}
+
 async fn execute_action(
     action: &dc::DesktopControlArgs,
     context: &ScreenContext,
@@ -553,6 +564,7 @@ struct PlanOutcome {
     failed_step: Option<usize>,
     step_results: Vec<Value>,
     observation_id: u64,
+    capture_count: usize,
 }
 
 pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
@@ -610,6 +622,7 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
         &initial_os,
     );
     let mut observation_id = initial_delta.observation_id;
+    let mut capture_count = 1usize;
     let mut executed = 0usize;
     let mut stop_reason = "completed";
     let mut failed_step = None;
@@ -619,6 +632,14 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
     let mut last_changed = true;
     let mut last_pointer_at: Option<Instant> = None;
     for (index, step) in steps.iter().enumerate() {
+        if context
+            .monitor
+            .as_ref()
+            .is_some_and(|monitor| monitor.is_cancelled(context.session_id))
+        {
+            stop_reason = "cancelled";
+            break;
+        }
         if watch.interrupted() {
             stop_reason = "user_input";
             break;
@@ -692,6 +713,29 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
         }
         watch.note_agent_action();
         executed += 1;
+        let observe_after = step_needs_observation(&steps, index);
+        if !observe_after {
+            if matches!(step.action.action, dc::DesktopAction::Wait)
+                || step.action.delay_ms > 0
+            {
+                let settle = if matches!(step.action.action, dc::DesktopAction::Wait) {
+                    step.action.delay_ms
+                } else {
+                    step.action.delay_ms.max(automation.step_settle_ms)
+                };
+                sleep(Duration::from_millis(settle.max(20))).await;
+            }
+            step_results.push(json!({
+                "index": index,
+                "action": step.action.action_raw,
+                "ok": true,
+                "observation_skipped": true,
+                "observation_id": observation_id,
+                "elapsed_ms": step_started.elapsed().as_millis() as u64,
+            }));
+            last_fingerprint = Some(fingerprint);
+            continue;
+        }
         let settle = if matches!(step.action.action, dc::DesktopAction::Wait) {
             step.action.delay_ms
         } else if step.action.delay_ms > 0 {
@@ -700,6 +744,7 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
             automation.step_settle_ms
         };
         sleep(Duration::from_millis(settle.max(20))).await;
+        capture_count += 1;
         let current = match dc::capture_screenshot(
             control.capture_timeout_ms.max(100),
             Some(screen.screen_size()),
@@ -837,6 +882,7 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
         failed_step,
         step_results,
         observation_id,
+        capture_count,
     };
     finish_with_screenshot(context, &control, "desktop_plan", outcome, started_at).await
 }
@@ -892,6 +938,7 @@ async fn finish_with_screenshot(
         "failed_step": outcome.failed_step,
         "step_results": outcome.step_results,
         "observation_id": outcome.observation_id,
+        "capture_count": outcome.capture_count,
         "elapsed_ms": elapsed_ms,
     });
     if let Some(frame) = outcome.screenshot {
@@ -1474,5 +1521,21 @@ mod tests {
         let steps = parse_plan_steps(&args, 4).expect("valid step");
         assert!(steps[0].requires_change);
         assert_eq!(steps[0].expect_text.as_deref(), Some("Saved"));
+    }
+
+    #[test]
+    fn observation_is_kept_at_batch_end_and_explicit_verification() {
+        let args = json!({"steps": [
+            {"action": "move_mouse", "bbox": [10, 20]},
+            {"action": "type_text", "text": "abc"},
+            {"action": "left_click", "bbox": [30, 40], "verify": {"requires_change": true}},
+            {"action": "press_key", "key": "ctrl+s"}
+        ]});
+        let steps = parse_plan_steps(&args, 4).expect("valid plan");
+        assert!(!step_needs_observation(&steps, 0));
+        assert!(!step_needs_observation(&steps, 1));
+        assert!(step_needs_observation(&steps, 2));
+        assert!(step_needs_observation(&steps, 3));
+        assert!(!step_needs_observation(&steps, 4));
     }
 }

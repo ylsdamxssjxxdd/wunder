@@ -27,7 +27,7 @@
         events
             .iter()
             .filter_map(|event| match event {
-                DuplexEvent::Text(text) => Some(text.clone()),
+                DuplexEvent::Text { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .collect()
@@ -285,9 +285,17 @@
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(wavs.lock().unwrap().len(), 1);
-        // The speculative text is not delivered before the utterance commits.
+        // The final committed Text is not delivered before the utterance commits;
+        // the speculative result uses a separate EarlyText event with the same id.
         let before_commit = drain_with(&mut voice, None, false, Duration::from_millis(80));
         assert!(texts(&before_commit).is_empty());
+        let early_id = before_commit
+            .iter()
+            .find_map(|event| match event {
+                DuplexEvent::EarlyText { id, text } if text == "打开设置页面" => Some(*id),
+                _ => None,
+            })
+            .expect("early result is delivered with its utterance id");
 
         // Remaining 300ms silence commits the utterance and reuses the upload.
         for _ in 0..3 {
@@ -297,6 +305,10 @@
             !texts(events).is_empty()
         });
         assert_eq!(texts(&events), vec!["打开设置页面".to_string()]);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            DuplexEvent::Text { id, .. } if *id == early_id
+        )));
         assert_eq!(wavs.lock().unwrap().len(), 1);
         assert_eq!(&wavs.lock().unwrap()[0][..4], b"RIFF");
     }

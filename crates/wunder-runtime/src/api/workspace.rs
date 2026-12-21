@@ -4,18 +4,21 @@ use crate::i18n;
 use crate::path_utils::strip_windows_verbatim_prefix;
 use crate::services::chat_media::render_metafile_preview_png;
 use crate::services::workspace::USAGE_STATS_RECENT_MAX;
+use crate::services::workspace_download_token::{
+    self, WorkspaceDownloadToken, TOKEN_KIND_ARCHIVE, TOKEN_KIND_FILE, TOKEN_TTL_S,
+};
 use crate::services::workspace_file_templates::build_workspace_file_template;
 use crate::state::AppState;
 use crate::workspace::WorkspaceEntry;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, Local};
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::io;
@@ -23,13 +26,15 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use walkdir::WalkDir;
 use zip::write::FileOptions;
 
 const MAX_WORKSPACE_UPLOAD_BYTES: usize = 1024 * 1024 * 1024;
+/// Multipart framing overhead sits on top of the 1 GiB per-file limit.
+const MAX_WORKSPACE_MULTIPART_BODY_BYTES: usize = MAX_WORKSPACE_UPLOAD_BYTES + 1024 * 1024;
 const MAX_PATH_DECODE_PASSES: usize = 3;
 const WORKSPACE_PUBLIC_PREFIX: &str = "/workspaces/";
 const DEFAULT_USAGE_RECENT_LIMIT: usize = 8;
@@ -45,8 +50,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/wunder/workspace/stats", get(workspace_stats))
         .route(
             "/wunder/workspace/upload",
-            post(workspace_upload).layer(DefaultBodyLimit::max(MAX_WORKSPACE_UPLOAD_BYTES)),
+            post(workspace_upload)
+                .put(workspace_upload_stream)
+                .layer(DefaultBodyLimit::max(MAX_WORKSPACE_MULTIPART_BODY_BYTES)),
         )
+        .route("/wunder/workspace/download/ticket", post(workspace_download_ticket))
         .route("/wunder/workspace/dir", post(workspace_dir))
         .route("/wunder/workspace/move", post(workspace_move))
         .route("/wunder/workspace/copy", post(workspace_copy))
@@ -401,7 +409,7 @@ async fn workspace_upload(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
     {
-        if length > MAX_WORKSPACE_UPLOAD_BYTES as u64 {
+        if length > MAX_WORKSPACE_MULTIPART_BODY_BYTES as u64 {
             return Err(error_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 i18n::t("workspace.error.upload_too_large"),
@@ -470,7 +478,13 @@ async fn workspace_upload(
                     ));
                 };
                 let temp_path = temp_dir_ref.join(format!("upload_{}", Uuid::new_v4().simple()));
-                save_multipart_file(field, &temp_path).await?;
+                if let Err(response) =
+                    save_multipart_file(field, &temp_path, MAX_WORKSPACE_UPLOAD_BYTES).await
+                {
+                    let _ = tokio::fs::remove_file(&temp_path).await;
+                    cleanup_temp_files(&pending_files, temp_dir.as_ref());
+                    return Err(response);
+                }
                 pending_files.push(PendingUpload {
                     temp_path,
                     filename,
@@ -594,6 +608,195 @@ async fn workspace_upload(
         files: uploaded,
     }))
 }
+
+#[derive(Debug, Deserialize)]
+struct WorkspaceUploadStreamQuery {
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    relative_path: String,
+}
+
+/// Raw-body workspace upload (cloud frontend): streams the request body
+/// straight into a hidden temp file beside the destination and renames it
+/// atomically, so a 1 GiB file never passes through multipart parsing, a
+/// browser Blob, or a second temp-filesystem copy.
+async fn workspace_upload_stream(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<WorkspaceUploadStreamQuery>,
+    request: Request,
+) -> Result<Json<WorkspaceActionResponse>, Response> {
+    let headers = request.headers().clone();
+    let resolved = resolve_user(&state, &headers, params.user_id.as_deref()).await?;
+    let user_id = resolved.user.user_id;
+    let agent_id = normalize_agent_id(params.agent_id.as_deref());
+    let workspace_id = resolve_workspace_id(&state, &user_id, agent_id);
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if declared.is_some_and(|length| length > MAX_WORKSPACE_UPLOAD_BYTES as u64) {
+        return Err(error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            i18n::t("workspace.error.upload_too_large"),
+        ));
+    }
+    let root = state
+        .workspace
+        .ensure_user_root(&workspace_id)
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let normalized_base = normalize_relative_path(&params.path);
+    let target_path = if normalized_base.is_empty() {
+        ".".to_string()
+    } else {
+        normalized_base.clone()
+    };
+    let target_dir = state
+        .workspace
+        .resolve_path(&workspace_id, &target_path)
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    if target_dir.exists() && !target_dir.is_dir() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            i18n::t("workspace.error.target_not_dir"),
+        ));
+    }
+    tokio::fs::create_dir_all(&target_dir)
+        .await
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let name = params.name.trim();
+    if name.is_empty() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            i18n::t("workspace.error.file_path_required"),
+        ));
+    }
+    let raw_path = if params.relative_path.trim().is_empty() {
+        name
+    } else {
+        params.relative_path.trim()
+    };
+    let normalized = raw_path.trim().replace('\\', "/");
+    let normalized = normalized.trim_start_matches('/');
+    if normalized.is_empty() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            i18n::t("workspace.error.file_path_required"),
+        ));
+    }
+    let joined = if normalized_base.is_empty() {
+        normalized.to_string()
+    } else {
+        format!("{normalized_base}/{normalized}")
+    };
+    let dest = state
+        .workspace
+        .resolve_path(&workspace_id, &joined)
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    if dest.exists() && dest.is_dir() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            i18n::t("workspace.error.target_not_file"),
+        ));
+    }
+    let parent = dest
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                i18n::t("workspace.error.path_required"),
+            )
+        })?;
+    tokio::fs::create_dir_all(&parent)
+        .await
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let temp_path = parent.join(format!(".wunder-upload-{}.part", Uuid::new_v4().simple()));
+    if let Err(response) = stream_upload_body(
+        request.into_body(),
+        &temp_path,
+        declared,
+        MAX_WORKSPACE_UPLOAD_BYTES as u64,
+    )
+    .await
+    {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(response);
+    }
+    if dest.exists() {
+        let _ = tokio::fs::remove_file(&dest).await;
+    }
+    if tokio::fs::rename(&temp_path, &dest).await.is_err() {
+        if let Err(err) = tokio::fs::copy(&temp_path, &dest).await {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(error_response(StatusCode::BAD_REQUEST, err.to_string()));
+        }
+        let _ = tokio::fs::remove_file(&temp_path).await;
+    }
+    let uploaded = dest
+        .strip_prefix(&root)
+        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+        .unwrap_or(joined);
+    state.workspace.refresh_workspace_tree(&workspace_id);
+    let tree_version = state.workspace.get_tree_version(&workspace_id);
+    Ok(Json(WorkspaceActionResponse {
+        ok: true,
+        message: i18n::t("message.upload_success"),
+        tree_version,
+        files: vec![uploaded],
+    }))
+}
+
+async fn stream_upload_body(
+    body: Body,
+    target: &Path,
+    declared: Option<u64>,
+    max_bytes: u64,
+) -> Result<u64, Response> {
+    let mut file = tokio::fs::File::create(target)
+        .await
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let mut stream = body.into_data_stream();
+    let mut written = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|err| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                format!("{}: {err}", i18n::t("workspace.error.upload_interrupted")),
+            )
+        })?;
+        written = written.saturating_add(chunk.len() as u64);
+        if written > max_bytes {
+            return Err(error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                i18n::t("workspace.error.upload_too_large"),
+            ));
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    }
+    file.flush()
+        .await
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    drop(file);
+    if let Some(declared) = declared {
+        if written != declared {
+            return Err(error_response(
+                StatusCode::BAD_REQUEST,
+                i18n::t("workspace.error.upload_interrupted"),
+            ));
+        }
+    }
+    Ok(written)
+}
+
 async fn workspace_dir(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1050,10 +1253,31 @@ async fn workspace_archive(
     headers: HeaderMap,
     Query(params): Query<WorkspaceArchiveQuery>,
 ) -> Result<Response, Response> {
-    let resolved = resolve_user(&state, &headers, params.user_id.as_deref()).await?;
-    let user_id = resolved.user.user_id;
-    let agent_id = normalize_agent_id(params.agent_id.as_deref());
-    let workspace_id = resolve_workspace_id(&state, &user_id, agent_id);
+    let (workspace_id, normalized, public_path) = if let Some(download_token) = params
+        .download_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let token = workspace_download_token::verify_token(download_token, TOKEN_KIND_ARCHIVE)
+            .map_err(|err| {
+                error_response(StatusCode::UNAUTHORIZED, format!("invalid token: {err}"))
+            })?;
+        let public = token.public_path.then(|| WorkspacePublicPath {
+            workspace_id: token.workspace_id.clone(),
+            relative_path: token.relative_path.clone(),
+        });
+        (token.workspace_id, token.relative_path, public)
+    } else {
+        let resolved = resolve_user(&state, &headers, params.user_id.as_deref()).await?;
+        let user_id = resolved.user.user_id;
+        let agent_id = normalize_agent_id(params.agent_id.as_deref());
+        (
+            resolve_workspace_id(&state, &user_id, agent_id),
+            normalize_relative_path(&params.path.unwrap_or_default()),
+            None,
+        )
+    };
     let root = state
         .workspace
         .ensure_user_root(&workspace_id)
@@ -1064,8 +1288,25 @@ async fn workspace_archive(
             i18n::t("workspace.error.workspace_not_found"),
         ));
     }
-    let normalized = normalize_relative_path(&params.path.unwrap_or_default());
-    let (target, base_root, filename_prefix) = if normalized.is_empty() {
+    let (target, base_root, filename_prefix) = if let Some(public_path) = public_path.as_ref() {
+        let target = resolve_public_workspace_target(&state, &workspace_id, public_path);
+        if !target.exists() {
+            return Err(error_response(
+                StatusCode::NOT_FOUND,
+                i18n::t("workspace.error.path_not_found"),
+            ));
+        }
+        let base_root = target
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.clone());
+        let filename_prefix = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("workspace")
+            .to_string();
+        (target, base_root, filename_prefix)
+    } else if normalized.is_empty() {
         (
             root.clone(),
             root.clone(),
@@ -1120,8 +1361,182 @@ async fn workspace_archive(
     let file = tokio::fs::File::open(&archive_path)
         .await
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let length = file.metadata().await.map(|meta| meta.len()).unwrap_or(0);
     let stream = TempFileStream::new(archive_path.clone(), ReaderStream::new(file));
-    Ok(stream_response(stream, &filename, "application/zip"))
+    let mut response = stream_response(stream, &filename, "application/zip");
+    let response_headers = response.headers_mut();
+    response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+    response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
+    Ok(response)
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkspaceDownloadTicketRequest {
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    archive: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct WorkspaceDownloadTicketResponse {
+    token: String,
+    expires_in: u64,
+    filename: String,
+}
+
+fn resolve_ticket_target(
+    state: &AppState,
+    workspace_id: &str,
+    relative_path: &str,
+    public_path: bool,
+) -> Result<PathBuf, Response> {
+    state
+        .workspace
+        .ensure_user_root(workspace_id)
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    if public_path {
+        let public = WorkspacePublicPath {
+            workspace_id: workspace_id.to_string(),
+            relative_path: relative_path.to_string(),
+        };
+        Ok(resolve_public_workspace_target(state, workspace_id, &public))
+    } else {
+        state
+            .workspace
+            .resolve_path(workspace_id, relative_path)
+            .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))
+    }
+}
+
+fn archive_filename(workspace_id: &str, relative_path: &str, target: &Path) -> String {
+    let prefix = if relative_path.is_empty() {
+        format!("workspace_{workspace_id}")
+    } else {
+        target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("workspace")
+            .to_string()
+    };
+    if prefix.to_lowercase().ends_with(".zip") {
+        prefix
+    } else {
+        format!("{prefix}.zip")
+    }
+}
+
+/// Exchange authenticated credentials for a short-lived, path-scoped download
+/// ticket so the browser download manager can stream the file without the
+/// page holding its bytes in memory.
+async fn workspace_download_ticket(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<WorkspaceDownloadTicketRequest>,
+) -> Result<Json<WorkspaceDownloadTicketResponse>, Response> {
+    let resolved = resolve_user(&state, &headers, request.user_id.as_deref()).await?;
+    let public_path = parse_workspace_public_path(&request.path);
+    let workspace_id = public_path
+        .as_ref()
+        .map(|path| path.workspace_id.clone())
+        .unwrap_or_else(|| {
+            resolve_workspace_id(
+                &state,
+                &resolved.user.user_id,
+                normalize_agent_id(request.agent_id.as_deref()),
+            )
+        });
+    let relative_path = public_path
+        .as_ref()
+        .map(|path| path.relative_path.clone())
+        .unwrap_or_else(|| normalize_relative_path(&request.path));
+    if !request.archive && relative_path.is_empty() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            i18n::t("workspace.error.path_required"),
+        ));
+    }
+    let target = resolve_ticket_target(
+        &state,
+        &workspace_id,
+        &relative_path,
+        public_path.is_some(),
+    )?;
+    let (kind, filename) = if request.archive {
+        if !target.exists() {
+            return Err(error_response(
+                StatusCode::NOT_FOUND,
+                i18n::t("workspace.error.path_not_found"),
+            ));
+        }
+        (
+            TOKEN_KIND_ARCHIVE,
+            archive_filename(&workspace_id, &relative_path, &target),
+        )
+    } else {
+        if !target.exists() || !target.is_file() {
+            return Err(error_response(
+                StatusCode::NOT_FOUND,
+                i18n::t("error.file_not_found"),
+            ));
+        }
+        (
+            TOKEN_KIND_FILE,
+            target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("download")
+                .to_string(),
+        )
+    };
+    let token = WorkspaceDownloadToken {
+        kind: kind.to_string(),
+        user_id: resolved.user.user_id,
+        workspace_id,
+        relative_path,
+        public_path: public_path.is_some(),
+        exp: workspace_download_token::now_s().saturating_add(TOKEN_TTL_S),
+    };
+    let signed = workspace_download_token::sign_token(&token)
+        .map_err(|err| error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    Ok(Json(WorkspaceDownloadTicketResponse {
+        token: signed,
+        expires_in: TOKEN_TTL_S,
+        filename,
+    }))
+}
+
+fn parse_single_range(header: &str, total: u64) -> Option<Result<(u64, u64), ()>> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header.trim().strip_prefix("bytes=")?.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return None;
+    }
+    let (start_text, end_text) = spec.split_once('-')?;
+    if start_text.trim().is_empty() {
+        let suffix = end_text.trim().parse::<u64>().ok()?;
+        if suffix == 0 {
+            return Some(Err(()));
+        }
+        let start = total.saturating_sub(suffix);
+        return Some(Ok((start, total - 1)));
+    }
+    let start = start_text.trim().parse::<u64>().ok()?;
+    let end = if end_text.trim().is_empty() {
+        total - 1
+    } else {
+        end_text.trim().parse::<u64>().ok()?
+    };
+    if start >= total || start > end {
+        return Some(Err(()));
+    }
+    Some(Ok((start, end.min(total - 1))))
 }
 
 async fn workspace_download(
@@ -1129,48 +1544,74 @@ async fn workspace_download(
     headers: HeaderMap,
     Query(params): Query<WorkspaceDownloadQuery>,
 ) -> Result<Response, Response> {
-    let public_path = parse_workspace_public_path(&params.path);
-    let requested_user_id = public_path
-        .as_ref()
-        .map(|path| path.workspace_id.as_str())
-        .or(params.user_id.as_deref());
-    let resolved = resolve_user(&state, &headers, requested_user_id).await?;
-    let user_id = resolved.user.user_id;
-    let agent_id = normalize_agent_id(params.agent_id.as_deref());
-    let workspace_id = public_path
-        .as_ref()
-        .map(|path| path.workspace_id.clone())
-        .unwrap_or_else(|| resolve_workspace_id(&state, &user_id, agent_id));
-    let normalized = public_path
-        .as_ref()
-        .map(|path| path.relative_path.clone())
-        .unwrap_or_else(|| normalize_relative_path(&params.path));
-    if normalized.is_empty() {
-        return Err(error_response(
-            StatusCode::BAD_REQUEST,
-            i18n::t("workspace.error.path_required"),
-        ));
-    }
-    state
-        .workspace
-        .ensure_user_root(&workspace_id)
-        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
-    // A public path already includes the cloud user's `workspace` segment;
-    // `resolve_public_workspace_target` maps it through the public root so the
-    // `workspace` level is not duplicated on the physical path.
-    let target = match public_path.as_ref() {
-        Some(public_path) => resolve_public_workspace_target(&state, &workspace_id, public_path),
-        None => state
+    let target = if let Some(download_token) = params
+        .download_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let token = workspace_download_token::verify_token(download_token, TOKEN_KIND_FILE)
+            .map_err(|err| {
+                error_response(StatusCode::UNAUTHORIZED, format!("invalid token: {err}"))
+            })?;
+        let target = resolve_ticket_target(
+            &state,
+            &token.workspace_id,
+            &token.relative_path,
+            token.public_path,
+        )?;
+        if !target.exists() || !target.is_file() {
+            return Err(error_response(
+                StatusCode::NOT_FOUND,
+                i18n::t("error.file_not_found"),
+            ));
+        }
+        target
+    } else {
+        let public_path = parse_workspace_public_path(&params.path);
+        let requested_user_id = public_path
+            .as_ref()
+            .map(|path| path.workspace_id.as_str())
+            .or(params.user_id.as_deref());
+        let resolved = resolve_user(&state, &headers, requested_user_id).await?;
+        let user_id = resolved.user.user_id;
+        let agent_id = normalize_agent_id(params.agent_id.as_deref());
+        let workspace_id = public_path
+            .as_ref()
+            .map(|path| path.workspace_id.clone())
+            .unwrap_or_else(|| resolve_workspace_id(&state, &user_id, agent_id));
+        let normalized = public_path
+            .as_ref()
+            .map(|path| path.relative_path.clone())
+            .unwrap_or_else(|| normalize_relative_path(&params.path));
+        if normalized.is_empty() {
+            return Err(error_response(
+                StatusCode::BAD_REQUEST,
+                i18n::t("workspace.error.path_required"),
+            ));
+        }
+        state
             .workspace
-            .resolve_path(&workspace_id, &normalized)
-            .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?,
+            .ensure_user_root(&workspace_id)
+            .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+        // A public path already includes the cloud user's `workspace` segment;
+        // `resolve_public_workspace_target` maps it through the public root so the
+        // `workspace` level is not duplicated on the physical path.
+        let target = match public_path.as_ref() {
+            Some(public_path) => resolve_public_workspace_target(&state, &workspace_id, public_path),
+            None => state
+                .workspace
+                .resolve_path(&workspace_id, &normalized)
+                .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?,
+        };
+        if !target.exists() || !target.is_file() {
+            return Err(error_response(
+                StatusCode::NOT_FOUND,
+                i18n::t("error.file_not_found"),
+            ));
+        }
+        target
     };
-    if !target.exists() || !target.is_file() {
-        return Err(error_response(
-            StatusCode::NOT_FOUND,
-            i18n::t("error.file_not_found"),
-        ));
-    }
     let filename = target
         .file_name()
         .and_then(|name| name.to_str())
@@ -1191,15 +1632,51 @@ async fn workspace_download(
             .unwrap_or_else(|| "preview.png".to_string());
         return Ok(bytes_response(preview, &preview_name, "image/png"));
     }
-    let file = tokio::fs::File::open(&target)
+    let total = tokio::fs::metadata(&target)
+        .await
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?
+        .len();
+    let mut file = tokio::fs::File::open(&target)
         .await
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let content_type = workspace_download_content_type(filename);
+    if let Some(range_header) = headers.get(header::RANGE).and_then(|value| value.to_str().ok()) {
+        match parse_single_range(range_header, total) {
+            Some(Ok((start, end))) => {
+                file.seek(std::io::SeekFrom::Start(start))
+                    .await
+                    .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+                let length = end - start + 1;
+                let stream = ReaderStream::new(file.take(length));
+                let mut response = stream_response(stream, filename, content_type);
+                *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+                let response_headers = response.headers_mut();
+                response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+                response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                    response_headers.insert(header::CONTENT_RANGE, value);
+                }
+                return Ok(response);
+            }
+            Some(Err(())) => {
+                let mut response = error_response(
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    i18n::t("workspace.error.path_not_found"),
+                );
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                    response.headers_mut().insert(header::CONTENT_RANGE, value);
+                }
+                return Ok(response);
+            }
+            None => {}
+        }
+    }
     let stream = ReaderStream::new(file);
-    Ok(stream_response(
-        stream,
-        filename,
-        workspace_download_content_type(filename),
-    ))
+    let mut response = stream_response(stream, filename, content_type);
+    let response_headers = response.headers_mut();
+    response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(total));
+    response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    Ok(response)
 }
 
 async fn workspace_clear(
@@ -1530,6 +2007,7 @@ fn create_temp_archive_file() -> Result<PathBuf, io::Error> {
 async fn save_multipart_file(
     mut field: axum::extract::multipart::Field<'_>,
     target: &Path,
+    max_bytes: usize,
 ) -> Result<(), Response> {
     if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent)
@@ -1539,11 +2017,19 @@ async fn save_multipart_file(
     let mut file = tokio::fs::File::create(target)
         .await
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let mut written = 0usize;
     while let Some(chunk) = field
         .chunk()
         .await
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?
     {
+        written = written.saturating_add(chunk.len());
+        if written > max_bytes {
+            return Err(error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                i18n::t("workspace.error.upload_too_large"),
+            ));
+        }
         file.write_all(&chunk)
             .await
             .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
@@ -1824,9 +2310,12 @@ struct WorkspaceDownloadQuery {
     user_id: Option<String>,
     #[serde(default)]
     agent_id: Option<String>,
+    #[serde(default)]
     path: String,
     #[serde(default)]
     preview: Option<String>,
+    #[serde(default)]
+    download_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1837,6 +2326,8 @@ struct WorkspaceArchiveQuery {
     agent_id: Option<String>,
     #[serde(default)]
     path: Option<String>,
+    #[serde(default)]
+    download_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2086,8 +2577,8 @@ fn default_search_limit() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_relative_path, parse_workspace_public_path, workspace_download_content_type,
-        WorkspacePublicPath,
+        normalize_relative_path, parse_single_range, parse_workspace_public_path,
+        workspace_download_content_type, WorkspacePublicPath,
     };
 
     #[test]
@@ -2137,6 +2628,18 @@ mod tests {
             parse_workspace_public_path("/workspaces/admin__c__1/%2e%2e/secret.png"),
             None
         );
+    }
+
+    #[test]
+    fn parse_single_range_handles_bounds_and_suffixes() {
+        assert_eq!(parse_single_range("bytes=0-99", 1000), Some(Ok((0, 99))));
+        assert_eq!(parse_single_range("bytes=100-", 1000), Some(Ok((100, 999))));
+        assert_eq!(parse_single_range("bytes=-10", 1000), Some(Ok((990, 999))));
+        assert_eq!(parse_single_range("bytes=0-9999", 1000), Some(Ok((0, 999))));
+        assert_eq!(parse_single_range("bytes=1000-", 1000), Some(Err(())));
+        assert_eq!(parse_single_range("bytes=5-1", 1000), Some(Err(())));
+        assert_eq!(parse_single_range("bytes=0-1,5-6", 1000), None);
+        assert_eq!(parse_single_range("bytes=0-", 0), None);
     }
 
     #[test]

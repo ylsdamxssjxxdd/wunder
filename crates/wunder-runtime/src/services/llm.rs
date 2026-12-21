@@ -10,7 +10,7 @@ use futures::StreamExt;
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -83,7 +83,7 @@ use response::{
 use stream_tool::merge_stream_delta_field;
 use stream_tool::{
     finalize_stream_tool_calls, merge_stream_tool_call_item, resolve_stream_tool_call_arguments,
-    resolve_stream_tool_call_name, update_responses_custom_tool_input,
+    resolve_stream_tool_call_name, stream_tool_call_from_delta, update_responses_custom_tool_input,
     update_responses_tool_call_arguments, update_responses_tool_call_from_item,
     update_stream_tool_calls_delta, update_stream_tool_calls_snapshot,
     upsert_normalized_tool_calls, StreamToolCall, StreamToolFieldMode,
@@ -1624,19 +1624,40 @@ impl LlmClient {
         F: FnMut(String, String) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
-        self.stream_complete_with_callback_inner(messages, tools, on_delta)
+        let mut on_action = |_call: Value| std::future::ready(Ok(()));
+        self.stream_complete_with_callback_inner(messages, tools, on_delta, &mut on_action)
             .await
     }
 
-    async fn stream_complete_with_callback_inner<F, Fut>(
+    pub async fn stream_complete_with_callback_with_tools_and_actions<F, Fut, G, GFut>(
         &self,
         messages: &[ChatMessage],
         tools: Option<&[Value]>,
-        mut on_delta: F,
+        on_delta: F,
+        mut on_action: G,
     ) -> Result<LlmResponse>
     where
         F: FnMut(String, String) -> Fut,
         Fut: Future<Output = Result<()>>,
+        G: FnMut(Value) -> GFut,
+        GFut: Future<Output = Result<()>>,
+    {
+        self.stream_complete_with_callback_inner(messages, tools, on_delta, &mut on_action)
+            .await
+    }
+
+    async fn stream_complete_with_callback_inner<F, Fut, G, GFut>(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&[Value]>,
+        mut on_delta: F,
+        on_action: &mut G,
+    ) -> Result<LlmResponse>
+    where
+        F: FnMut(String, String) -> Fut,
+        Fut: Future<Output = Result<()>>,
+        G: FnMut(Value) -> GFut,
+        GFut: Future<Output = Result<()>>,
     {
         // 首次尝试携带用户设置的思考预算：触顶即断流（连接关闭，提供方随之
         // 停止生成），随后按提供方协议重发一次，让模型直接产出正文或保留可回传的
@@ -1647,6 +1668,7 @@ impl LlmClient {
                 messages,
                 tools,
                 &mut on_delta,
+                on_action,
                 budget_tokens,
                 true,
             )
@@ -1697,6 +1719,7 @@ impl LlmClient {
                 messages,
                 tools,
                 &mut on_delta,
+                on_action,
                 resend_budget,
                 false,
             )
@@ -1728,6 +1751,7 @@ impl LlmClient {
                         messages,
                         tools,
                         &mut on_delta,
+                        on_action,
                         budget_tokens,
                         false,
                     )
@@ -1750,17 +1774,20 @@ impl LlmClient {
     /// 单次流式尝试：建立连接并读取 SSE 直到完成；思考预算触顶时主动断流。
     /// `abort_on_budget` 为 false 时超限增量仅在本地遮蔽（思考恢复与降级
     /// 路径使用），保证不会二次触发断流。
-    async fn stream_attempt<F, Fut>(
+    async fn stream_attempt<F, Fut, G, GFut>(
         &self,
         messages: &[ChatMessage],
         tools: Option<&[Value]>,
         on_delta: &mut F,
+        on_action: &mut G,
         budget_tokens: Option<u32>,
         abort_on_budget: bool,
     ) -> Result<StreamAttempt>
     where
         F: FnMut(String, String) -> Fut,
         Fut: Future<Output = Result<()>>,
+        G: FnMut(Value) -> GFut,
+        GFut: Future<Output = Result<()>>,
     {
         let prepared_messages = self.prepare_provider_images(messages).await;
         let mut include_usage = self.config.stream_include_usage.unwrap_or(true);
@@ -1791,6 +1818,7 @@ impl LlmClient {
                         messages,
                         tools,
                         on_delta,
+                        on_action,
                         budget_tokens,
                         abort_on_budget,
                     ))
@@ -1804,6 +1832,7 @@ impl LlmClient {
                                 messages,
                                 tools,
                                 on_delta,
+                                on_action,
                                 budget_tokens,
                                 abort_on_budget,
                             ),
@@ -1820,6 +1849,7 @@ impl LlmClient {
                         messages,
                         tools,
                         on_delta,
+                        on_action,
                         budget_tokens,
                         abort_on_budget,
                     ))
@@ -1901,6 +1931,7 @@ impl LlmClient {
             let mut reasoning_combined = String::new();
             let mut usage: Option<TokenUsage> = None;
             let mut tool_calls_accumulator: Vec<StreamToolCall> = Vec::new();
+            let mut streamed_actions = HashSet::new();
             let mut final_response_preview = StreamOutputState::default();
             let mut saw_done = false;
             'read: while let Some(item) = stream.next().await {
@@ -1908,7 +1939,7 @@ impl LlmClient {
                 decoder.push(&bytes, &mut buffer)?;
 
                 while let Some(event_block) = take_next_sse_event(&mut buffer, &mut sse_cursor) {
-                    if process_sse_event_block_with_preview(
+                    let event_done = process_sse_event_block_with_preview(
                         event_block.as_str(),
                         &mut combined,
                         &mut reasoning_combined,
@@ -1917,8 +1948,14 @@ impl LlmClient {
                         &mut final_response_preview,
                         &mut on_budget_delta,
                     )
-                    .await?
-                    {
+                    .await?;
+                    emit_stream_tool_actions(
+                        &tool_calls_accumulator,
+                        &mut streamed_actions,
+                        on_action,
+                    )
+                    .await?;
+                    if event_done {
                         saw_done = true;
                         break;
                     }
@@ -1948,7 +1985,7 @@ impl LlmClient {
                 let Some(event_block) = take_next_sse_event(&mut buffer, &mut sse_cursor) else {
                     break;
                 };
-                if process_sse_event_block_with_preview(
+                let event_done = process_sse_event_block_with_preview(
                     event_block.as_str(),
                     &mut combined,
                     &mut reasoning_combined,
@@ -1957,8 +1994,14 @@ impl LlmClient {
                     &mut final_response_preview,
                     &mut on_budget_delta,
                 )
-                .await?
-                {
+                .await?;
+                emit_stream_tool_actions(
+                    &tool_calls_accumulator,
+                    &mut streamed_actions,
+                    on_action,
+                )
+                .await?;
+                if event_done {
                     saw_done = true;
                     break;
                 }
@@ -1971,7 +2014,7 @@ impl LlmClient {
             }
 
             let remaining = buffer[sse_cursor..].trim();
-            if !saw_done
+            let remaining_done = !saw_done
                 && !remaining.is_empty()
                 && process_sse_event_block_with_preview(
                     remaining,
@@ -1982,8 +2025,16 @@ impl LlmClient {
                     &mut final_response_preview,
                     &mut on_budget_delta,
                 )
-                .await?
-            {
+                .await?;
+            if !remaining.is_empty() {
+                emit_stream_tool_actions(
+                    &tool_calls_accumulator,
+                    &mut streamed_actions,
+                    on_action,
+                )
+                .await?;
+            }
+            if remaining_done {
                 saw_done = true;
             }
 
@@ -2553,6 +2604,28 @@ fn take_next_sse_event(buffer: &mut String, cursor: &mut usize) -> Option<String
         *cursor = 0;
     }
     Some(event)
+}
+
+async fn emit_stream_tool_actions<G, GFut>(
+    calls: &[StreamToolCall],
+    emitted: &mut HashSet<usize>,
+    on_action: &mut G,
+) -> Result<()>
+where
+    G: FnMut(Value) -> GFut,
+    GFut: Future<Output = Result<()>>,
+{
+    for (index, call) in calls.iter().enumerate() {
+        if emitted.contains(&index) {
+            continue;
+        }
+        let Some(payload) = stream_tool_call_from_delta(call) else {
+            continue;
+        };
+        on_action(payload).await?;
+        emitted.insert(index);
+    }
+    Ok(())
 }
 
 async fn process_sse_event_block_with_preview<F, Fut>(
@@ -7296,5 +7369,36 @@ mod tests {
         assert_eq!(usage.input, 20);
         assert_eq!(usage.output, 10);
         assert_eq!(usage.total, 34);
+    }
+}
+
+
+#[cfg(test)]
+mod stream_action_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn completed_delta_is_emitted_only_once_per_tool_index() {
+        let calls = vec![StreamToolCall {
+            id: Some("call_once".into()),
+            name_delta: "desktop_plan".into(),
+            arguments_delta: "{\"steps\":[]}".into(),
+            ..Default::default()
+        }];
+        let seen = Arc::new(std::sync::Mutex::new(0usize));
+        let seen_callback = seen.clone();
+        let mut on_action = move |_payload| {
+            *seen_callback.lock().unwrap() += 1;
+            std::future::ready(Ok(()))
+        };
+        let mut emitted = HashSet::new();
+        emit_stream_tool_actions(&calls, &mut emitted, &mut on_action)
+            .await
+            .expect("first complete delta");
+        emit_stream_tool_actions(&calls, &mut emitted, &mut on_action)
+            .await
+            .expect("duplicate delta is a no-op");
+        assert_eq!(*seen.lock().unwrap(), 1);
+        assert_eq!(emitted.len(), 1);
     }
 }

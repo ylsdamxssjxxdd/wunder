@@ -2,9 +2,10 @@
 //!
 //! 任务执行与语音播报期间照常采集；检测到用户开口时立即发出 `SpeechOnset`
 //! （上层据此停止播报、让麦克风听清人声，正在执行的任务继续），静音 250ms
-//! 时提前发起一次试探转写（Early），若用户继续说话则撤回该结果（Retract），
-//! 静音 600ms 确认句子结束后才提交（Commit），提交时复用已完成的试探结果
-//! 或仍在进行的请求，避免重复上传。回声门控与 DeskDive 的 `EchoGate` 一致。
+//! 时提前发起一次试探转写（Early），结果携带 utterance ID 供白名单快动作
+//! 使用；若用户继续说话则撤回（Retract）。静音 600ms 确认句子结束后才提交
+//! （Commit），提交复用试探结果并保留同一 ID，便于去重。回声门控与 DeskDive
+//! 的 `EchoGate` 一致。
 //!
 //! 采集与 VAD 在独立后台线程按 20ms 分片推进，不依赖 UI 定时器，也不阻塞
 //! 麦克风读取；转写请求交给固定数量工作线程和有界队列（容量 8），不再为
@@ -59,7 +60,8 @@ const DEVICE_WARMUP_SAMPLES: usize = SAMPLE_RATE as usize * 200 / 1000;
 #[derive(Debug)]
 pub enum DuplexEvent {
     SpeechOnset,
-    Text(String),
+    EarlyText { id: u64, text: String },
+    Text { id: u64, text: String },
     Error(String),
 }
 
@@ -678,11 +680,19 @@ impl VoiceRuntime {
         self.flush_pending(events);
     }
 
-    fn handle_result(&mut self, result: JobResult) {
+    fn handle_result(&mut self, result: JobResult, events: &mut Vec<DuplexEvent>) {
         if let Some(active) = self.active.as_mut() {
             if active.id == result.id && matches!(active.state, SpecState::Pending) {
                 active.state = match result.result {
-                    Ok(text) => SpecState::Ready(text),
+                    Ok(text) => {
+                        if !text.trim().is_empty() {
+                            events.push(DuplexEvent::EarlyText {
+                                id: result.id,
+                                text: text.clone(),
+                            });
+                        }
+                        SpecState::Ready(text)
+                    }
                     Err(_) => SpecState::Failed,
                 };
                 return;
@@ -722,7 +732,9 @@ impl VoiceRuntime {
                 .remove(&id)
                 .expect("first_key_value returned this id");
             match entry.ready.expect("checked ready above") {
-                Ok(text) if !text.trim().is_empty() => events.push(DuplexEvent::Text(text)),
+                Ok(text) if !text.trim().is_empty() => {
+                    events.push(DuplexEvent::Text { id, text })
+                }
                 Ok(_) => {}
                 Err(error) => events.push(DuplexEvent::Error(error)),
             }
@@ -734,7 +746,7 @@ impl VoiceRuntime {
         while !shared.shutdown.load(Ordering::Acquire) && self.stream.is_alive() {
             let mut events = Vec::new();
             while let Some(result) = self.pool.try_result() {
-                self.handle_result(result);
+                self.handle_result(result, &mut events);
             }
             self.flush_pending(&mut events);
 
@@ -797,7 +809,7 @@ impl VoiceRuntime {
             }
 
             while let Some(result) = self.pool.try_result() {
-                self.handle_result(result);
+                self.handle_result(result, &mut events);
             }
             self.flush_pending(&mut events);
             for event in events {

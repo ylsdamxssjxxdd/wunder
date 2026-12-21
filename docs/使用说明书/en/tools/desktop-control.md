@@ -1,7 +1,7 @@
 ---
 title: Desktop Control
 summary: Operate the real screen on local wunder Desktop and wunder CLI: mouse, keyboard, scrolling, dragging and screenshot observation, normalized coordinates, settling, result checks and common failures.
-updated_at: 2026-12-15
+updated_at: 2026-12-21
 ---
 
 # Desktop Control
@@ -32,7 +32,7 @@ The 17 actions are left click, left double click, right click, middle click, lef
 - `wait` and `press_key` need no coordinates. `wait` takes `delay_ms` from 0 to 30000 (larger values are clamped to 30000) and captures after waiting.
 - `type_text` may omit coordinates: without them it types into the currently focused control without clicking again; with coordinates it first moves the pointer there and clicks. Newlines in `text` are sent as Enter, tabs as Tab, and CRLF counts as one Enter. Non-ASCII text such as Chinese and emoji does not depend on an input method, but if the target app is in a Chinese IME composition state, keystrokes enter pre-edit first and you must switch it to English first.
 - `press_key` takes `key`, such as `ctrl+c`, `enter` or `f5`.
-- Scrolling uses `scroll_steps` (at least 1); dragging uses a target box `to_bbox` and optional movement duration `duration_ms`.
+- Scrolling uses `scroll_steps` (at least 1) and may omit coordinates to scroll at the current pointer; dragging uses a target box `to_bbox` and optional movement duration `duration_ms`.
 - Each action accepts only its own fields; extra or cross-action fields are rejected.
 
 ## After-action confirmation
