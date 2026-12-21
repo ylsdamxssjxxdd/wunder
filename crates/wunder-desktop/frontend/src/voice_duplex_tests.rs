@@ -244,6 +244,25 @@ fn wait_with(
 }
 
 #[test]
+fn capture_error_is_delivered_when_capture_has_already_stopped() {
+    let (tx, rx) = channel();
+    tx.send(Err("test capture failure".to_string())).unwrap();
+    let capture = Capture::Channel {
+        rx,
+        stop: Arc::new(AtomicBool::new(true)),
+    };
+    let mut voice = DuplexVoice::spawn(capture, Arc::new(|_| Ok(String::new())));
+    let events = wait_with(&mut voice, None, false, Duration::from_secs(1), |events| {
+        events.iter().any(|event| {
+            matches!(event, DuplexEvent::Error(error) if error == "test capture failure")
+        })
+    });
+    assert!(events.iter().any(|event| {
+        matches!(event, DuplexEvent::Error(error) if error == "test capture failure")
+    }));
+}
+
+#[test]
 fn early_speculation_is_reused_and_committed_after_silence() {
     let wavs = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let wavs_worker = Arc::clone(&wavs);

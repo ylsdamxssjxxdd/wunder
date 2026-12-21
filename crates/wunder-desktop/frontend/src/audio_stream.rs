@@ -15,36 +15,44 @@ pub struct PcmStream {
     handle: Option<JoinHandle<()>>,
 }
 
+type CaptureWorker = Box<
+    dyn FnOnce(Arc<AtomicBool>, SyncSender<Result<Vec<i16>, String>>) -> Result<(), String>
+        + Send
+        + 'static,
+>;
+
 impl PcmStream {
-    pub fn start() -> Result<Self, String> {
+    pub fn start() -> Self {
+        Self::spawn(Box::new(|stop, tx| {
+            #[cfg(windows)]
+            {
+                capture_windows(stop, tx)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                capture_linux(stop, tx)
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            {
+                let _ = (stop, tx);
+                Err("当前平台暂不支持持续录音".to_string())
+            }
+        }))
+    }
+
+    fn spawn(worker: CaptureWorker) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = sync_channel::<Result<Vec<i16>, String>>(16);
-        let (ready_tx, ready_rx) = sync_channel::<Result<(), String>>(1);
         let stop_worker = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
-            #[cfg(windows)]
-            let result = capture_windows(stop_worker, tx, ready_tx);
-            #[cfg(target_os = "linux")]
-            let result = capture_linux(stop_worker, tx, ready_tx);
-            #[cfg(not(any(windows, target_os = "linux")))]
-            let result: Result<(), String> = {
-                let _ = tx;
-                let _ = ready_tx.send(Err("当前平台暂不支持持续录音".to_string()));
-                Ok(())
-            };
-            let _ = result;
-        });
-        match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
-                stop,
-                rx,
-                handle: Some(handle),
-            }),
-            Ok(Err(error)) => {
-                let _ = handle.join();
-                Err(error)
+            if let Err(error) = worker(stop_worker, tx.clone()) {
+                let _ = tx.try_send(Err(error));
             }
-            Err(_) => Err("麦克风线程异常退出".to_string()),
+        });
+        Self {
+            stop,
+            rx,
+            handle: Some(handle),
         }
     }
 
@@ -81,7 +89,6 @@ impl Drop for PcmStream {
 fn capture_windows(
     stop: Arc<AtomicBool>,
     tx: SyncSender<Result<Vec<i16>, String>>,
-    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
     use std::ptr::null_mut;
     use std::time::{Duration, Instant};
@@ -113,8 +120,7 @@ fn capture_windows(
     };
     let event = unsafe { CreateEventW(null_mut(), 0, 0, std::ptr::null()) };
     if event == 0 {
-        let _ = ready.send(Err("无法创建录音同步事件".to_string()));
-        return Ok(());
+        return Err("无法创建录音同步事件".to_string());
     }
     let mut wave: isize = 0;
     let open = unsafe {
@@ -129,8 +135,7 @@ fn capture_windows(
     };
     if open != MMSYSERR_NOERROR {
         unsafe { CloseHandle(event) };
-        let _ = ready.send(Err(format!("无法打开麦克风（WinMM 错误 {open}）")));
-        return Ok(());
+        return Err(format!("无法打开麦克风（WinMM 错误 {open}）"));
     }
     let mut buffers: Vec<Vec<u8>> = (0..BUFFER_COUNT).map(|_| vec![0u8; BUFFER_BYTES]).collect();
     let mut headers: Vec<WAVEHDR> = buffers
@@ -161,8 +166,7 @@ fn capture_windows(
         let result = unsafe { waveInPrepareHeader(wave, &mut headers[index], header_size) };
         if result != MMSYSERR_NOERROR {
             cleanup(wave, event, &mut headers, prepared);
-            let _ = ready.send(Err(format!("准备录音缓冲区失败（WinMM 错误 {result}）")));
-            return Ok(());
+            return Err(format!("准备录音缓冲区失败（WinMM 错误 {result}）"));
         }
         prepared += 1;
     }
@@ -170,17 +174,14 @@ fn capture_windows(
         let result = unsafe { waveInAddBuffer(wave, &mut headers[index], header_size) };
         if result != MMSYSERR_NOERROR {
             cleanup(wave, event, &mut headers, prepared);
-            let _ = ready.send(Err(format!("提交录音缓冲区失败（WinMM 错误 {result}）")));
-            return Ok(());
+            return Err(format!("提交录音缓冲区失败（WinMM 错误 {result}）"));
         }
     }
     let started = unsafe { waveInStart(wave) };
     if started != MMSYSERR_NOERROR {
         cleanup(wave, event, &mut headers, prepared);
-        let _ = ready.send(Err(format!("启动麦克风失败（WinMM 错误 {started}）")));
-        return Ok(());
+        return Err(format!("启动麦克风失败（WinMM 错误 {started}）"));
     }
-    let _ = ready.send(Ok(()));
     let mut order: std::collections::VecDeque<usize> = (0..BUFFER_COUNT).collect();
     let mut last_chunk = Instant::now();
     let mut disconnected = false;
@@ -215,9 +216,8 @@ fn capture_windows(
                 if unsafe { waveInAddBuffer(wave, &mut headers[index], header_size) }
                     != MMSYSERR_NOERROR
                 {
-                    let _ = tx.try_send(Err("重新提交录音缓冲区失败".to_string()));
-                    disconnected = true;
-                    break;
+                    cleanup(wave, event, &mut headers, prepared);
+                    return Err("重新提交录音缓冲区失败".to_string());
                 }
                 order.push_back(index);
             }
@@ -234,7 +234,6 @@ fn capture_windows(
 fn capture_linux(
     stop: Arc<AtomicBool>,
     tx: SyncSender<Result<Vec<i16>, String>>,
-    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
     use std::ffi::CString;
     use std::os::raw::{c_int, c_uint, c_void};
@@ -244,6 +243,7 @@ fn capture_linux(
     type SndPcmUFrames = usize;
     type SndPcmSFrames = isize;
     const STREAM_CAPTURE: c_int = 1;
+    const NONBLOCK: c_int = 1;
     const ACCESS_INTERLEAVED: c_int = 3;
     const FORMAT_S16_LE: c_int = 2;
     #[link(name = "asound")]
@@ -279,7 +279,8 @@ fn capture_linux(
             continue;
         };
         let mut handle = std::ptr::null_mut();
-        let result = unsafe { snd_pcm_open(&mut handle, name.as_ptr().cast(), STREAM_CAPTURE, 0) };
+        let result =
+            unsafe { snd_pcm_open(&mut handle, name.as_ptr().cast(), STREAM_CAPTURE, NONBLOCK) };
         if result < 0 || handle.is_null() {
             last_error = result;
             continue;
@@ -304,19 +305,21 @@ fn capture_linux(
         break;
     }
     let Some(handle) = opened else {
-        let _ = ready.send(Err(format!("无法打开 ALSA 麦克风（错误 {last_error}）")));
-        return Ok(());
+        return Err(format!("无法打开 ALSA 麦克风（错误 {last_error}）"));
     };
-    let _ = ready.send(Ok(()));
     let mut frames = vec![0i16; 320]; // 20ms
     while !stop.load(Ordering::Acquire) {
         let read =
             unsafe { snd_pcm_readi(handle, frames.as_mut_ptr() as *mut c_void, frames.len()) };
         if read < 0 {
+            if read as c_int == -libc::EAGAIN {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
             let recovered = unsafe { snd_pcm_recover(handle, read as c_int, 1) };
             if recovered < 0 {
-                let _ = tx.try_send(Err(format!("ALSA 录音读取失败（错误 {recovered}）")));
-                break;
+                unsafe { snd_pcm_close(handle) };
+                return Err(format!("ALSA 录音读取失败（错误 {recovered}）"));
             }
             continue;
         }
@@ -333,9 +336,25 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn start_returns_before_capture_initialization_finishes() {
+        let started = Instant::now();
+        let mut stream = PcmStream::spawn(Box::new(|_, _| {
+            std::thread::sleep(Duration::from_millis(600));
+            Err("test capture failure".to_string())
+        }));
+        assert!(started.elapsed() < Duration::from_millis(400));
+        let error = stream
+            .recv_timeout(Duration::from_secs(2))
+            .expect("capture error event")
+            .expect_err("capture failure is delivered");
+        assert_eq!(error, "test capture failure");
+        stream.stop();
+    }
+
+    #[test]
     #[ignore = "requires a real capture device"]
     fn live_capture_delivers_pcm_chunks() {
-        let mut stream = PcmStream::start().expect("open capture device");
+        let mut stream = PcmStream::start();
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut captured = None;
         while Instant::now() < deadline {

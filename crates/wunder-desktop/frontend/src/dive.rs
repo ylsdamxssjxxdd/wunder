@@ -612,10 +612,33 @@ fn refresh_hotkey(app: &MainWindow, state: &Rc<RefCell<State>>, automation: &Aut
         Ok(handle) => {
             state.borrow_mut().hotkey = Some(handle);
             state.borrow_mut().hotkey_name = desired;
-            app.set_automation_status("已就绪，按热键唤出输入条".into());
+            app.set_automation_status("正在注册全局热键…".into());
         }
         Err(error) => {
             app.set_automation_status(format!("全局热键不可用：{error}").into());
+        }
+    }
+}
+
+fn poll_hotkey(state: &Rc<RefCell<State>>) {
+    let result = state
+        .borrow_mut()
+        .hotkey
+        .as_mut()
+        .and_then(crate::global_hotkey::HotkeyHandle::poll_ready);
+    let Some(result) = result else { return };
+    let main = state.borrow().main.upgrade();
+    match result {
+        Ok(()) => {
+            if let Some(app) = main {
+                app.set_automation_status("已就绪，按热键唤出输入条".into());
+            }
+        }
+        Err(error) => {
+            state.borrow_mut().hotkey = None;
+            if let Some(app) = main {
+                app.set_automation_status(format!("全局热键不可用：{error}").into());
+            }
         }
     }
 }
@@ -2744,6 +2767,7 @@ fn update_listening_indicator(bar: &DiveBar, state: &Rc<RefCell<State>>) {
 }
 
 fn tick(state: &Rc<RefCell<State>>) {
+    poll_hotkey(state);
     let bar = state.borrow().bar.as_ref().map(|bar| bar.clone_strong());
     let Some(bar) = bar else { return };
     tick_tts(&bar, state);

@@ -6,6 +6,7 @@
 //! the Slint event loop (the Dive controller does this via `Weak` upgrade).
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 /// Parse a hotkey such as `Ctrl+Shift+Space`.
@@ -144,6 +145,22 @@ fn parse(raw: &str) -> Result<Hotkey, String> {
 /// grab on a best-effort basis.
 pub struct HotkeyHandle {
     stop: Arc<AtomicBool>,
+    ready: Option<Receiver<Result<(), String>>>,
+}
+
+impl HotkeyHandle {
+    pub fn poll_ready(&mut self) -> Option<Result<(), String>> {
+        let receiver = self.ready.as_ref()?;
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("hotkey thread exited before registering".to_string())
+            }
+        };
+        self.ready = None;
+        Some(result)
+    }
 }
 
 impl Drop for HotkeyHandle {
@@ -159,8 +176,11 @@ pub fn register(
     let parsed = parse(raw)?;
     let stop = Arc::new(AtomicBool::new(false));
     let handler: Arc<dyn Fn() + Send + Sync> = Arc::new(handler);
-    platform::spawn(parsed, stop.clone(), handler)?;
-    Ok(HotkeyHandle { stop })
+    let ready = platform::spawn(parsed, stop.clone(), handler)?;
+    Ok(HotkeyHandle {
+        stop,
+        ready: Some(ready),
+    })
 }
 
 #[cfg(windows)]
@@ -173,7 +193,7 @@ mod platform {
         hotkey: Hotkey,
         stop: Arc<AtomicBool>,
         handler: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<(), String> {
+    ) -> Result<std::sync::mpsc::Receiver<Result<(), String>>, String> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::Builder::new()
             .name("wunder-hotkey".into())
@@ -224,9 +244,7 @@ mod platform {
                 unsafe { UnregisterHotKey(0, ID) };
             })
             .map_err(|error| error.to_string())?;
-        ready_rx
-            .recv()
-            .map_err(|_| "hotkey thread exited before registering".to_string())?
+        Ok(ready_rx)
     }
 
     fn key_to_vk(key: KeyCode) -> u32 {
@@ -257,7 +275,7 @@ mod platform {
         hotkey: Hotkey,
         stop: Arc<AtomicBool>,
         handler: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<(), String> {
+    ) -> Result<std::sync::mpsc::Receiver<Result<(), String>>, String> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::Builder::new()
             .name("wunder-hotkey".into())
@@ -337,9 +355,7 @@ mod platform {
                 }
             })
             .map_err(|error| error.to_string())?;
-        ready_rx
-            .recv()
-            .map_err(|_| "hotkey thread exited before registering".to_string())?
+        Ok(ready_rx)
     }
 
     fn key_to_keysym(key: KeyCode) -> u64 {
@@ -371,14 +387,16 @@ mod platform {
         _hotkey: Hotkey,
         _stop: Arc<AtomicBool>,
         _handler: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<(), String> {
+    ) -> Result<std::sync::mpsc::Receiver<Result<(), String>>, String> {
         Err("global hotkeys are not supported on this platform".to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize, parse, KeyCode};
+    use super::{normalize, parse, HotkeyHandle, KeyCode};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
 
     #[test]
     fn normalizes_common_spellings() {
@@ -401,5 +419,29 @@ mod tests {
         assert_eq!(hotkey.key, KeyCode::Function(12));
         assert!(hotkey.ctrl && !hotkey.shift);
         assert_eq!(parse("Shift+7").unwrap().key, KeyCode::Char(b'7'));
+    }
+
+    #[test]
+    fn registration_result_is_polled_without_waiting() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut handle = HotkeyHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            ready: Some(rx),
+        };
+        assert!(handle.poll_ready().is_none());
+        tx.send(Ok(())).unwrap();
+        assert_eq!(handle.poll_ready(), Some(Ok(())));
+        assert!(handle.poll_ready().is_none());
+    }
+
+    #[test]
+    fn disconnected_registration_reports_an_error() {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        drop(tx);
+        let mut handle = HotkeyHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            ready: Some(rx),
+        };
+        assert!(handle.poll_ready().is_some_and(|result| result.is_err()));
     }
 }

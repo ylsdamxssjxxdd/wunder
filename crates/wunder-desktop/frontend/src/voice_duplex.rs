@@ -770,7 +770,10 @@ impl VoiceRuntime {
 
     fn run(mut self) {
         let shared = Arc::clone(&self.shared);
-        while !shared.shutdown.load(Ordering::Acquire) && self.stream.is_alive() {
+        loop {
+            if shared.shutdown.load(Ordering::Acquire) {
+                break;
+            }
             let mut events = Vec::new();
             while let Some(result) = self.pool.try_result() {
                 self.handle_result(result, &mut events);
@@ -841,6 +844,9 @@ impl VoiceRuntime {
             for event in events {
                 shared.push_event(event);
             }
+            if !self.stream.is_alive() {
+                break;
+            }
         }
         self.stream.stop();
         shared.alive.store(false, Ordering::Release);
@@ -860,7 +866,7 @@ pub struct DuplexVoice {
 
 impl DuplexVoice {
     pub fn start(api: Arc<NativeDesktop>) -> Result<Self, String> {
-        let stream = Capture::Stream(PcmStream::start()?);
+        let stream = Capture::Stream(PcmStream::start());
         let transcribe: Transcriber = Arc::new(move |wav| {
             api.transcribe_audio("wunder-voice.wav".to_string(), "audio/wav".to_string(), wav)
                 .map_err(|error| error.to_string())
