@@ -222,10 +222,6 @@ mod platform {
         let Ok(hud) = created else {
             return false;
         };
-        let _ = hud.window().with_winit_window(|native| {
-            let _ = native.set_cursor_hittest(false);
-            true
-        });
         let ripple_started: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
         let marks_deadline: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
         let marks: Rc<RefCell<Vec<HudMark>>> = Rc::new(RefCell::new(Vec::new()));
@@ -459,13 +455,16 @@ mod platform {
                     )));
                     window.set_size(PhysicalSize::new(size.width, size.height));
                 }
-                let _ = native.set_cursor_hittest(false);
-                native.set_visible(true);
                 true
             })
             .unwrap_or(false);
         if applied {
-            let _ = crate::native_window::set_always_on_top(&window, true);
+            if crate::native_window::set_cursor_passthrough(&window) {
+                let _ = crate::native_window::set_always_on_top(&window, true);
+                let _ = hud.show();
+            } else {
+                let _ = hud.hide();
+            }
         }
         applied
     }

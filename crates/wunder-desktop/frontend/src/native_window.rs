@@ -358,6 +358,62 @@ pub fn apply_rounded_region(window: &slint::Window, radius: f32) {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn apply_rounded_region(_window: &slint::Window, _radius: f32) {}
 
+#[cfg(target_os = "linux")]
+pub fn set_cursor_passthrough(window: &slint::Window) -> bool {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use slint::winit_030::WinitWindowAccessor;
+    use x11_dl::{xfixes, xlib};
+
+    const SHAPE_INPUT: i32 = 2;
+    enum InputRegion {
+        X11(u64),
+        AlreadyEmpty,
+    }
+    let input = window.with_winit_window(|native| {
+        let handle = native.window_handle().ok()?;
+        match handle.as_raw() {
+            RawWindowHandle::Xlib(handle) => Some(InputRegion::X11(handle.window)),
+            _ if native.set_cursor_hittest(false).is_ok() => Some(InputRegion::AlreadyEmpty),
+            _ => None,
+        }
+    });
+    let xwindow = match input {
+        Some(Some(InputRegion::X11(xwindow))) => xwindow,
+        Some(Some(InputRegion::AlreadyEmpty)) => return true,
+        _ => return false,
+    };
+    let Ok(lib) = xlib::Xlib::open() else {
+        return false;
+    };
+    let Ok(fixes) = xfixes::Xlib::open() else {
+        return false;
+    };
+    unsafe {
+        let display = (lib.XOpenDisplay)(std::ptr::null());
+        if display.is_null() {
+            return false;
+        }
+        let region = (fixes.XFixesCreateRegion)(display, std::ptr::null_mut(), 0);
+        if region == 0 {
+            (lib.XCloseDisplay)(display);
+            return false;
+        }
+        (fixes.XFixesSetWindowShapeRegion)(display, xwindow, SHAPE_INPUT, 0, 0, region);
+        (fixes.XFixesDestroyRegion)(display, region);
+        (lib.XFlush)(display);
+        (lib.XCloseDisplay)(display);
+    }
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set_cursor_passthrough(window: &slint::Window) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    window
+        .with_winit_window(|native| native.set_cursor_hittest(false).is_ok())
+        .unwrap_or(false)
+}
+
 /// Match the window manager's outline to the anti-aliased Slint surface. The
 /// native region removes the rectangular manager frame; the transparent frame
 /// buffer supplies the smooth pixels inside it.
