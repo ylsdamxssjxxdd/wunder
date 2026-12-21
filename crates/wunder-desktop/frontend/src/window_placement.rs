@@ -11,13 +11,13 @@
 //! re-applied to the native window at the first map of the next session.
 
 use crate::MainWindow;
-use slint::ComponentHandle;
 use slint::winit_030::{winit, WinitWindowAccessor};
+use slint::ComponentHandle;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-pub use wunder_desktop::window_state::WindowGeometry;
 use wunder_desktop::window_state;
+pub use wunder_desktop::window_state::WindowGeometry;
 
 /// Moves and resizes arrive per frame while dragging; writing each one would
 /// keep the placement file churning for the whole gesture.

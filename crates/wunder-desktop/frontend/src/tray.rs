@@ -128,7 +128,9 @@ fn tray_icon() -> slint::Image {
         .min_by_key(|(size, _)| size.abs_diff(target))
         .map(|(size, bytes)| (*size, *bytes))
         .expect("at least one tray icon frame");
-    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(bytes, size, size))
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+        bytes, size, size,
+    ))
 }
 
 pub fn uninstall() {
@@ -270,10 +272,7 @@ fn show_notice(app: &MainWindow) {
                     if let Err(error) = runtime.set_tray_notice_enabled(enabled) {
                         let _ = weak.upgrade_in_event_loop(move |app| {
                             set_notice_enabled(!enabled);
-                            crate::native_pages::show_error(
-                                &app,
-                                format!("无法保存偏好：{error}"),
-                            );
+                            crate::native_pages::show_error(&app, format!("无法保存偏好：{error}"));
                         });
                     }
                 });

@@ -122,9 +122,7 @@ pub fn install(app: &MainWindow) {
             detail: "1.0 MB · wunder-backup-1763380800000.zip".into(),
         },
     ])));
-    app.set_data_restore_path(
-        "/home/user/.wunder/backups/wunder-backup-1763694000000.zip".into(),
-    );
+    app.set_data_restore_path("/home/user/.wunder/backups/wunder-backup-1763694000000.zip".into());
     app.set_data_backup_status("共 3 份备份，最近一份 今天 09:41".into());
     app.on_refresh_backups(|| {});
     app.on_refresh_profile(|| {});

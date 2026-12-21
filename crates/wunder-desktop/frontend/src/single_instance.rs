@@ -41,7 +41,10 @@ fn home_key(home: &Path) -> String {
     let identity = {
         // Windows 路径大小写不敏感：同一个 home 不能因为盘符或目录名大小写
         // 不同而被当成两个实例。
-        home.to_string_lossy().replace('\\', "/").to_lowercase().into_bytes()
+        home.to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase()
+            .into_bytes()
     };
     #[cfg(unix)]
     let identity = {

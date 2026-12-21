@@ -23,6 +23,7 @@ pub const TOOL_DESKTOP_CONTROL_ALIAS_SHORT: &str = "desktop";
 const MAX_WAIT_MS: u64 = 30_000;
 const MAX_MOVE_DURATION_MS: u64 = 30_000;
 const MAX_SCROLL_STEPS: i32 = 100;
+pub(crate) const MAX_KEY_REPEAT: u64 = 100;
 const MAX_INPUT_TEXT_CHARS: usize = 16 * 1024;
 const MAX_KEY_CHARS: usize = 128;
 const MAX_NORMALIZED_COORD: i32 = 10_000;
@@ -78,6 +79,13 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
         json!({
             "type": "string", "minLength": 1, "maxLength": MAX_KEY_CHARS,
             "description": t("tool.spec.desktop_control.args.key")
+        }),
+    );
+    defs.insert(
+        "repeat".to_string(),
+        json!({
+            "type": "integer", "minimum": 1, "maximum": MAX_KEY_REPEAT,
+            "description": t("tool.spec.desktop_control.args.repeat")
         }),
     );
     defs.insert(
@@ -171,6 +179,7 @@ pub fn desktop_control_tool_spec(language: &str) -> ToolSpec {
         // caret, select existing text or dismiss a menu.
         "bbox": reference("bbox"),
         "key": reference("key"),
+        "repeat": reference("repeat"),
         "text": reference("text"),
         "delay_ms": reference("delay_ms"),
         "duration_ms": reference("duration_ms"),
@@ -349,7 +358,7 @@ const DESKTOP_ACTION_NAMES: &[&str] = &[
 /// runtime validation and the corrective hint so the two can never drift.
 fn action_allowed_fields(action: DesktopAction) -> &'static [&'static str] {
     match action {
-        DesktopAction::PressKey => &["bbox", "action", "key"],
+        DesktopAction::PressKey => &["bbox", "action", "key", "repeat"],
         DesktopAction::TypeText => &["bbox", "action", "text"],
         DesktopAction::Wait => &["bbox", "action", "delay_ms"],
         DesktopAction::MoveMouse => &["bbox", "action", "duration_ms"],
@@ -446,6 +455,7 @@ pub(crate) struct DesktopControlArgs {
     pub(crate) action: DesktopAction,
     pub(crate) action_raw: String,
     pub(crate) key: Option<String>,
+    pub(crate) repeat: u64,
     pub(crate) text: Option<String>,
     pub(crate) delay_ms: u64,
     pub(crate) duration_ms: u64,
@@ -1402,15 +1412,31 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
     // zoom 只观察不发送输入：放大最新截图的一块区域并叠加原截图像素刻度，
     // 小目标在放大图里量出精确像素 bbox 后，再用同一个坐标系去点击。
     if payload.action == DesktopAction::Zoom {
-        let norm = (norm_width, norm_height);
-        let (full, settled_ms, stable, change_ratio) =
-            capture_stable_screenshot(&config, false, Some((screen_width, screen_height)), norm)
-                .await?;
         let bbox = payload
             .bbox
             .as_ref()
             .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_control.bbox_required")))?;
         let plan = desktop_zoom::plan_zoom(bbox, norm_width, norm_height)?;
+        if !desktop_zoom::adds_information(&plan, norm_width, norm_height) {
+            return Ok(build_model_tool_success(
+                "desktop_control",
+                "no_op",
+                "The requested zoom covers the full screenshot at 1x and adds no information. Use the latest full screenshot, zoom a smaller target region, or use desktop_locate when available.",
+                json!({
+                    "action": payload.action_raw,
+                    "action_applied": false,
+                    "no_op": true,
+                    "reason": "zoom_no_new_information",
+                    "normalized_width": norm_width,
+                    "normalized_height": norm_height,
+                    "next_step": "Use the latest full screenshot, zoom a smaller target region, or use desktop_locate when available."
+                }),
+            ));
+        }
+        let norm = (norm_width, norm_height);
+        let (full, settled_ms, stable, change_ratio) =
+            capture_stable_screenshot(&config, false, Some((screen_width, screen_height)), norm)
+                .await?;
         let full_width = full.width;
         let full_height = full.height;
         let signature = full.signature;
@@ -1446,6 +1472,11 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                 ("scale".to_string(), plan.scale.to_string()),
                 ("out_w".to_string(), plan.out_width.to_string()),
                 ("out_h".to_string(), plan.out_height.to_string()),
+                (
+                    "ruler_left".to_string(),
+                    desktop_zoom::RULER_LEFT.to_string(),
+                ),
+                ("ruler_top".to_string(), desktop_zoom::RULER_TOP.to_string()),
             ]),
         );
         let mut data = json!({
@@ -1461,6 +1492,17 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                 "grid_step": plan.grid_step,
                 "image_size": [plan.out_width, plan.out_height],
                 "ruler_margins": [desktop_zoom::RULER_LEFT, desktop_zoom::RULER_TOP],
+                "content_origin": [desktop_zoom::RULER_LEFT, desktop_zoom::RULER_TOP],
+                "coordinate_transform": {
+                    "from": "zoom_output_pixels",
+                    "to": "original_screenshot_pixels",
+                    "region_origin": [plan.x1, plan.y1],
+                    "content_origin": [desktop_zoom::RULER_LEFT, desktop_zoom::RULER_TOP],
+                    "scale": plan.scale,
+                    "x_original": format!("{} + (zoom_x - {}) / {}", plan.x1, desktop_zoom::RULER_LEFT, plan.scale),
+                    "y_original": format!("{} + (zoom_y - {}) / {}", plan.y1, desktop_zoom::RULER_TOP, plan.scale),
+                    "exact": true
+                }
             },
             "screenshot_path": screenshot.path.to_string_lossy().to_string(),
             "screenshot_artifact": {
@@ -1567,7 +1609,12 @@ pub async fn tool_desktop_control(context: &ToolContext<'_>, args: &Value) -> Re
                 .ok_or_else(|| {
                     anyhow!(crate::i18n::prompt_t("tool.desktop_control.key_required"))
                 })?;
-            send_key_sequence(key)?;
+            for index in 0..payload.repeat {
+                if index > 0 {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                send_key_sequence(key)?;
+            }
         }
         DesktopAction::TypeText => {
             let text = payload.text.as_deref().unwrap_or("").to_string();
@@ -1897,6 +1944,7 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
     let delay_ms = optional_u64_field(obj, "delay_ms")?.unwrap_or(0);
     let duration_ms = optional_u64_field(obj, "duration_ms")?.unwrap_or(0);
     let scroll_steps = optional_i32_field(obj, "scroll_steps")?.unwrap_or(1);
+    let repeat = optional_u64_field(obj, "repeat")?.unwrap_or(1);
     if delay_ms > MAX_WAIT_MS {
         return Err(anyhow!("delay_ms is outside its allowed range"));
     }
@@ -1905,6 +1953,9 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
     }
     if !(1..=MAX_SCROLL_STEPS).contains(&scroll_steps) {
         return Err(anyhow!("scroll_steps is outside its allowed range"));
+    }
+    if !(1..=MAX_KEY_REPEAT).contains(&repeat) {
+        return Err(anyhow!("repeat is outside its allowed range"));
     }
     let to_bbox = obj.get("to_bbox").map(parse_bbox).transpose()?;
     let shapes = match action {
@@ -1955,6 +2006,7 @@ pub(crate) fn parse_desktop_control_args(args: &Value) -> Result<DesktopControlA
             .get("key")
             .and_then(Value::as_str)
             .map(|value| value.trim().to_string()),
+        repeat,
         text: obj
             .get("text")
             .and_then(Value::as_str)

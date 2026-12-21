@@ -342,7 +342,9 @@ mod tests {
         }
         // A settled turn keeps its identity and gains no status chip at all.
         let settled = with_status(with_user_round(Vec::new(), 3), "completed");
-        assert!(settled.iter().all(|metric| metric.icon != "status-subagent"));
+        assert!(settled
+            .iter()
+            .all(|metric| metric.icon != "status-subagent"));
         assert_eq!(values(&settled), vec![("round", "3")]);
     }
 

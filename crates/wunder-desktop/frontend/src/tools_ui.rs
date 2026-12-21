@@ -255,8 +255,16 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         };
         busy(
             &app,
-            if directory { "正在读取目录…" } else { "正在打开文件…" },
-            if directory { "Loading folder…" } else { "Opening file…" },
+            if directory {
+                "正在读取目录…"
+            } else {
+                "正在打开文件…"
+            },
+            if directory {
+                "Loading folder…"
+            } else {
+                "Opening file…"
+            },
         );
         app.set_tools_working(true);
         let weak = weak.clone();

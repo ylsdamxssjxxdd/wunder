@@ -808,6 +808,7 @@ export component MainWindow inherits Window {
     in-out property <[DiveLogRow]> dive-logs;
     callback save-automation();
     callback clear-dive-logs();
+    callback export-dive-logs();
     callback start-dive();
     callback run-dive-bench();
     // The settings page's active category, shared with the smoke harness.
@@ -2528,6 +2529,7 @@ export component MainWindow inherits Window {
         dive-logs: root.dive-logs;
         save-automation => { root.save-automation(); }
         clear-dive-logs => { root.clear-dive-logs(); }
+        export-dive-logs => { root.export-dive-logs(); }
         start-dive => { root.start-dive(); }
         run-dive-bench => { root.run-dive-bench(); }
         settings-tab <=> root.settings-active-panel;

@@ -836,6 +836,7 @@ export component SettingsPage inherits Rectangle {
     callback run-dive-bench();
     callback start-dive();
     callback clear-dive-logs();
+    callback export-dive-logs();
     // ---- cloud account (§6.1) ----
     // Login state, quota snapshot and the drafts are wired two-way to the
     // shell; the native side owns every cloud call and pushes results back.
@@ -1770,9 +1771,10 @@ export component SettingsPage inherits Rectangle {
                         }
                         SettingsCard {
                             SettingsCardHeader { title: I18n.st_auto_log_title; subtitle: I18n.st_auto_log_note; }
-                            HorizontalLayout { height: 26px;
+                            HorizontalLayout { height: 26px; spacing: 8px;
                                 Rectangle { horizontal-stretch: 1; }
                                 Action { width: 96px; height: 26px; label: I18n.st_auto_log_clear; show-label: true; enabled: root.dive-logs.length > 0; clicked => { root.clear-dive-logs(); } }
+                                Action { width: 96px; height: 26px; label: I18n.st_auto_log_export; show-label: true; enabled: root.dive-logs.length > 0; clicked => { root.export-dive-logs(); } }
                             }
                             DiveLogView {
                                 rows: root.dive-logs;

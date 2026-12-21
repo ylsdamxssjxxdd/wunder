@@ -142,11 +142,50 @@ fn instruction(phrase: &str) -> bool {
         return true;
     }
     const VERBS: &[&str] = &[
-        "click", "open", "close", "launch", "scroll", "type", "press", "paste", "copy", "select",
-        "switch", "drag", "move", "save", "delete", "stop", "cancel", "minimize", "maximize",
-        "focus", "start", "run", "show", "hide", "play", "pause", "refresh", "search", "find",
-        "send", "submit", "confirm", "quit", "exit", "restart", "screenshot", "write", "read",
-        "explain", "translate", "summarize", "continue", "resume", "back",
+        "click",
+        "open",
+        "close",
+        "launch",
+        "scroll",
+        "type",
+        "press",
+        "paste",
+        "copy",
+        "select",
+        "switch",
+        "drag",
+        "move",
+        "save",
+        "delete",
+        "stop",
+        "cancel",
+        "minimize",
+        "maximize",
+        "focus",
+        "start",
+        "run",
+        "show",
+        "hide",
+        "play",
+        "pause",
+        "refresh",
+        "search",
+        "find",
+        "send",
+        "submit",
+        "confirm",
+        "quit",
+        "exit",
+        "restart",
+        "screenshot",
+        "write",
+        "read",
+        "explain",
+        "translate",
+        "summarize",
+        "continue",
+        "resume",
+        "back",
     ];
     let first = phrase.split_whitespace().next().unwrap_or("");
     if VERBS.contains(&first) {
@@ -231,14 +270,14 @@ pub fn strip_wake_word<'a>(transcript: &'a str, wake_word: &str) -> Option<&'a s
             let rest = &text[word.len()..];
             (prefix.eq_ignore_ascii_case(word)
                 && (!word.is_ascii() || rest.is_empty() || rest.starts_with(separator)))
-                .then(|| rest.trim_start_matches(separator))
+            .then(|| rest.trim_start_matches(separator))
         })
         .min_by_key(|rest| rest.len())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Addressability, classify, strip_wake_word};
+    use super::{classify, strip_wake_word, Addressability};
 
     #[test]
     fn fillers_and_ambient_chatter_are_ignored() {
@@ -286,7 +325,10 @@ mod tests {
     fn wake_word_is_optional_and_strips_leading_phrase() {
         // 空唤醒词不启用门控。
         assert_eq!(strip_wake_word(" 打开设置 ", ""), Some("打开设置 "));
-        assert_eq!(strip_wake_word("open settings", "   "), Some("open settings"));
+        assert_eq!(
+            strip_wake_word("open settings", "   "),
+            Some("open settings")
+        );
         // 中文唤醒词可直接跟指令，也可带标点/空格。
         assert_eq!(strip_wake_word("小舰打开设置", "小舰"), Some("打开设置"));
         assert_eq!(strip_wake_word("小舰，打开设置", "小舰"), Some("打开设置"));
@@ -294,7 +336,10 @@ mod tests {
         // 只有唤醒词时返回空指令。
         assert_eq!(strip_wake_word("小舰", "小舰"), Some(""));
         // 英文大小写不敏感，但要求词边界。
-        assert_eq!(strip_wake_word("Hey Wunder, click OK", "hey wunder"), Some("click OK"));
+        assert_eq!(
+            strip_wake_word("Hey Wunder, click OK", "hey wunder"),
+            Some("click OK")
+        );
         assert_eq!(strip_wake_word("heyyou click", "hey"), None);
         assert_eq!(strip_wake_word("heyclick", "hey"), None);
         // 未以唤醒词开头直接忽略。

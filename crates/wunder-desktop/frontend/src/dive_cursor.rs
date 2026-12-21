@@ -77,12 +77,12 @@ fn cursor_rgba() -> Option<Vec<u8>> {
 mod windows {
     use std::ffi::c_void;
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-        DeleteObject, GetDC, RGBQUAD, ReleaseDC,
+        CreateBitmap, CreateDIBSection, DeleteObject, GetDC, ReleaseDC, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, RGBQUAD,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyCursor, ICONINFO, OCR_NORMAL, SetSystemCursor, SPI_SETCURSORS,
-        SystemParametersInfoW,
+        CreateIconIndirect, DestroyCursor, SetSystemCursor, SystemParametersInfoW, ICONINFO,
+        OCR_NORMAL, SPI_SETCURSORS,
     };
 
     pub(super) fn enter() {
@@ -133,14 +133,7 @@ mod windows {
                     rgbReserved: 0,
                 }],
             };
-            let color = CreateDIBSection(
-                screen,
-                &color_info,
-                DIB_RGB_COLORS,
-                &mut bits,
-                0,
-                0,
-            );
+            let color = CreateDIBSection(screen, &color_info, DIB_RGB_COLORS, &mut bits, 0, 0);
             ReleaseDC(0, screen);
             if color == 0 || bits.is_null() {
                 return;
@@ -154,13 +147,7 @@ mod windows {
                 dest[src + 2] = rgba[src];
                 dest[src + 3] = rgba[src + 3];
             }
-            let mask = CreateBitmap(
-                width,
-                height,
-                1,
-                1,
-                mask_bits.as_ptr() as *const c_void,
-            );
+            let mask = CreateBitmap(width, height, 1, 1, mask_bits.as_ptr() as *const c_void);
             if mask == 0 {
                 DeleteObject(color);
                 return;
@@ -240,7 +227,10 @@ mod x11 {
             .collect()
     }
 
-    fn argb_cursor(display: *mut x11_dl::xlib::Display, rgba: &[u8]) -> Option<x11_dl::xlib::Cursor> {
+    fn argb_cursor(
+        display: *mut x11_dl::xlib::Display,
+        rgba: &[u8],
+    ) -> Option<x11_dl::xlib::Cursor> {
         let xcursor = x11_dl::xcursor::Xcursor::open().ok()?;
         let pixels = argb_pixels(rgba);
         unsafe {
@@ -264,11 +254,7 @@ mod x11 {
                     image.pixels = std::ptr::null_mut();
                     cursor
                 } else {
-                    std::ptr::copy_nonoverlapping(
-                        pixels.as_ptr(),
-                        image.pixels,
-                        pixels.len(),
-                    );
+                    std::ptr::copy_nonoverlapping(pixels.as_ptr(), image.pixels, pixels.len());
                     (xcursor.XcursorImageLoadCursor)(display, image)
                 }
             };

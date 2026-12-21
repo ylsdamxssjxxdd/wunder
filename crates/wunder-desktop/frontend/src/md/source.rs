@@ -84,10 +84,8 @@ fn strip_foreign_drive(path: &str) -> &str {
         return path;
     }
     let bytes = path.as_bytes();
-    let drive_absolute = bytes.len() > 2
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes[2] == b'/';
+    let drive_absolute =
+        bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/';
     if drive_absolute {
         &path[2..]
     } else {

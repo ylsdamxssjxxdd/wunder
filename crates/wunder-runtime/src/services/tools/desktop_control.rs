@@ -11,11 +11,11 @@ pub use enabled::*;
 #[cfg(not(all(feature = "desktop-control", any(windows, target_os = "linux"))))]
 mod disabled {
     use super::super::context::ToolContext;
-    use super::super::tool_error::{ToolErrorMeta, build_failed_tool_result};
+    use super::super::tool_error::{build_failed_tool_result, ToolErrorMeta};
     use crate::config::Config;
     use crate::schemas::ToolSpec;
     use anyhow::Result;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     pub const TOOL_DESKTOP_CONTROL: &str = "桌面控制";
     pub const TOOL_DESKTOP_CONTROL_ALIAS: &str = "desktop_control";
@@ -59,6 +59,7 @@ mod disabled {
                 "bbox": bbox,
                 "scroll_steps": {"type": "integer", "minimum": 1, "maximum": 100, "description": t("tool.spec.desktop_control.args.scroll_steps")},
                 "key": {"type": "string", "minLength": 1, "maxLength": 128, "description": t("tool.spec.desktop_control.args.key")},
+                "repeat": {"type": "integer", "minimum": 1, "maximum": 100, "description": t("tool.spec.desktop_control.args.repeat")},
                 "text": {"type": "string", "minLength": 1, "maxLength": 16384, "description": t("tool.spec.desktop_control.args.text")},
                 "delay_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "description": t("tool.spec.desktop_control.args.delay_ms")},
                 "duration_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "description": t("tool.spec.desktop_control.args.duration_ms")},

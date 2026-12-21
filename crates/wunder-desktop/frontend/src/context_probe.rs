@@ -16,7 +16,9 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
-use wunder_desktop::context_map::{CompactionBlock, CompactionMode, ItemRecord, PartRecord, Record};
+use wunder_desktop::context_map::{
+    CompactionBlock, CompactionMode, ItemRecord, PartRecord, Record,
+};
 
 /// The text the fixture keeps in process memory, shown as the row's own body.
 const DETAIL_TEXT: &str = "把两套排期方案整理成对比表：标出依赖、风险和切换成本，再给一个建议。";
@@ -82,7 +84,13 @@ fn sample(compacted: bool) -> Record {
             ],
         ),
         part(3, vec![item("image", "", 2, 2_600)]),
-        part(4, vec![item("result", "sample_reader", 2, 13_400), item("result", "execute_command", 2, 8_700)]),
+        part(
+            4,
+            vec![
+                item("result", "sample_reader", 2, 13_400),
+                item("result", "execute_command", 2, 8_700),
+            ],
+        ),
         part(
             5,
             vec![item("turn", "", 5, 8_900), item("turn", "", 6, 10_800)],
@@ -128,7 +136,12 @@ fn call_rows(count: usize) -> Vec<ContextCallRow> {
         .map(|index| {
             let open = index == 0;
             ContextCallRow {
-                kind: (match index { 1=>"tool_response", 2=>"thinking", _=>"call" }).into(),
+                kind: (match index {
+                    1 => "tool_response",
+                    2 => "thinking",
+                    _ => "call",
+                })
+                .into(),
                 before: (if index == 0 { DETAIL_TEXT } else { "" }).into(),
                 key: format!("call-{}", index + 1).into(),
                 name: names[index % names.len()].into(),
@@ -190,7 +203,12 @@ fn apply(app: &MainWindow, shot: &Shot) {
         .find(|part| part.slot == 5)
         .expect("fixture keeps a chat part");
     let listed = wunder_desktop::context_map::listed_items(part);
-    let most = listed.iter().map(|item| item.tokens).max().unwrap_or(1).max(1);
+    let most = listed
+        .iter()
+        .map(|item| item.tokens)
+        .max()
+        .unwrap_or(1)
+        .max(1);
     let rows: Vec<ContextItemRow> = listed
         .iter()
         .enumerate()
@@ -204,10 +222,7 @@ fn apply(app: &MainWindow, shot: &Shot) {
             item: rank as i32,
         })
         .collect();
-    let open_row = rows
-        .iter()
-        .position(|row| row.count == 6)
-        .unwrap_or(0) as i32;
+    let open_row = rows.iter().position(|row| row.count == 6).unwrap_or(0) as i32;
     app.set_context_detail_rows(ModelRc::new(VecModel::from(rows)));
     app.set_context_detail_kind("part".into());
     app.set_context_detail_slot(5);
@@ -215,19 +230,26 @@ fn apply(app: &MainWindow, shot: &Shot) {
     app.set_context_detail_name("".into());
     app.set_context_detail_count(0);
     app.set_context_detail_value(wunder_desktop::context_map::fmt_k(part.tokens).into());
-    app.set_context_detail_pct(
-        wunder_desktop::context_map::pct(part.tokens, record.tokens).into(),
-    );
+    app.set_context_detail_pct(wunder_desktop::context_map::pct(part.tokens, record.tokens).into());
     app.set_context_detail_text("".into());
     app.set_context_detail_row_open(open_row);
     app.set_context_detail_row_text("已整理完成。".into());
 }
 
-fn write_png(path: &std::path::Path, pixels: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> std::io::Result<()> {
-    let mut encoder = png::Encoder::new(std::fs::File::create(path)?, pixels.width(), pixels.height());
+fn write_png(
+    path: &std::path::Path,
+    pixels: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+) -> std::io::Result<()> {
+    let mut encoder = png::Encoder::new(
+        std::fs::File::create(path)?,
+        pixels.width(),
+        pixels.height(),
+    );
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header()?.write_image_data(pixels.as_bytes())?;
+    encoder
+        .write_header()?
+        .write_image_data(pixels.as_bytes())?;
     Ok(())
 }
 
@@ -270,7 +292,9 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
     crate::demo::install(app);
     let (width, height) = match std::env::var("WUNDER_CONTEXT_PROBE_SIZE") {
         Ok(value) => {
-            let (width, height) = value.split_once('x').ok_or("bad WUNDER_CONTEXT_PROBE_SIZE")?;
+            let (width, height) = value
+                .split_once('x')
+                .ok_or("bad WUNDER_CONTEXT_PROBE_SIZE")?;
             (width.parse::<f32>()?, height.parse::<f32>()?)
         }
         Err(_) => (1200.0, 820.0),

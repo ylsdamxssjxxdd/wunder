@@ -1,7 +1,12 @@
 //! Native entity-page callbacks. All storage and configuration work runs off the UI thread.
 use crate::{AgentCard, MainWindow};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+};
 use wunder_desktop::{AgentRecord, CloudStatusView, DesktopSettings, NativeDesktop, NativeProfile};
 
 thread_local! {
@@ -117,9 +122,8 @@ fn schedule_deferred_warmup(app: &MainWindow) {
             };
             let elapsed_attempts = attempts.get() + 1;
             attempts.set(elapsed_attempts);
-            let busy = app.get_chat_loading()
-                || app.get_session_loading()
-                || app.get_creating_session();
+            let busy =
+                app.get_chat_loading() || app.get_session_loading() || app.get_creating_session();
             if (!app.get_threads_ready() || busy) && elapsed_attempts < 40 {
                 return;
             }
@@ -234,7 +238,9 @@ fn bind_model_candidates(app: &MainWindow, api: Arc<NativeDesktop>) {
                         &values,
                         app.get_model_name_draft().as_str(),
                     )));
-                    if let Some((api_mode, tool_call_mode, reasoning_effort, support_vision)) = selected {
+                    if let Some((api_mode, tool_call_mode, reasoning_effort, support_vision)) =
+                        selected
+                    {
                         app.set_model_api_mode_draft(api_mode.into());
                         app.set_model_tool_call_mode_draft(tool_call_mode.into());
                         if let Some(reasoning_effort) = reasoning_effort {
@@ -401,13 +407,8 @@ fn bind_preferences(app: &MainWindow, api: Arc<NativeDesktop>) {
         let weak = app.as_weak();
         let api = prefs_api.clone();
         run_background(move || {
-            let result = api.save_preferences(
-                &theme,
-                &send_key,
-                font_size,
-                &update_source,
-                &close_action,
-            );
+            let result =
+                api.save_preferences(&theme, &send_key, font_size, &update_source, &close_action);
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_saving(false);
                 match result {
@@ -698,7 +699,10 @@ fn bind_cloud(app: &MainWindow, api: Arc<NativeDesktop>) {
         let backend = backend.clone();
         run_background(move || {
             let result = backend.cloud_set_local_sharing(enabled, full);
-            let previous = result.is_err().then(|| backend.cloud_status().ok()).flatten();
+            let previous = result
+                .is_err()
+                .then(|| backend.cloud_status().ok())
+                .flatten();
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_cloud_busy(false);
                 match result {
@@ -1838,7 +1842,10 @@ mod tests {
             vec!["mini-embed", "gpt-4o-mini", "o3-mini", "gpt-4.1"]
         );
         // 未输入时不改动候选顺序，也不删候选。
-        assert_eq!(order("  "), vec!["gpt-4o-mini", "o3-mini", "gpt-4.1", "mini-embed"]);
+        assert_eq!(
+            order("  "),
+            vec!["gpt-4o-mini", "o3-mini", "gpt-4.1", "mini-embed"]
+        );
     }
 
     #[test]

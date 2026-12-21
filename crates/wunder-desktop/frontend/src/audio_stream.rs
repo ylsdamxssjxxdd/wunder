@@ -58,7 +58,9 @@ impl PcmStream {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.handle.as_ref().is_some_and(|handle| !handle.is_finished())
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
     }
 
     pub fn stop(&mut self) {
@@ -130,9 +132,7 @@ fn capture_windows(
         let _ = ready.send(Err(format!("无法打开麦克风（WinMM 错误 {open}）")));
         return Ok(());
     }
-    let mut buffers: Vec<Vec<u8>> = (0..BUFFER_COUNT)
-        .map(|_| vec![0u8; BUFFER_BYTES])
-        .collect();
+    let mut buffers: Vec<Vec<u8>> = (0..BUFFER_COUNT).map(|_| vec![0u8; BUFFER_BYTES]).collect();
     let mut headers: Vec<WAVEHDR> = buffers
         .iter_mut()
         .map(|data| WAVEHDR {
@@ -248,12 +248,26 @@ fn capture_linux(
     const FORMAT_S16_LE: c_int = 2;
     #[link(name = "asound")]
     unsafe extern "C" {
-        fn snd_pcm_open(handle: *mut *mut SndPcm, name: *const i8, stream: c_int, mode: c_int) -> c_int;
-        fn snd_pcm_set_params(
-            handle: *mut SndPcm, format: c_int, access: c_int, channels: c_uint,
-            rate: c_uint, soft_resample: c_int, latency: c_uint,
+        fn snd_pcm_open(
+            handle: *mut *mut SndPcm,
+            name: *const i8,
+            stream: c_int,
+            mode: c_int,
         ) -> c_int;
-        fn snd_pcm_readi(handle: *mut SndPcm, buffer: *mut c_void, size: SndPcmUFrames) -> SndPcmSFrames;
+        fn snd_pcm_set_params(
+            handle: *mut SndPcm,
+            format: c_int,
+            access: c_int,
+            channels: c_uint,
+            rate: c_uint,
+            soft_resample: c_int,
+            latency: c_uint,
+        ) -> c_int;
+        fn snd_pcm_readi(
+            handle: *mut SndPcm,
+            buffer: *mut c_void,
+            size: SndPcmUFrames,
+        ) -> SndPcmSFrames;
         fn snd_pcm_recover(handle: *mut SndPcm, error: c_int, silent: c_int) -> c_int;
         fn snd_pcm_close(handle: *mut SndPcm) -> c_int;
     }
@@ -261,7 +275,9 @@ fn capture_linux(
     let mut opened: Option<*mut SndPcm> = None;
     let mut last_error = -1;
     for device in crate::alsa_devices::candidates(true) {
-        let Ok(name) = CString::new(device) else { continue };
+        let Ok(name) = CString::new(device) else {
+            continue;
+        };
         let mut handle = std::ptr::null_mut();
         let result = unsafe { snd_pcm_open(&mut handle, name.as_ptr().cast(), STREAM_CAPTURE, 0) };
         if result < 0 || handle.is_null() {
@@ -269,7 +285,15 @@ fn capture_linux(
             continue;
         }
         let configured = unsafe {
-            snd_pcm_set_params(handle, FORMAT_S16_LE, ACCESS_INTERLEAVED, 1, RATE as c_uint, 1, 20_000)
+            snd_pcm_set_params(
+                handle,
+                FORMAT_S16_LE,
+                ACCESS_INTERLEAVED,
+                1,
+                RATE as c_uint,
+                1,
+                20_000,
+            )
         };
         if configured < 0 {
             unsafe { snd_pcm_close(handle) };
@@ -286,7 +310,8 @@ fn capture_linux(
     let _ = ready.send(Ok(()));
     let mut frames = vec![0i16; 320]; // 20ms
     while !stop.load(Ordering::Acquire) {
-        let read = unsafe { snd_pcm_readi(handle, frames.as_mut_ptr() as *mut c_void, frames.len()) };
+        let read =
+            unsafe { snd_pcm_readi(handle, frames.as_mut_ptr() as *mut c_void, frames.len()) };
         if read < 0 {
             let recovered = unsafe { snd_pcm_recover(handle, read as c_int, 1) };
             if recovered < 0 {

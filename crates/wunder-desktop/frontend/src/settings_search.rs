@@ -15,7 +15,24 @@
 /// companion, cron, memory, channels, archived threads, data and automation.
 /// Help is not a category — it opens from a button on the general page.
 const SETTINGS_CATEGORY_LABELS: &[&[&str]] = &[
-    &["常规", "常规设置", "general", "关闭", "托盘", "退出", "最小化", "开机自启", "自启", "启动", "close", "tray", "quit", "autostart", "startup", "login"],
+    &[
+        "常规",
+        "常规设置",
+        "general",
+        "关闭",
+        "托盘",
+        "退出",
+        "最小化",
+        "开机自启",
+        "自启",
+        "启动",
+        "close",
+        "tray",
+        "quit",
+        "autostart",
+        "startup",
+        "login",
+    ],
     &["本地运行时", "运行时", "runtime", "node bash 路径 语法"],
     &["账号", "个人资料 眺望心舰", "account 3d wunder"],
     &["模型", "模型设置", "模型配置", "models"],
@@ -27,8 +44,38 @@ const SETTINGS_CATEGORY_LABELS: &[&[&str]] = &[
     &["记忆碎片", "记忆", "memories"],
     &["渠道设置", "渠道", "channels"],
     &["归档线程", "归档", "archived"],
-    &["数据与恢复", "备份", "恢复", "崩溃日志", "data recovery backup restore crash"],
-    &["堕落", "堕落模式", "自动化", "dive", "corrupt", "输入条", "语音", "热键", "automation", "角色", "brain", "speech", "decide", "motor", "verify", "思考等级", "reasoning", "thinking", "全双工", "full-duplex", "语音播报", "tts", "hud"],
+    &[
+        "数据与恢复",
+        "备份",
+        "恢复",
+        "崩溃日志",
+        "data recovery backup restore crash",
+    ],
+    &[
+        "堕落",
+        "堕落模式",
+        "自动化",
+        "dive",
+        "corrupt",
+        "输入条",
+        "语音",
+        "热键",
+        "automation",
+        "角色",
+        "brain",
+        "speech",
+        "decide",
+        "motor",
+        "verify",
+        "思考等级",
+        "reasoning",
+        "thinking",
+        "全双工",
+        "full-duplex",
+        "语音播报",
+        "tts",
+        "hud",
+    ],
 ];
 
 /// How many categories the navigation defines. The shell's initial flag list has
@@ -91,7 +138,10 @@ mod tests {
     fn corrupt_mode_is_searchable_by_new_and_old_names() {
         for query in ["堕落", "堕落模式", "corrupt", "自动化", "dive"] {
             let flags = category_flags(query);
-            assert!(flags[13], "{query} should match the Corrupt settings category");
+            assert!(
+                flags[13],
+                "{query} should match the Corrupt settings category"
+            );
             assert_eq!(flags.iter().filter(|flag| **flag).count(), 1);
         }
     }

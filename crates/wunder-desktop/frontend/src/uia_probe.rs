@@ -24,6 +24,7 @@ pub use imp::{spawn, Answer, Probe};
 mod imp {
     use std::sync::mpsc::{sync_channel, SyncSender};
     use std::sync::Arc;
+    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::System::Com::{
@@ -33,7 +34,6 @@ mod imp {
         CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
         IUIAutomationTreeWalker, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
     };
-    use std::sync::OnceLock;
 
     /// Deepest useful nesting of the control view. Web documents and panes sit
     /// a handful of levels below the frame; deeper walks only cost calls.
@@ -155,11 +155,7 @@ mod imp {
                     return;
                 }
                 let Ok(automation) = (unsafe {
-                    CoCreateInstance::<_, IUIAutomation>(
-                        &CUIAutomation,
-                        None,
-                        CLSCTX_INPROC_SERVER,
-                    )
+                    CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
                 }) else {
                     return;
                 };
@@ -172,9 +168,7 @@ mod imp {
                     .ok()
                     .and_then(|request| {
                         unsafe {
-                            request
-                                .AddProperty(UIA_BoundingRectanglePropertyId)
-                                .ok()?;
+                            request.AddProperty(UIA_BoundingRectanglePropertyId).ok()?;
                             request.AddProperty(UIA_ControlTypePropertyId).ok()?;
                         }
                         Some(request)
@@ -313,7 +307,10 @@ mod imp {
         let root_kind = unsafe { window.CurrentControlType() }
             .map(|kind| kind.0 as i32)
             .unwrap_or(0);
-        trace!("walk hwnd={hwnd} point=({x},{y}) root={:?} kind={root_kind}", root);
+        trace!(
+            "walk hwnd={hwnd} point=({x},{y}) root={:?} kind={root_kind}",
+            root
+        );
         let (Some(walker), Some(cache)) = (walker, cache) else {
             return Some(Located {
                 rect: root,
@@ -328,7 +325,10 @@ mod imp {
         let deadline = Instant::now() + WALK_BUDGET;
         for depth in 0..MAX_DEPTH {
             if budget == 0 || Instant::now() >= deadline {
-                trace!("walk stop depth={depth} budget={budget} time={:?}", started.elapsed());
+                trace!(
+                    "walk stop depth={depth} budget={budget} time={:?}",
+                    started.elapsed()
+                );
                 break;
             }
             let parent_area = area(best);
@@ -353,7 +353,8 @@ mod imp {
                             false
                         } else {
                             budget = budget.saturating_sub(1);
-                            unsafe { walker.GetFirstChildElementBuildCache(&current, cache) }.is_ok()
+                            unsafe { walker.GetFirstChildElementBuildCache(&current, cache) }
+                                .is_ok()
                         };
                         trace!(
                             "  depth={depth} candidate={rect:?} kind={kind} children={has_children}"
@@ -363,7 +364,9 @@ mod imp {
                             has_children,
                             kind,
                             parent_area,
-                            chosen.as_ref().map(|(_, rect, children, kind)| (*rect, *children, *kind)),
+                            chosen
+                                .as_ref()
+                                .map(|(_, rect, children, kind)| (*rect, *children, *kind)),
                         );
                         if better {
                             chosen = Some((current.clone(), rect, has_children, kind));
@@ -373,7 +376,10 @@ mod imp {
                 child = unsafe { walker.GetNextSiblingElementBuildCache(&current, cache) }.ok();
             }
             let Some((next, rect, has_children, kind)) = chosen else {
-                trace!("walk end depth={depth} best={best:?} kind={best_kind} time={:?}", started.elapsed());
+                trace!(
+                    "walk end depth={depth} best={best:?} kind={best_kind} time={:?}",
+                    started.elapsed()
+                );
                 break;
             };
             best = rect;
@@ -494,7 +500,11 @@ mod imp {
     }
 
     #[cfg(test)]
-    fn dump_children(walker: &IUIAutomationTreeWalker, parent: &IUIAutomationElement, depth: usize) {
+    fn dump_children(
+        walker: &IUIAutomationTreeWalker,
+        parent: &IUIAutomationElement,
+        depth: usize,
+    ) {
         if depth >= 10 {
             return;
         }
@@ -523,9 +533,7 @@ mod imp {
             .map(|kind| kind.0)
             .unwrap_or_default();
         let rect = rect_of(element);
-        println!(
-            "uia: {label} type={kind} class={class:?} name={name:?} rect={rect:?}"
-        );
+        println!("uia: {label} type={kind} class={class:?} name={name:?} rect={rect:?}");
     }
 
     #[cfg(test)]
@@ -657,7 +665,7 @@ mod tests {
     fn probe_answers_for_the_window_under_the_cursor() {
         use windows_sys::Win32::Foundation::POINT;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetAncestor, GetCursorPos, GA_ROOT, WindowFromPoint,
+            GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT,
         };
 
         let mut point = POINT { x: 0, y: 0 };

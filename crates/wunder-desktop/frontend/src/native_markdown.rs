@@ -167,13 +167,7 @@ impl Loader {
                 return;
             }
         }
-        self.failures.insert(
-            key,
-            Failure {
-                stamp,
-                attempts: 1,
-            },
-        );
+        self.failures.insert(key, Failure { stamp, attempts: 1 });
         if self.failures.len() > VERSION_CAPACITY {
             self.failures.clear();
         }
@@ -205,13 +199,7 @@ impl Loader {
         }
         if self
             .cache
-            .insert(
-                key.clone(),
-                CacheEntry {
-                    image,
-                    stamp,
-                },
-            )
+            .insert(key.clone(), CacheEntry { image, stamp })
             .is_some()
         {
             if let Some(position) = self.order.iter().position(|held| held == &key) {
@@ -440,9 +428,7 @@ pub fn hydrate_model(model: slint::ModelRc<MdBlock>, desktop: Arc<NativeDesktop>
             }
             let source = block.image_source.to_string();
             if scope_changed
-                && (block.image.size().width > 0
-                    || block.image_error
-                    || block.image_width != 0.0)
+                && (block.image.size().width > 0 || block.image_error || block.image_width != 0.0)
             {
                 // Rows cached from another workspace must not keep pixels or
                 // failure labels resolved against the previous root.
@@ -538,9 +524,7 @@ fn send(
     match worker().try_send(job) {
         Ok(()) => poll(rx, pending),
         Err(mpsc::TrySendError::Full(job)) if attempt < RETRY_LIMIT => {
-            slint::Timer::single_shot(RETRY_DELAY, move || {
-                send(job, rx, pending, attempt + 1)
-            });
+            slint::Timer::single_shot(RETRY_DELAY, move || send(job, rx, pending, attempt + 1));
         }
         Err(_) => {
             // The worker is gone or permanently saturated: fail this batch

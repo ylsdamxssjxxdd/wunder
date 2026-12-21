@@ -202,7 +202,8 @@ mod platform {
                 const ID: i32 = 0x534B;
                 let ok = unsafe { RegisterHotKey(0, ID, modifiers, vk) };
                 if ok == 0 {
-                    let _ = ready_tx.send(Err("RegisterHotKey failed (hotkey may be in use)".into()));
+                    let _ =
+                        ready_tx.send(Err("RegisterHotKey failed (hotkey may be in use)".into()));
                     return;
                 }
                 let _ = ready_tx.send(Ok(()));

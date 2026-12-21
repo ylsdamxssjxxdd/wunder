@@ -2489,11 +2489,18 @@ fn collect_tool_specs(
         } else {
             spec.description
         };
+        let mut input_schema = spec.input_schema;
+        if spec.name == desktop_automation::TOOL_DESKTOP_PLAN {
+            let limit = config.tools.automation.max_plan_steps.clamp(1, 24);
+            if let Some(steps) = input_schema.pointer_mut("/properties/steps") {
+                steps["maxItems"] = serde_json::json!(limit);
+            }
+        }
         output.push(ToolSpec {
             name,
             title,
             description,
-            input_schema: spec.input_schema,
+            input_schema,
         });
     }
     let mcp_alias_entries = build_mcp_tool_alias_entries(config);
@@ -4240,6 +4247,20 @@ mod tests {
             spec.input_schema["additionalProperties"].as_bool(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn desktop_plan_schema_uses_the_effective_configured_step_limit() {
+        let mut config = Config::default();
+        config.tools.automation.max_plan_steps = 7;
+        let skills = crate::skills::SkillRegistry::default();
+        let allowed = [super::desktop_automation::TOOL_DESKTOP_PLAN.to_string()]
+            .into_iter()
+            .collect();
+        let specs =
+            collect_prompt_tool_specs_with_language(&config, &skills, &allowed, None, "en-US");
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].input_schema["properties"]["steps"]["maxItems"], 7);
     }
 }
 #[test]

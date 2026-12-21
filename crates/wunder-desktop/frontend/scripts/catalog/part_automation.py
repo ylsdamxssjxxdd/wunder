@@ -71,9 +71,10 @@ ENTRIES = [
     ("st_auto_save", "保存堕落设置", "Save Corrupt settings"),
     ("st_auto_footer", "配置保存在 wunder.yaml 的 tools.automation，桌面版与命令行共用这一份。", "Stored in wunder.yaml under tools.automation, shared by the desktop and CLI forms."),
     ("st_auto_log_title", "运行日志", "Runtime log"),
-    ("st_auto_log_note", "记录输入条最近的指令、工具调用、模型输出、状态与错误，用于排查堕落模式的问题。", "Recent instructions, tool calls, model output, status and errors from the input bar, for troubleshooting Corrupt mode."),
+    ("st_auto_log_note", "界面保留最近 200 条摘要；本次进程内另存模型、工具、变化帧、ASR、TTS 与系统事件的完整记录，可导出 JSONL，重启后重置。", "The view keeps 200 summaries; this process also retains detailed model, tool, frame, ASR, TTS and system events for JSONL export, reset on restart."),
     ("st_auto_log_empty", "暂无运行日志。启动输入条并发送指令后，执行过程会显示在这里。", "No runtime log yet. Start the input bar and send an instruction; the run will appear here."),
     ("st_auto_log_clear", "清空日志", "Clear log"),
+    ("st_auto_log_export", "导出日志", "Export log"),
     ("st_auto_advanced", "高级配置", "Advanced settings"),
     ("st_auto_advanced_hint", "执行参数、motor 定位、verify 校验与自测评分", "Execution limits, motor locator, verify endpoint and self-test"),
 

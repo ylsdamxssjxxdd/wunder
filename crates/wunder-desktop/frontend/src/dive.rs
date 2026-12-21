@@ -10,6 +10,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +21,8 @@ use wunder_desktop::{
 thread_local! {
     static DIVE: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
 }
+
+static EXPORT_PICKING: AtomicBool = AtomicBool::new(false);
 
 struct State {
     api: Arc<NativeDesktop>,
@@ -54,6 +57,8 @@ struct State {
     /// 与 `logs` 同步的增量模型：新增/淘汰单条日志时只改这一行，避免每次
     /// 事件都重建整份 200 行 VecModel 让设置页列表抖动。
     logs_model: Rc<VecModel<DiveLogRow>>,
+    /// 本次进程内的完整结构化诊断事件；重启自然重置，导出前不落盘。
+    detail_log: crate::dive_log::DiveLog,
     /// 输入条首次显示后的圆角区域与防截屏标记只需应用一次。
     bar_protected: bool,
     /// Dive 会话当前上下文占用与模型窗口容量（token），用于信息条百分比。
@@ -160,6 +165,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         poll: poll.clone(),
         logs: Vec::new(),
         logs_model,
+        detail_log: crate::dive_log::DiveLog::new(),
         bar_protected: false,
         context_used: None,
         context_capacity: None,
@@ -201,9 +207,85 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             let mut s = state.borrow_mut();
             s.logs.clear();
             s.logs_model.clear();
+            s.detail_log.clear();
         }
         project(&state.borrow());
     });
+    let weak = app.as_weak();
+    app.on_export_dive_logs(move || {
+        let Some(app) = weak.upgrade() else { return };
+        export_dive_logs(&app);
+    });
+}
+
+fn export_dive_logs(app: &MainWindow) {
+    if EXPORT_PICKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let weak = app.as_weak();
+    crate::file_dialog::pick_directory_async(
+        &app.window(),
+        "导出堕落日志",
+        move |directory| {
+            EXPORT_PICKING.store(false, Ordering::Release);
+            let Some(directory) = directory else {
+                if let Some(state) = state() {
+                    state.borrow_mut().detail_log.record(
+                        "system",
+                        "log_export_cancelled",
+                        "",
+                        serde_json::json!({}),
+                    );
+                }
+                return;
+            };
+            let Some(app) = weak.upgrade() else { return };
+            let Some(log_state) = state() else { return };
+            let content = {
+                let mut s = log_state.borrow_mut();
+                s.detail_log
+                    .record("system", "log_export_started", "", serde_json::json!({}));
+                s.detail_log.export_jsonl()
+            };
+            let path = std::path::Path::new(&directory).join(format!(
+                "wunder-corrupt-{}.jsonl",
+                chrono::Local::now().format("%Y%m%d-%H%M%S")
+            ));
+            let weak_done = app.as_weak();
+            std::thread::spawn(move || {
+                let result = std::fs::write(&path, content);
+                let path_text = path.to_string_lossy().into_owned();
+                let _ = weak_done.upgrade_in_event_loop(move |app| {
+                    if let Some(state) = state() {
+                        state.borrow_mut().detail_log.record(
+                            "system",
+                            if result.is_ok() {
+                                "log_export_finished"
+                            } else {
+                                "log_export_failed"
+                            },
+                            &path_text,
+                            serde_json::json!({
+                                "path": path_text,
+                                "error": result.as_ref().err().map(ToString::to_string),
+                            }),
+                        );
+                    }
+                    match result {
+                        Ok(()) => {
+                            app.set_status(format!("堕落日志已导出：{path_text}").into());
+                            crate::native_pages::show_toast(
+                                &app,
+                                format!("堕落日志已导出：{path_text}"),
+                                1,
+                            );
+                        }
+                        Err(error) => app.set_status(format!("导出堕落日志失败：{error}").into()),
+                    }
+                });
+            });
+        },
+    );
 }
 
 const MAX_DIVE_LOGS: usize = 200;
@@ -236,12 +318,18 @@ fn push_log(state: &Rc<RefCell<State>>, tone: i32, kind: &str, text: impl Into<S
         time: chrono::Local::now().format("%H:%M:%S").to_string().into(),
         kind: kind.into(),
         tone,
-        text: text.into(),
+        text: text.clone().into(),
     };
     {
         let Ok(mut s) = state.try_borrow_mut() else {
             return;
         };
+        s.detail_log.record(
+            "ui",
+            kind,
+            &text,
+            serde_json::json!({"tone": tone, "raw_text": raw}),
+        );
         if let Some(last) = s.logs.last() {
             // 失败重试等节拍可能反复写入同一状态；连续重复行只保留一条。
             if last.kind == row.kind && last.tone == row.tone && last.text == row.text {
@@ -459,14 +547,11 @@ pub fn refresh_role_options(app: &MainWindow) {
     let mut brain_values: Vec<slint::SharedString> = vec![String::new().into()];
     let mut speech_labels: Vec<slint::SharedString> =
         vec![speech_auto.clone().into(), speech_disabled.clone().into()];
-    let mut speech_values: Vec<slint::SharedString> =
-        vec![String::new().into(), "disabled".into()];
-    let mut voice_check_labels: Vec<slint::SharedString> =
-        vec![voice_check_default.clone().into()];
+    let mut speech_values: Vec<slint::SharedString> = vec![String::new().into(), "disabled".into()];
+    let mut voice_check_labels: Vec<slint::SharedString> = vec![voice_check_default.clone().into()];
     let mut voice_check_values: Vec<slint::SharedString> = vec![String::new().into()];
-    let mut key = format!(
-        "{brain_default}\x1f{speech_auto}\x1f{speech_disabled}\x1f{voice_check_default}"
-    );
+    let mut key =
+        format!("{brain_default}\x1f{speech_auto}\x1f{speech_disabled}\x1f{voice_check_default}");
     for item in app.get_models().iter() {
         if item.disabled {
             continue;
@@ -495,8 +580,12 @@ pub fn refresh_role_options(app: &MainWindow) {
     app.set_automation_brain_model_values(crate::native_pages::model_from(brain_values));
     app.set_automation_speech_model_labels(crate::native_pages::model_from(speech_labels));
     app.set_automation_speech_model_values(crate::native_pages::model_from(speech_values));
-    app.set_automation_voice_check_model_labels(crate::native_pages::model_from(voice_check_labels));
-    app.set_automation_voice_check_model_values(crate::native_pages::model_from(voice_check_values));
+    app.set_automation_voice_check_model_labels(crate::native_pages::model_from(
+        voice_check_labels,
+    ));
+    app.set_automation_voice_check_model_values(crate::native_pages::model_from(
+        voice_check_values,
+    ));
 }
 
 fn refresh_hotkey(app: &MainWindow, state: &Rc<RefCell<State>>, automation: &AutomationSettings) {
@@ -681,13 +770,21 @@ fn sync_automation_draft(app: &MainWindow, state: &Rc<RefCell<State>>) {
     if let Ok(value) = app.get_automation_step_settle_ms().trim().parse::<u64>() {
         settings.step_settle_ms = value.clamp(20, 2_000);
     }
-    if let Ok(value) = app.get_automation_locator_timeout_ms().trim().parse::<u64>() {
+    if let Ok(value) = app
+        .get_automation_locator_timeout_ms()
+        .trim()
+        .parse::<u64>()
+    {
         settings.locator_timeout_ms = value.clamp(500, 60_000);
     }
     if let Ok(value) = app.get_automation_watch_max_ms().trim().parse::<u64>() {
         settings.watch_max_ms = value.clamp(1_000, 300_000);
     }
-    if let Ok(value) = app.get_automation_watch_max_clicks().trim().parse::<usize>() {
+    if let Ok(value) = app
+        .get_automation_watch_max_clicks()
+        .trim()
+        .parse::<usize>()
+    {
         settings.watch_max_clicks = value.clamp(1, 2_000);
     }
     settings.locator_base_url = app
@@ -795,7 +892,9 @@ fn show_bar(app: &MainWindow, state: &Rc<RefCell<State>>, _from_hotkey: bool) {
                 // 重新摆放；用户亲手放的位置在每次重试拍里重申一次，直到落定。
                 use slint::winit_030::WinitWindowAccessor;
                 let _ = bar.window().with_winit_window(|native| {
-                    native.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
+                    native.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(
+                        x, y,
+                    ));
                 });
             }
             if should_place && place_top_center(&bar) {
@@ -991,7 +1090,9 @@ pub(crate) fn take_bar_window() -> bool {
 }
 
 fn project(state: &State) {
-    let Some(bar) = state.bar.as_ref() else { return };
+    let Some(bar) = state.bar.as_ref() else {
+        return;
+    };
     // 输入条未显示且没有任务执行时，写隐藏窗口的属性只会白白触发 Slint
     // 失效与重新布局；下次显示时 show_bar 会统一投影一次。
     if !state.bar_visible && !state.running {
@@ -1129,9 +1230,7 @@ fn duplex_monitor_enabled(
 /// 半双工下执行期间禁用输入。
 #[cfg(test)]
 fn dive_input_enabled(phase: &str, full_duplex: bool) -> bool {
-    phase != "listening"
-        && phase != "transcribing"
-        && (phase != "running" || full_duplex)
+    phase != "listening" && phase != "transcribing" && (phase != "running" || full_duplex)
 }
 
 /// 监听状态图标的三根声波柱高度（0..1）。raw 来自麦克风归一化音量，
@@ -1206,7 +1305,9 @@ fn wire_bar(bar: &DiveBar, state: &Rc<RefCell<State>>) {
         if !state_ref.borrow().bar_visible {
             return;
         }
-        let Some(bar) = state_ref.borrow().bar.as_ref().map(|b| b.clone_strong()) else { return };
+        let Some(bar) = state_ref.borrow().bar.as_ref().map(|b| b.clone_strong()) else {
+            return;
+        };
         // 状态日志由 exit_dive_mode 统一写一条，这里不再重复记「已退出堕落」。
         stop_current(&bar, &state_ref, "");
         let main = state_ref.borrow().main.upgrade();
@@ -1254,7 +1355,9 @@ fn move_bar_by(dx: f32, dy: f32) {
     use slint::winit_030::WinitWindowAccessor;
     let _ = bar.window().with_winit_window(|native| {
         let scale = native.scale_factor() as f32;
-        let Ok(pos) = native.outer_position() else { return };
+        let Ok(pos) = native.outer_position() else {
+            return;
+        };
         let x = pos.x + (dx * scale).round() as i32;
         let y = pos.y + (dy * scale).round() as i32;
         state.borrow_mut().bar_position = Some((x, y));
@@ -1282,7 +1385,11 @@ fn set_status(bar: &DiveBar, text: impl Into<String>) {
             || text.contains("超时");
         push_log(
             &state,
-            if failed { LOG_TONE_ERROR } else { LOG_TONE_STATUS },
+            if failed {
+                LOG_TONE_ERROR
+            } else {
+                LOG_TONE_STATUS
+            },
             if failed { "错误" } else { "状态" },
             text,
         );
@@ -1310,7 +1417,14 @@ fn stale_session_error(message: &str) -> bool {
 /// 清空当前 Dive 会话身份与上下文/额度投影；下次发送会创建新线程。
 fn reset_session_identity(state: &Rc<RefCell<State>>) {
     let mut s = state.borrow_mut();
-    s.session_id = None;
+    let previous = s.session_id.take();
+    s.detail_log.set_session(None);
+    s.detail_log.record(
+        "system",
+        "session_reset",
+        "",
+        serde_json::json!({"previous_session_id": previous}),
+    );
     s.approval_id.clear();
     s.context_used = None;
     s.context_capacity = None;
@@ -1325,6 +1439,18 @@ fn create_dive_session(state: &Rc<RefCell<State>>) -> Result<String, String> {
     };
     let mut s = state.borrow_mut();
     s.session_id = Some(session.id.clone());
+    s.detail_log.set_session(Some(session.id.clone()));
+    let data = serde_json::json!({
+        "session_id": session.id,
+        "brain_model": s.settings.brain_model,
+        "brain_reasoning_effort": s.settings.brain_reasoning_effort,
+        "speech_model": s.settings.speech_model,
+        "voice_check_model": s.settings.voice_check_model,
+        "execution_mode": s.settings.execution_mode,
+        "max_model_calls": s.settings.max_model_calls,
+        "max_plan_steps": s.settings.max_plan_steps,
+    });
+    s.detail_log.record("system", "session_created", "", data);
     s.approval_id.clear();
     s.context_used = None;
     s.context_capacity = None;
@@ -1335,6 +1461,23 @@ fn create_dive_session(state: &Rc<RefCell<State>>) -> Result<String, String> {
 }
 
 fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
+    {
+        let mut s = state.borrow_mut();
+        let data = serde_json::json!({
+            "instruction": text,
+            "enabled": s.settings.enabled,
+            "running": s.running,
+            "brain_model": s.settings.brain_model,
+            "brain_reasoning_effort": s.settings.brain_reasoning_effort,
+            "speech_model": s.settings.speech_model,
+            "execution_mode": s.settings.execution_mode,
+            "voice_auto_submit": s.settings.voice_auto_submit,
+            "full_duplex": s.settings.full_duplex,
+            "voice_reply": s.settings.voice_reply,
+        });
+        s.detail_log
+            .record("task", "instruction_received", &text, data);
+    }
     let (api, enabled) = {
         let s = state.borrow();
         (s.api.clone(), s.settings.enabled)
@@ -1365,7 +1508,10 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
                 state,
                 LOG_TONE_TOOL,
                 "快路",
-                format!("{} · 0 次模型调用 · {}ms", outcome.action, outcome.elapsed_ms),
+                format!(
+                    "{} · 0 次模型调用 · {}ms",
+                    outcome.action, outcome.elapsed_ms
+                ),
             );
             {
                 let mut s = state.borrow_mut();
@@ -1400,7 +1546,10 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
     };
     // 先把旧线程 ID 拷出来再进入 match：match 的临时借用会活到分支结束，
     // 若在分支里调用 create_dive_session 再借用 state 会触发 RefCell panic。
-    let existing_session = { let s = state.borrow(); s.session_id.clone() };
+    let existing_session = {
+        let s = state.borrow();
+        s.session_id.clone()
+    };
     let mut session = match existing_session {
         Some(id) => id,
         None => match create_dive_session(state) {
@@ -1479,6 +1628,16 @@ fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
         s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
         (stream, session, was, api)
     };
+    state.borrow_mut().detail_log.record(
+        "task",
+        "stop_requested",
+        message,
+        serde_json::json!({
+            "was_running": was_running,
+            "session_id": session,
+            "had_stream": stream.is_some(),
+        }),
+    );
     if let Some(stream) = stream {
         stream.cancel();
     }
@@ -1514,7 +1673,12 @@ fn decide_approval(bar: &DiveBar, state: &Rc<RefCell<State>>, decision: &str) {
         Ok(()) => {
             state.borrow_mut().approval_id.clear();
             bar.set_approval_visible(false);
-            push_log(state, LOG_TONE_STATUS, "确认", format!("用户选择：{decision}"));
+            push_log(
+                state,
+                LOG_TONE_STATUS,
+                "确认",
+                format!("用户选择：{decision}"),
+            );
             set_status(
                 bar,
                 if decision == "deny" {
@@ -1533,8 +1697,7 @@ fn decide_approval(bar: &DiveBar, state: &Rc<RefCell<State>>, decision: &str) {
 fn voice_should_auto_submit(enabled: bool, text: &str) -> bool {
     enabled
         && !text.trim().is_empty()
-        && crate::voice_address::classify(text)
-            != crate::voice_address::Addressability::Ignore
+        && crate::voice_address::classify(text) != crate::voice_address::Addressability::Ignore
 }
 
 /// 任务执行期间允许通过语音触发的动作（对齐 DeskDive 的 Running/Reviewing 处理）。
@@ -1546,10 +1709,7 @@ enum RunningVoiceAction {
 }
 
 fn running_voice_action(text: &str) -> Option<RunningVoiceAction> {
-    let collapsed = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let cleaned = collapsed
         .trim_end_matches(['.', '!', '。', '！', ',', '，', ';', '；'])
         .trim()
@@ -1641,11 +1801,9 @@ fn poll_voice_check(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 s.voice_check = Some(check);
                 None
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((
-                seq,
-                check.transcript,
-                Err("语音复核线程已退出".to_string()),
-            )),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some((seq, check.transcript, Err("语音复核线程已退出".to_string())))
+            }
         }
     };
     let Some((seq, transcript, result)) = ready else {
@@ -1875,7 +2033,10 @@ fn tool_result_payload_detail(data: &serde_json::Value) -> String {
         return String::new();
     };
     let mut parts = vec![action.to_string()];
-    match payload.get("action_applied").and_then(|value| value.as_bool()) {
+    match payload
+        .get("action_applied")
+        .and_then(|value| value.as_bool())
+    {
         Some(true) => parts.push("已生效".to_string()),
         Some(false) => parts.push("未生效".to_string()),
         None => {}
@@ -1886,7 +2047,10 @@ fn tool_result_payload_detail(data: &serde_json::Value) -> String {
     if let Some(annotated) = payload.get("annotated").and_then(|value| value.as_u64()) {
         parts.push(format!("标注 {annotated} 处"));
     }
-    match payload.get("observation_stable").and_then(|value| value.as_bool()) {
+    match payload
+        .get("observation_stable")
+        .and_then(|value| value.as_bool())
+    {
         Some(true) => parts.push("画面已稳定".to_string()),
         Some(false) => {
             let mut line = "画面仍在变化".to_string();
@@ -1901,8 +2065,12 @@ fn tool_result_payload_detail(data: &serde_json::Value) -> String {
         None => {}
     }
     if let (Some(width), Some(height)) = (
-        payload.get("normalized_width").and_then(|value| value.as_u64()),
-        payload.get("normalized_height").and_then(|value| value.as_u64()),
+        payload
+            .get("normalized_width")
+            .and_then(|value| value.as_u64()),
+        payload
+            .get("normalized_height")
+            .and_then(|value| value.as_u64()),
     ) {
         parts.push(format!("画面 {width}×{height}"));
     }
@@ -1910,7 +2078,10 @@ fn tool_result_payload_detail(data: &serde_json::Value) -> String {
 }
 
 fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::Value) -> bool {
-    let raw_kind = event.get("event").and_then(|value| value.as_str()).unwrap_or("");
+    let raw_kind = event
+        .get("event")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
     let envelope = event.get("data").unwrap_or(event);
     let data = if envelope.get("tool").is_some() || envelope.get("tool_name").is_some() {
         envelope
@@ -1918,7 +2089,9 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
         envelope.get("data").unwrap_or(envelope)
     };
     let kind = if raw_kind == "thread_item_delta" {
-        data.get("source_event").and_then(|value| value.as_str()).unwrap_or(raw_kind)
+        data.get("source_event")
+            .and_then(|value| value.as_str())
+            .unwrap_or(raw_kind)
     } else {
         raw_kind
     };
@@ -1997,7 +2170,10 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
             }
         }
         "approval_request" => {
-            let id = data.get("approval_id").and_then(|value| value.as_str()).unwrap_or("");
+            let id = data
+                .get("approval_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
             if !id.is_empty() {
                 let summary = data
                     .get("summary")
@@ -2027,7 +2203,10 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
             }
         }
         "approval_result" | "approval_resolved" => {
-            let id = data.get("approval_id").and_then(|value| value.as_str()).unwrap_or("");
+            let id = data
+                .get("approval_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
             let current = state.borrow().approval_id.clone();
             if id.is_empty() || id == current {
                 state.borrow_mut().approval_id.clear();
@@ -2043,7 +2222,12 @@ fn handle_event(bar: &DiveBar, state: &Rc<RefCell<State>>, event: &serde_json::V
             } else {
                 decision.to_string()
             };
-            push_log(state, LOG_TONE_STATUS, "确认", format!("确认结果：{detail}"));
+            push_log(
+                state,
+                LOG_TONE_STATUS,
+                "确认",
+                format!("确认结果：{detail}"),
+            );
         }
         _ => {}
     }
@@ -2058,13 +2242,37 @@ fn queue_tts(state: &Rc<RefCell<State>>) {
         let text: String = cleaned.chars().take(600).collect();
         (s.settings.voice_reply, text, s.api.clone())
     };
-    if !enabled || text.trim().is_empty() || !api.has_tts_model() {
+    let has_tts_model = api.has_tts_model();
+    let skipped = if !enabled {
+        Some("voice_reply_disabled")
+    } else if text.trim().is_empty() {
+        Some("empty_speech_text")
+    } else if !has_tts_model {
+        Some("tts_model_unavailable")
+    } else {
+        None
+    };
+    if let Some(reason) = skipped {
+        state.borrow_mut().detail_log.record(
+            "tts",
+            "synthesis_skipped",
+            reason,
+            serde_json::json!({"reason": reason, "text_chars": text.chars().count()}),
+        );
         return;
     }
+    state.borrow_mut().detail_log.record(
+        "tts",
+        "synthesis_started",
+        "",
+        serde_json::json!({"text": text, "text_chars": text.chars().count()}),
+    );
     let (tx, rx) = std::sync::mpsc::channel();
     state.borrow_mut().tts_rx = Some(rx);
     std::thread::spawn(move || {
-        let result = api.synthesize_speech(text).map_err(|error| error.to_string());
+        let result = api
+            .synthesize_speech(text)
+            .map_err(|error| error.to_string());
         let _ = tx.send(result);
     });
 }
@@ -2084,11 +2292,43 @@ fn tick_tts(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     let Some(result) = result else { return };
     state.borrow_mut().tts_rx = None;
     match result {
-        Ok(bytes) => match crate::audio_playback::play_wav(bytes) {
-            Ok(playback) => state.borrow_mut().playback = Some(playback),
-            Err(error) => set_status(bar, format!("语音播报失败：{error}")),
-        },
-        Err(error) => set_status(bar, format!("语音合成失败：{error}")),
+        Ok(bytes) => {
+            state.borrow_mut().detail_log.record(
+                "tts",
+                "synthesis_finished",
+                "",
+                serde_json::json!({"audio_bytes": bytes.len()}),
+            );
+            match crate::audio_playback::play_wav(bytes) {
+                Ok(playback) => {
+                    state.borrow_mut().detail_log.record(
+                        "tts",
+                        "playback_started",
+                        "",
+                        serde_json::json!({}),
+                    );
+                    state.borrow_mut().playback = Some(playback);
+                }
+                Err(error) => {
+                    state.borrow_mut().detail_log.record(
+                        "tts",
+                        "playback_failed",
+                        &error,
+                        serde_json::json!({"error": error}),
+                    );
+                    set_status(bar, format!("语音播报失败：{error}"));
+                }
+            }
+        }
+        Err(error) => {
+            state.borrow_mut().detail_log.record(
+                "tts",
+                "synthesis_failed",
+                &error,
+                serde_json::json!({"error": error}),
+            );
+            set_status(bar, format!("语音合成失败：{error}"));
+        }
     }
 }
 
@@ -2108,6 +2348,18 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     if !duplex_monitor_enabled(enabled, bar_visible, running, full_duplex, paused) {
         let duplex = state.borrow_mut().duplex.take();
         if let Some(mut duplex) = duplex {
+            state.borrow_mut().detail_log.record(
+                "asr",
+                "monitor_stopped",
+                "",
+                serde_json::json!({
+                    "enabled": enabled,
+                    "bar_visible": bar_visible,
+                    "running": running,
+                    "full_duplex": full_duplex,
+                    "paused": paused,
+                }),
+            );
             duplex.stop();
         }
         return;
@@ -2118,6 +2370,12 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
         .as_ref()
         .is_some_and(|voice| !voice.is_alive());
     if dead {
+        state.borrow_mut().detail_log.record(
+            "asr",
+            "monitor_interrupted",
+            "Voice monitor thread stopped",
+            serde_json::json!({}),
+        );
         let duplex = state.borrow_mut().duplex.take();
         if let Some(mut duplex) = duplex {
             duplex.stop();
@@ -2145,6 +2403,15 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
             )
         };
         if speech_disabled || !api.has_asr_model() {
+            state.borrow_mut().detail_log.record(
+                "asr",
+                "monitor_unavailable",
+                "",
+                serde_json::json!({
+                    "speech_disabled": speech_disabled,
+                    "has_asr_model": api.has_asr_model(),
+                }),
+            );
             let mut s = state.borrow_mut();
             s.duplex_failed = true;
             s.duplex_retry_at = None;
@@ -2161,10 +2428,22 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
         }
         match crate::voice_duplex::DuplexVoice::start(api) {
             Ok(voice) => {
+                state.borrow_mut().detail_log.record(
+                    "asr",
+                    "monitor_started",
+                    "",
+                    serde_json::json!({}),
+                );
                 state.borrow_mut().duplex = Some(voice);
                 set_status(bar, "持续监听中…");
             }
             Err(error) => {
+                state.borrow_mut().detail_log.record(
+                    "asr",
+                    "monitor_start_failed",
+                    &error,
+                    serde_json::json!({"error": error}),
+                );
                 let mut s = state.borrow_mut();
                 s.duplex_failed = true;
                 s.duplex_retry_at = Some(Instant::now() + Duration::from_secs(3));
@@ -2176,18 +2455,25 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     }
     let playback = {
         let s = state.borrow();
-        s.playback
-            .as_ref()
-            .map(|p| (p.is_playing(), p.level()))
+        s.playback.as_ref().map(|p| (p.is_playing(), p.level()))
     };
     let events = {
         let mut s = state.borrow_mut();
-        let Some(voice) = s.duplex.as_mut() else { return };
+        let Some(voice) = s.duplex.as_mut() else {
+            return;
+        };
         voice.poll(playback, false)
     };
     for event in events {
         match event {
             crate::voice_duplex::DuplexEvent::SpeechOnset => {
+                let playback_active = state.borrow().playback.is_some();
+                state.borrow_mut().detail_log.record(
+                    "asr",
+                    "speech_onset",
+                    "",
+                    serde_json::json!({"playback_stopped": playback_active}),
+                );
                 // 检测到开口只停掉播报，让麦克风听清人声；正在执行的任务
                 // 继续跑，不因语音而取消。新的开口同时取消上一段未完成的复核。
                 {
@@ -2209,12 +2495,29 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                     }
                 }
                 if state.borrow().running {
-                    set_status(bar, "检测到语音，当前任务继续；说「停止」或「取消」可中断任务");
+                    set_status(
+                        bar,
+                        "检测到语音，当前任务继续；说「停止」或「取消」可中断任务",
+                    );
                 } else {
                     set_status(bar, "正在聆听…");
                 }
             }
+            crate::voice_duplex::DuplexEvent::Stage { id, stage, detail } => {
+                state.borrow_mut().detail_log.record(
+                    "asr",
+                    stage,
+                    &detail,
+                    serde_json::json!({"utterance_id": id, "detail": detail}),
+                );
+            }
             crate::voice_duplex::DuplexEvent::EarlyText { id, text } => {
+                state.borrow_mut().detail_log.record(
+                    "asr",
+                    "early_transcript",
+                    &text,
+                    serde_json::json!({"utterance_id": id, "text": text}),
+                );
                 let eligible = {
                     let s = state.borrow();
                     s.settings.voice_auto_submit && !s.running && s.approval_id.is_empty()
@@ -2224,7 +2527,8 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 }
                 let spoken = text.trim().to_string();
                 let wake_word = state.borrow().settings.wake_word.clone();
-                let Some(addressed) = crate::voice_address::strip_wake_word(&spoken, &wake_word) else {
+                let Some(addressed) = crate::voice_address::strip_wake_word(&spoken, &wake_word)
+                else {
                     continue;
                 };
                 let trimmed = addressed.trim().to_string();
@@ -2245,17 +2549,31 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                             state,
                             LOG_TONE_TOOL,
                             "提前快路",
-                            format!("{} · 0 次模型调用 · {}ms", outcome.action, outcome.elapsed_ms),
+                            format!(
+                                "{} · 0 次模型调用 · {}ms",
+                                outcome.action, outcome.elapsed_ms
+                            ),
                         );
                         set_status(bar, format!("{}（提前执行）", outcome.summary));
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        push_log(state, LOG_TONE_ERROR, "提前快路", format!("未执行：{error}"));
+                        push_log(
+                            state,
+                            LOG_TONE_ERROR,
+                            "提前快路",
+                            format!("未执行：{error}"),
+                        );
                     }
                 }
             }
             crate::voice_duplex::DuplexEvent::Text { id, text } => {
+                state.borrow_mut().detail_log.record(
+                    "asr",
+                    "final_transcript",
+                    &text,
+                    serde_json::json!({"utterance_id": id, "text": text}),
+                );
                 let spoken = text.trim().to_string();
                 if spoken.is_empty() {
                     continue;
@@ -2314,7 +2632,12 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                             );
                         }
                         crate::voice_address::Addressability::Command => {
-                            push_log(state, LOG_TONE_VOICE, "语音", format!("识别结果：{trimmed}"));
+                            push_log(
+                                state,
+                                LOG_TONE_VOICE,
+                                "语音",
+                                format!("识别结果：{trimmed}"),
+                            );
                             queue_running_voice(bar, state, trimmed);
                         }
                         crate::voice_address::Addressability::Uncertain => {
@@ -2325,7 +2648,9 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                                     state,
                                     LOG_TONE_VOICE,
                                     "语音",
-                                    format!("任务执行中，无法确定是否在对你说话，已忽略：{trimmed}"),
+                                    format!(
+                                        "任务执行中，无法确定是否在对你说话，已忽略：{trimmed}"
+                                    ),
                                 );
                             }
                         }
@@ -2342,11 +2667,14 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                     );
                     continue;
                 }
-                push_log(state, LOG_TONE_VOICE, "语音", format!("识别结果：{trimmed}"));
-                let auto = voice_should_auto_submit(
-                    state.borrow().settings.voice_auto_submit,
-                    &trimmed,
+                push_log(
+                    state,
+                    LOG_TONE_VOICE,
+                    "语音",
+                    format!("识别结果：{trimmed}"),
                 );
+                let auto =
+                    voice_should_auto_submit(state.borrow().settings.voice_auto_submit, &trimmed);
                 let duplicate_early = early_fast
                     .as_ref()
                     .is_some_and(|early| early_matches_commit(early, id, &trimmed));
@@ -2364,6 +2692,12 @@ fn tick_duplex(bar: &DiveBar, state: &Rc<RefCell<State>>) {
                 }
             }
             crate::voice_duplex::DuplexEvent::Error(error) => {
+                state.borrow_mut().detail_log.record(
+                    "asr",
+                    "transcription_failed",
+                    &error,
+                    serde_json::json!({"error": error}),
+                );
                 set_status(bar, format!("语音识别失败：{error}"));
             }
         }
@@ -2388,13 +2722,8 @@ fn update_listening_indicator(bar: &DiveBar, state: &Rc<RefCell<State>>) {
             duplex_level,
         )
     };
-    let duplex_listening = duplex_monitor_enabled(
-        enabled,
-        bar_visible,
-        running,
-        full_duplex,
-        paused,
-    ) && duplex_alive;
+    let duplex_listening =
+        duplex_monitor_enabled(enabled, bar_visible, running, full_duplex, paused) && duplex_alive;
     let listening = duplex_listening || phase_name.as_str() == "listening";
     let raw = if duplex_listening { duplex_level } else { 0.0 };
     let levels = {
@@ -2424,6 +2753,10 @@ fn tick(state: &Rc<RefCell<State>>) {
     };
     if playback_done {
         let _ = state.borrow_mut().playback.take();
+        state
+            .borrow_mut()
+            .detail_log
+            .record("tts", "playback_finished", "", serde_json::json!({}));
     }
     tick_duplex(&bar, state);
     poll_voice_check(&bar, state);
@@ -2449,6 +2782,7 @@ fn tick(state: &Rc<RefCell<State>>) {
     for event in events {
         match event {
             NativeChatEvent::Event(event) => {
+                state.borrow_mut().detail_log.record_native_event(&event);
                 if update_session_metrics(state, &event) {
                     project(&state.borrow());
                 }
@@ -2457,12 +2791,32 @@ fn tick(state: &Rc<RefCell<State>>) {
                     break;
                 }
             }
-            NativeChatEvent::Queued => set_status(&bar, "排队中…"),
+            NativeChatEvent::Queued => {
+                state.borrow_mut().detail_log.record(
+                    "task",
+                    "stream_queued",
+                    "",
+                    serde_json::json!({}),
+                );
+                set_status(&bar, "排队中…");
+            }
             NativeChatEvent::Finished => {
+                state.borrow_mut().detail_log.record(
+                    "task",
+                    "stream_finished",
+                    "",
+                    serde_json::json!({}),
+                );
                 finished = Some(Ok(()));
                 break;
             }
             NativeChatEvent::Failed(error) => {
+                state.borrow_mut().detail_log.record(
+                    "task",
+                    "stream_failed",
+                    &error,
+                    serde_json::json!({"error": error}),
+                );
                 finished = Some(Err(error));
                 break;
             }
@@ -2514,7 +2868,12 @@ fn tick(state: &Rc<RefCell<State>>) {
         }
         // 任务执行期间收到并排队的语音：本次动作完成后一并交给模型继续。
         if let Some(text) = queued_voice {
-            push_log(state, LOG_TONE_STATUS, "语音", "当前动作已完成，继续执行排队的语音");
+            push_log(
+                state,
+                LOG_TONE_STATUS,
+                "语音",
+                "当前动作已完成，继续执行排队的语音",
+            );
             start_task(&bar, state, text);
         }
         sync_dive_cursor(state);
@@ -2619,7 +2978,7 @@ mod tests {
 
     #[test]
     fn voice_during_running_queues_in_order_and_merges() {
-        use super::{MAX_PENDING_VOICE, pending_voice_message, queue_pending_voice};
+        use super::{pending_voice_message, queue_pending_voice, MAX_PENDING_VOICE};
         use std::collections::VecDeque;
         let mut queue = VecDeque::new();
         assert!(pending_voice_message(&queue).is_none());
@@ -2637,21 +2996,36 @@ mod tests {
         assert_eq!(queue.len(), MAX_PENDING_VOICE);
         assert_eq!(queue.front().map(String::as_str), Some("第2条"));
         let expected_last = format!("第{}条", MAX_PENDING_VOICE + 1);
-        assert_eq!(queue.back().map(String::as_str), Some(expected_last.as_str()));
+        assert_eq!(
+            queue.back().map(String::as_str),
+            Some(expected_last.as_str())
+        );
     }
 
     #[test]
     fn running_voice_only_accepts_stop_and_cancel() {
         use super::{running_voice_action, RunningVoiceAction};
         assert_eq!(running_voice_action("停止"), Some(RunningVoiceAction::Stop));
-        assert_eq!(running_voice_action(" 停一下。 "), Some(RunningVoiceAction::Stop));
-        assert_eq!(running_voice_action("STOP!"), Some(RunningVoiceAction::Stop));
+        assert_eq!(
+            running_voice_action(" 停一下。 "),
+            Some(RunningVoiceAction::Stop)
+        );
+        assert_eq!(
+            running_voice_action("STOP!"),
+            Some(RunningVoiceAction::Stop)
+        );
         assert_eq!(
             running_voice_action("Emergency   stop."),
             Some(RunningVoiceAction::Stop)
         );
-        assert_eq!(running_voice_action("取消"), Some(RunningVoiceAction::Cancel));
-        assert_eq!(running_voice_action("Cancel"), Some(RunningVoiceAction::Cancel));
+        assert_eq!(
+            running_voice_action("取消"),
+            Some(RunningVoiceAction::Cancel)
+        );
+        assert_eq!(
+            running_voice_action("Cancel"),
+            Some(RunningVoiceAction::Cancel)
+        );
         assert_eq!(running_voice_action("今天下午三点开会"), None);
         assert_eq!(running_voice_action("帮我把窗口最大化"), None);
         assert_eq!(running_voice_action(""), None);

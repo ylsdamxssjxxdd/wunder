@@ -320,7 +320,10 @@ fn play_windows(
         if let Some(&front) = in_flight.front() {
             let start = slots[front].chunk * chunk_frames;
             let end = (start + chunk_frames).min(wav.samples.len());
-            level.store(chunk_rms(&wav.samples[start..end]).to_bits(), Ordering::Release);
+            level.store(
+                chunk_rms(&wav.samples[start..end]).to_bits(),
+                Ordering::Release,
+            );
         }
         let _ = unsafe { WaitForSingleObject(event, 10) };
         while let Some(&front) = in_flight.front() {
@@ -374,11 +377,7 @@ fn play_windows(
 }
 
 #[cfg(target_os = "linux")]
-fn play_linux(
-    wav: &WavPcm,
-    stop: &Arc<AtomicBool>,
-    level: &Arc<AtomicU32>,
-) -> Result<(), String> {
+fn play_linux(wav: &WavPcm, stop: &Arc<AtomicBool>, level: &Arc<AtomicU32>) -> Result<(), String> {
     use std::ffi::CString;
     use std::os::raw::{c_int, c_uint, c_void};
 
@@ -391,7 +390,12 @@ fn play_linux(
     const FORMAT_S16_LE: c_int = 2;
     #[link(name = "asound")]
     unsafe extern "C" {
-        fn snd_pcm_open(handle: *mut *mut SndPcm, name: *const i8, stream: c_int, mode: c_int) -> c_int;
+        fn snd_pcm_open(
+            handle: *mut *mut SndPcm,
+            name: *const i8,
+            stream: c_int,
+            mode: c_int,
+        ) -> c_int;
         fn snd_pcm_set_params(
             handle: *mut SndPcm,
             format: c_int,
@@ -401,7 +405,11 @@ fn play_linux(
             soft_resample: c_int,
             latency: c_uint,
         ) -> c_int;
-        fn snd_pcm_writei(handle: *mut SndPcm, buffer: *const c_void, size: SndPcmUFrames) -> SndPcmSFrames;
+        fn snd_pcm_writei(
+            handle: *mut SndPcm,
+            buffer: *const c_void,
+            size: SndPcmUFrames,
+        ) -> SndPcmSFrames;
         fn snd_pcm_recover(handle: *mut SndPcm, error: c_int, silent: c_int) -> c_int;
         fn snd_pcm_drain(handle: *mut SndPcm) -> c_int;
         fn snd_pcm_drop(handle: *mut SndPcm) -> c_int;
@@ -410,7 +418,9 @@ fn play_linux(
     let mut opened: Option<*mut SndPcm> = None;
     let mut last_error = -1;
     for device in crate::alsa_devices::candidates(false) {
-        let Ok(name) = CString::new(device) else { continue };
+        let Ok(name) = CString::new(device) else {
+            continue;
+        };
         let mut handle = std::ptr::null_mut();
         let result = unsafe { snd_pcm_open(&mut handle, name.as_ptr().cast(), STREAM_PLAYBACK, 0) };
         if result < 0 || handle.is_null() {
@@ -559,10 +569,8 @@ mod tests {
     fn alsa_playback_writes_every_sample_once() {
         use std::sync::atomic::{AtomicBool, AtomicU32};
         use std::sync::Arc;
-        let dir = std::env::temp_dir().join(format!(
-            "wunder_audio_playback_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wunder_audio_playback_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let out = dir.join("out.raw");

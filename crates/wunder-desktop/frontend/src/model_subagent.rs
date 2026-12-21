@@ -86,7 +86,8 @@ impl SubagentCapability {
 /// 只在结论变化时写属性：设置页每次按键都会回到这里，Slint 对等值写入是空操作，
 /// 但省掉一次字符串比较能少一次分配。
 pub(crate) fn sync_error(app: &MainWindow) {
-    let valid = SubagentCapability::parse_max(app.get_model_subagent_max_draft().as_str()).is_some();
+    let valid =
+        SubagentCapability::parse_max(app.get_model_subagent_max_draft().as_str()).is_some();
     let message = if valid {
         String::new()
     } else {
@@ -142,10 +143,22 @@ mod tests {
 
     #[test]
     fn stored_max_is_clamped_and_garbage_uses_the_default() {
-        assert_eq!(SubagentCapability::from_record(true, "16").max_concurrent, 16);
-        assert_eq!(SubagentCapability::from_record(false, " 8 ").max_concurrent, 8);
-        assert_eq!(SubagentCapability::from_record(false, "999").max_concurrent, 64);
-        assert_eq!(SubagentCapability::from_record(false, "0").max_concurrent, 1);
+        assert_eq!(
+            SubagentCapability::from_record(true, "16").max_concurrent,
+            16
+        );
+        assert_eq!(
+            SubagentCapability::from_record(false, " 8 ").max_concurrent,
+            8
+        );
+        assert_eq!(
+            SubagentCapability::from_record(false, "999").max_concurrent,
+            64
+        );
+        assert_eq!(
+            SubagentCapability::from_record(false, "0").max_concurrent,
+            1
+        );
         assert_eq!(
             SubagentCapability::from_record(false, "n/a").max_concurrent,
             4
@@ -155,7 +168,10 @@ mod tests {
     #[test]
     fn card_projection_reads_the_capability_group() {
         let mut card = crate::ModelCard::default();
-        assert_eq!(SubagentCapability::from_card(&card), SubagentCapability::default());
+        assert_eq!(
+            SubagentCapability::from_card(&card),
+            SubagentCapability::default()
+        );
 
         card.subagent_enabled = true;
         card.subagent_max_concurrent = "12".into();

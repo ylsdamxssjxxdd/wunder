@@ -127,6 +127,10 @@ pub(crate) fn plan_zoom(bbox: &BBox, image_w: i32, image_h: i32) -> Result<ZoomP
     })
 }
 
+pub(crate) fn adds_information(plan: &ZoomPlan, image_w: i32, image_h: i32) -> bool {
+    !(plan.scale == 1 && plan.x1 == 0 && plan.y1 == 0 && plan.x2 == image_w && plan.y2 == image_h)
+}
+
 /// 渲染放大图（RGBA 原始字节，尺寸为 `plan.out_width x plan.out_height`）。
 pub(crate) fn render_zoom_rgba(source: &RgbaImage, plan: &ZoomPlan) -> Result<Vec<u8>> {
     let (source_w, source_h) = source.dimensions();
@@ -290,6 +294,7 @@ mod tests {
         assert!(plan.out_height <= 1080 + RULER_TOP);
         // 网格步长必须保证相邻数字放得下。
         assert!(plan.grid_step as u32 * plan.scale >= MIN_LABEL_SPACING);
+        assert!(adds_information(&plan, 1920, 1080));
     }
 
     #[test]
@@ -324,6 +329,7 @@ mod tests {
         .expect("plan zoom");
         assert_eq!(plan.scale, 1);
         assert_eq!((plan.x1, plan.y1, plan.x2, plan.y2), (0, 0, 1920, 1080));
+        assert!(!adds_information(&plan, 1920, 1080));
     }
 
     #[test]

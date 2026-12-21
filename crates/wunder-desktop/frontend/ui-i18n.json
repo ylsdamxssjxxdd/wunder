@@ -831,8 +831,8 @@
  },
  {
   "key": "st_auto_log_note",
-  "zh": "记录输入条最近的指令、工具调用、模型输出、状态与错误，用于排查堕落模式的问题。",
-  "en": "Recent instructions, tool calls, model output, status and errors from the input bar, for troubleshooting Corrupt mode."
+  "zh": "界面保留最近 200 条摘要；本次进程内另存模型、工具、变化帧、ASR、TTS 与系统事件的完整记录，可导出 JSONL，重启后重置。",
+  "en": "The view keeps 200 summaries; this process also retains detailed model, tool, frame, ASR, TTS and system events for JSONL export, reset on restart."
  },
  {
   "key": "st_auto_log_empty",
@@ -843,6 +843,11 @@
   "key": "st_auto_log_clear",
   "zh": "清空日志",
   "en": "Clear log"
+ },
+ {
+  "key": "st_auto_log_export",
+  "zh": "导出日志",
+  "en": "Export log"
  },
  {
   "key": "st_auto_advanced",

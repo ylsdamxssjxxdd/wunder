@@ -16,7 +16,9 @@
 //! collapsed `name #N` rows. Arguments are read one call at a time, by key, and
 //! only while that row is open, so a long argument never rides into the shell
 //! with the overview.
-use crate::{ContextCallRow, ContextItemRow, ContextPartRow, ContextTile, ContextTipRow, MainWindow};
+use crate::{
+    ContextCallRow, ContextItemRow, ContextPartRow, ContextTile, ContextTipRow, MainWindow,
+};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -260,7 +262,9 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
         if let Some(app) = weak.upgrade() {
             clear_detail(&app);
             app.set_context_detail_open(false);
-            if app.get_context_window_open() { app.invoke_load_context_window(); }
+            if app.get_context_window_open() {
+                app.invoke_load_context_window();
+            }
         }
     });
 }
@@ -361,7 +365,13 @@ fn project(app: &MainWindow, record: &Record) {
     } else {
         "—".into()
     };
-    let used_text = if !has_data { "—".into() } else if record.measured { fmt_k(used) } else { format!("≈{}", fmt_k(used)) };
+    let used_text = if !has_data {
+        "—".into()
+    } else if record.measured {
+        fmt_k(used)
+    } else {
+        format!("≈{}", fmt_k(used))
+    };
     let free_text = if window > 0 {
         fmt_k(free)
     } else {
@@ -462,13 +472,7 @@ fn open_compaction(app: &MainWindow, record: &Record, desktop: &NativeDesktop) {
     }
     let snapshot_text = || {
         record.compaction_summary().and_then(|item| {
-            desktop.context_text(
-                &session,
-                COMPACTION_SLOT,
-                &item.tag,
-                &item.name,
-                item.count,
-            )
+            desktop.context_text(&session, COMPACTION_SLOT, &item.tag, &item.name, item.count)
         })
     };
     let text = if block.from_snapshot {
@@ -478,7 +482,12 @@ fn open_compaction(app: &MainWindow, record: &Record, desktop: &NativeDesktop) {
             .compaction_summary_text(&session)
             .or_else(snapshot_text)
     };
-    open_compaction_detail(app, record, &block.source_preview, &text.unwrap_or_default());
+    open_compaction_detail(
+        app,
+        record,
+        &block.source_preview,
+        &text.unwrap_or_default(),
+    );
 }
 
 fn open_compaction_detail(app: &MainWindow, record: &Record, source: &str, text: &str) {
@@ -592,7 +601,7 @@ fn set_calls(app: &MainWindow, calls: Vec<(String, ContextCallEntry)>) {
     // that made many calls never loses the later ones.
     let kept: Vec<CallEntry> = calls
         .into_iter()
-        .map(|(before,call)| CallEntry {
+        .map(|(before, call)| CallEntry {
             kind: call.kind.as_str(),
             before: before.into(),
             key: call.key,

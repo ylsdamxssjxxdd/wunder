@@ -60,8 +60,19 @@ const DEVICE_WARMUP_SAMPLES: usize = SAMPLE_RATE as usize * 200 / 1000;
 #[derive(Debug)]
 pub enum DuplexEvent {
     SpeechOnset,
-    EarlyText { id: u64, text: String },
-    Text { id: u64, text: String },
+    Stage {
+        id: Option<u64>,
+        stage: &'static str,
+        detail: String,
+    },
+    EarlyText {
+        id: u64,
+        text: String,
+    },
+    Text {
+        id: u64,
+        text: String,
+    },
     Error(String),
 }
 
@@ -122,10 +133,7 @@ fn block_level(block: &[i16]) -> (f32, usize) {
     };
     let first = block.iter().take_while(|&&sample| sample == 0).count();
     let signal = &block[first..=last];
-    let energy: f64 = signal
-        .iter()
-        .map(|&sample| f64::from(sample).powi(2))
-        .sum();
+    let energy: f64 = signal.iter().map(|&sample| f64::from(sample).powi(2)).sum();
     let rms = (energy / signal.len() as f64).sqrt() as f32;
     (rms, block.len() - last - 1)
 }
@@ -228,7 +236,10 @@ impl Segmenter {
             if pause {
                 if !self.overflow {
                     // 保留最后 100ms 作为下一句的预录，避免停顿后紧接着开口丢字。
-                    let keep = self.quiet.min(SAMPLE_RATE as usize / 10).min(self.active.len());
+                    let keep = self
+                        .quiet
+                        .min(SAMPLE_RATE as usize / 10)
+                        .min(self.active.len());
                     if keep > 0 {
                         self.preroll.clear();
                         let start = self.active.len() - keep;
@@ -369,9 +380,7 @@ impl TranscriptionPool {
                 let (lock, ready) = &*shared;
                 loop {
                     let job = {
-                        let mut queue = lock
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let mut queue = lock.lock().unwrap_or_else(|poison| poison.into_inner());
                         loop {
                             if let Some(job) = queue.jobs.pop_front() {
                                 break Some(job);
@@ -401,9 +410,7 @@ impl TranscriptionPool {
 
     fn submit(&self, id: u64, wav: Vec<u8>, speculative: bool) -> SubmitOutcome {
         let (lock, ready) = &*self.shared;
-        let mut queue = lock
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut queue = lock.lock().unwrap_or_else(|poison| poison.into_inner());
         if queue.closed {
             return SubmitOutcome { accepted: false };
         }
@@ -416,13 +423,7 @@ impl TranscriptionPool {
                 .jobs
                 .iter()
                 .position(|job| job.speculative)
-                .or_else(|| {
-                    if queue.jobs.is_empty() {
-                        None
-                    } else {
-                        Some(0)
-                    }
-                });
+                .or_else(|| if queue.jobs.is_empty() { None } else { Some(0) });
             if let Some(position) = position {
                 let job = queue
                     .jobs
@@ -446,9 +447,7 @@ impl TranscriptionPool {
     /// 撤回尚未开始的试探任务；已在执行的请求由上层按修订号丢弃结果。
     fn cancel(&self, id: u64) {
         let (lock, _) = &*self.shared;
-        let mut queue = lock
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut queue = lock.lock().unwrap_or_else(|poison| poison.into_inner());
         if let Some(position) = queue.jobs.iter().position(|job| job.id == id) {
             queue.jobs.remove(position);
         }
@@ -608,7 +607,13 @@ impl VoiceRuntime {
         self.retract_speculation();
         let id = self.next_id();
         let wav = samples_to_wav(&samples);
+        let audio_bytes = wav.len();
         let outcome = self.pool.submit(id, wav, true);
+        self.shared.push_event(DuplexEvent::Stage {
+            id: Some(id),
+            stage: "speculative_submit",
+            detail: format!("accepted={} audio_bytes={audio_bytes}", outcome.accepted),
+        });
         let state = if outcome.accepted {
             SpecState::Pending
         } else {
@@ -620,11 +625,22 @@ impl VoiceRuntime {
     fn retract_speculation(&mut self) {
         if let Some(active) = self.active.take() {
             self.pool.cancel(active.id);
+            self.shared.push_event(DuplexEvent::Stage {
+                id: Some(active.id),
+                stage: "speculative_retracted",
+                detail: String::new(),
+            });
         }
     }
 
     fn submit_commit(&mut self, id: u64, wav: Vec<u8>) {
+        let audio_bytes = wav.len();
         let outcome = self.pool.submit(id, wav, false);
+        self.shared.push_event(DuplexEvent::Stage {
+            id: Some(id),
+            stage: "commit_submit",
+            detail: format!("accepted={} audio_bytes={audio_bytes}", outcome.accepted),
+        });
         if !outcome.accepted {
             if let Some(entry) = self.pending.get_mut(&id) {
                 entry.ready = Some(Err("语音识别队列已满，请稍后重试".to_string()));
@@ -681,6 +697,14 @@ impl VoiceRuntime {
     }
 
     fn handle_result(&mut self, result: JobResult, events: &mut Vec<DuplexEvent>) {
+        self.shared.push_event(DuplexEvent::Stage {
+            id: Some(result.id),
+            stage: "transcription_result",
+            detail: match &result.result {
+                Ok(text) => format!("ok=true text_chars={}", text.chars().count()),
+                Err(error) => format!("ok=false error={error}"),
+            },
+        });
         if let Some(active) = self.active.as_mut() {
             if active.id == result.id && matches!(active.state, SpecState::Pending) {
                 active.state = match result.result {
@@ -709,6 +733,11 @@ impl VoiceRuntime {
             Err(error) => {
                 if let Some(wav) = entry.retry_wav.take() {
                     let outcome = self.pool.submit(result.id, wav, false);
+                    self.shared.push_event(DuplexEvent::Stage {
+                        id: Some(result.id),
+                        stage: "commit_retry",
+                        detail: format!("accepted={}", outcome.accepted),
+                    });
                     if !outcome.accepted {
                         entry.ready = Some(Err("语音识别队列已满，请稍后重试".to_string()));
                     }
@@ -732,9 +761,7 @@ impl VoiceRuntime {
                 .remove(&id)
                 .expect("first_key_value returned this id");
             match entry.ready.expect("checked ready above") {
-                Ok(text) if !text.trim().is_empty() => {
-                    events.push(DuplexEvent::Text { id, text })
-                }
+                Ok(text) if !text.trim().is_empty() => events.push(DuplexEvent::Text { id, text }),
                 Ok(_) => {}
                 Err(error) => events.push(DuplexEvent::Error(error)),
             }
@@ -769,9 +796,8 @@ impl VoiceRuntime {
                 if let Some(chunk) = received {
                     match chunk {
                         Ok(samples) if self.warmup_remaining > 0 => {
-                            self.warmup_remaining = self
-                                .warmup_remaining
-                                .saturating_sub(samples.len());
+                            self.warmup_remaining =
+                                self.warmup_remaining.saturating_sub(samples.len());
                         }
                         Ok(samples) => {
                             let rms = chunk_rms(&samples);
@@ -836,12 +862,8 @@ impl DuplexVoice {
     pub fn start(api: Arc<NativeDesktop>) -> Result<Self, String> {
         let stream = Capture::Stream(PcmStream::start()?);
         let transcribe: Transcriber = Arc::new(move |wav| {
-            api.transcribe_audio(
-                "wunder-voice.wav".to_string(),
-                "audio/wav".to_string(),
-                wav,
-            )
-            .map_err(|error| error.to_string())
+            api.transcribe_audio("wunder-voice.wav".to_string(), "audio/wav".to_string(), wav)
+                .map_err(|error| error.to_string())
         });
         Ok(Self::spawn(stream, transcribe))
     }

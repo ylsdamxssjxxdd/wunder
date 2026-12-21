@@ -255,7 +255,11 @@ unsafe fn collect_children(
             if let Some(rect) = child_rect(child, monitor) {
                 *budget -= 1;
                 let children = collect_children(child, monitor, depth + 1, budget);
-                nodes.push(RegionNode { rect, children, hwnd: child });
+                nodes.push(RegionNode {
+                    rect,
+                    children,
+                    hwnd: child,
+                });
             }
         }
         child = next;
@@ -314,7 +318,11 @@ pub fn detect_regions(monitor: MonitorRect) -> Vec<RegionNode> {
                     if let Some(rect) = rect {
                         budget -= 1;
                         let children = collect_children(hwnd, monitor, 1, &mut budget);
-                        roots.push(RegionNode { rect, children, hwnd });
+                        roots.push(RegionNode {
+                            rect,
+                            children,
+                            hwnd,
+                        });
                     }
                 }
             }
@@ -378,14 +386,7 @@ pub fn detect_regions(monitor: MonitorRect) -> Vec<RegionNode> {
                 let mut y: c_int = 0;
                 let mut child: c_ulong = 0;
                 if (xlib.XTranslateCoordinates)(
-                    display,
-                    window,
-                    root,
-                    0,
-                    0,
-                    &mut x,
-                    &mut y,
-                    &mut child,
+                    display, window, root, 0, 0, &mut x, &mut y, &mut child,
                 ) == 0
                 {
                     continue;

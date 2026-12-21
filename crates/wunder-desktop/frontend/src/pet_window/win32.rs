@@ -16,10 +16,9 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     AddFontMemResourceEx, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC,
-    DeleteObject, DrawTextW, GetDC,
-    GetDeviceCaps, ReleaseDC, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_END_ELLIPSIS, DT_WORDBREAK, HFONT,
-    LOGPIXELSX, RGBQUAD, TRANSPARENT,
+    DeleteObject, DrawTextW, GetDC, GetDeviceCaps, ReleaseDC, SelectObject, SetBkMode,
+    SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT,
+    DT_END_ELLIPSIS, DT_WORDBREAK, HFONT, LOGPIXELSX, RGBQUAD, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -463,7 +462,8 @@ fn bubble_font(dpi: f64) -> HFONT {
                 *slot = Some(CreateFontW(
                     // Rasterized at the supersampled size; `layout_bubble`
                     // filters it back down to `BUBBLE_FONT_LOGICAL * dpi`.
-                    -((BUBBLE_FONT_LOGICAL as f64 * dpi * BUBBLE_SUPERSAMPLE as f64).round() as i32),
+                    -((BUBBLE_FONT_LOGICAL as f64 * dpi * BUBBLE_SUPERSAMPLE as f64).round()
+                        as i32),
                     0,
                     0,
                     0,

@@ -172,7 +172,7 @@ fn parse_annotate(data: &Value) -> Option<(Vec<HudMark>, u64)> {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::{HUD_PENDING, HudMark, MarkKind, parse_annotate};
+    use super::{parse_annotate, HudMark, MarkKind, HUD_PENDING};
     use crate::{DiveHud, HudAnnotation};
     use serde_json::Value;
     use slint::winit_030::WinitWindowAccessor;
@@ -309,9 +309,7 @@ mod platform {
                 marks_for_timer.borrow_mut().clear();
                 *origin_for_timer.borrow_mut() = None;
                 let _ = hud.set_annotations(empty_annotations());
-                if !active_for_timer.get()
-                    && !hud.get_guide_visible()
-                    && !hud.get_ripple_visible()
+                if !active_for_timer.get() && !hud.get_guide_visible() && !hud.get_ripple_visible()
                 {
                     let _ = hud.hide();
                 }
@@ -379,9 +377,7 @@ mod platform {
             }
         };
         if !has && !NO_COMPOSITOR_LOGGED.swap(true, Ordering::Relaxed) {
-            eprintln!(
-                "[dive-hud] X11 无合成器，跳过全屏透明 HUD，避免遮挡屏幕与截图"
-            );
+            eprintln!("[dive-hud] X11 无合成器，跳过全屏透明 HUD，避免遮挡屏幕与截图");
         }
         Some(has)
     }
@@ -430,7 +426,11 @@ mod platform {
                 &mut child,
             ) != 0;
             (xlib.XCloseDisplay)(display);
-            if ok { (x as f32, y as f32) } else { (0.0, 0.0) }
+            if ok {
+                (x as f32, y as f32)
+            } else {
+                (0.0, 0.0)
+            }
         }
     }
 
@@ -806,7 +806,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use super::{HudMark, parse_annotate};
+    use super::{parse_annotate, HudMark};
     use serde_json::Value;
     use std::sync::atomic::{AtomicBool, Ordering};
 

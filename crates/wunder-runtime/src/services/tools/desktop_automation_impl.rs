@@ -97,6 +97,7 @@ pub fn desktop_plan_tool_spec(language: &str) -> ToolSpec {
             "bbox": bbox_schema(&t(language, "tool.spec.desktop_control.args.bbox")),
             "to_bbox": bbox_schema(&t(language, "tool.spec.desktop_control.args.to_bbox")),
             "key": {"type": "string", "minLength": 1, "maxLength": 128, "description": t(language, "tool.spec.desktop_control.args.key")},
+            "repeat": {"type": "integer", "minimum": 1, "maximum": dc::MAX_KEY_REPEAT, "description": t(language, "tool.spec.desktop_control.args.repeat")},
             "text": {"type": "string", "minLength": 1, "maxLength": 16384, "description": t(language, "tool.spec.desktop_control.args.text")},
             "scroll_steps": {"type": "integer", "minimum": 1, "maximum": 100, "description": t(language, "tool.spec.desktop_control.args.scroll_steps")},
             "delay_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "description": t(language, "tool.spec.desktop_control.args.delay_ms")},
@@ -218,16 +219,8 @@ impl ScreenContext {
         let max_x = (self.screen_width - 1).max(0);
         let max_y = (self.screen_height - 1).max(0);
         (
-            dc::map_coord(
-                point.0,
-                (self.norm_width - 1).max(0),
-                max_x,
-            ),
-            dc::map_coord(
-                point.1,
-                (self.norm_height - 1).max(0),
-                max_y,
-            ),
+            dc::map_coord(point.0, (self.norm_width - 1).max(0), max_x),
+            dc::map_coord(point.1, (self.norm_height - 1).max(0), max_y),
         )
     }
 }
@@ -344,6 +337,20 @@ fn is_pointer_action(action: &dc::DesktopAction) -> bool {
 }
 
 /// 动作指纹：用于识别连续重复的相同动作。
+fn should_block_repeat(
+    repeated: bool,
+    previous_observed: bool,
+    last_changed: bool,
+    repeat_count: usize,
+    action: &dc::DesktopAction,
+) -> bool {
+    repeated
+        && ((previous_observed && !last_changed)
+            || (!previous_observed
+                && repeat_count >= REPEAT_BLOCK_LIMIT
+                && is_pointer_action(action)))
+}
+
 fn action_fingerprint(action: &dc::DesktopControlArgs) -> String {
     let bbox = action
         .bbox
@@ -404,15 +411,19 @@ struct PlanStep {
 }
 
 fn parse_plan_steps(args: &Value, max_steps: usize) -> Result<Vec<PlanStep>> {
-    let obj = args
-        .as_object()
-        .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_automation.invalid_args")))?;
+    let obj = args.as_object().ok_or_else(|| {
+        anyhow!(crate::i18n::prompt_t(
+            "tool.desktop_automation.invalid_args"
+        ))
+    })?;
     let steps = obj
         .get("steps")
         .and_then(Value::as_array)
         .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_plan.steps_required")))?;
     if steps.is_empty() {
-        return Err(anyhow!(crate::i18n::prompt_t("tool.desktop_plan.steps_empty")));
+        return Err(anyhow!(crate::i18n::prompt_t(
+            "tool.desktop_plan.steps_empty"
+        )));
     }
     let limit = max_steps.clamp(1, MAX_PLAN_STEPS_LIMIT);
     if steps.len() > limit {
@@ -423,10 +434,11 @@ fn parse_plan_steps(args: &Value, max_steps: usize) -> Result<Vec<PlanStep>> {
     }
     let mut parsed = Vec::with_capacity(steps.len());
     for step in steps {
-        let mut object = step
-            .as_object()
-            .cloned()
-            .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_automation.invalid_args")))?;
+        let mut object = step.as_object().cloned().ok_or_else(|| {
+            anyhow!(crate::i18n::prompt_t(
+                "tool.desktop_automation.invalid_args"
+            ))
+        })?;
         let verify = object.remove("verify");
         let requires_change = verify
             .as_ref()
@@ -479,19 +491,12 @@ fn step_needs_observation(steps: &[PlanStep], index: usize) -> bool {
         || step.expect_text.is_some()
 }
 
-async fn execute_action(
-    action: &dc::DesktopControlArgs,
-    context: &ScreenContext,
-) -> Result<()> {
+async fn execute_action(action: &dc::DesktopControlArgs, context: &ScreenContext) -> Result<()> {
     let to_pixel = |bbox: &dc::BBox| {
         let (cx_norm, cy_norm) = bbox.center();
         context.to_screen((cx_norm, cy_norm))
     };
-    let (cx, cy) = action
-        .bbox
-        .as_ref()
-        .map(to_pixel)
-        .unwrap_or((0, 0));
+    let (cx, cy) = action.bbox.as_ref().map(to_pixel).unwrap_or((0, 0));
     match action.action {
         dc::DesktopAction::LeftClick => dc::mouse_click(dc::MouseButton::Left, cx, cy),
         dc::DesktopAction::LeftDoubleClick => dc::mouse_double_click(dc::MouseButton::Left, cx, cy),
@@ -512,7 +517,13 @@ async fn execute_action(
                     "tool.desktop_control.key_required"
                 )));
             }
-            dc::send_key_sequence(key)
+            for index in 0..action.repeat {
+                if index > 0 {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                dc::send_key_sequence(key)?;
+            }
+            Ok(())
         }
         dc::DesktopAction::TypeText => {
             let text = action.text.clone().unwrap_or_default();
@@ -531,9 +542,7 @@ async fn execute_action(
             .await
         }
         dc::DesktopAction::Wait => Ok(()),
-        dc::DesktopAction::MoveMouse => {
-            dc::smooth_move(cx, cy, action.duration_ms).await
-        }
+        dc::DesktopAction::MoveMouse => dc::smooth_move(cx, cy, action.duration_ms).await,
         dc::DesktopAction::DragDrop => {
             let to_bbox = action.to_bbox.ok_or_else(|| {
                 anyhow!(crate::i18n::prompt_t(
@@ -552,7 +561,9 @@ async fn execute_action(
         }
         // Plan steps could carry annotate too; the overlay event is emitted by
         // the plan loop before execution, so the action itself is a no-op.
-        dc::DesktopAction::Annotate | dc::DesktopAction::ClearAnnotations | dc::DesktopAction::Zoom => Ok(()),
+        dc::DesktopAction::Annotate
+        | dc::DesktopAction::ClearAnnotations
+        | dc::DesktopAction::Zoom => Ok(()),
     }
 }
 
@@ -650,11 +661,18 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
         } else {
             repeat_count = 1;
         }
-        // 重复动作拦截：相同动作在一轮计划里连续出现且上一步画面没有变化时，
-        // 直接停下，避免模型反复点同一个无效位置。
-        if last_fingerprint.as_deref() == Some(fingerprint.as_str())
-            && (!last_changed || repeat_count >= REPEAT_BLOCK_LIMIT)
-        {
+        // 已观测到画面不变时，任何相同动作都停止。中间未抓帧时只限制指针
+        // 连点；显式连续按键（如撤销、退格、方向键）允许执行，需要批量重复时
+        // 优先使用 press_key.repeat，避免把每一步都变成一次模型调用。
+        let repeated = last_fingerprint.as_deref() == Some(fingerprint.as_str());
+        let previous_observed = index > 0 && step_needs_observation(&steps, index - 1);
+        if should_block_repeat(
+            repeated,
+            previous_observed,
+            last_changed,
+            repeat_count,
+            &step.action.action,
+        ) {
             stop_reason = "repeat_blocked";
             failed_step = Some(index);
             step_results.push(json!({
@@ -715,9 +733,7 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
         executed += 1;
         let observe_after = step_needs_observation(&steps, index);
         if !observe_after {
-            if matches!(step.action.action, dc::DesktopAction::Wait)
-                || step.action.delay_ms > 0
-            {
+            if matches!(step.action.action, dc::DesktopAction::Wait) || step.action.delay_ms > 0 {
                 let settle = if matches!(step.action.action, dc::DesktopAction::Wait) {
                     step.action.delay_ms
                 } else {
@@ -766,8 +782,7 @@ pub async fn tool_desktop_plan(context: &ToolContext<'_>, args: &Value) -> Resul
             }
         };
         let os = dc::active_window_snapshot();
-        let delta =
-            desktop_frame_gate::observe(&context.session_id, &current.signature, &os);
+        let delta = desktop_frame_gate::observe(&context.session_id, &current.signature, &os);
         let changed = previous.signature.changed_ratio(&current.signature);
         let mut step_ok = true;
         let mut verify_note = serde_json::Map::new();
@@ -910,7 +925,7 @@ async fn finish_with_screenshot(
             outcome.failed_step.unwrap_or(outcome.executed) + 1
         ),
         "repeat_blocked" => format!(
-            "Stopped at step {}: the same action was repeated without any visible change.",
+            "Stopped at step {}: the repeated-action safety limit was reached; the previous frame was unchanged or intermediate pointer frames were not observed.",
             outcome.failed_step.unwrap_or(outcome.executed) + 1
         ),
         "verify_failed" => format!(
@@ -931,7 +946,10 @@ async fn finish_with_screenshot(
         ),
     };
     let elapsed_ms = started_at.elapsed().as_millis() as u64;
+    let completed = outcome.stop_reason == "completed";
+    let status = if completed { "completed" } else { "partial" };
     let mut data = json!({
+        "status": status,
         "executed_steps": outcome.executed,
         "total_steps": outcome.total,
         "stop_reason": outcome.stop_reason,
@@ -949,8 +967,7 @@ async fn finish_with_screenshot(
                 dc::persist_screenshot_to_user_container(context, &screenshot).await;
                 data["normalized_width"] = json!(screenshot.norm_width);
                 data["normalized_height"] = json!(screenshot.norm_height);
-                data["screenshot_path"] =
-                    json!(screenshot.path.to_string_lossy().to_string());
+                data["screenshot_path"] = json!(screenshot.path.to_string_lossy().to_string());
                 data["screenshot_artifact"] = json!({
                     "id": screenshot.download_url,
                     "mime": screenshot.mime,
@@ -971,9 +988,15 @@ async fn finish_with_screenshot(
             }
         }
     } else {
-        data["next_step"] = json!("No screenshot was available; call wait or desktop_control to observe again.");
+        data["next_step"] =
+            json!("No screenshot was available; call wait or desktop_control to observe again.");
     }
-    Ok(build_model_tool_success(tool, "completed", summary, data))
+    let mut result = build_model_tool_success(tool, status, summary.clone(), data);
+    result["ok"] = json!(completed);
+    if !completed {
+        result["error"] = json!(summary);
+    }
+    Ok(result)
 }
 
 fn cleanup_old_frame(path: &std::path::Path, max_frames: usize, tool: &str) {
@@ -1067,10 +1090,7 @@ fn parse_point(text: &str, norm_width: i32, norm_height: i32) -> Option<(i32, i3
         if end > start {
             if let Ok(value) = serde_json::from_str::<Value>(&text[start..=end]) {
                 if let Some(point) = parse_from_value(&value) {
-                    return Some((
-                        point.0.clamp(0, norm_width),
-                        point.1.clamp(0, norm_height),
-                    ));
+                    return Some((point.0.clamp(0, norm_width), point.1.clamp(0, norm_height)));
                 }
             }
         }
@@ -1175,15 +1195,21 @@ pub async fn tool_desktop_locate(context: &ToolContext<'_>, args: &Value) -> Res
     ensure_locator_enabled(context.config)?;
     let control = context.config.tools.desktop_control.clone();
     let automation = context.config.tools.automation.clone();
-    let obj = args
-        .as_object()
-        .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_automation.invalid_args")))?;
+    let obj = args.as_object().ok_or_else(|| {
+        anyhow!(crate::i18n::prompt_t(
+            "tool.desktop_automation.invalid_args"
+        ))
+    })?;
     let description = obj
         .get("description")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_locate.description_required")))?;
+        .ok_or_else(|| {
+            anyhow!(crate::i18n::prompt_t(
+                "tool.desktop_locate.description_required"
+            ))
+        })?;
     let region = match obj.get("bbox") {
         Some(value) if !value.is_null() => Some(dc::parse_bbox(value)?),
         _ => None,
@@ -1246,15 +1272,21 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
     ensure_locator_enabled(context.config)?;
     let control = context.config.tools.desktop_control.clone();
     let automation = context.config.tools.automation.clone();
-    let obj = args
-        .as_object()
-        .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_automation.invalid_args")))?;
+    let obj = args.as_object().ok_or_else(|| {
+        anyhow!(crate::i18n::prompt_t(
+            "tool.desktop_automation.invalid_args"
+        ))
+    })?;
     let description = obj
         .get("description")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| anyhow!(crate::i18n::prompt_t("tool.desktop_locate.description_required")))?;
+        .ok_or_else(|| {
+            anyhow!(crate::i18n::prompt_t(
+                "tool.desktop_locate.description_required"
+            ))
+        })?;
     let region = match obj.get("bbox") {
         Some(value) if !value.is_null() => Some(dc::parse_bbox(value)?),
         _ => None,
@@ -1329,7 +1361,12 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
     if let Some(shot) = current.as_ref() {
         let os = dc::active_window_snapshot();
         let delta = desktop_frame_gate::observe(&context.session_id, &shot.signature, &os);
-        desktop_frame_gate::mark_sent(&context.session_id, delta.observation_id, &shot.signature, &os);
+        desktop_frame_gate::mark_sent(
+            &context.session_id,
+            delta.observation_id,
+            &shot.signature,
+            &os,
+        );
         observation_id = delta.observation_id;
     }
     while let Some(shot) = current.as_ref() {
@@ -1352,14 +1389,7 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
             locator_calls += 1;
             let locate = match dc::frame_data_url(shot).await {
                 Ok(data_url) => {
-                    locate_point(
-                        &automation,
-                        shot,
-                        &data_url,
-                        description,
-                        region.as_ref(),
-                    )
-                    .await
+                    locate_point(&automation, shot, &data_url, description, region.as_ref()).await
                 }
                 Err(error) => Err(error),
             };
@@ -1432,7 +1462,12 @@ pub async fn tool_desktop_watch_click(context: &ToolContext<'_>, args: &Value) -
         let os = dc::active_window_snapshot();
         let delta = desktop_frame_gate::observe(&context.session_id, &next.signature, &os);
         if delta.send_frame {
-            desktop_frame_gate::mark_sent(&context.session_id, delta.observation_id, &next.signature, &os);
+            desktop_frame_gate::mark_sent(
+                &context.session_id,
+                delta.observation_id,
+                &next.signature,
+                &os,
+            );
             observation_id = delta.observation_id;
             unchanged_clicks = 0;
             // 画面已变化：目标位置可能移动，下一轮必须重新定位。
@@ -1490,10 +1525,16 @@ mod tests {
 
     #[test]
     fn parse_point_reads_json_and_plain_numbers() {
-        assert_eq!(parse_point(r#"{"x": 100, "y": 50}"#, 1280, 720), Some((100, 50)));
+        assert_eq!(
+            parse_point(r#"{"x": 100, "y": 50}"#, 1280, 720),
+            Some((100, 50))
+        );
         assert_eq!(parse_point("point: 640, 360", 1280, 720), Some((640, 360)));
         assert_eq!(parse_point("no coordinates", 1280, 720), None);
-        assert_eq!(parse_point(r#"{"x": 9999, "y": -3}"#, 1280, 720), Some((1280, 0)));
+        assert_eq!(
+            parse_point(r#"{"x": 9999, "y": -3}"#, 1280, 720),
+            Some((1280, 0))
+        );
     }
 
     #[test]
@@ -1537,5 +1578,39 @@ mod tests {
         assert!(step_needs_observation(&steps, 2));
         assert!(step_needs_observation(&steps, 3));
         assert!(!step_needs_observation(&steps, 4));
+    }
+
+    #[test]
+    fn repeated_keys_are_allowed_while_blind_pointer_clicks_stay_bounded() {
+        assert!(!should_block_repeat(
+            true,
+            false,
+            true,
+            12,
+            &dc::DesktopAction::PressKey,
+        ));
+        assert!(should_block_repeat(
+            true,
+            false,
+            true,
+            3,
+            &dc::DesktopAction::LeftClick,
+        ));
+        assert!(should_block_repeat(
+            true,
+            true,
+            false,
+            2,
+            &dc::DesktopAction::PressKey,
+        ));
+    }
+
+    #[test]
+    fn press_key_repeat_is_bounded_and_parsed() {
+        let args = json!({"steps": [{"action": "press_key", "key": "ctrl+z", "repeat": 12}]});
+        let steps = parse_plan_steps(&args, 12).expect("repeated undo");
+        assert_eq!(steps[0].action.repeat, 12);
+        let invalid = json!({"steps": [{"action": "press_key", "key": "ctrl+z", "repeat": 101}]});
+        assert!(parse_plan_steps(&invalid, 12).is_err());
     }
 }

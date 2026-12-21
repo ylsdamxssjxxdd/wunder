@@ -298,9 +298,7 @@ fn signatures_match(sample: &[u8], reference: &[u8]) -> bool {
 /// deadline (plus a 240 ms settle) and every F1 paid that wait even when the
 /// very first read was already correct.
 #[cfg(windows)]
-fn capture_after_hide(
-    proof: Option<&HideProof>,
-) -> Result<screen_capture::ScreenCapture, String> {
+fn capture_after_hide(proof: Option<&HideProof>) -> Result<screen_capture::ScreenCapture, String> {
     let mut frame = screen_capture::capture_screen()?;
     let Some(proof) = proof else {
         return Ok(frame);
@@ -981,23 +979,26 @@ fn show_selector(app: slint::Weak<MainWindow>, frame: screen_capture::ScreenCapt
         // the selector maps through its own size, so the crop still matches
         // what the dimmed preview showed.
         let weak = overlay.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(SELECTOR_SETTLE), move || {
-            let Some(overlay) = weak.upgrade() else {
-                return;
-            };
-            let window = overlay.window();
-            let size = window.size();
-            if size.width == width && size.height == height {
-                return;
-            }
-            println!(
-                "selector: surface {}x{} != frame {}x{}, placing it exactly",
-                size.width, size.height, width, height
-            );
-            window.set_fullscreen(false);
-            window.set_position(slint::PhysicalPosition::new(origin_x, origin_y));
-            window.set_size(slint::PhysicalSize::new(width, height));
-        });
+        slint::Timer::single_shot(
+            std::time::Duration::from_millis(SELECTOR_SETTLE),
+            move || {
+                let Some(overlay) = weak.upgrade() else {
+                    return;
+                };
+                let window = overlay.window();
+                let size = window.size();
+                if size.width == width && size.height == height {
+                    return;
+                }
+                println!(
+                    "selector: surface {}x{} != frame {}x{}, placing it exactly",
+                    size.width, size.height, width, height
+                );
+                window.set_fullscreen(false);
+                window.set_position(slint::PhysicalPosition::new(origin_x, origin_y));
+                window.set_size(slint::PhysicalSize::new(width, height));
+            },
+        );
         window.request_redraw();
         Ok(())
     });
@@ -1023,7 +1024,10 @@ fn finish_selection(app: slint::Weak<MainWindow>, x: i32, y: i32, width: i32, he
         return;
     };
     let (width, height, rgba) = crop(&frame, x, y, width, height);
-    shot_trace!("finish_selection cropped={width}x{height} bytes={}", rgba.len());
+    shot_trace!(
+        "finish_selection cropped={width}x{height} bytes={}",
+        rgba.len()
+    );
     std::thread::spawn(move || {
         let result = save_attachment(width, height, &rgba);
         // The clipboard is an independent delivery path: the picture the user
@@ -1244,7 +1248,11 @@ fn request_element_probe(x: i32, y: i32, generation: i32) {
                 // window owns the real element tree. Scope the probe to the
                 // root ancestor so both native and self-drawn apps work.
                 let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-                if root != 0 { root } else { hwnd }
+                if root != 0 {
+                    root
+                } else {
+                    hwnd
+                }
             })
     });
     let Some(hwnd) = hwnd else {
@@ -1282,7 +1290,11 @@ fn apply_element_answer(answer: crate::uia_probe::Answer) {
     }
     shot_trace!(
         "probe answer generation={} rect={},{},{}x{}",
-        answer.generation, left, top, width, height
+        answer.generation,
+        left,
+        top,
+        width,
+        height
     );
     let weak = OVERLAY.with(|slot| slot.borrow().as_ref().map(|overlay| overlay.as_weak()));
     let Some(overlay) = weak.and_then(|weak| weak.upgrade()) else {
@@ -1429,7 +1441,13 @@ mod tests {
         assert_eq!(rgba.len(), 4 * 3 * 4);
     }
 
-    fn node(left: i32, top: i32, right: i32, bottom: i32, children: Vec<screen_capture::RegionNode>) -> screen_capture::RegionNode {
+    fn node(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        children: Vec<screen_capture::RegionNode>,
+    ) -> screen_capture::RegionNode {
         screen_capture::RegionNode {
             rect: screen_capture::MonitorRect {
                 left,
@@ -1459,9 +1477,9 @@ mod tests {
             // Desktop-sized window behind it.
             node(0, 0, 400, 400, vec![]),
         ];
-        let hit = |x, y| hit_region(&regions, x, y).map(|rect| {
-            (rect.left, rect.top, rect.right, rect.bottom)
-        });
+        let hit = |x, y| {
+            hit_region(&regions, x, y).map(|rect| (rect.left, rect.top, rect.right, rect.bottom))
+        };
         // Window chrome stays the window.
         assert_eq!(hit(105, 105), Some((100, 100, 300, 300)));
         // A nested control wins over its panel and the window.

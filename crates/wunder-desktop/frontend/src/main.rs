@@ -4,11 +4,9 @@ slint::include_modules!();
 mod agent_editor;
 #[cfg(target_os = "linux")]
 mod alsa_devices;
-mod audio_recording;
 mod audio_playback;
+mod audio_recording;
 mod audio_stream;
-mod voice_address;
-mod voice_duplex;
 pub(crate) mod avatar_assets;
 mod avatar_ui;
 mod backup_ui;
@@ -47,8 +45,14 @@ mod model_editor_smoke;
 mod model_setup_smoke;
 mod model_subagent;
 mod native_chat;
+mod voice_address;
+mod voice_duplex;
 
 mod command_probe;
+mod dive;
+mod dive_cursor;
+mod dive_hud;
+mod dive_log;
 mod native_interlink;
 mod native_markdown;
 mod native_pages;
@@ -71,9 +75,6 @@ mod settings_search;
 mod shutdown;
 mod sidebar_context;
 mod single_instance;
-mod dive;
-mod dive_cursor;
-mod dive_hud;
 mod smoke;
 mod subagent_detail;
 mod subagent_dock;
@@ -128,16 +129,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first_argument = arguments.next();
     let first_switch = first_argument.as_deref().and_then(std::ffi::OsStr::to_str);
     let autostart_launch = first_switch == Some(wunder_desktop::AUTOSTART_ARG);
-    let mut instance = if matches!(first_switch, None | Some("--native" | "--demo"))
-        || autostart_launch
-    {
-        match claim_for_launch()? {
-            single_instance::Launch::Primary(instance) => Some(instance),
-            single_instance::Launch::Activated => return Ok(()),
-        }
-    } else {
-        None
-    };
+    let mut instance =
+        if matches!(first_switch, None | Some("--native" | "--demo")) || autostart_launch {
+            match claim_for_launch()? {
+                single_instance::Launch::Primary(instance) => Some(instance),
+                single_instance::Launch::Activated => return Ok(()),
+            }
+        } else {
+            None
+        };
     wunder_desktop::install_local_home_env();
     let start_native = (matches!(first_switch, None | Some("--native")) || autostart_launch)
         && std::env::var_os("WUNDER_LANG_PROBE").is_none();
@@ -1542,9 +1542,7 @@ fn install_slint_platform() -> Result<(), Box<dyn std::error::Error>> {
                     #[cfg(windows)]
                     {
                         use winit::platform::windows::WindowAttributesExtWindows as _;
-                        return attributes
-                            .with_skip_taskbar(true)
-                            .with_no_activate(true);
+                        return attributes.with_skip_taskbar(true).with_no_activate(true);
                     }
                     #[cfg(target_os = "linux")]
                     {
