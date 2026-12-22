@@ -24,6 +24,12 @@ thread_local! {
 
 static EXPORT_PICKING: AtomicBool = AtomicBool::new(false);
 
+/// 手动单次语音识别（关闭全双工后由语音按钮或 F3 触发）。
+struct Voice {
+    stop: Arc<AtomicBool>,
+    rx: Receiver<Result<String, String>>,
+}
+
 struct State {
     api: Arc<NativeDesktop>,
     main: slint::Weak<MainWindow>,
@@ -36,6 +42,10 @@ struct State {
     bar_position: Option<(i32, i32)>,
     hotkey: Option<crate::global_hotkey::HotkeyHandle>,
     hotkey_name: String,
+    /// 手动语音识别的全局 F3 快捷键（仅总开关与手动语音开关都开启时注册）。
+    manual_hotkey: Option<crate::global_hotkey::HotkeyHandle>,
+    manual_hotkey_name: String,
+    last_manual_hotkey: Option<Instant>,
     settings: AutomationSettings,
     session_id: Option<String>,
     stream: Option<NativeStream>,
@@ -43,6 +53,7 @@ struct State {
     answer: String,
     tool_calls: usize,
     approval_id: String,
+    voice: Option<Voice>,
     duplex: Option<crate::voice_duplex::DuplexVoice>,
     duplex_failed: bool,
     duplex_retry_at: Option<Instant>,
@@ -121,6 +132,9 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         bar_position: None,
         hotkey: None,
         hotkey_name: String::new(),
+        manual_hotkey: None,
+        manual_hotkey_name: String::new(),
+        last_manual_hotkey: None,
         settings: AutomationSettings {
             enabled: false,
             hotkey: "Ctrl+Shift+Space".into(),
@@ -131,6 +145,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
             execution_mode: "standard".into(),
             voice_auto_submit: true,
             full_duplex: true,
+            manual_voice: false,
             voice_reply: false,
             extra_prompt: String::new(),
             wake_word: String::new(),
@@ -155,6 +170,7 @@ pub fn install(app: &MainWindow, api: Arc<NativeDesktop>) {
         answer: String::new(),
         tool_calls: 0,
         approval_id: String::new(),
+        voice: None,
         duplex: None,
         duplex_failed: false,
         duplex_retry_at: None,
@@ -389,6 +405,7 @@ fn save_automation(app: &MainWindow) {
     let execution_mode = app.get_automation_execution_mode().to_string();
     let voice_auto_submit = app.get_automation_voice_auto_submit();
     let full_duplex = app.get_automation_full_duplex();
+    let manual_voice = app.get_automation_manual_voice();
     let voice_reply = app.get_automation_voice_reply();
     let extra_prompt = app.get_automation_extra_prompt().to_string();
     let wake_word = app.get_automation_wake_word().to_string();
@@ -418,6 +435,7 @@ fn save_automation(app: &MainWindow) {
             execution_mode: &execution_mode,
             voice_auto_submit,
             full_duplex,
+            manual_voice,
             voice_reply,
             extra_prompt: &extra_prompt,
             wake_word: &wake_word,
@@ -465,6 +483,7 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     app.set_automation_execution_mode(automation.execution_mode.clone().into());
     app.set_automation_voice_auto_submit(automation.voice_auto_submit);
     app.set_automation_full_duplex(automation.full_duplex);
+    app.set_automation_manual_voice(automation.manual_voice);
     app.set_automation_voice_reply(automation.voice_reply);
     app.set_automation_extra_prompt(automation.extra_prompt.clone().into());
     app.set_automation_wake_word(automation.wake_word.clone().into());
@@ -512,6 +531,13 @@ pub fn apply_settings(app: &MainWindow, automation: &AutomationSettings) {
     project(&state.borrow());
     sync_tray_state(&state);
     refresh_hotkey(app, &state, automation);
+    refresh_manual_hotkey(app, &state, automation);
+    if automation.full_duplex || !automation.manual_voice {
+        let bar = state.borrow().bar.as_ref().map(|bar| bar.clone_strong());
+        if let Some(bar) = bar {
+            cancel_manual_voice(&bar, &state);
+        }
+    }
     if !automation.enabled {
         // 设置页关闭总开关：停止持续监听并收起仍然显示的输入条。
         let duplex = state.borrow_mut().duplex.take();
@@ -620,26 +646,109 @@ fn refresh_hotkey(app: &MainWindow, state: &Rc<RefCell<State>>, automation: &Aut
     }
 }
 
+fn refresh_manual_hotkey(
+    app: &MainWindow,
+    state: &Rc<RefCell<State>>,
+    automation: &AutomationSettings,
+) {
+    let desired = if automation.enabled && automation.manual_voice {
+        "F3".to_string()
+    } else {
+        String::new()
+    };
+    let current = state.borrow().manual_hotkey_name.clone();
+    if current == desired {
+        return;
+    }
+    state.borrow_mut().manual_hotkey = None;
+    state.borrow_mut().manual_hotkey_name.clear();
+    if desired.is_empty() {
+        return;
+    }
+    let weak = app.as_weak();
+    match crate::global_hotkey::register_unmodified(&desired, move || {
+        let weak = weak.clone();
+        let _ = weak.upgrade_in_event_loop(|app| manual_voice_hotkey(&app));
+    }) {
+        Ok(handle) => {
+            state.borrow_mut().manual_hotkey = Some(handle);
+            state.borrow_mut().manual_hotkey_name = desired;
+        }
+        Err(error) => {
+            push_log(
+                state,
+                LOG_TONE_ERROR,
+                "状态",
+                format!("F3 快捷键不可用：{error}"),
+            );
+        }
+    }
+}
+
+/// F3 全局快捷键：显示输入条并触发语音按钮的动作（暂停/恢复持续监听，
+/// 或关闭全双工时开始/结束单次手动识别）。
+fn manual_voice_hotkey(app: &MainWindow) {
+    let Some(state) = state() else { return };
+    let (enabled, manual_voice) = {
+        let s = state.borrow();
+        (s.settings.enabled, s.settings.manual_voice)
+    };
+    if !enabled || !manual_voice {
+        return;
+    }
+    {
+        let mut s = state.borrow_mut();
+        let now = Instant::now();
+        if s.last_manual_hotkey
+            .is_some_and(|at| now.duration_since(at) < Duration::from_millis(400))
+        {
+            return;
+        }
+        s.last_manual_hotkey = Some(now);
+    }
+    if !state.borrow().bar_visible {
+        show_bar(app, &state, false);
+    }
+    let bar = state.borrow().bar.as_ref().map(|bar| bar.clone_strong());
+    let Some(bar) = bar else { return };
+    toggle_mic(&bar, &state);
+}
+
 fn poll_hotkey(state: &Rc<RefCell<State>>) {
     let result = state
         .borrow_mut()
         .hotkey
         .as_mut()
         .and_then(crate::global_hotkey::HotkeyHandle::poll_ready);
-    let Some(result) = result else { return };
-    let main = state.borrow().main.upgrade();
-    match result {
-        Ok(()) => {
-            if let Some(app) = main {
-                app.set_automation_status("已就绪，按热键唤出输入条".into());
+    if let Some(result) = result {
+        let main = state.borrow().main.upgrade();
+        match result {
+            Ok(()) => {
+                if let Some(app) = main {
+                    app.set_automation_status("已就绪，按热键唤出输入条".into());
+                }
+            }
+            Err(error) => {
+                state.borrow_mut().hotkey = None;
+                if let Some(app) = main {
+                    app.set_automation_status(format!("全局热键不可用：{error}").into());
+                }
             }
         }
-        Err(error) => {
-            state.borrow_mut().hotkey = None;
-            if let Some(app) = main {
-                app.set_automation_status(format!("全局热键不可用：{error}").into());
-            }
-        }
+    }
+    let manual = state
+        .borrow_mut()
+        .manual_hotkey
+        .as_mut()
+        .and_then(crate::global_hotkey::HotkeyHandle::poll_ready);
+    if let Some(Err(error)) = manual {
+        state.borrow_mut().manual_hotkey = None;
+        push_log(
+            state,
+            LOG_TONE_ERROR,
+            "状态",
+            format!("F3 快捷键不可用：{error}"),
+        );
     }
 }
 
@@ -696,6 +805,12 @@ fn exit_dive_mode(app: Option<MainWindow>, state: &Rc<RefCell<State>>) {
     if let Some(mut duplex) = duplex {
         duplex.stop();
     }
+    if let Some(voice) = state.borrow_mut().voice.take() {
+        voice.stop.store(true, Ordering::Release);
+    }
+    if let Some(bar) = state.borrow().bar.as_ref() {
+        bar.set_recording(false);
+    }
     hide_bar(state);
     push_log(state, LOG_TONE_STATUS, "状态", "已退出堕落模式");
     {
@@ -703,6 +818,8 @@ fn exit_dive_mode(app: Option<MainWindow>, state: &Rc<RefCell<State>>) {
         s.settings.enabled = false;
         s.hotkey = None;
         s.hotkey_name.clear();
+        s.manual_hotkey = None;
+        s.manual_hotkey_name.clear();
         s.recent_dialogue.clear();
         s.voice_check = None;
         s.voice_check_seq = s.voice_check_seq.wrapping_add(1);
@@ -779,6 +896,7 @@ fn sync_automation_draft(app: &MainWindow, state: &Rc<RefCell<State>>) {
     }
     settings.voice_auto_submit = app.get_automation_voice_auto_submit();
     settings.full_duplex = app.get_automation_full_duplex();
+    settings.manual_voice = app.get_automation_manual_voice();
     settings.voice_reply = app.get_automation_voice_reply();
     settings.extra_prompt = app.get_automation_extra_prompt().trim().to_string();
     settings.wake_word = app.get_automation_wake_word().trim().to_string();
@@ -940,6 +1058,25 @@ fn pin_and_focus(bar: &DiveBar) {
 fn hide_bar(state: &Rc<RefCell<State>>) {
     if let Some(bar) = state.borrow().bar.as_ref() {
         let _ = bar.hide();
+    }
+    let manual_active = {
+        let mut s = state.borrow_mut();
+        match s.voice.take() {
+            Some(voice) => {
+                voice.stop.store(true, Ordering::Release);
+                true
+            }
+            None => false,
+        }
+    };
+    if let Some(bar) = state.borrow().bar.as_ref() {
+        if manual_active {
+            bar.set_recording(false);
+            let phase = bar.get_phase();
+            if phase.as_str() == "listening" || phase.as_str() == "transcribing" {
+                set_phase(bar, "idle");
+            }
+        }
     }
     state.borrow_mut().bar_visible = false;
     state.borrow_mut().bar_placed = false;
@@ -1123,6 +1260,8 @@ fn project(state: &State) {
     }
     bar.set_full_duplex(state.settings.full_duplex);
     bar.set_voice_paused(state.voice_paused);
+    bar.set_manual_voice(state.settings.manual_voice);
+    bar.set_recording(state.voice.is_some());
     bar.set_context_percent(context_percent_text(state).into());
     bar.set_context_usage(context_usage_ratio(state));
     bar.set_credits_text(if state.credits > 0 {
@@ -1319,6 +1458,12 @@ fn wire_bar(bar: &DiveBar, state: &Rc<RefCell<State>>) {
     });
     let weak = bar.as_weak();
     let state_ref = state.clone();
+    bar.on_toggle_mic(move || {
+        let Some(bar) = weak.upgrade() else { return };
+        toggle_mic(&bar, &state_ref);
+    });
+    let weak = bar.as_weak();
+    let state_ref = state.clone();
     bar.on_stop_task(move || {
         let Some(bar) = weak.upgrade() else { return };
         stop_current(&bar, &state_ref, "已停止");
@@ -1428,6 +1573,7 @@ fn submit(bar: &DiveBar, state: &Rc<RefCell<State>>, raw: &str) {
         // 任务中改口：先取消当前轮次，再立刻按新指令发送。
         stop_current(bar, state, "正在切换新指令…");
     }
+    cancel_manual_voice(bar, state);
     start_task(bar, state, text);
 }
 
@@ -1496,6 +1642,7 @@ fn start_task(bar: &DiveBar, state: &Rc<RefCell<State>>, text: String) {
             "execution_mode": s.settings.execution_mode,
             "voice_auto_submit": s.settings.voice_auto_submit,
             "full_duplex": s.settings.full_duplex,
+            "manual_voice": s.settings.manual_voice,
             "voice_reply": s.settings.voice_reply,
         });
         s.detail_log
@@ -1674,9 +1821,11 @@ fn stop_current(bar: &DiveBar, state: &Rc<RefCell<State>>, message: &str) {
         playback.stop();
     }
     state.borrow_mut().tts_rx = None;
+    let had_manual_voice = state.borrow().voice.is_some();
+    cancel_manual_voice(bar, state);
     crate::dive_hud::clear();
     bar.set_approval_visible(false);
-    if was_running || bar.get_phase() != "idle" {
+    if was_running || had_manual_voice || bar.get_phase() != "idle" {
         set_phase(bar, "idle");
         set_status(bar, message);
     }
@@ -1712,6 +1861,142 @@ fn decide_approval(bar: &DiveBar, state: &Rc<RefCell<State>>, decision: &str) {
             );
         }
         Err(error) => set_status(bar, format!("确认失败：{error}")),
+    }
+}
+
+/// 语音按钮与 F3 共用的入口：全双工时暂停/恢复持续监听；关闭全双工时
+/// 在手动语音开关打开后开始或结束一次单次识别。
+fn toggle_mic(bar: &DiveBar, state: &Rc<RefCell<State>>) {
+    if state.borrow().settings.full_duplex {
+        let paused = !state.borrow().voice_paused;
+        state.borrow_mut().voice_paused = paused;
+        if paused {
+            // 暂停时释放麦克风设备；恢复后由 tick 重新打开。
+            let duplex = state.borrow_mut().duplex.take();
+            if let Some(mut duplex) = duplex {
+                duplex.stop();
+            }
+        }
+        bar.set_recording(false);
+        bar.set_voice_paused(paused);
+        if !state.borrow().running {
+            set_phase(bar, "idle");
+        }
+        set_status(
+            bar,
+            if paused {
+                "已暂停持续语音监听"
+            } else {
+                "持续监听中…"
+            },
+        );
+        return;
+    }
+    if !state.borrow().settings.manual_voice {
+        set_status(bar, "手动语音识别已关闭（设置 → 堕落）");
+        return;
+    }
+    if state.borrow().voice.is_some() {
+        if let Some(voice) = state.borrow().voice.as_ref() {
+            voice.stop.store(true, Ordering::Release);
+        }
+        set_phase(bar, "transcribing");
+        set_status(bar, "正在识别…");
+        return;
+    }
+    if state.borrow().running {
+        set_status(bar, "任务执行中，暂不能开始手动语音识别");
+        return;
+    }
+    let api = state.borrow().api.clone();
+    if state
+        .borrow()
+        .settings
+        .speech_model
+        .eq_ignore_ascii_case("disabled")
+    {
+        set_phase(bar, "idle");
+        set_status(bar, "语音识别已禁用（设置 → 堕落 → speech）");
+        return;
+    }
+    if !api.has_asr_model() {
+        set_phase(bar, "idle");
+        set_status(bar, "未配置语音识别模型，请先在 设置 → 模型 中添加");
+        return;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_worker = stop.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = crate::audio_recording::spawn_until_silence(stop_worker, 1200)
+            .join()
+            .map_err(|_| "录音线程异常退出".to_string())
+            .and_then(|result| result)
+            .and_then(|audio| {
+                api.transcribe_audio(audio.filename, audio.content_type, audio.bytes)
+                    .map_err(|error| error.to_string())
+            });
+        let _ = tx.send(result);
+    });
+    state.borrow_mut().voice = Some(Voice { stop, rx });
+    bar.set_recording(true);
+    set_phase(bar, "listening");
+    set_status(bar, "正在聆听，再次点击或按 F3 结束");
+}
+
+/// 中止进行中的手动单次识别并释放录音设备；不等待转写结果。
+fn cancel_manual_voice(bar: &DiveBar, state: &Rc<RefCell<State>>) {
+    let voice = state.borrow_mut().voice.take();
+    let Some(voice) = voice else { return };
+    voice.stop.store(true, Ordering::Release);
+    bar.set_recording(false);
+    let phase = bar.get_phase();
+    if phase.as_str() == "listening" || phase.as_str() == "transcribing" {
+        set_phase(bar, "idle");
+    }
+}
+
+fn handle_voice_result(bar: &DiveBar, state: &Rc<RefCell<State>>, result: Result<String, String>) {
+    bar.set_recording(false);
+    state.borrow_mut().voice = None;
+    match result {
+        Ok(text) => {
+            let trimmed = text.trim().to_string();
+            if trimmed.is_empty() {
+                set_phase(bar, "idle");
+                set_status(bar, "未识别到语音内容");
+                return;
+            }
+            // 手动触发不要求带唤醒词；但如果带了就顺手去掉，避免把它当指令内容。
+            let wake_word = state.borrow().settings.wake_word.clone();
+            let trimmed = match crate::voice_address::strip_wake_word(&trimmed, &wake_word) {
+                Some(rest) => rest.trim().to_string(),
+                None => trimmed,
+            };
+            if trimmed.is_empty() {
+                set_phase(bar, "idle");
+                set_status(bar, "已检测到唤醒词，等待指令");
+                return;
+            }
+            bar.set_draft(trimmed.clone().into());
+            set_phase(bar, "idle");
+            push_log(
+                state,
+                LOG_TONE_VOICE,
+                "语音",
+                format!("识别结果：{trimmed}"),
+            );
+            let auto = voice_should_auto_submit(state.borrow().settings.voice_auto_submit, &trimmed);
+            if auto {
+                start_task(bar, state, trimmed);
+            } else {
+                set_status(bar, "语音已转写到输入框，可编辑后发送");
+            }
+        }
+        Err(error) => {
+            set_phase(bar, "error");
+            set_status(bar, format!("语音识别失败：{error}"));
+        }
     }
 }
 
@@ -2783,6 +3068,20 @@ fn tick(state: &Rc<RefCell<State>>) {
             .record("tts", "playback_finished", "", serde_json::json!({}));
     }
     tick_duplex(&bar, state);
+    let voice_result = state
+        .borrow()
+        .voice
+        .as_ref()
+        .and_then(|voice| match voice.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("转写线程已退出".to_string()))
+            }
+        });
+    if let Some(result) = voice_result {
+        handle_voice_result(&bar, state, result);
+    }
     poll_voice_check(&bar, state);
     update_listening_indicator(&bar, state);
     let mut finished: Option<Result<(), String>> = None;

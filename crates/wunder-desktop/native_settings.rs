@@ -115,6 +115,7 @@ pub struct AutomationSettings {
     pub execution_mode: String,
     pub voice_auto_submit: bool,
     pub full_duplex: bool,
+    pub manual_voice: bool,
     pub voice_reply: bool,
     pub extra_prompt: String,
     pub wake_word: String,
@@ -146,6 +147,7 @@ pub struct AutomationEdit<'a> {
     pub execution_mode: &'a str,
     pub voice_auto_submit: bool,
     pub full_duplex: bool,
+    pub manual_voice: bool,
     pub voice_reply: bool,
     pub extra_prompt: &'a str,
     pub wake_word: &'a str,
@@ -1251,6 +1253,7 @@ impl NativeDesktop {
             automation.confirm_every_step = execution_mode == "confirm_all";
             automation.voice_auto_submit = edit.voice_auto_submit;
             automation.full_duplex = edit.full_duplex;
+            automation.manual_voice = edit.manual_voice;
             automation.voice_reply = edit.voice_reply;
             automation.extra_prompt = extra_prompt;
             automation.wake_word = wake_word;
@@ -1987,6 +1990,7 @@ fn project_automation(config: &wunder_server::config::AutomationConfig) -> Autom
         execution_mode: config.effective_execution_mode().to_string(),
         voice_auto_submit: config.voice_auto_submit,
         full_duplex: config.full_duplex,
+        manual_voice: config.manual_voice,
         voice_reply: config.voice_reply,
         extra_prompt: config.extra_prompt.clone(),
         wake_word: config.wake_word.clone(),

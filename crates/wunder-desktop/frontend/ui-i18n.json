@@ -685,6 +685,16 @@
   "en": "Listens continuously during Corrupt; speech during a task is queued, and speaking during a reply only stops playback without interrupting the task"
  },
  {
+  "key": "st_auto_manual_voice",
+  "zh": "允许手动语音识别（F3 快捷键）",
+  "en": "Allow manual voice recognition (F3 shortcut)"
+ },
+ {
+  "key": "st_auto_manual_voice_note",
+  "zh": "开启后关闭全双工语音时，可点击输入条语音按钮或按 F3 开始/结束单次语音识别",
+  "en": "When full-duplex voice is off, click the voice button on the input bar or press F3 to start and stop one-shot voice recognition"
+ },
+ {
   "key": "st_auto_voice_reply",
   "zh": "语音播报回复",
   "en": "Speak replies aloud"

@@ -42,6 +42,8 @@ ENTRIES = [
     ("st_auto_voice_address_check_note", "开启后任务执行中对本地无法确定的语音调用所选决策模型（未选择时用 brain 模型）判断是否在对你说话，通过后排队；关闭时只接受明确指令与停止/取消", "When on, voice during a task that local rules cannot classify is checked by the selected decision model (or the brain model when none is selected) for whether it addresses the assistant, then queued if accepted; when off only clear commands and stop/cancel are accepted"),
     ("st_auto_full_duplex", "全双工语音（持续监听）", "Full-duplex voice (continuous listening)"),
     ("st_auto_full_duplex_note", "堕落模式期间持续监听：任务执行时语音会排队，语音播报时开口只停止播报，不打断当前任务", "Listens continuously during Corrupt; speech during a task is queued, and speaking during a reply only stops playback without interrupting the task"),
+    ("st_auto_manual_voice", "允许手动语音识别（F3 快捷键）", "Allow manual voice recognition (F3 shortcut)"),
+    ("st_auto_manual_voice_note", "开启后关闭全双工语音时，可点击输入条语音按钮或按 F3 开始/结束单次语音识别", "When full-duplex voice is off, click the voice button on the input bar or press F3 to start and stop one-shot voice recognition"),
     ("st_auto_voice_reply", "语音播报回复", "Speak replies aloud"),
     ("st_auto_voice_reply_note", "任务完成后用 设置 → 模型 中的默认 TTS 模型朗读回复（需已配置 TTS 模型）", "Reads the final reply aloud with the default TTS model from Settings → Models (a TTS model must be configured)"),
     ("st_auto_pause_input", "用户动鼠标键盘即暂停", "Pause on manual input"),

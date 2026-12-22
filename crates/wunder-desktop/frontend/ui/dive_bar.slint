@@ -21,6 +21,8 @@ export component DiveBar inherits Window {
     in-out property <string> approval-id: "";
     in-out property <string> approval-summary: "";
     in-out property <bool> approval-visible: false;
+    // 手动单次语音识别正在录音：语音按钮显示为停止并带脉冲边框。
+    in-out property <bool> recording: false;
     // 正在持续收集声音时，左侧状态图标变蓝并显示随音量起伏的声波柱。
     in-out property <bool> listening: false;
     in-out property <float> voice-level-1: 0.12;
@@ -29,6 +31,8 @@ export component DiveBar inherits Window {
     // 全双工：持续监听期间允许在任务执行中输入/用语音打断。
     in-out property <bool> full-duplex: false;
     in-out property <bool> voice-paused: false;
+    // 关闭全双工后是否允许用语音按钮/F3 做单次手动识别。
+    in-out property <bool> manual-voice: false;
     // 输入条下方的最新一条运行日志，样式与设置页「运行日志」一致；
     // 信息条右侧并排显示模型上下文占用百分比与本次堕落会话的额度消耗。
     in-out property <bool> log-visible: false;
@@ -38,6 +42,7 @@ export component DiveBar inherits Window {
     in-out property <string> credits-text: "";
 
     callback submit(string);
+    callback toggle-mic();
     callback stop-task();
     callback quit-dive();
     callback decide-approval(string);
@@ -229,6 +234,22 @@ export component DiveBar inherits Window {
                             }
                         }
                     }
+                }
+
+                Action {
+                    width: 34px;
+                    height: 34px;
+                    icon: @image-url("../assets/icons/lc-mic.svg");
+                    label: root.recording ? I18n.dive_stop : I18n.dive_mic;
+                    // 悬浮提示是独立弹窗，会盖住按钮并吞掉第一次点击；
+                    // 输入条保持无提示，悬停即可点击。
+                    tooltip: false;
+                    enabled: root.full-duplex
+                        || (root.manual-voice
+                            && root.phase != "running"
+                            && root.phase != "transcribing");
+                    pulse: root.recording || (root.full-duplex && !root.voice-paused);
+                    clicked => { root.toggle-mic(); }
                 }
 
                 // 发送/停止共用一颗按钮：执行或聆听中显示停止，其余显示发送。

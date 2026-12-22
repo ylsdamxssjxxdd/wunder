@@ -1558,6 +1558,10 @@ pub struct AutomationConfig {
     #[serde(default = "default_automation_true")]
     #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
     pub full_duplex: bool,
+    /// 允许手动语音识别：关闭全双工时，可用输入条语音按钮或 F3 单次识别。
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
+    pub manual_voice: bool,
     /// 任务完成后用默认 TTS 模型朗读回复（需要已配置 TTS 模型）。
     #[serde(default)]
     #[serde(deserialize_with = "crate::config::deserialize_bool_from_any")]
@@ -1628,6 +1632,7 @@ impl Default for AutomationConfig {
             execution_mode: String::new(),
             voice_auto_submit: true,
             full_duplex: true,
+            manual_voice: false,
             voice_reply: false,
             extra_prompt: String::new(),
             wake_word: String::new(),
@@ -4192,15 +4197,19 @@ storage:
     fn automation_voice_flags_default_and_override() {
         let defaults = AutomationConfig::default();
         assert!(defaults.full_duplex);
+        assert!(!defaults.manual_voice);
         assert!(!defaults.voice_reply);
         // Older configs without the new keys keep full-duplex on.
         let parsed: AutomationConfig = serde_json::from_str("{}").expect("defaults");
         assert!(parsed.full_duplex);
+        assert!(!parsed.manual_voice);
         assert!(!parsed.voice_reply);
-        let parsed: AutomationConfig =
-            serde_json::from_str(r#"{"full_duplex": false, "voice_reply": true}"#)
-                .expect("override");
+        let parsed: AutomationConfig = serde_json::from_str(
+            r#"{"full_duplex": false, "manual_voice": true, "voice_reply": true}"#,
+        )
+        .expect("override");
         assert!(!parsed.full_duplex);
+        assert!(parsed.manual_voice);
         assert!(parsed.voice_reply);
         // 额外提示词与唤醒词默认均为空。
         assert!(defaults.extra_prompt.is_empty());

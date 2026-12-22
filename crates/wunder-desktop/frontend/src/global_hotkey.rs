@@ -47,6 +47,10 @@ pub enum KeyCode {
 }
 
 fn parse(raw: &str) -> Result<Hotkey, String> {
+    parse_with(raw, true)
+}
+
+fn parse_with(raw: &str, require_modifier: bool) -> Result<Hotkey, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("hotkey is empty".to_string());
@@ -114,7 +118,7 @@ fn parse(raw: &str) -> Result<Hotkey, String> {
         display_key = parsed.1;
     }
     let key = key.ok_or_else(|| "hotkey has no key".to_string())?;
-    if !(ctrl || shift || alt || meta) {
+    if require_modifier && !(ctrl || shift || alt || meta) {
         return Err("hotkey needs at least one modifier (Ctrl/Shift/Alt/Meta)".to_string());
     }
     let mut parts = Vec::new();
@@ -174,6 +178,23 @@ pub fn register(
     handler: impl Fn() + Send + Sync + 'static,
 ) -> Result<HotkeyHandle, String> {
     let parsed = parse(raw)?;
+    spawn_registered(parsed, handler)
+}
+
+/// 注册允许不带修饰键的系统级快捷键（如单独 F3 的手动语音识别）。
+/// 只供应用内固定功能使用；用户可配置的唤出热键仍走 `register`。
+pub fn register_unmodified(
+    raw: &str,
+    handler: impl Fn() + Send + Sync + 'static,
+) -> Result<HotkeyHandle, String> {
+    let parsed = parse_with(raw, false)?;
+    spawn_registered(parsed, handler)
+}
+
+fn spawn_registered(
+    parsed: Hotkey,
+    handler: impl Fn() + Send + Sync + 'static,
+) -> Result<HotkeyHandle, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let handler: Arc<dyn Fn() + Send + Sync> = Arc::new(handler);
     let ready = platform::spawn(parsed, stop.clone(), handler)?;
@@ -394,7 +415,7 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize, parse, HotkeyHandle, KeyCode};
+    use super::{normalize, parse, parse_with, HotkeyHandle, KeyCode};
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
@@ -419,6 +440,16 @@ mod tests {
         assert_eq!(hotkey.key, KeyCode::Function(12));
         assert!(hotkey.ctrl && !hotkey.shift);
         assert_eq!(parse("Shift+7").unwrap().key, KeyCode::Char(b'7'));
+    }
+
+    #[test]
+    fn unmodified_function_key_is_available_for_manual_voice() {
+        let f3 = parse_with("f3", false).unwrap();
+        assert_eq!(f3.key, KeyCode::Function(3));
+        assert!(!f3.ctrl && !f3.shift && !f3.alt && !f3.meta);
+        assert_eq!(f3.display, "F3");
+        // 用户可配置的唤出热键仍必须带修饰键。
+        assert!(parse("F3").is_err());
     }
 
     #[test]

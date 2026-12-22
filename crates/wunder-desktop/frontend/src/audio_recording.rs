@@ -22,6 +22,15 @@ pub fn spawn(stop: Arc<AtomicBool>) -> std::thread::JoinHandle<Result<RecordedAu
     std::thread::spawn(move || record(stop, 0))
 }
 
+/// 手动语音识别：说完一句（静音超过 `silence_ms`）后自动结束，也可通过
+/// `stop` 随时提前结束；检测到人声前最多等 8 秒。
+pub fn spawn_until_silence(
+    stop: Arc<AtomicBool>,
+    silence_ms: u64,
+) -> std::thread::JoinHandle<Result<RecordedAudio, String>> {
+    std::thread::spawn(move || record(stop, silence_ms))
+}
+
 /// 判断一段 16-bit little-endian 单声道 PCM 是否有人声能量。
 fn chunk_is_loud(pcm: &[u8]) -> bool {
     let mut sum = 0u64;

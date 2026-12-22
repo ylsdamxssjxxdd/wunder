@@ -13,7 +13,7 @@ The entry point currently lives in wunder Desktop. wunder Android and wunder Clo
 
 ## Where to open it
 
-Open **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, extra prompt, the runtime log and a collapsed advanced section. **Wake word** sits at the top of interaction and confirmation, which also holds the **Semantic check for voice during tasks** switch (off by default); **Extra prompt** has its own card. Wake word and extra prompt are blank by default.
+Open **Settings → Corrupt**. The **Corrupt mode (experimental)** card holds the master switch, global hotkey, status and **Start input bar** button. Below it are role routing, interaction and confirmation, extra prompt, the runtime log and a collapsed advanced section. **Wake word** sits at the top of interaction and confirmation, which also holds **Full-duplex voice (continuous listening)** and **Allow manual voice recognition (F3 shortcut)** (manual voice is off by default); **Extra prompt** has its own card. Wake word and extra prompt are blank by default.
 
 <figure class="docs-preview-hero">
   <img src="/docs/images/guide-desktop-corrupt-settings.png" alt="Corrupt settings in Desktop: Enable Corrupt mode is on, brain planner is set to the sample model and speech recognition is set to the sample ASR model">

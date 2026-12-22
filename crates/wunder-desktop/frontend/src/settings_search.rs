@@ -72,6 +72,8 @@ const SETTINGS_CATEGORY_LABELS: &[&[&str]] = &[
         "thinking",
         "全双工",
         "full-duplex",
+        "手动语音识别",
+        "F3",
         "语音播报",
         "tts",
         "hud",
