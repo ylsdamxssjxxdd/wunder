@@ -4,14 +4,24 @@
 //! picker, path validation and workspace CRUD run on background threads and
 //! land through the event loop, so the UI thread never blocks on IO.
 
-use crate::{MainWindow, WorkspaceDialogState};
+use crate::{MainWindow, WorkspaceCard, WorkspaceDialogState};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::Cell;
 use std::sync::Arc;
-use wunder_desktop::{NativeDesktop, WorkspaceEdit, WORKSPACE_COLORS, WORKSPACE_ICONS};
+use wunder_desktop::{
+    NativeDesktop, NativeSession, NativeWorkspace, WorkspaceEdit, WORKSPACE_COLORS, WORKSPACE_ICONS,
+};
 
 /// The dialog enforces the same 1–40 glyph bound before submit (§6.1).
 const MAX_NAME_CHARS: usize = 40;
+
+enum WorkspaceSave {
+    Created {
+        workspace: NativeWorkspace,
+        thread: Result<NativeSession, String>,
+    },
+    Updated(String),
+}
 
 thread_local! {
     static DIALOG_GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -268,10 +278,21 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
                     icon,
                     color,
                 })
-                .map(|workspace| workspace.workspace_id)
+                .map(|workspace| WorkspaceSave::Updated(workspace.workspace_id))
+                .map_err(|error| error.to_string())
             } else {
-                api.create_workspace(&name, &folder, &icon, &color)
-                    .map(|workspace| workspace.workspace_id)
+                match api.create_workspace(&name, &folder, &icon, &color) {
+                    Ok(mut workspace) => {
+                        let thread = api
+                            .create_session(Some(workspace.workspace_id.as_str()))
+                            .map_err(|error| error.to_string());
+                        if thread.is_ok() {
+                            workspace.thread_count = 1;
+                        }
+                        Ok(WorkspaceSave::Created { workspace, thread })
+                    }
+                    Err(error) => Err(error.to_string()),
+                }
             };
             let api_refresh = api.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -279,20 +300,67 @@ pub fn install(app: &MainWindow, desktop: Arc<NativeDesktop>) {
                 let state = app.global::<WorkspaceDialogState>();
                 state.set_busy(false);
                 match result {
-                    Ok(id) => {
+                    Ok(saved) => {
                         state.set_open(false);
                         invalidate_dialog();
-                        let focus = !edit_mode
-                            || usize::try_from(app.get_selected_workspace())
-                                .ok()
-                                .and_then(|index| app.get_workspaces().row_data(index))
-                                .is_some_and(|card| card.workspace_id == id);
-                        crate::navigation_ui::project_sidebar(&app, Some(api_refresh.clone()));
-                        if focus {
-                            crate::navigation_ui::focus_workspace_of(&app, api_refresh, Some(&id));
+                        match saved {
+                            WorkspaceSave::Created { workspace, thread } => {
+                                let id = workspace.workspace_id.clone();
+                                let mut cards = app.get_workspaces().iter().collect::<Vec<_>>();
+                                let index = cards
+                                    .iter()
+                                    .position(|card| card.workspace_id == id.as_str())
+                                    .unwrap_or(cards.len());
+                                let card = WorkspaceCard {
+                                    workspace_id: workspace.workspace_id.as_str().into(),
+                                    name: workspace.name.as_str().into(),
+                                    icon: workspace.icon.as_str().into(),
+                                    color: workspace.color.as_str().into(),
+                                    root_path: workspace.root_path.as_str().into(),
+                                    thread_count: workspace.thread_count as i32,
+                                    expanded: true,
+                                    selected: false,
+                                };
+                                if index == cards.len() {
+                                    cards.push(card);
+                                } else {
+                                    cards[index] = card;
+                                }
+                                app.set_workspaces(ModelRc::new(VecModel::from(cards)));
+                                crate::navigation_ui::activate_local_workspace(
+                                    &app,
+                                    api_refresh,
+                                    index,
+                                );
+                                match thread {
+                                    Ok(session) => {
+                                        crate::native_chat::open_created_session(&app, session)
+                                    }
+                                    Err(error) => app.set_status(
+                                        format!("工作区已创建，但无法新建线程：{error}").into(),
+                                    ),
+                                }
+                            }
+                            WorkspaceSave::Updated(id) => {
+                                let focus = usize::try_from(app.get_selected_workspace())
+                                    .ok()
+                                    .and_then(|index| app.get_workspaces().row_data(index))
+                                    .is_some_and(|card| card.workspace_id == id);
+                                crate::navigation_ui::project_sidebar(
+                                    &app,
+                                    Some(api_refresh.clone()),
+                                );
+                                if focus {
+                                    crate::navigation_ui::focus_workspace_of(
+                                        &app,
+                                        api_refresh,
+                                        Some(&id),
+                                    );
+                                }
+                            }
                         }
                     }
-                    Err(error) => state.set_validate_error(format!("{error}").into()),
+                    Err(error) => state.set_validate_error(error.into()),
                 }
             });
         });

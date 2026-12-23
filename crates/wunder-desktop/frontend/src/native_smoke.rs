@@ -231,6 +231,8 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
     let result = Rc::new(RefCell::new(None));
     let output = result.clone();
     let weak = app.as_weak();
+    let created_workspace = directory.join("auto-thread-workspace");
+    std::fs::create_dir_all(&created_workspace)?;
     let timer = Timer::default();
     let mut step = 0;
     let mut paused_scroll = None;
@@ -296,6 +298,111 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
         .take()
         .ok_or("native smoke did not run")??;
     Ok(())
+}
+
+pub fn run_workspace(
+    app: &MainWindow,
+    directory: PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(directory.join("auto-thread-workspace"))?;
+    let result = Rc::new(RefCell::new(None));
+    let output = result.clone();
+    let weak = app.as_weak();
+    let timer = Timer::default();
+    let started = Instant::now();
+    let mut creation_started = false;
+    timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+        let Some(app) = weak.upgrade() else { return };
+        let checked = (|| -> Result<bool, Box<dyn std::error::Error>> {
+            ensure(
+                started.elapsed() < Duration::from_secs(20),
+                "workspace smoke timed out",
+            )?;
+            if !creation_started {
+                if app.get_chat_loading() || app.get_session_loading() || app.get_creating_session()
+                {
+                    return Ok(false);
+                }
+                create_workspace_via_dialog(&app, &directory);
+                creation_started = true;
+            }
+            check_created_workspace_focus(&app, &directory)
+        })();
+        if matches!(checked, Ok(false)) {
+            return;
+        }
+        let report = match &checked {
+            Ok(_) => "PASS: workspace creation opens one focused local thread\n".to_string(),
+            Err(error) => format!("FAIL: {error}\n"),
+        };
+        *output.borrow_mut() = Some(
+            std::fs::write(directory.join("smoke.txt"), report)
+                .map_err(|error| error.to_string())
+                .and(checked.map(|_| ()).map_err(|error| error.to_string())),
+        );
+        let _ = slint::quit_event_loop();
+    });
+    app.run()?;
+    timer.stop();
+    result
+        .borrow_mut()
+        .take()
+        .ok_or("workspace smoke did not run")??;
+    Ok(())
+}
+
+fn create_workspace_via_dialog(app: &MainWindow, directory: &std::path::Path) {
+    crate::workspace_ui::open_create(app);
+    let dialog = app.global::<crate::WorkspaceDialogState>();
+    let created_workspace = directory.join("auto-thread-workspace");
+    dialog.set_folder_path(created_workspace.to_string_lossy().as_ref().into());
+    dialog.set_name_draft("自动线程工作区".into());
+    dialog.invoke_accept();
+}
+
+fn check_created_workspace_focus(
+    app: &MainWindow,
+    directory: &std::path::Path,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let dialog = app.global::<crate::WorkspaceDialogState>();
+    if dialog.get_busy() || app.get_session_loading() || app.get_chat_loading() {
+        return Ok(false);
+    }
+    ensure(!dialog.get_open(), "workspace dialog did not close")?;
+    ensure(!app.get_active_session_id().is_empty(), "session missing")?;
+    let active = app.get_active_session_id();
+    let active_row = app
+        .get_conversations()
+        .iter()
+        .find(|row| row.id == active)
+        .ok_or("created thread is absent from the sidebar")?;
+    let selected = usize::try_from(app.get_selected_workspace())
+        .ok()
+        .and_then(|index| app.get_workspaces().row_data(index))
+        .ok_or("created workspace is not selected")?;
+    ensure(
+        selected.name == "自动线程工作区"
+            && selected.workspace_id.as_str() == active_row.workspace_id.as_str(),
+        "created thread did not focus its new workspace",
+    )?;
+    ensure(
+        app.get_conversations()
+            .iter()
+            .filter(|row| row.workspace_id == selected.workspace_id)
+            .count()
+            == 1,
+        "workspace creation did not create exactly one thread",
+    )?;
+    ensure(
+        app.get_page() == crate::DesktopPage::Messages && app.get_composer_editor_has_focus(),
+        "created thread did not focus the message composer",
+    )?;
+    crate::smoke::snapshot(app, &directory.join("native-workspace-auto-thread.png"))?;
+    ensure(
+        app.invoke_timeline_counts().rows == 0,
+        "new session contains messages",
+    )?;
+    Ok(true)
 }
 
 fn advance(
@@ -396,16 +503,12 @@ fn advance(
     }
     match *step {
         0 => {
-            app.invoke_new_thread();
+            create_workspace_via_dialog(app, directory);
         }
         1 => {
-            ensure(!app.get_active_session_id().is_empty(), "session missing")?;
-            // The UI materializes one presentation-only greeting before the
-            // transcript; a new session must not contain anything else.
-            ensure(
-                app.invoke_timeline_counts().rows == 0,
-                "new session contains messages",
-            )?;
+            if !check_created_workspace_focus(app, directory)? {
+                return Ok(false);
+            }
             let active = app.get_active_session_id();
             for _ in 0..32 {
                 app.invoke_split_layout(2);

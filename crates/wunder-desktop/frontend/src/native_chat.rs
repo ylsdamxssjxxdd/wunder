@@ -2854,7 +2854,7 @@ fn find_untouched_thread(app: &MainWindow, workspace_id: Option<&str>) -> Option
         .map(|row| row.id.to_string())
 }
 
-fn open_created_session(app: &MainWindow, session: NativeSession) {
+pub(crate) fn open_created_session(app: &MainWindow, session: NativeSession) {
     let row = Conversation {
         id: session.id.clone().into(),
         agent_id: crate::navigation_ui::agent_key(session.agent_id.as_deref()).into(),

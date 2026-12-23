@@ -1134,7 +1134,11 @@ fn toggle_local_workspace(app: &MainWindow, api: Arc<NativeDesktop>, workspace: 
 /// Enter a local workspace: mirror its folder in the working-directory panel,
 /// reveal its thread tree (other open workspaces stay open) and leave the
 /// cloud conversation view.
-fn activate_local_workspace(app: &MainWindow, api: Arc<NativeDesktop>, workspace: usize) {
+pub(crate) fn activate_local_workspace(
+    app: &MainWindow,
+    api: Arc<NativeDesktop>,
+    workspace: usize,
+) {
     let Some(card) = app.get_workspaces().row_data(workspace) else {
         return;
     };

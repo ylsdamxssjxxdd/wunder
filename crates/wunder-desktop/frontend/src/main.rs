@@ -313,6 +313,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 | "--native-setup-smoke"
                 | "--native-split-smoke"
                 | "--native-queue-smoke"
+                | "--native-workspace-smoke"
         )
     ) {
         let directory = std::path::PathBuf::from(
@@ -335,6 +336,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             first_argument.as_deref() == Some(std::ffi::OsStr::new("--native-split-smoke"));
         let queueing =
             first_argument.as_deref() == Some(std::ffi::OsStr::new("--native-queue-smoke"));
+        let workspace =
+            first_argument.as_deref() == Some(std::ffi::OsStr::new("--native-workspace-smoke"));
         if !restoring {
             args.workspace = Some(directory.join("workspace"));
         }
@@ -347,7 +350,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The restore phase deliberately runs a read-only guard: the streaming
         // phase's guard writes probe fixtures, and a check that mutates the
         // store cannot prove what survived the restart.
-        if !restoring && !reasoning && !models && !setup && !splitting && !queueing {
+        if !restoring && !reasoning && !models && !setup && !splitting && !queueing && !workspace {
             native_smoke::check_runtime(&runtime)?;
         }
         native_runtime::install_ready_without_pets(&app, runtime.clone());
@@ -363,6 +366,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             native_smoke::run_split(&app, directory)
         } else if queueing {
             native_smoke::run_queue(&app, directory)
+        } else if workspace {
+            native_smoke::run_workspace(&app, directory)
         } else if restoring {
             native_restore::run(&app, directory, runtime)
         } else {
