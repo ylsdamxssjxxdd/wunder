@@ -1081,6 +1081,95 @@ async fn history_placeholders_are_rejected_before_any_write_or_exec() {
 }
 
 #[tokio::test]
+async fn write_tool_preserves_complete_hex_credentials_byte_for_byte() {
+    let fixture = ToolFixture::new();
+    let token = "0123456789abcdef".repeat(4);
+    let content = format!("TOKEN = \"{token}\"\n");
+
+    let result = invoke(
+        &fixture,
+        "write_file",
+        json!({"path": "credentials/complete.py", "content": content.clone()}),
+    )
+    .await;
+
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace_path("credentials/complete.py"))
+            .expect("read written credential fixture"),
+        content
+    );
+}
+
+#[tokio::test]
+async fn abbreviated_hex_credentials_are_rejected_before_write_edit_or_exec() {
+    let fixture = ToolFixture::new();
+    let abbreviated = "TOKEN = \"b51b…d5\"\n";
+
+    let written = invoke(
+        &fixture,
+        "write_file",
+        json!({"path": "credentials/abbreviated.py", "content": abbreviated}),
+    )
+    .await;
+    assert_eq!(written["ok"], false, "{written}");
+    assert_eq!(
+        written["error_meta"]["code"],
+        json!("TOOL_ARG_ABBREVIATED_CREDENTIAL")
+    );
+    assert!(!fixture
+        .workspace_path("credentials/abbreviated.py")
+        .exists());
+
+    invoke(
+        &fixture,
+        "write_file",
+        json!({"path": "credentials/edit.py", "content": "TOKEN = \"0123456789abcdef\"\n"}),
+    )
+    .await;
+    let edited = invoke(
+        &fixture,
+        "edit",
+        json!({
+            "file_path": "credentials/edit.py",
+            "old_string": "0123456789abcdef",
+            "new_string": "b51b…d5"
+        }),
+    )
+    .await;
+    assert_eq!(edited["ok"], false, "{edited}");
+    assert_eq!(
+        edited["error_meta"]["code"],
+        json!("TOOL_ARG_ABBREVIATED_CREDENTIAL")
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace_path("credentials/edit.py"))
+            .expect("read edit fixture"),
+        "TOKEN = \"0123456789abcdef\"\n"
+    );
+
+    let executed = invoke(
+        &fixture,
+        "exec_command",
+        json!({"command": "printf 'Authorization: Bearer b51b…d5\\n'"}),
+    )
+    .await;
+    assert_eq!(executed["ok"], false, "{executed}");
+    assert_eq!(
+        executed["error_meta"]["code"],
+        json!("TOOL_ARG_ABBREVIATED_CREDENTIAL")
+    );
+
+    let benign = invoke(
+        &fixture,
+        "write_file",
+        json!({"path": "credentials/ellipsis.py", "content": "print(\"first…last\")\n"}),
+    )
+    .await;
+    assert_eq!(benign["ok"], true, "{benign}");
+}
+
+#[tokio::test]
 async fn write_tool_echoes_what_it_wrote_so_the_model_does_not_reread() {
     let fixture = ToolFixture::new();
 

@@ -19,7 +19,8 @@ use super::{
     execute_in_sandbox, recover_tool_args_value, resolve_tool_name,
     tool_error::{
         build_execute_command_failure_data, build_execute_command_failure_message,
-        build_failed_tool_result, command_timeout_outcome, tool_timeout_meta, ToolErrorMeta,
+        build_failed_tool_result, command_timeout_outcome, placeholder_failure, tool_timeout_meta,
+        ToolErrorMeta,
     },
     ToolContext, ToolEventEmitter,
 };
@@ -2397,6 +2398,9 @@ fn build_sandbox_command_result(mut data: Value) -> Value {
 
 pub(crate) async fn execute_command(context: &ToolContext<'_>, args: &Value) -> Result<Value> {
     let args = recover_tool_args_value(args);
+    if let Some(failure) = placeholder_failure("执行命令", &args) {
+        return Ok(failure);
+    }
     let dry_run = parse_dry_run(&args);
     let command_budget = parse_command_budget(&args);
     let content = args

@@ -73,9 +73,8 @@ pub async fn execute_builtin_tool(
             &HashMap::from([("tool".to_string(), canonical.clone())])
         )));
     }
-    // 历史投影占位符不是正文：模型把上一轮调用原样发回时，必须在写盘/执行前
-    // 拒绝，否则占位文字会被当成文件内容或半截命令落下去。
-    if let Some(failure) = history_placeholder_failure(&canonical, args) {
+    // 历史投影与凭据缩写都不是可执行正文，必须在写盘/执行前拒绝。
+    if let Some(failure) = placeholder_failure(&canonical, args) {
         return Ok(failure);
     }
     match canonical.as_str() {
@@ -145,9 +144,9 @@ pub async fn execute_builtin_tool(
 }
 
 /// 只拦会写盘或执行内容的工具；读取类工具收到占位符只会查不到东西，无需特判。
-fn history_placeholder_failure(canonical: &str, args: &Value) -> Option<Value> {
+fn placeholder_failure(canonical: &str, args: &Value) -> Option<Value> {
     if !matches!(canonical, "写入文件" | "文本编辑" | "执行命令" | "命令会话") {
         return None;
     }
-    super::tool_error::history_placeholder_failure(canonical, args)
+    super::tool_error::placeholder_failure(canonical, args)
 }

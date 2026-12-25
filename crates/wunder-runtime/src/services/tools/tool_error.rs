@@ -79,6 +79,116 @@ pub(crate) fn history_placeholder_failure(tool: &str, args: &Value) -> Option<Va
     ))
 }
 
+pub(crate) fn placeholder_failure(tool: &str, args: &Value) -> Option<Value> {
+    if let Some(failure) = history_placeholder_failure(tool, args) {
+        return Some(failure);
+    }
+    if !contains_abbreviated_hex_credential(args) {
+        return None;
+    }
+    Some(build_failed_tool_result(
+        format!(
+            "{tool}: the arguments contain an abbreviated credential; nothing was written or executed."
+        ),
+        json!({
+            "tool": tool,
+            "abbreviated_credential": true,
+            "notice": "An ellipsis inside a credential is a placeholder, not the original value. Retrieve the complete value or use a secret/environment-variable reference, then issue a fresh call."
+        }),
+        ToolErrorMeta::new(
+            "TOOL_ARG_ABBREVIATED_CREDENTIAL",
+            Some(
+                "Do not shorten credentials with an ellipsis. Provide the complete value from its authoritative source or reference it through the environment."
+                    .to_string(),
+            ),
+            false,
+            None,
+        ),
+        false,
+    ))
+}
+
+fn contains_abbreviated_hex_credential(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.values().any(contains_abbreviated_hex_credential),
+        Value::Array(items) => items.iter().any(contains_abbreviated_hex_credential),
+        Value::String(text) => {
+            if !text.contains('…') && !text.contains("...") {
+                return false;
+            }
+            let trimmed = text.trim().trim_matches(|ch| ch == '"' || ch == '\'');
+            is_abbreviated_hex_token(trimmed)
+                || text.lines().any(|line| {
+                    contains_abbreviated_hex_token(line) && has_credential_keyword(line)
+                })
+        }
+        _ => false,
+    }
+}
+
+fn has_credential_keyword(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "token",
+        "secret",
+        "api_key",
+        "api-key",
+        "apikey",
+        "password",
+        "passwd",
+        "authorization",
+        "bearer",
+        "credential",
+        "令牌",
+        "密钥",
+        "凭据",
+    ]
+    .iter()
+    .any(|keyword| lower.contains(keyword))
+}
+
+fn contains_abbreviated_hex_token(text: &str) -> bool {
+    text.match_indices('…')
+        .map(|(index, marker)| (index, marker.len()))
+        .chain(
+            text.match_indices("...")
+                .map(|(index, marker)| (index, marker.len())),
+        )
+        .any(|(index, marker_len)| {
+            has_hex_prefix(&text[..index], 4) && has_hex_suffix(&text[index + marker_len..], 2)
+        })
+}
+
+fn is_abbreviated_hex_token(text: &str) -> bool {
+    if let Some((head, tail)) = text.split_once('…') {
+        return !tail.contains('…')
+            && head.chars().count() >= 4
+            && tail.chars().count() >= 2
+            && head.chars().all(|ch| ch.is_ascii_hexdigit())
+            && tail.chars().all(|ch| ch.is_ascii_hexdigit());
+    }
+    if let Some((head, tail)) = text.split_once("...") {
+        return !tail.contains("...")
+            && head.chars().count() >= 4
+            && tail.chars().count() >= 2
+            && head.chars().all(|ch| ch.is_ascii_hexdigit())
+            && tail.chars().all(|ch| ch.is_ascii_hexdigit());
+    }
+    false
+}
+
+fn has_hex_prefix(text: &str, minimum: usize) -> bool {
+    text.chars()
+        .rev()
+        .take_while(|ch| ch.is_ascii_hexdigit())
+        .count()
+        >= minimum
+}
+
+fn has_hex_suffix(text: &str, minimum: usize) -> bool {
+    text.chars().take_while(|ch| ch.is_ascii_hexdigit()).count() >= minimum
+}
+
 pub(crate) fn tool_timeout_meta(code: &str) -> ToolErrorMeta {
     ToolErrorMeta::new(
         code,
@@ -650,5 +760,32 @@ mod tests {
             payload["stdout"],
             json!("needle first hit\nneedle second hit")
         );
+    }
+
+    #[test]
+    fn abbreviated_hex_credentials_are_distinct_from_ordinary_ellipsis_text() {
+        for args in [
+            json!({"content": "TOKEN = \"b51b…d5\"\n"}),
+            json!({"command": "curl -H 'Authorization: Bearer b51b…d5'"}),
+            json!({"new_string": "b51b…d5"}),
+            json!({"content": "API_KEY = \"abcd...ef12\"\n"}),
+        ] {
+            let failure = placeholder_failure("写入文件", &args).expect("reject abbreviation");
+            assert_eq!(
+                failure["error_meta"]["code"],
+                json!("TOOL_ARG_ABBREVIATED_CREDENTIAL")
+            );
+            assert!(!failure.to_string().contains("b51b"));
+            assert!(!failure.to_string().contains("abcd"));
+        }
+
+        for args in [
+            json!({"content": format!("TOKEN = \"{}\"\n", "0123456789abcdef".repeat(4))}),
+            json!({"content": "print(\"first…last\")\n"}),
+            json!({"content": "print(\"dead…beef\")\n"}),
+            json!({"content": "The token docs use an ellipsis ... as punctuation.\n"}),
+        ] {
+            assert!(placeholder_failure("写入文件", &args).is_none(), "{args}");
+        }
     }
 }
