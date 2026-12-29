@@ -74,7 +74,10 @@ fi
 # home from the passwd entry rather than HOME or CARGO_HOME, so a
 # developer-wide ~/.cargo/config.toml (mirror setups) would otherwise defeat
 # the vendored configuration written into the per-build cargo home.
-WUNDER_VENDORED_CONFIG=(--config 'source.crates-io.replace-with="vendored-sources"')
+WUNDER_VENDORED_CONFIG=(
+  --config 'source.crates-io.replace-with="vendored-sources"'
+  --config "source.vendored-sources.directory=\"$vendor_root\""
+)
 # The repo may be checked out without the executable bit on builder scripts;
 # cargo needs a directly executable linker wrapper.
 arm64_cc="$repo_root/builders/linux_arm64_sysroot_cc.sh"

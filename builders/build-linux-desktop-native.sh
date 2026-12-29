@@ -10,6 +10,7 @@ set -euo pipefail
 # the reference implementation.
 
 repo_root="${WUNDER_REPO_ROOT:-$(cd -- "$(dirname -- "$0")/.." && pwd)}"
+source "$repo_root/builders/linux-desktop-runtime-libs.sh"
 manifest="$repo_root/crates/wunder-desktop/frontend/Cargo.toml"
 max_glibc="${WUNDER_SLINT_LINUX_MAX_GLIBC:-2.27}"
 phase=preflight
@@ -145,11 +146,15 @@ done
 # freetype, because old distributions may not provide matching versions.
 while IFS= read -r library_path; do
   [[ -f "$library_path" ]] || continue
-  case "$library_path" in
-    /lib/*/libc.so.*|/lib/*/libm.so.*|/lib/*/libpthread.so.*|/lib/*/libdl.so.*|/lib/*/librt.so.*|/lib/*/ld-linux-*) continue ;;
-  esac
+  wunder_linux_is_glibc_runtime_library "$library_path" && continue
   cp -L -f "$library_path" "$appdir/usr/lib/$(basename "$library_path")"
 done < <(ldd "$binary" | awk '/=> \/|^\// {for (i=1; i<=NF; i++) if ($i ~ /^\//) {print $i; break}}' | sort -u)
+
+for library_path in "$appdir/usr/lib"/*; do
+  [[ -f "$library_path" ]] || continue
+  wunder_linux_is_glibc_runtime_library "$library_path" \
+    && fail "glibc runtime library must not be bundled: $library_path"
+done
 
 cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh

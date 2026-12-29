@@ -261,6 +261,8 @@ GitHub Actions 的 ARM64 Desktop 发布使用 `build-linux-arm64-cross-desktop.s
 
 Linux ARM64 Desktop 的 X11/XCB 运行库默认取自建机 `ldconfig`；当 ARM 主机缺少这些库（典型如 `libxkbcommon-x11.so.0`）时，`build-linux-arm64-desktop.sh` 会按库逐一优先改用 kylin-arm SDK 的 `offline/linux-arm64-ubuntu18/root/usr/lib/aarch64-linux-gnu` 或 `offline/runtime-libs/aarch64-linux-gnu`，其余库仍回退到 ldconfig，也可用 `WUNDER_SLINT_RUNTIME_LIB_DIR=/path/to/libs` 显式指定整个目录。从目录取用的库会校验 AArch64 ELF，防止误指其它架构的库目录。
 
+glibc 始终使用目标系统自带版本，不得进入 AppDir。原生 ARM64 与 CI 原生构建按库文件名过滤 `ldd` 结果，兼容 `/lib`、`/lib64`、`/usr/lib` 及多架构目录；归档发布前还会扫描 `usr/lib`，发现 libc、libm、libpthread、动态加载器等 glibc 组件立即失败。测试入口为 `python3 -m unittest tests.test_linux_desktop_runtime_libraries`。
+
 ARM64 开发 sysroot 首次准备使用 `bash builders/prepare-linux-arm64-devel-sysroot.sh`。如果构建提示 `absolute libgcc_s.so link`、`dangling libgcc_s.so link` 或 `cannot find -lgcc_s`，可在 ARM64 Docker 容器中执行 `bash builders/prepare-linux-arm64-devel-sysroot.sh --repair`；它只修复已有 `Rust-builder/kylin-arm/offline/linux-arm64-ubuntu18/root` 内的软链接，不重新下载 SDK。
 
 ### kylin-arm / kylin-x86：统一离线包布局

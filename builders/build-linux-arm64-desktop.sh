@@ -8,6 +8,7 @@ set -euo pipefail
 
 repo_root="${WUNDER_REPO_ROOT:-$(cd -- "$(dirname -- "$0")/.." && pwd)}"
 source "$repo_root/builders/offline-rust-toolchain.sh"
+source "$repo_root/builders/linux-desktop-runtime-libs.sh"
 host_arch="$(uname -m)"
 case "$host_arch" in
   aarch64) host_profile=kylin-arm ;;
@@ -110,7 +111,10 @@ EOF
 # home from the passwd entry rather than HOME or CARGO_HOME, so a
 # developer-wide ~/.cargo/config.toml (mirror setups) would otherwise defeat
 # the vendored configuration written into the per-build cargo home.
-WUNDER_VENDORED_CONFIG=(--config 'source.crates-io.replace-with="vendored-sources"')
+WUNDER_VENDORED_CONFIG=(
+  --config 'source.crates-io.replace-with="vendored-sources"'
+  --config "source.vendored-sources.directory=\"$vendor_root\""
+)
 # The repo may be checked out without the executable bit on builder scripts;
 # cargo needs a directly executable linker wrapper.
 arm64_cc="$repo_root/builders/linux_arm64_sysroot_cc.sh"
@@ -256,9 +260,7 @@ if [[ "$host_arch" == x86_64 ]]; then
     object="${queue[0]}"
     queue=("${queue[@]:1}")
     while IFS= read -r library; do
-      case "$library" in
-        libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|ld-linux-*) continue ;;
-      esac
+      wunder_linux_is_glibc_runtime_library "$library" && continue
       [[ -e "$appdir/usr/lib/$library" ]] && continue
       library_path=""
       for directory in "${dependency_dirs[@]}"; do
@@ -272,12 +274,16 @@ if [[ "$host_arch" == x86_64 ]]; then
 else
   while IFS= read -r library_path; do
     [[ -f "$library_path" ]] || continue
-    case "$library_path" in
-      /lib/*/libc.so.*|/lib/*/libm.so.*|/lib/*/libpthread.so.*|/lib/*/libdl.so.*|/lib/*/librt.so.*|/lib/*/ld-linux-*) continue ;;
-    esac
+    wunder_linux_is_glibc_runtime_library "$library_path" && continue
     cp -L -f "$library_path" "$appdir/usr/lib/$(basename "$library_path")"
   done < <(ldd "$binary" | awk '/=> \/|^\// {for (i=1; i<=NF; i++) if ($i ~ /^\//) {print $i; break}}' | sort -u)
 fi
+
+for library_path in "$appdir/usr/lib"/*; do
+  [[ -f "$library_path" ]] || continue
+  wunder_linux_is_glibc_runtime_library "$library_path" \
+    && fail "glibc runtime library must not be bundled: $library_path"
+done
 
 cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
