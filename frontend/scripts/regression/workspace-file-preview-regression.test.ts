@@ -30,6 +30,13 @@ test('markdown documents can switch between source editing and rendered preview'
   assert.match(dialog, /workspace\.preview\.modeEdit/);
 });
 
+test('CSV documents default to a paginated table and retain source editing', () => {
+  assert.match(dialog, /WorkspaceCsvPreview/);
+  assert.match(dialog, /isWorkspaceCsvDocumentPath/);
+  assert.match(dialog, /isCsvDocument\.value && props\.content/);
+  assert.match(dialog, /isMarkdownDocument\.value \|\| isCsvDocument\.value/);
+});
+
 test('chat-referenced workspace documents open the same editable dialog as the files area', () => {
   assert.match(controller, /loadWorkspaceDocumentPreview/);
   assert.match(controller, /ctx\.handleResourcePreviewSave/);

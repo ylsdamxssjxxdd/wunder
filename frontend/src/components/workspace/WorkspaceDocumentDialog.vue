@@ -68,7 +68,8 @@
         'is-audio': previewKind === 'audio',
         'is-video': previewKind === 'video',
         'is-model': previewKind === 'model',
-        'is-markdown-preview': mode === 'preview' && isMarkdownDocument
+        'is-markdown-preview': mode === 'preview' && isMarkdownDocument,
+        'is-csv-preview': mode === 'preview' && isCsvDocument
       }"
     >
       <div v-if="loading" class="workspace-files-preview-state">
@@ -125,6 +126,7 @@
         <div v-if="content" class="markdown-body" v-html="markdownHtml"></div>
         <div v-else class="workspace-empty">{{ t('workspace.preview.emptyContent') }}</div>
       </div>
+      <WorkspaceCsvPreview v-else-if="mode === 'preview' && isCsvDocument" :content="draft" />
       <CodeMirrorEditor
         v-else
         :model-value="editable ? draft : content"
@@ -144,8 +146,10 @@ import { computed, ref, watch } from 'vue';
 import CodeMirrorEditor from '@/components/common/CodeMirrorEditor.vue';
 import ModelPreview from '@/components/common/ModelPreview.vue';
 import ZoomableImagePreview from '@/components/common/ZoomableImagePreview.vue';
+import WorkspaceCsvPreview from '@/components/workspace/WorkspaceCsvPreview.vue';
 import { useI18n } from '@/i18n';
 import { renderMarkdown } from '@/utils/markdown';
+import { isWorkspaceCsvDocumentPath } from '@/utils/workspaceCsvPreview';
 import {
   isWorkspaceHtmlDocumentPath,
   isWorkspaceMarkdownDocumentPath,
@@ -204,28 +208,26 @@ watch(
 const resolvedTitle = computed(() => String(props.title || '').trim() || t('workspace.preview.dialogTitle'));
 const resolvedMeta = computed(() => String(props.meta || '').trim() || resolvedTitle.value);
 const isMarkdownDocument = computed(() => isWorkspaceMarkdownDocumentPath(props.path || props.title));
+const isCsvDocument = computed(() => isWorkspaceCsvDocumentPath(props.path || props.title));
 const isHtmlDocument = computed(
   () => props.previewKind === 'html' || isWorkspaceHtmlDocumentPath(props.path || props.title)
 );
 
-/**
- * 两种文档各有默认面：HTML 默认看渲染结果，Markdown 默认看源码；
- * 只有能真的给出另一面时才展示切换按钮，避免点到空白页。
- */
+/** HTML 默认看页面，CSV 默认看表格，Markdown 默认看源码。 */
 const canToggleMode = computed(() => {
   if (props.loading || props.error || props.tooLarge) return false;
   if (props.previewKind === 'image' || props.previewKind === 'svg' || props.previewKind === 'pdf') return false;
   if (props.previewKind === 'audio' || props.previewKind === 'video' || props.previewKind === 'model') return false;
   if (props.previewKind === 'unsupported') return false;
   if (isHtmlDocument.value) return Boolean(props.previewUrl && props.content);
-  if (isMarkdownDocument.value) return Boolean(props.content);
+  if (isMarkdownDocument.value || isCsvDocument.value) return Boolean(props.content);
   return false;
 });
 
 const mode = computed<'preview' | 'source'>(() => {
   if (userMode.value) return userMode.value;
-  // HTML 的成品是页面，默认给渲染结果；Markdown 的成品往往还在改，默认给源码。
   if (isHtmlDocument.value && props.previewUrl) return 'preview';
+  if (isCsvDocument.value && props.content) return 'preview';
   return 'source';
 });
 
