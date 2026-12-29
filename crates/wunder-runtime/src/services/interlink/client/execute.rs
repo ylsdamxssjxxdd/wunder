@@ -544,10 +544,12 @@ impl CommandReport {
     /// Consume the report into its wire payload without cloning large result
     /// bodies (inline files, thread history snapshots).
     pub fn into_payload(self) -> Value {
-        let error = self.error.as_ref().map(|(code, message)| json!({
-            "code": code,
-            "message": message.chars().take(200).collect::<String>(),
-        }));
+        let error = self.error.as_ref().map(|(code, message)| {
+            json!({
+                "code": code,
+                "message": message.chars().take(200).collect::<String>(),
+            })
+        });
         let mut payload = json!({
             "status": self.status,
             "result": self.result,
@@ -1131,8 +1133,8 @@ fn history_report(
         "snapshot": snapshot,
         "preset_questions": preset_questions,
     });
-    let mut budget = (464 * 1024usize)
-        .saturating_sub(serde_json::to_vec(&result).unwrap_or_default().len());
+    let mut budget =
+        (464 * 1024usize).saturating_sub(serde_json::to_vec(&result).unwrap_or_default().len());
     let mut start = items.len();
     for item in items.iter().rev() {
         let cost = serde_json::to_vec(item).unwrap_or_default().len() + 1;
@@ -2920,7 +2922,8 @@ mod tests {
             "  {}  ",
             "长".repeat(preset_questions::PRESET_QUESTION_MAX_CHARS + 25)
         );
-        let mut agent = cloud_agent_record(&user, "agent_preset_a", Some("model-agent"), &["read_file"]);
+        let mut agent =
+            cloud_agent_record(&user, "agent_preset_a", Some("model-agent"), &["read_file"]);
         agent.system_prompt = "SECRET_SYSTEM_PROMPT_MARKER".to_string();
         agent.preset_questions = vec![
             "  自定义问题一  ".to_string(),
@@ -2968,9 +2971,7 @@ mod tests {
         ] {
             state
                 .user_store
-                .upsert_chat_session(&cloud_thread_session(
-                    &user, session_id, agent_id,
-                ))
+                .upsert_chat_session(&cloud_thread_session(&user, session_id, agent_id))
                 .unwrap();
         }
 
@@ -3045,8 +3046,10 @@ mod tests {
         // metadata snapshot and keeps the user's custom questions.
         let mut default_record =
             cloud_agent_record(&user, "__default__", Some("model-default"), &[]);
-        default_record.preset_questions =
-            vec![" 本地默认记录问题 ".to_string(), "本地默认记录问题".to_string()];
+        default_record.preset_questions = vec![
+            " 本地默认记录问题 ".to_string(),
+            "本地默认记录问题".to_string(),
+        ];
         state.user_store.upsert_user_agent(&default_record).unwrap();
         let local_default = read("thread_default").await;
         assert_eq!(local_default.status, COMMAND_STATUS_SUCCEEDED);
@@ -3063,11 +3066,7 @@ mod tests {
                 Some(&vec!["agent_blocked".to_string()]),
             )
             .unwrap();
-        for thread_id in [
-            "thread_other_private",
-            "thread_missing",
-            "thread_blocked",
-        ] {
+        for thread_id in ["thread_other_private", "thread_missing", "thread_blocked"] {
             let report = read(thread_id).await;
             assert_eq!(
                 report.status,
@@ -3075,11 +3074,7 @@ mod tests {
                 "{thread_id}: {}",
                 report.payload()
             );
-            assert_eq!(
-                report.result["preset_questions"],
-                json!([]),
-                "{thread_id}"
-            );
+            assert_eq!(report.result["preset_questions"], json!([]), "{thread_id}");
             assert!(!report
                 .payload()
                 .to_string()
@@ -3466,19 +3461,10 @@ mod tests {
             json!({"role": "user", "content": "a".repeat(300 * 1024)}),
             json!({"role": "assistant", "content": "recent"}),
         ];
-        let report = history_report(
-            "thread",
-            100,
-            snapshot,
-            items,
-            preset_questions,
-        );
+        let report = history_report("thread", 100, snapshot, items, preset_questions);
         assert!(report.status == wunder_core::interlink::COMMAND_STATUS_SUCCEEDED);
         assert_eq!(
-            report.result["preset_questions"]
-                .as_array()
-                .unwrap()
-                .len(),
+            report.result["preset_questions"].as_array().unwrap().len(),
             preset_questions::PRESET_QUESTIONS_MAX
         );
         assert!(serde_json::to_vec(&report.payload()).unwrap().len() < 480 * 1024);

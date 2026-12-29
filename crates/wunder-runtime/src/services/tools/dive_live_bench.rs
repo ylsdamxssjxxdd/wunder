@@ -63,7 +63,11 @@ fn sample(
     DiveBenchSample {
         metric: metric.to_string(),
         profile: profile.to_string(),
-        status: if passed { "passed".into() } else { "failed".into() },
+        status: if passed {
+            "passed".into()
+        } else {
+            "failed".into()
+        },
         latency_ms: latency_ms.map(|value| value as f64),
         observation_id: None,
         error_px: None,
@@ -73,10 +77,10 @@ fn sample(
 }
 
 pub async fn run(config: &Config, options: &DiveBenchOptions, samples: &mut Vec<DiveBenchSample>) {
-    let model = std::env::var("WUNDER_DIVE_LIVE_MODEL")
-        .unwrap_or_else(|_| "deepseek-flash".to_string());
-    let Ok(api_key) = std::env::var("DEEPSEEK_API_KEY")
-        .or_else(|_| std::env::var("WUNDER_DEEPSEEK_TEST_KEY"))
+    let model =
+        std::env::var("WUNDER_DIVE_LIVE_MODEL").unwrap_or_else(|_| "deepseek-flash".to_string());
+    let Ok(api_key) =
+        std::env::var("DEEPSEEK_API_KEY").or_else(|_| std::env::var("WUNDER_DEEPSEEK_TEST_KEY"))
     else {
         samples.push(sample(
             "live_task",
@@ -90,8 +94,16 @@ pub async fn run(config: &Config, options: &DiveBenchOptions, samples: &mut Vec<
     let mut live_config = config.clone();
     live_config.server.mode = "desktop".into();
     live_config.storage.backend = "sqlite".into();
-    live_config.storage.data_root = options.output.join("live-state").to_string_lossy().into_owned();
-    live_config.workspace.root = options.output.join("live-workspace").to_string_lossy().into_owned();
+    live_config.storage.data_root = options
+        .output
+        .join("live-state")
+        .to_string_lossy()
+        .into_owned();
+    live_config.workspace.root = options
+        .output
+        .join("live-workspace")
+        .to_string_lossy()
+        .into_owned();
     live_config.tools.desktop_control.enabled = true;
     live_config.tools.automation.enabled = true;
     live_config.tools.automation.execution_mode = "standard".into();
@@ -121,10 +133,8 @@ pub async fn run(config: &Config, options: &DiveBenchOptions, samples: &mut Vec<
             ..Default::default()
         },
     );
-    let store = ConfigStore::from_config(
-        options.output.join("live-config.yaml"),
-        live_config.clone(),
-    );
+    let store =
+        ConfigStore::from_config(options.output.join("live-config.yaml"), live_config.clone());
     let state = match AppState::new_with_options(
         store,
         live_config,
@@ -142,7 +152,11 @@ pub async fn run(config: &Config, options: &DiveBenchOptions, samples: &mut Vec<
             return;
         }
     };
-    for kind in [LiveTaskKind::Move, LiveTaskKind::Refresh, LiveTaskKind::Scroll] {
+    for kind in [
+        LiveTaskKind::Move,
+        LiveTaskKind::Refresh,
+        LiveTaskKind::Scroll,
+    ] {
         for repeat in 0..options.live_repeats {
             let outcome = run_task(&state, kind, repeat).await;
             let details = json!({
@@ -228,12 +242,14 @@ async fn run_task(state: &Arc<AppState>, kind: LiveTaskKind, repeat: usize) -> L
                     outcome.duplicate_actions += 1;
                     outcome.action = summarize_action(&event.data["data"]["args"]);
                     outcome.actions.push(outcome.action.clone());
-                    outcome.action_model_rounds.push(
-                        event.data["data"]["model_round"].as_i64().unwrap_or(0),
-                    );
+                    outcome
+                        .action_model_rounds
+                        .push(event.data["data"]["model_round"].as_i64().unwrap_or(0));
                 }
                 "progress" if event.data["data"]["stage"] == "dive_stream_action_completed" => {
-                    outcome.first_action_ms.get_or_insert(started.elapsed().as_millis() as u64);
+                    outcome
+                        .first_action_ms
+                        .get_or_insert(started.elapsed().as_millis() as u64);
                 }
                 "final" => {
                     outcome.completion_ms = Some(started.elapsed().as_millis() as u64);
@@ -251,8 +267,7 @@ async fn run_task(state: &Arc<AppState>, kind: LiveTaskKind, repeat: usize) -> L
     }
     outcome.duplicate_actions = outcome.duplicate_actions.saturating_sub(1);
     let action_ok = action_matches(kind, &outcome.action);
-    let state_ok = !matches!(kind, LiveTaskKind::Move)
-        || dc::cursor_pos() == Some((400, 360));
+    let state_ok = !matches!(kind, LiveTaskKind::Move) || dc::cursor_pos() == Some((400, 360));
     outcome.wrong_actions = usize::from(!action_ok || !state_ok);
     outcome.passed = outcome.final_seen
         && outcome.error.is_none()
@@ -283,10 +298,12 @@ fn action_matches(kind: LiveTaskKind, action: &str) -> bool {
                 && action["bbox"][1].as_i64() == Some(360)
         }
         LiveTaskKind::Refresh => {
-            name == "press_key" && action["key"].as_str().unwrap_or_default().eq_ignore_ascii_case("f5")
+            name == "press_key"
+                && action["key"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case("f5")
         }
-        LiveTaskKind::Scroll => {
-            name == "scroll_down" && action["scroll_steps"].as_i64() == Some(5)
-        }
+        LiveTaskKind::Scroll => name == "scroll_down" && action["scroll_steps"].as_i64() == Some(5),
     }
 }

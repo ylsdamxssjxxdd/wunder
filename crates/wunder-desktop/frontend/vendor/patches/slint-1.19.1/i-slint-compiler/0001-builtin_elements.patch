@@ -1,5 +1,5 @@
 diff --git a/builtin_elements.rs b/builtin_elements.rs
-index 45878dd..bb20618 100644
+index 45878dd..3f62b63 100644
 --- a/builtin_elements.rs
 +++ b/builtin_elements.rs
 @@ -1283,6 +1283,9 @@ fn build(l: &mut Loader) {
@@ -22,3 +22,15 @@ index 45878dd..bb20618 100644
  
          /// Selects the text between two UTF-8 byte offsets.
          /// `anchor` is the end of the selection that stays put and `focus` the end the cursor moves to,
+@@ -2480,6 +2486,11 @@ fn build(l: &mut Loader) {
+         in property <bool> read-only: false;
+         // Internal, undocumented property, only exposed for IME.
+         out property <string> preedit-text;
++        // Internal, undocumented properties: the visual caret position inside the text, updated
++        // whenever the caret, text or laid-out line breaks change. Widgets use them to keep the
++        // caret inside the visible area during IME composition and viewport changes.
++        out property <length> cursor-x;
++        out property <length> cursor-y;
+         /// The design metrics of the font scaled to the font pixel size used by the element.
+         out property <FontMetrics> font-metrics { BuiltinFunction.ItemFontMetrics }
+         /// `true` when text is selected.

@@ -748,7 +748,6 @@ pub(super) fn finalize_stream_tool_calls(acc: &[StreamToolCall]) -> Option<Value
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

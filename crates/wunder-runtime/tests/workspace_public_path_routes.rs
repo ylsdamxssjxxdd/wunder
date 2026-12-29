@@ -81,7 +81,8 @@ async fn send_request(
     token: Option<&str>,
     payload: Option<Value>,
 ) -> (StatusCode, Vec<u8>) {
-    let (status, _headers, bytes) = send_request_with_headers(app, method, path, token, payload).await;
+    let (status, _headers, bytes) =
+        send_request_with_headers(app, method, path, token, payload).await;
     (status, bytes)
 }
 
@@ -324,10 +325,7 @@ async fn cross_user_workspace_paths_return_forbidden_instead_of_auth_required() 
     seed_agent_workspace_file(&context, "temp/secret.png", "secret-bytes\n");
 
     let other_token = login_as(&context.app, other_username, "password-123").await;
-    let public_path = format!(
-        "/workspaces/{}/workspace/temp/secret.png",
-        context.username
-    );
+    let public_path = format!("/workspaces/{}/workspace/temp/secret.png", context.username);
     for endpoint in ["download", "content"] {
         let suffix = if endpoint == "content" {
             "&include_content=true"
@@ -335,7 +333,8 @@ async fn cross_user_workspace_paths_return_forbidden_instead_of_auth_required() 
             ""
         };
         let path = format!("/wunder/workspace/{endpoint}?path={public_path}{suffix}");
-        let (status, bytes) = send_request(&context.app, Method::GET, &path, Some(&other_token), None).await;
+        let (status, bytes) =
+            send_request(&context.app, Method::GET, &path, Some(&other_token), None).await;
         let body: Value = serde_json::from_slice(&bytes).expect("error body");
         assert_eq!(
             status,
@@ -391,7 +390,10 @@ async fn raw_upload_streams_file_and_ticket_download_supports_range() {
     assert_eq!(status, StatusCode::OK, "ticket failed: {ticket}");
     assert_eq!(ticket["filename"], json!("hello.txt"));
     assert!(ticket["expires_in"].as_u64().unwrap_or(0) > 0);
-    let download_token = ticket["token"].as_str().expect("download token").to_string();
+    let download_token = ticket["token"]
+        .as_str()
+        .expect("download token")
+        .to_string();
 
     // Native browser download: no Authorization header, full response headers.
     let download_path = format!(
@@ -402,7 +404,10 @@ async fn raw_upload_streams_file_and_ticket_download_supports_range() {
         send_request_with_headers(&context.app, Method::GET, &download_path, None, None).await;
     assert_eq!(status, StatusCode::OK, "ticket download failed");
     assert_eq!(bytes, content);
-    assert_eq!(headers.get("accept-ranges").and_then(|v| v.to_str().ok()), Some("bytes"));
+    assert_eq!(
+        headers.get("accept-ranges").and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
     assert_eq!(
         headers.get("content-length").and_then(|v| v.to_str().ok()),
         Some(content.len().to_string().as_str())
@@ -424,7 +429,10 @@ async fn raw_upload_streams_file_and_ticket_download_supports_range() {
         headers.get("content-range").and_then(|v| v.to_str().ok()),
         Some(format!("bytes 0-4/{}", content.len()).as_str())
     );
-    assert_eq!(headers.get("content-length").and_then(|v| v.to_str().ok()), Some("5"));
+    assert_eq!(
+        headers.get("content-length").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
 
     // Unsatisfiable range is a clean 416 with the total size.
     let (status, headers, _bytes) = send_raw_request(
@@ -463,12 +471,22 @@ async fn raw_upload_streams_file_and_ticket_download_supports_range() {
     )
     .await;
     let archive_ticket: Value = serde_json::from_slice(&bytes).expect("archive ticket body");
-    assert_eq!(status, StatusCode::OK, "archive ticket failed: {archive_ticket}");
-    let archive_token = archive_ticket["token"].as_str().expect("archive token").to_string();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "archive ticket failed: {archive_ticket}"
+    );
+    let archive_token = archive_ticket["token"]
+        .as_str()
+        .expect("archive token")
+        .to_string();
     let (status, _headers, _bytes) = send_request_with_headers(
         &context.app,
         Method::GET,
-        &format!("/wunder/workspace/download?download_token={}", urlencoding(&archive_token)),
+        &format!(
+            "/wunder/workspace/download?download_token={}",
+            urlencoding(&archive_token)
+        ),
         None,
         None,
     )
@@ -478,7 +496,10 @@ async fn raw_upload_streams_file_and_ticket_download_supports_range() {
     let (status, headers, bytes) = send_request_with_headers(
         &context.app,
         Method::GET,
-        &format!("/wunder/workspace/archive?download_token={}", urlencoding(&archive_token)),
+        &format!(
+            "/wunder/workspace/archive?download_token={}",
+            urlencoding(&archive_token)
+        ),
         None,
         None,
     )

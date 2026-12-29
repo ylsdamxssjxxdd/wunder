@@ -1995,12 +1995,8 @@ impl LlmClient {
                     &mut on_budget_delta,
                 )
                 .await?;
-                emit_stream_tool_actions(
-                    &tool_calls_accumulator,
-                    &mut streamed_actions,
-                    on_action,
-                )
-                .await?;
+                emit_stream_tool_actions(&tool_calls_accumulator, &mut streamed_actions, on_action)
+                    .await?;
                 if event_done {
                     saw_done = true;
                     break;
@@ -2027,12 +2023,8 @@ impl LlmClient {
                 )
                 .await?;
             if !remaining.is_empty() {
-                emit_stream_tool_actions(
-                    &tool_calls_accumulator,
-                    &mut streamed_actions,
-                    on_action,
-                )
-                .await?;
+                emit_stream_tool_actions(&tool_calls_accumulator, &mut streamed_actions, on_action)
+                    .await?;
             }
             if remaining_done {
                 saw_done = true;
@@ -5006,7 +4998,6 @@ mod tests {
         assert!(response.reasoning.is_empty());
     }
 
-
     #[tokio::test]
     async fn stream_forwards_each_delta_immediately_within_one_network_chunk() {
         use axum::body::Body;
@@ -7371,7 +7362,6 @@ mod tests {
         assert_eq!(usage.total, 34);
     }
 }
-
 
 #[cfg(test)]
 mod stream_action_tests {

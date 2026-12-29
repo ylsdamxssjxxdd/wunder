@@ -64,7 +64,10 @@ async fn complete_delta_executes_before_response_end_and_only_once() {
         },
     );
     let store = ConfigStore::new(root.path().join("config.yaml"));
-    store.update(|current| *current = config.clone()).await.unwrap();
+    store
+        .update(|current| *current = config.clone())
+        .await
+        .unwrap();
     let state = AppState::new_with_options(
         store,
         config,
@@ -113,12 +116,18 @@ async fn complete_delta_executes_before_response_end_and_only_once() {
     }
     assert_eq!(tool_calls, 1, "the same call must not be emitted twice");
     assert_eq!(all_results, 1, "the same call must not execute twice");
-    assert_eq!(early_results, 1, "the result must arrive before the delayed response end");
+    assert_eq!(
+        early_results, 1,
+        "the result must arrive before the delayed response end"
+    );
     assert_eq!(final_tool_calls, Some(json!(1)));
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "one follow-up model call is expected");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "one follow-up model call is expected"
+    );
     server.abort();
 }
-
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streamed_move_mouse_lands_once_before_response_end() {
@@ -184,7 +193,10 @@ async fn streamed_move_mouse_lands_once_before_response_end() {
         },
     );
     let store = ConfigStore::new(root.path().join("config.yaml"));
-    store.update(|current| *current = config.clone()).await.unwrap();
+    store
+        .update(|current| *current = config.clone())
+        .await
+        .unwrap();
     let state = AppState::new_with_options(
         store,
         config,

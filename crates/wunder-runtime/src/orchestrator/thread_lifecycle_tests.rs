@@ -809,7 +809,10 @@ async fn dive_mode_returns_text_output() {
         },
     );
     let store = ConfigStore::new(root.path().join("config.yaml"));
-    store.update(|current| *current = config.clone()).await.unwrap();
+    store
+        .update(|current| *current = config.clone())
+        .await
+        .unwrap();
     let state = AppState::new_with_options(
         store,
         config,

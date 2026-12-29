@@ -251,7 +251,11 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(outcome, PumpOutcome::Completed);
         assert_eq!(frames.len(), 3);
-        let expected = [(0u32, 0u32, b"he".as_slice()), (2, 0, b"ll"), (4, DATA_FLAG_LAST, b"o")];
+        let expected = [
+            (0u32, 0u32, b"he".as_slice()),
+            (2, 0, b"ll"),
+            (4, DATA_FLAG_LAST, b"o"),
+        ];
         for (frame, (offset, flags, body)) in frames.iter().zip(expected) {
             let (header, payload) = blob::parse_header(frame).expect("header");
             assert_eq!(header.stream_id, 42);

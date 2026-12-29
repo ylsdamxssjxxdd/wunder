@@ -46,11 +46,7 @@ fn tts_voice_cache() -> &'static dashmap::DashMap<String, String> {
 }
 
 fn tts_voice_cache_key(base_url: &str, model: &str) -> String {
-    format!(
-        "{}|{}",
-        base_url.trim().trim_end_matches('/'),
-        model.trim()
-    )
+    format!("{}|{}", base_url.trim().trim_end_matches('/'), model.trim())
 }
 
 fn remember_default_tts_voice(base_url: &str, model: &str, voices: &[String]) {

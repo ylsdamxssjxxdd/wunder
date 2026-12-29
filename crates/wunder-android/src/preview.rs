@@ -54,6 +54,8 @@ fn main() {
     // Host text layout needs a font collection: point `WUNDER_PREVIEW_FONTS` at a
     // font directory (the phone registers `/system/fonts` instead).
     // `WUNDER_PREVIEW_SCROLL_PROBE=<dir>` runs the transcript viewport probe.
+    // `WUNDER_PREVIEW_COMPOSER_PROBE=<dir>` drives committed and Android IME
+    // composition input through the real composer and checks its live geometry.
     // `env-setup-live` additionally loops the injection animation so the liquid
     // can be watched without the engine. `env-setup-gif` runs one 4% → 100%
     // pass; with `WUNDER_PREVIEW_FRAMES=<dir>` every frame is written as PPM so
@@ -188,6 +190,14 @@ fn main() {
     // `run()` does not map the window on the desktop backend; without an
     // explicit show the process renders offscreen and the screen stays empty.
     ui.show().expect("show the mobile preview");
+    if let Some(dir) = std::env::var_os("WUNDER_PREVIEW_COMPOSER_PROBE") {
+        let failure = run_composer_probe(&ui, std::path::PathBuf::from(dir));
+        if let Some(failure) = failure {
+            eprintln!("FAIL: {failure}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(dir) = std::env::var_os("WUNDER_PREVIEW_SCROLL_PROBE") {
         // Real state check for the transcript viewport: drive the same Slint
         // window with a long thread and record `scroll-y` every frame.
@@ -566,6 +576,135 @@ fn run_transcript_probe(
         println!("PASS: transcript probe wrote {}", dir.display());
     }
     failure
+}
+
+fn run_composer_probe(
+    ui: &wunder_android::MobileWindow,
+    dir: std::path::PathBuf,
+) -> Option<String> {
+    use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+    use slint::{Timer, TimerMode};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Some(format!("cannot create {}", dir.display()));
+    }
+    ui.set_ime_height(600.0);
+    ui.set_draft("".into());
+    ui.invoke_focus_editor();
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let failure = Rc::new(RefCell::new(None::<String>));
+    let timer = Rc::new(Timer::default());
+    let weak = ui.as_weak();
+    let (log_cb, failure_cb, timer_stop) = (log.clone(), failure.clone(), timer.clone());
+    let dir_cb = dir.clone();
+    let frame = Rc::new(RefCell::new(0u32));
+    let frame_cb = frame.clone();
+    timer.start(TimerMode::Repeated, std::time::Duration::from_millis(16), move || {
+        let Some(ui) = weak.upgrade() else {
+            let _ = slint::quit_event_loop();
+            return;
+        };
+        let mut current = frame_cb.borrow_mut();
+        *current += 1;
+        let f = *current;
+        drop(current);
+        let record = |label: &str| {
+            let visible_w = ui.get_editor_visible_width();
+            let visible_h = ui.get_editor_visible_height();
+            let input_w = ui.get_editor_input_width();
+            let preferred_h = ui.get_editor_preferred_height();
+            let caret_x = ui.get_editor_visual_caret_x();
+            let caret_y = ui.get_editor_visual_caret_y();
+            let content_x = ui.get_editor_content_x();
+            let content_y = ui.get_editor_content_y();
+            log_cb.borrow_mut().push(format!(
+                "{label}: visible={visible_w:.1}x{visible_h:.1} input_w={input_w:.1} preferred_h={preferred_h:.1} caret={caret_x:.1},{caret_y:.1} content={content_x:.1},{content_y:.1}"
+            ));
+            if (input_w - visible_w).abs() > 0.5 {
+                *failure_cb.borrow_mut() = Some(format!(
+                    "{label}: wrapped input width {input_w:.1} != viewport {visible_w:.1}"
+                ));
+            }
+            if matches!(label, "committed" | "composition") && preferred_h <= visible_h + 1.0 {
+                *failure_cb.borrow_mut() = Some(format!(
+                    "{label}: fixture did not overflow (preferred_h={preferred_h:.1}, visible_h={visible_h:.1})"
+                ));
+            }
+            if label == "composition" && caret_y < preferred_h - 30.0 {
+                *failure_cb.borrow_mut() = Some(format!(
+                    "composition: logical caret {caret_y:.1} does not track visual tail at {preferred_h:.1}"
+                ));
+            }
+            let visible_caret_y = caret_y + content_y;
+            if preferred_h > visible_h + 1.0
+                && (visible_caret_y < -0.5 || visible_caret_y > visible_h - 18.0)
+            {
+                *failure_cb.borrow_mut() = Some(format!(
+                    "{label}: caret tail outside viewport (caret={caret_y:.1}, content_y={content_y:.1}, visible_h={visible_h:.1})"
+                ));
+            }
+        };
+        match f {
+            20 => {
+                ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                    text: "普通已提交文本必须始终按输入框可视宽度自动换行，即使继续输入很多内容，最后一个字和光标也必须留在用户能看见的区域。".repeat(6).into(),
+                });
+            }
+            40 => record("committed"),
+            41 => {
+                ui.set_draft("".into());
+                ui.invoke_focus_editor();
+            }
+            50 => {
+                let preedit = "组词中的文字也必须参与自动换行并跟随最后一个字；这段连续候选内容用来复现安卓输入法尚未提交时尾部被裁在输入框外的问题。".repeat(6);
+                let event = InternalKeyEvent {
+                    event_type: KeyEventType::UpdateComposition,
+                    preedit_text: preedit.as_str().into(),
+                    preedit_selection: Some(0..preedit.len() as i32),
+                    replacement_range: Some(i32::MIN..i32::MAX),
+                    cursor_position: Some(0),
+                    anchor_position: Some(0),
+                    ..Default::default()
+                };
+                ui.window().dispatch_event(slint::platform::WindowEvent::internal(event));
+            }
+            70 => {
+                record("composition");
+                if let Ok(frame) = ui.window().take_snapshot() {
+                    let path = dir_cb.join("composer-composition.ppm");
+                    let _ = write_ppm(path.to_str().unwrap(), frame.as_slice(), frame.width(), frame.height());
+                }
+            }
+            71 => ui.set_ime_height(300.0),
+            90 => {
+                record("keyboard-expanded");
+                ui.set_ime_height(600.0);
+            }
+            110 => {
+                record("keyboard-restored");
+                timer_stop.stop();
+                let _ = slint::quit_event_loop();
+            }
+            _ => {}
+        }
+    });
+    let _ = ui.run();
+    let text = format!(
+        "{}\n{}",
+        log.borrow().join("\n"),
+        failure
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| "PASS".to_string())
+    );
+    let _ = std::fs::write(dir.join("composer-probe.txt"), text.as_bytes());
+    let result = failure.borrow().clone();
+    if result.is_none() {
+        println!("PASS: composer probe wrote {}", dir.display());
+    }
+    result
 }
 
 fn write_ppm(

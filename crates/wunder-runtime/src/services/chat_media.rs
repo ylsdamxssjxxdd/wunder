@@ -3649,7 +3649,8 @@ pub fn encode_model_ready_rgba(
 ) -> Result<(Vec<u8>, &'static str)> {
     let image = image::RgbaImage::from_raw(width, height, rgba)
         .ok_or_else(|| anyhow!("Invalid RGBA screenshot dimensions"))?;
-    let mut image = image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(image).to_rgb8());
+    let mut image =
+        image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(image).to_rgb8());
     if let Some((target_width, target_height)) = model_view_size(width, height) {
         image = image.resize_exact(
             target_width,

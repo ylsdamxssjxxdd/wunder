@@ -2316,7 +2316,13 @@ impl ThreadLogStore for CanonicalThreadLog<'_> {
         let window = w.clone().clamped();
         let max_turns = window.max_turns;
         let max_items = window.max_items;
-        let mut turns = Self::turns(&conn, s, window.before_turn_index, None, max_turns as i64 + 1)?;
+        let mut turns = Self::turns(
+            &conn,
+            s,
+            window.before_turn_index,
+            None,
+            max_turns as i64 + 1,
+        )?;
         let item_bytes_cap = 16 * 1024 * 1024;
         let mut more = turns.len() > max_turns;
         turns.truncate(max_turns);

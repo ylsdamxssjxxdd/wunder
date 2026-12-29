@@ -1121,7 +1121,10 @@ fn persistent_image_view_texts(data: &Value) -> Vec<String> {
         }
     } else if let Some(dimensions) = data.get("dimensions").filter(|value| value.is_object()) {
         let width = dimensions.get("width").and_then(Value::as_u64).unwrap_or(0);
-        let height = dimensions.get("height").and_then(Value::as_u64).unwrap_or(0);
+        let height = dimensions
+            .get("height")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         if width > 0 && height > 0 {
             let view_width = dimensions
                 .get("view_width")

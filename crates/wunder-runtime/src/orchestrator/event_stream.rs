@@ -297,11 +297,7 @@ impl EventEmitter {
                     Ok(Some(receipt)) => {
                         let change_event = StreamEvent {
                             event: "thread_change".into(),
-                            data: enrich_event_payload(
-                                receipt,
-                                Some(&self.session_id),
-                                timestamp,
-                            ),
+                            data: enrich_event_payload(receipt, Some(&self.session_id), timestamp),
                             // Change cursor and transport event IDs are distinct.
                             // Reusing the following event's ID would deduplicate it.
                             id: None,
@@ -772,7 +768,6 @@ mod tests {
         ));
         assert!(!should_backpressure_online_stream_event("progress"));
     }
-
 }
 
 fn inject_client_message_id(data: Value, client_message_id: Option<&str>) -> Value {

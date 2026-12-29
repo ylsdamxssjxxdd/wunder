@@ -2329,8 +2329,7 @@ fn cloud_config_matches(
             _ => return false,
         }
     }
-    !config.llm.default.starts_with(CLOUD_MODEL_PREFIX)
-        || desired.contains_key(&config.llm.default)
+    !config.llm.default.starts_with(CLOUD_MODEL_PREFIX) || desired.contains_key(&config.llm.default)
 }
 
 fn cloud_entry_matches(current: &LlmModelConfig, desired: &LlmModelConfig) -> bool {

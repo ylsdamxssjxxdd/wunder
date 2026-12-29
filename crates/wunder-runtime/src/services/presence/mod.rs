@@ -195,7 +195,12 @@ mod tests {
     fn per_client_kinds_are_tracked_independently() {
         let service = PresenceService::new();
         service.connect_client("alice", "conn-web", CLIENT_WEB, 10.0);
-        service.connect_client("alice", "conn-desk", client_kind_from_device("desktop"), 10.5);
+        service.connect_client(
+            "alice",
+            "conn-desk",
+            client_kind_from_device("desktop"),
+            10.5,
+        );
         service.connect_client("bob", "conn-cli", client_kind_from_device("cli"), 11.0);
         let snapshot = service
             .user_snapshot("alice", 12.0)

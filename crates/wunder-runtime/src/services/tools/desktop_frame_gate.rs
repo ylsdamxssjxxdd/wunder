@@ -114,8 +114,8 @@ impl FrameGateState {
             };
         };
         let luma: FrameLumaDelta = base.signature.luma_delta(signature);
-        let monitor_changed = base.os.screen_width != os.screen_width
-            || base.os.screen_height != os.screen_height;
+        let monitor_changed =
+            base.os.screen_width != os.screen_width || base.os.screen_height != os.screen_height;
         let geometry_changed = base.os.window_rect != os.window_rect;
         let focus_changed = base.os.window_id != os.window_id;
         let title_changed = base.os.window_title != os.window_title;

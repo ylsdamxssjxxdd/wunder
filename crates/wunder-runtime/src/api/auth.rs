@@ -2476,8 +2476,7 @@ mod tests {
         localize_register_error_message, localize_reset_password_error_message,
         localize_update_profile_error_message, normalize_avatar_color, normalize_avatar_icon,
         normalize_theme_mode, normalize_theme_palette, provision_external_launch_session,
-        provision_external_launch_session_with_fallback,
-        resolve_external_embed_target_agent_name,
+        provision_external_launch_session_with_fallback, resolve_external_embed_target_agent_name,
         resolve_external_token_login_target_from_candidates, summarize_user_session_records,
         validate_external_embed_jwt, DEFAULT_EXTERNAL_LAUNCH_PASSWORD,
     };

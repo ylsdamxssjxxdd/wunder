@@ -310,16 +310,49 @@ fn is_weak_pause(ch: char) -> bool {
 fn is_no_leading_space(ch: char) -> bool {
     matches!(
         ch,
-        '。' | '！' | '？' | '，' | '、' | '；' | '：' | '…' | ',' | '.' | '!' | '?' | ';' | ':'
-            | ')' | ']' | '}' | '》' | '”'
+        '。' | '！'
+            | '？'
+            | '，'
+            | '、'
+            | '；'
+            | '：'
+            | '…'
+            | ','
+            | '.'
+            | '!'
+            | '?'
+            | ';'
+            | ':'
+            | ')'
+            | ']'
+            | '}'
+            | '》'
+            | '”'
     )
 }
 
 fn is_clause_end(ch: char) -> bool {
     matches!(
         ch,
-        '。' | '！' | '？' | '!' | '?' | '…' | '：' | ':' | '，' | ',' | '、' | '；' | ';' | '.'
-            | '（' | '(' | '《' | '“' | '"' | '\''
+        '。' | '！'
+            | '？'
+            | '!'
+            | '?'
+            | '…'
+            | '：'
+            | ':'
+            | '，'
+            | ','
+            | '、'
+            | '；'
+            | ';'
+            | '.'
+            | '（'
+            | '('
+            | '《'
+            | '“'
+            | '"'
+            | '\''
     )
 }
 
@@ -406,7 +439,9 @@ mod tests {
     #[test]
     fn removes_fenced_code_blocks_but_keeps_surrounding_text() {
         assert_eq!(
-            sanitize_for_speech("先看代码：\n```rust\nfn main() { println!(\"hi\"); }\n```\n然后继续。"),
+            sanitize_for_speech(
+                "先看代码：\n```rust\nfn main() { println!(\"hi\"); }\n```\n然后继续。"
+            ),
             "先看代码：然后继续。"
         );
     }
@@ -414,7 +449,9 @@ mod tests {
     #[test]
     fn strips_lists_quotes_and_bare_urls() {
         assert_eq!(
-            sanitize_for_speech("> 引用一句\n- 第一项\n- 第二项\n详情见 https://example.com/path。"),
+            sanitize_for_speech(
+                "> 引用一句\n- 第一项\n- 第二项\n详情见 https://example.com/path。"
+            ),
             "引用一句，第一项，第二项，详情见。"
         );
     }

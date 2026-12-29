@@ -1129,7 +1129,7 @@ pub struct TextInput {
     pub height: Property<LogicalLength>,
     pub cursor_position_byte_offset: Property<i32>,
     pub anchor_position_byte_offset: Property<i32>,
-    /// 光标在文本坐标系中的位置，随光标/文本变化更新，供外层做可见区跟随。
+    /// 可见光标在文本坐标系中的位置，随光标、文本与实际排版更新，供外层做可见区跟随。
     pub cursor_x: Property<LogicalLength>,
     pub cursor_y: Property<LogicalLength>,
     cursor_affinity: Cell<TextCursorAffinity>,

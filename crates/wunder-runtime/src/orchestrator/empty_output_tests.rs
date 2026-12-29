@@ -208,7 +208,10 @@ async fn exercise_output_recovery(kind: &str, stream: bool, recover: bool) {
         assert_eq!(requests[0]["messages"], requests[1]["messages"]);
     } else {
         assert_eq!(requests[1]["enable_thinking"], false);
-        assert_eq!(requests[1]["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(
+            requests[1]["chat_template_kwargs"]["enable_thinking"],
+            false
+        );
         assert!(requests[1].get("thinking_token_budget").is_none());
     }
     assert_eq!(

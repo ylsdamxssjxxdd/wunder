@@ -1733,6 +1733,14 @@ export component Composer inherits Rectangle {
     out property <bool> editor-has-focus: editor.has-focus;
     out property <int> editor-cursor-offset: editor.cursor-offset;
     out property <int> editor-anchor-offset: editor.anchor-offset;
+    out property <length> editor-visible-width: editor.visible-width;
+    out property <length> editor-visible-height: editor.visible-height;
+    out property <length> editor-input-width: editor.input-width;
+    out property <length> editor-preferred-height: editor.text-preferred-height;
+    out property <length> editor-visual-caret-x: editor.visual-caret-x;
+    out property <length> editor-visual-caret-y: editor.visual-caret-y;
+    out property <length> editor-content-x: editor.content-x;
+    out property <length> editor-content-y: editor.content-y;
     private property <bool> queue-open: root.queue-turns.length > 0;
     // One-line card geometry for phones and for the desktop's narrow window.
     // `mobile` keeps its touch semantics (plus sheet, always-present send key);

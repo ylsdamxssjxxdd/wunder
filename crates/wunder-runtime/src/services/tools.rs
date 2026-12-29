@@ -19,19 +19,19 @@ pub(crate) mod command_output_guard;
 pub mod command_sessions;
 mod command_tool;
 mod context;
+mod desktop_automation;
+#[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
+mod desktop_automation_impl;
 pub(crate) mod desktop_control;
 #[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
 mod desktop_control_impl;
-mod desktop_automation;
 #[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
 mod desktop_frame_gate;
+mod dispatch;
 #[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
 pub mod dive_bench;
 #[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
 pub mod dive_live_bench;
-#[cfg(all(feature = "desktop-control", any(windows, target_os = "linux")))]
-mod desktop_automation_impl;
-mod dispatch;
 mod edit_args;
 mod edit_batch;
 mod edit_match;

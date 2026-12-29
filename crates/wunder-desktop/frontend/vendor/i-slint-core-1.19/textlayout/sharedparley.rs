@@ -625,7 +625,7 @@ pub fn draw_text_input(
     // which is what keeps dragging a selection, or composing with an IME, from re-shaping the
     // document on every event. A password field shapes a substituted text, but the substitution
     // is the same everywhere, so it is cacheable too.
-    let _ = with_text_layout(
+    let laid_out_caret = with_text_layout(
         Some(cache),
         Some(item_rc),
         text_input,
@@ -640,6 +640,7 @@ pub fn draw_text_input(
                 LogicalBorderRadius::zero(),
             );
 
+            let mut caret_rect = None;
             if render {
                 let mut selection_spans = SelectionSpans::default();
                 let selection = draw_selection_background(
@@ -665,14 +666,24 @@ pub fn draw_text_input(
                         visual_representation.cursor_affinity,
                         cursor_width,
                     );
+                    caret_rect = Some(cursor_rect / scale_factor);
                     item_renderer
                         .fill_rectangle_with_color(cursor_rect, visual_representation.cursor_color);
                 }
             }
 
             item_renderer.restore_state();
+            caret_rect
         },
     );
+    if let Some(Some(caret_rect)) = laid_out_caret {
+        // Android keeps the logical cursor at the start of an IME composition,
+        // while the visible caret is at its end. Publish the laid-out caret so
+        // scrolling follows the text the user actually sees, and also refreshes
+        // after a width change without another key event.
+        text_input.cursor_x.set(LogicalLength::new(caret_rect.origin.x));
+        text_input.cursor_y.set(LogicalLength::new(caret_rect.origin.y));
+    }
 }
 
 // The public entry points taking a renderer are generic so that RendererSealed's default

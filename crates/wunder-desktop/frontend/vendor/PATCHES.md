@@ -69,9 +69,10 @@ so the old quadratic-scan workaround is gone.
   The queue entries are `0006-common-lineedit-base.patch` and
   `0008-common-textedit-base.patch`.
 - `builtin_elements.rs` declares the fork-only API the UI already uses:
-  `line-height-factor` on `StyledText`, and the
-  `context-menu(x, y, selected)` callback. Stock 1.19 only ships the former on
-  `Text`, and has no right-click callback at all.
+  `line-height-factor` on `StyledText`, the visual `cursor-x`/`cursor-y`
+  geometry on `TextInput`, and the `context-menu(x, y, selected)` callback.
+  Stock 1.19 only ships the former on `Text`, and has no right-click callback
+  at all.
 
 ### `i-slint-core` 1.19.1
 
@@ -88,7 +89,9 @@ so the old quadratic-scan workaround is gone.
   composition before it replaces the draft programmatically.
 - `textlayout/sharedparley.rs` passes the item's live selection into
   `draw_text` and paints the selection background with 1.19's
-  `selection_geometry`; `shaping.rs` uses 1.19's `raw_text_ranges`.
+  `selection_geometry`, and publishes the laid-out visual caret (including the
+  end of an Android IME composition) for viewport following; `shaping.rs` uses
+  1.19's `raw_text_ranges`.
 - `cursor.rs`, `window.rs`, `item_rendering.rs` and `partial_renderer.rs` keep
   the window-level drag routing, cursor bookkeeping and physical-pixel damage
   margin needed by the selection layer.

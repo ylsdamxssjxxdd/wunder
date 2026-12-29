@@ -223,7 +223,10 @@ mod tests {
         let mut config = Config::default();
         config.llm.default = default.to_string();
         for (key, provider) in models {
-            config.llm.models.insert((*key).to_string(), model(provider));
+            config
+                .llm
+                .models
+                .insert((*key).to_string(), model(provider));
         }
         config
     }
@@ -231,7 +234,10 @@ mod tests {
     #[test]
     fn fallback_model_never_implicitly_selects_a_cloud_entry() {
         let config = config_with(
-            &[("cloud/a", "wunder_cloud"), ("local-b", "openai_compatible")],
+            &[
+                ("cloud/a", "wunder_cloud"),
+                ("local-b", "openai_compatible"),
+            ],
             "",
         );
         assert_eq!(
@@ -243,7 +249,10 @@ mod tests {
     #[test]
     fn explicit_default_cloud_model_is_still_honored() {
         let config = config_with(
-            &[("cloud/a", "wunder_cloud"), ("local-b", "openai_compatible")],
+            &[
+                ("cloud/a", "wunder_cloud"),
+                ("local-b", "openai_compatible"),
+            ],
             "cloud/a",
         );
         assert_eq!(
@@ -261,7 +270,10 @@ mod tests {
     #[test]
     fn stale_override_falls_back_to_local_model_not_cloud() {
         let config = config_with(
-            &[("cloud/a", "wunder_cloud"), ("local-b", "openai_compatible")],
+            &[
+                ("cloud/a", "wunder_cloud"),
+                ("local-b", "openai_compatible"),
+            ],
             "",
         );
         assert_eq!(

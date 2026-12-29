@@ -101,10 +101,7 @@ mod tests {
         let long = "题".repeat(PRESET_QUESTION_MAX_CHARS + 25);
         let projected = normalize_preset_questions(&[long]);
         assert_eq!(projected.len(), 1);
-        assert_eq!(
-            projected[0].chars().count(),
-            PRESET_QUESTION_MAX_CHARS
-        );
+        assert_eq!(projected[0].chars().count(), PRESET_QUESTION_MAX_CHARS);
         assert!(projected[0].chars().all(|ch| ch == '题'));
     }
 

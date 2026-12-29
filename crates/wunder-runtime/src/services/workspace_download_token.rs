@@ -36,13 +36,7 @@ pub struct WorkspaceDownloadToken {
 
 fn signing_secret() -> &'static str {
     static SECRET: OnceLock<String> = OnceLock::new();
-    SECRET.get_or_init(|| {
-        format!(
-            "{}{}",
-            Uuid::new_v4().simple(),
-            Uuid::new_v4().simple()
-        )
-    })
+    SECRET.get_or_init(|| format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()))
 }
 
 pub fn now_s() -> u64 {
@@ -149,8 +143,8 @@ mod tests {
 
     #[test]
     fn expired_or_tampered_token_is_rejected() {
-        let expired = sign_token(&sample(TOKEN_KIND_FILE, super::now_s().saturating_sub(1)))
-            .expect("sign");
+        let expired =
+            sign_token(&sample(TOKEN_KIND_FILE, super::now_s().saturating_sub(1))).expect("sign");
         assert!(verify_token(&expired, TOKEN_KIND_FILE).is_err());
 
         let token = sign_token(&sample(TOKEN_KIND_FILE, super::now_s() + 60)).expect("sign");

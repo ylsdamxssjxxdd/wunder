@@ -1,7 +1,8 @@
 use crate::config_store::ConfigStore;
 use crate::core::state::AppState;
+use crate::services::default_agent_protocol::DEFAULT_AGENT_ID_ALIAS;
 use crate::services::user_access::{compute_allowed_tool_names, UserToolContext};
-use crate::services::user_store::UserStore;
+use crate::services::user_store::{build_default_agent_record_from_storage, UserStore};
 use crate::skills::SkillRegistry;
 use crate::storage::{normalize_sandbox_container_id, UserAccountRecord, UserAgentRecord};
 use crate::user_tools::UserToolManager;
@@ -50,6 +51,15 @@ pub async fn ensure_external_embed_agent_with_runtime(
     let cleaned_name = target_agent_name.trim();
     if cleaned_name.is_empty() {
         return Err(anyhow!("external embed agent is empty"));
+    }
+    if cleaned_name.eq_ignore_ascii_case(DEFAULT_AGENT_ID_ALIAS)
+        || cleaned_name.eq_ignore_ascii_case("default")
+    {
+        let agent = build_default_agent_record_from_storage(
+            user_store.storage_backend().as_ref(),
+            &user.user_id,
+        )?;
+        return Ok((agent, false));
     }
     let all_agents = user_store.list_user_agents(&user.user_id)?;
     let mut candidates = all_agents

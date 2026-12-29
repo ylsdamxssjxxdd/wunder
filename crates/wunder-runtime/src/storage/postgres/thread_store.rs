@@ -10,8 +10,8 @@
 use super::{PgConn, PostgresStorage};
 use crate::storage::rollout::{ROLLOUT_MAX_APPEND_BYTES, ROLLOUT_MAX_RECORD_BYTES};
 use crate::storage::thread_store::{
-    compact_model_context_payload, replay_checkpoint,
-    replay_model_message_with_terminal_pairs, strip_responses_reasoning_from_chat_event,
+    compact_model_context_payload, replay_checkpoint, replay_model_message_with_terminal_pairs,
+    strip_responses_reasoning_from_chat_event,
 };
 use crate::storage::StorageLifecycle;
 use anyhow::{anyhow, bail, Context, Result};

@@ -54,7 +54,10 @@ pub fn router() -> Router<Arc<AppState>> {
                 .put(workspace_upload_stream)
                 .layer(DefaultBodyLimit::max(MAX_WORKSPACE_MULTIPART_BODY_BYTES)),
         )
-        .route("/wunder/workspace/download/ticket", post(workspace_download_ticket))
+        .route(
+            "/wunder/workspace/download/ticket",
+            post(workspace_download_ticket),
+        )
         .route("/wunder/workspace/dir", post(workspace_dir))
         .route("/wunder/workspace/move", post(workspace_move))
         .route("/wunder/workspace/copy", post(workspace_copy))
@@ -705,15 +708,12 @@ async fn workspace_upload_stream(
             i18n::t("workspace.error.target_not_file"),
         ));
     }
-    let parent = dest
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| {
-            error_response(
-                StatusCode::BAD_REQUEST,
-                i18n::t("workspace.error.path_required"),
-            )
-        })?;
+    let parent = dest.parent().map(Path::to_path_buf).ok_or_else(|| {
+        error_response(
+            StatusCode::BAD_REQUEST,
+            i18n::t("workspace.error.path_required"),
+        )
+    })?;
     tokio::fs::create_dir_all(&parent)
         .await
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
@@ -1404,7 +1404,11 @@ fn resolve_ticket_target(
             workspace_id: workspace_id.to_string(),
             relative_path: relative_path.to_string(),
         };
-        Ok(resolve_public_workspace_target(state, workspace_id, &public))
+        Ok(resolve_public_workspace_target(
+            state,
+            workspace_id,
+            &public,
+        ))
     } else {
         state
             .workspace
@@ -1460,12 +1464,8 @@ async fn workspace_download_ticket(
             i18n::t("workspace.error.path_required"),
         ));
     }
-    let target = resolve_ticket_target(
-        &state,
-        &workspace_id,
-        &relative_path,
-        public_path.is_some(),
-    )?;
+    let target =
+        resolve_ticket_target(&state, &workspace_id, &relative_path, public_path.is_some())?;
     let (kind, filename) = if request.archive {
         if !target.exists() {
             return Err(error_response(
@@ -1598,7 +1598,9 @@ async fn workspace_download(
         // `resolve_public_workspace_target` maps it through the public root so the
         // `workspace` level is not duplicated on the physical path.
         let target = match public_path.as_ref() {
-            Some(public_path) => resolve_public_workspace_target(&state, &workspace_id, public_path),
+            Some(public_path) => {
+                resolve_public_workspace_target(&state, &workspace_id, public_path)
+            }
             None => state
                 .workspace
                 .resolve_path(&workspace_id, &normalized)
@@ -1640,7 +1642,10 @@ async fn workspace_download(
         .await
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
     let content_type = workspace_download_content_type(filename);
-    if let Some(range_header) = headers.get(header::RANGE).and_then(|value| value.to_str().ok()) {
+    if let Some(range_header) = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+    {
         match parse_single_range(range_header, total) {
             Some(Ok((start, end))) => {
                 file.seek(std::io::SeekFrom::Start(start))

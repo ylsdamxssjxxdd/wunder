@@ -609,7 +609,11 @@ async fn chat_queue_retries_debit_quota_only_when_admitted() {
         .await
     });
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(user_quota(&context, &user_id), (9, 1), "first call debits once");
+    assert_eq!(
+        user_quota(&context, &user_id),
+        (9, 1),
+        "first call debits once"
+    );
 
     // A fresh queued call waits without consuming quota.
     let (status, body, _) = send_request(
@@ -622,8 +626,15 @@ async fn chat_queue_retries_debit_quota_only_when_admitted() {
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    let queue_id = body["error"]["queue_id"].as_str().expect("queue id").to_string();
-    assert_eq!(user_quota(&context, &user_id), (9, 1), "queueing must not debit");
+    let queue_id = body["error"]["queue_id"]
+        .as_str()
+        .expect("queue id")
+        .to_string();
+    assert_eq!(
+        user_quota(&context, &user_id),
+        (9, 1),
+        "queueing must not debit"
+    );
 
     // Queue-front retries while still busy also must not debit.
     for _ in 0..2 {

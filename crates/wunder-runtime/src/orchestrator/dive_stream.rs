@@ -3,10 +3,10 @@ use super::execute_support::{build_planned_tool_calls, ToolExecutionOutcome};
 use super::prompt::FunctionTooling;
 use super::tool_calls::ToolCall;
 use super::{Orchestrator, RoundInfo, ToolContext, ToolEventEmitter};
-use crate::tools::ToolRoots;
 use crate::config::Config;
 use crate::core::approval::ApprovalRequestTx;
 use crate::skills::SkillRegistry;
+use crate::tools::ToolRoots;
 use crate::user_tools::UserToolBindings;
 use anyhow::{anyhow, Result};
 use futures::future::BoxFuture;
@@ -120,7 +120,10 @@ impl DiveStreamExecutor {
         }
     }
 
-    pub(super) fn execute(self: std::sync::Arc<Self>, payload: Value) -> BoxFuture<'static, Result<()>> {
+    pub(super) fn execute(
+        self: std::sync::Arc<Self>,
+        payload: Value,
+    ) -> BoxFuture<'static, Result<()>> {
         let task = tokio::spawn(self.execute_inner(payload));
         Box::pin(async move {
             task.await
@@ -169,9 +172,11 @@ impl DiveStreamExecutor {
             .into_iter()
             .next()
             .ok_or_else(|| anyhow!("streamed tool call is empty"))?;
-        let call_id = planned.call.id.get_or_insert_with(|| {
-            format!("dive_stream_{}", uuid::Uuid::new_v4().simple())
-        }).clone();
+        let call_id = planned
+            .call
+            .id
+            .get_or_insert_with(|| format!("dive_stream_{}", uuid::Uuid::new_v4().simple()))
+            .clone();
         if self.raw_arguments.lock().unwrap().contains_key(&call_id) {
             return Err(anyhow!("duplicate streamed tool call id: {call_id}"));
         }
@@ -187,11 +192,8 @@ impl DiveStreamExecutor {
             "tool_function_name": planned.function_name,
             "tool_call_id": call_id.clone(),
         });
-        self.round_info.insert_into(
-            event_payload
-                .as_object_mut()
-                .expect("tool event object"),
-        );
+        self.round_info
+            .insert_into(event_payload.as_object_mut().expect("tool event object"));
         self.emitter.record_tool_call_started();
         self.emitter.emit("tool_call", event_payload).await;
         let outcomes = self
@@ -238,5 +240,4 @@ impl DiveStreamExecutor {
     pub(super) fn take_outcomes(&self) -> Vec<ToolExecutionOutcome> {
         std::mem::take(&mut *self.outcomes.lock().unwrap())
     }
-
 }
