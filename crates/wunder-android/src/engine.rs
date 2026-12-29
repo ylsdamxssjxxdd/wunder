@@ -31,6 +31,8 @@ use wunder_desktop::{
     NativeWorkflowEntry, ToolRecord, WorkspaceEdit, CURRENT_VERSION, DEFAULT_AGENT_ID,
 };
 
+mod submission;
+
 /// One tool call of the row the detail panel shows. `text` stays `None` until
 /// the row is opened: arguments are read per call, never with the list.
 struct CallEntry {
@@ -1077,10 +1079,10 @@ pub struct Shared {
     /// Session that owns `live_rows`. A stream must never paint its tail into
     /// anything but the thread the user is looking at.
     pub live_session: String,
-    /// Id of the stream that currently owns `live_rows`. A queued second send
-    /// in the same thread replaces the slot; the older stream keeps receiving
-    /// output but may only surface it through the durable projection.
+    /// Id of the stream that currently owns `live_rows`. An interjection takes
+    /// the slot only when its execution starts; queued admissions stay parked.
     pub live_stream_id: u64,
+    pub submissions: submission::SubmissionTracker,
     /// Decoded Markdown images keyed by their message source for the current
     /// workspace scope. `None` records an exhausted failure so a broken
     /// reference is not retried on every projection.
@@ -9217,11 +9219,12 @@ const WAITING_LIMIT: usize = 5;
 /// 当前线程是否还有一轮正在执行。
 ///
 /// `generating` 由本机直播流和打开线程时的快照共同维护，覆盖「刚提交」
-/// 「正在流式输出」两种前台情形；目标在跑时即使没有直播流也还会自己续跑，
-/// 所以一并算作忙，新消息不能插队。
+/// 「正在流式输出」两种前台情形；已受理但还没开始执行的插话同样占住线程，
+/// 目标在跑时即使没有直播流也还会自己续跑，所以新消息不能绕过这些状态插队。
 fn thread_busy(shared: &Arc<Mutex<Shared>>, session: &str) -> bool {
     let state = shared.lock().unwrap();
-    state.session_id == session && (state.generating || state.goal.active())
+    state.session_id == session
+        && (state.generating || state.goal.active() || state.submissions.pending_for(session))
 }
 
 /// 组合一条从输入框发出的正文：面板答案在前，用户自己打的字作为补充。
@@ -9243,9 +9246,8 @@ fn composer_content(reply: &str, draft: &str) -> String {
 
 /// 把一条消息交给引擎；线程正在运行时改为本地持有。
 ///
-/// 这是安卓版对桌面版 `hold_locally` 那段的等价实现：运行中提交会被引擎排
-/// 进线程队列，对话里随之多出一条「排队中」气泡和用户没要求的排队状态。消息
-/// 先留在输入框上沿的待发条里，等当前回合落定后按普通发送发出。
+/// 这是安卓版对桌面版 `hold_locally` 那段的等价实现：消息先留在输入框上沿
+/// 的待发条里，等当前回合落定后按普通发送发出，不提前进入对话历史。
 fn submit_or_hold(
     desktop: Arc<NativeDesktop>,
     shared: Arc<Mutex<Shared>>,
@@ -9336,7 +9338,11 @@ fn interject_waiting(desktop: &Arc<NativeDesktop>, shared: &Arc<Mutex<Shared>>, 
 fn release_next_waiting(desktop: &Arc<NativeDesktop>, shared: &Arc<Mutex<Shared>>, session: &str) {
     let next = {
         let mut state = shared.lock().unwrap();
-        if state.session_id != session || state.generating || state.goal.active() {
+        if state.session_id != session
+            || state.generating
+            || state.goal.active()
+            || state.submissions.pending_for(session)
+        {
             return;
         }
         let Some(index) = state
@@ -9404,8 +9410,8 @@ fn open_chat_stream(
 /// 带提交 id 与插话标记的发送。
 ///
 /// 插话需要两件事同时成立：这次提交带着自己的 `client_message_id`（引擎用它
-/// 命名队列行），以及受理后立刻把那一行提到下一个动作边界。所以 id 必须一路
-/// 传到 `NativeChatEvent::Queued` 才能完成提升。
+/// 关联队列行），以及受理后查到真实 `queue_id` 并把那一行提到下一个动作边界。
+/// 所以 id 必须一路传到 `NativeChatEvent::Queued` 才能完成提升。
 fn start_stream_with_id(
     desktop: Arc<NativeDesktop>,
     shared: Arc<Mutex<Shared>>,
@@ -9429,36 +9435,38 @@ fn start_stream_with_id(
         inquiry_turn_id,
         attachments: Vec::new(),
     };
-    // Publish the user bubble and 请求中 before the submit call, so the thread
-    // reacts to the tap even when opening the lease or building the request
-    // takes a moment. The live rows are replaced in place by the first stream
-    // frame; a failed submit removes them again and restores the draft.
+    // Ordinary sends publish their bubble before the submit call. An interjection
+    // stays parked until native_execution_started, leaving the current turn's live
+    // rows untouched while the runtime reaches the next action boundary.
     let mut live = LiveTurn::new(text.clone());
     let initial_rows = live.rows();
     let stream_id = {
         let mut state = shared.lock().unwrap();
+        let active_id = state.live_stream_id;
+        let stream_id = state.submissions.reserve(&session, active_id, interject);
         state.generating = true;
-        state.stopping = false;
-        state.turn_phase = "requesting".into();
-        state.turn_hint.clear();
-        state.live_session = session.clone();
-        state.live_stream_id = state.live_stream_id.wrapping_add(1);
-        let stream_id = state.live_stream_id;
-        state.live_root = live.root_id.clone();
-        state.live_rows = initial_rows;
-        // 新回合从旧清单接着显示：线程已经在跑，转轮先转起来（清单若已全部
-        // 完成，胶囊按 plan-complete 显示对勾，不会跟着新回合重新转）。
-        if !state.plan.steps.is_empty() && !state.plan.running {
-            state.plan.running = true;
-            state.plan_rev = state.plan_rev.wrapping_add(1);
+        if !interject {
+            state.stopping = false;
+            state.turn_phase = "requesting".into();
+            state.turn_hint.clear();
+            state.live_session = session.clone();
+            state.live_stream_id = stream_id;
+            state.live_root = live.root_id.clone();
+            state.live_rows = initial_rows;
+            // 新回合从旧清单接着显示：线程已经在跑，转轮先转起来（清单若已全部
+            // 完成，胶囊按 plan-complete 显示对勾，不会跟着新回合重新转）。
+            if !state.plan.steps.is_empty() && !state.plan.running {
+                state.plan.running = true;
+                state.plan_rev = state.plan_rev.wrapping_add(1);
+            }
+            // One clock for the stream and the UI tick: the first visible frame
+            // already carries the start time, and the 1 Hz stopwatch keeps the
+            // elapsed column moving while a tool runs without events.
+            state.turn_started = Some(live.started_at);
+            state.live_rev = state.live_rev.wrapping_add(1);
+            state.stream_revision = state.stream_revision.wrapping_add(1);
+            update_live_subtitle(&mut state, &live);
         }
-        // One clock for the stream and the UI tick: the first visible frame
-        // already carries the start time, and the 1 Hz stopwatch keeps the
-        // elapsed column moving while a tool runs without events.
-        state.turn_started = Some(live.started_at);
-        state.live_rev = state.live_rev.wrapping_add(1);
-        state.stream_revision = state.stream_revision.wrapping_add(1);
-        update_live_subtitle(&mut state, &live);
         state.touch();
         stream_id
     };
@@ -9466,7 +9474,14 @@ fn start_stream_with_id(
         Ok(stream) => stream,
         Err(error) => {
             if let Ok(mut state) = shared.lock() {
-                if state.live_stream_id == stream_id {
+                state.submissions.finish(stream_id);
+                if interject {
+                    state.generating = state.submissions.pending_for(&session)
+                        || (state.live_session == session && state.generating);
+                    state.pending_draft = Some(PendingDraft { text });
+                    state.notify(format!("发送失败：{error}"));
+                    state.touch();
+                } else if state.live_stream_id == stream_id {
                     state.live_rows.clear();
                     state.live_root.clear();
                     state.live_session.clear();
@@ -9506,6 +9521,14 @@ fn start_stream_with_id(
                             .unwrap_or_default()
                             .to_owned();
                         apply_event(&mut live, &value);
+                        if raw == "native_execution_started" && interject {
+                            submission::activate_interjection(
+                                &shared,
+                                &session,
+                                stream_id,
+                                live.started_at,
+                            );
+                        }
                         if matches!(raw.as_str(), "question_panel" | "question_panel_clear") {
                             apply_inquiry_event(&shared, &value, &session);
                         }
@@ -9573,20 +9596,21 @@ fn start_stream_with_id(
                         }
                     }
                     Some(NativeChatEvent::Queued) => {
-                        // 插话：引擎已经把这次提交排进线程队列，现在把它的
-                        // 队列行提到下一个动作边界。行是受理后才存在的，所以
-                        // 提升只能放在这里，而不是发送之前。
+                        // 插话要提升引擎的 task_* 行；client_message_id 只负责
+                        // 找回那一行，不能作为 queue_id 直接传给运行时。
                         if let Some(id) = interject_id.as_deref() {
-                            if let Err(error) = desktop.interject_queue_turn(&session, id) {
-                                log::warn!(
-                                    "interject queue turn failed session={session}: {error}"
-                                );
+                            match submission::promote_interjection(&desktop, &session, id) {
+                                Ok(true) => notify(&shared, "已插话，将在当前动作边界优先执行"),
+                                Ok(false) => {}
+                                Err(error) => {
+                                    log::warn!(
+                                        "interject queue turn failed session={session}: {error}"
+                                    );
+                                    notify(&shared, format!("插话失败：{error}"));
+                                }
                             }
                         } else {
-                            // 普通发送被排进运行时队列时，这一轮要等线程空下来才
-                            // 真正开始。手机上不给回执的话，用户只会看到消息消失，
-                            // 以为没发出去。
-                            notify(&shared, "消息已排队，等当前回合结束后自动发出");
+                            notify(&shared, "消息已提交，等待当前回合结束后执行");
                         }
                     }
                     Some(NativeChatEvent::Finished) => {
@@ -9623,6 +9647,13 @@ fn start_stream_with_id(
                         publish_live(&shared, &session, stream_id, &mut live);
                         break;
                     }
+                }
+            }
+            if let Ok(mut state) = shared.lock() {
+                if state.submissions.finish(stream_id) && state.live_stream_id != stream_id {
+                    state.generating = state.submissions.pending_for(&session)
+                        || (state.live_session == session && state.generating);
+                    state.touch();
                 }
             }
             // The floating companion reads the settled phase and bubble hint
@@ -9719,7 +9750,7 @@ fn start_stream_with_id(
                             .and_then(|turn| turn.plan.as_ref())
                             .map(plan_of_view);
                         let plan_published = plan_seen || last_plan.is_some();
-                        state.generating = false;
+                        state.generating = state.submissions.pending_for(&session);
                         state.stopping = false;
                         // 落库回合是收尾时的权威计划：实时帧可能被后面的传输帧
                         // 挤掉，或晚于收尾到达，屏幕上就会停在旧的进度。只看
@@ -10038,7 +10069,7 @@ fn apply_event(live: &mut LiveTurn, value: &Value) {
             match data.get("status").and_then(Value::as_str).unwrap_or("") {
                 "queued" | "pending" => {
                     live.status = STATUS_RUNNING;
-                    live.phase = "queued".into();
+                    live.phase = "requesting".into();
                 }
                 "waiting_input" | "waiting_user_input" | "waiting_approval" => {
                     live.close_reason(STATUS_DONE);

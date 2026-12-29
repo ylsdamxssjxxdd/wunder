@@ -973,7 +973,7 @@ pub(crate) fn status_metric(state: &str) -> Option<(&'static str, String)> {
         "waiting_input" | "waiting_user_input" | "waiting_approval" | "等待用户输入"
         | "等待确认" => Some(("status-waiting", "等待确认".into())),
         "queued" | "pending" | "正在排队" | "排队中" => {
-            Some(("status-queued", "排队中".into()))
+            Some(("status-requesting", "请求中".into()))
         }
         "running" | "in_progress" | "正在处理…" | "正在处理" => {
             Some(("status-running", "处理中".into()))
@@ -1002,7 +1002,7 @@ pub(crate) fn status_metric(state: &str) -> Option<(&'static str, String)> {
         // The durable catalogue labels a running turn "正在生成…", but it may
         // also arrive as a queue phrase with detail such as "正在排队 · 前方 2 名".
         other if other.starts_with("正在排队") || other.starts_with("任务已排队") => {
-            Some(("status-queued", other.to_owned()))
+            Some(("status-requesting", "请求中".into()))
         }
         other if other.starts_with("正在生成") || other.starts_with("正在思考") => {
             Some(("status-outputting", "模型输出中".into()))
@@ -1457,7 +1457,7 @@ impl LiveTurn {
             "thinking" | "outputting" => "正在生成回复…",
             "tool" => "正在执行工具…",
             "compacting" => "上下文压缩中…",
-            "queued" => "正在排队…",
+            "queued" => "请求中…",
             "waiting" => "等待确认…",
             _ => "正在处理…",
         }
@@ -1637,7 +1637,7 @@ pub(crate) fn live_status_metric(phase: &str) -> Option<(&'static str, String)> 
         "thinking" | "outputting" => Some(("status-outputting", "模型输出中".into())),
         "tool" => Some(("status-tool", "使用工具中".into())),
         "compacting" => Some(("status-compacting", "上下文压缩中".into())),
-        "queued" => Some(("status-queued", "排队中".into())),
+        "queued" => Some(("status-requesting", "请求中".into())),
         "waiting" => Some(("status-waiting", "等待确认".into())),
         "stopped" => Some(("status-stopped", "已停止".into())),
         "error" => Some(("status-error", "任务失败".into())),
@@ -1897,7 +1897,9 @@ mod tests {
         assert_eq!(status_kind("已停止"), STATUS_STOPPED);
         assert_eq!(status_kind("执行失败"), STATUS_FAILED);
         assert_eq!(status_metric("正在生成…").unwrap().0, "status-outputting");
-        assert_eq!(status_metric("正在排队").unwrap().0, "status-queued");
+        assert_eq!(status_metric("正在排队").unwrap().0, "status-requesting");
+        assert_eq!(status_metric("queued").unwrap().1, "请求中");
+        assert_eq!(live_status_metric("queued").unwrap().1, "请求中");
     }
 
     #[test]

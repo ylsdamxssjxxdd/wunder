@@ -3,6 +3,10 @@ use super::*;
 // Runtime startup projects process-wide state; keep this fixture
 // serialized and isolated under its own WUNDER_HOME.
 pub(super) fn with_test_desktop(test: impl FnOnce(Arc<NativeDesktop>, &std::path::Path)) {
+    with_test_desktop_at("http://127.0.0.1:9/v1", test);
+}
+
+fn with_test_desktop_at(base_url: &str, test: impl FnOnce(Arc<NativeDesktop>, &std::path::Path)) {
     static FIXTURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = FIXTURE_LOCK
         .lock()
@@ -21,7 +25,7 @@ pub(super) fn with_test_desktop(test: impl FnOnce(Arc<NativeDesktop>, &std::path
         "lan_mesh": {"enabled": false},
         "llm": {"default": "test-model", "models": {
             "test-model": {"provider": "openai", "model": "test-model", "model_type": "llm",
-                           "base_url": "http://127.0.0.1:9/v1", "timeout_s": 5,
+                           "base_url": base_url, "timeout_s": 5,
                            "support_vision": false}}}
     });
     std::fs::write(
@@ -78,7 +82,10 @@ fn batch_archive_moves_the_active_thread_to_a_remaining_session() {
         let state = shared.lock().unwrap();
         assert_eq!(state.session_id, third);
         assert!(state.selected_sessions.is_empty());
-        assert!(!state.sessions.iter().any(|row| row.id == first || row.id == second));
+        assert!(!state
+            .sessions
+            .iter()
+            .any(|row| row.id == first || row.id == second));
         assert!(state.archived_sessions.iter().any(|row| row.id == first));
         assert!(state.archived_sessions.iter().any(|row| row.id == second));
         drop(state);
@@ -167,4 +174,111 @@ fn running_thread_reopens_while_its_execution_lock_is_live() {
         storage.force_release_session_lock(&session).unwrap();
         desktop.open_session(&session).unwrap();
     });
+}
+
+#[test]
+fn interjection_promotes_the_real_engine_task_id() {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let base_url = format!("http://{address}/v1");
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if release_rx.try_recv().is_ok() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("model fixture accept failed: {error}"),
+            }
+        };
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+            let read = socket.read(&mut buffer).expect("request headers");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+        let _ = socket.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    });
+    with_test_desktop_at(&base_url, |desktop, _| {
+        let session = desktop.create_session(None).unwrap().id;
+        let input = |content: &str, client_message_id: &str| NativeChatInput {
+            session_id: session.clone(),
+            content: content.into(),
+            client_message_id: Some(client_message_id.into()),
+            reasoning_effort: None,
+            dive: false,
+            inquiry_turn_id: None,
+            attachments: Vec::new(),
+        };
+        let mut first = desktop.send_chat(input("first", "android-first")).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            match first.try_recv() {
+                Ok(Some(NativeChatEvent::Event(value)))
+                    if value["event"] == "native_turn_identity" =>
+                {
+                    break;
+                }
+                Ok(Some(NativeChatEvent::Failed(message))) => {
+                    panic!("first execution failed before admission: {message}")
+                }
+                Ok(Some(NativeChatEvent::Event(value))) if value["event"] == "error" => {
+                    panic!("first execution returned an error: {value}")
+                }
+                Ok(Some(NativeChatEvent::Finished)) => {
+                    panic!("first execution ended before admission")
+                }
+                Err(error) => panic!("first execution channel failed: {error}"),
+                _ => {}
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "execution admission timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut second = desktop
+            .send_chat(input("second", "android-second"))
+            .unwrap();
+        assert!(matches!(
+            second.blocking_recv(),
+            Some(NativeChatEvent::Queued)
+        ));
+        assert!(
+            super::submission::promote_interjection(&desktop, &session, "android-second")
+                .expect("promote queued submission")
+        );
+
+        first.cancel();
+        second.cancel();
+        release_tx.send(()).unwrap();
+        for stream in [first, second] {
+            let (settled_tx, settled_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                while stream.blocking_recv().is_some() {}
+                let _ = settled_tx.send(());
+            });
+            settled_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("stream settled");
+        }
+    });
+    server.join().expect("model fixture stopped");
 }
