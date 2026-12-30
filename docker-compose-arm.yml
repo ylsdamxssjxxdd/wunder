@@ -218,7 +218,7 @@ services:
 
   wunder-postgres:
     container_name: wunder-postgres
-    image: postgres:16
+    image: ${POSTGRES_IMAGE:-postgres:16}
     platform: linux/arm64
     environment:
       - TZ=Asia/Shanghai

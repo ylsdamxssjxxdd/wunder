@@ -24,6 +24,7 @@ docker compose -f docker-compose-arm.yml up -d
 - **Requirements**: Docker and Docker Compose; at least 4 GB of free memory, with more headroom when OnlyOffice, draw.io and browser automation run at the same time; timezone defaults to `Asia/Shanghai` — edit the `TZ` value of the services in the compose file for another timezone.
 - **First start**: builds the Server image and generates the frontend static files, which takes a while. Afterwards check the containers: the Server health check should pass and the web container should be serving pages.
 - **Data directory**: the database, workspaces, uploads, OnlyOffice data and browser caches live under `config/data/` (the online-update release directory defaults to `config/data/releases` as well). Back up the database and the whole `config/data/` before upgrading or migrating.
+- **Database image**: defaults to `postgres:16`. Set `POSTGRES_IMAGE` to use a local image or a registry mirror, for example `POSTGRES_IMAGE=postgres:16-amd64` before the startup command.
 
 ## Access
 

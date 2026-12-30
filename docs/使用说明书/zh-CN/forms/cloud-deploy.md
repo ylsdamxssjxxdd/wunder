@@ -24,6 +24,7 @@ docker compose -f docker-compose-arm.yml up -d
 - **前提**：Docker 与 Docker Compose；至少 4 GB 可用内存，同时使用 OnlyOffice、draw.io 与浏览器自动化时按实际负载增加内存；时区默认 `Asia/Shanghai`，部署到其他时区时修改 compose 中服务的 `TZ`。
 - **首次启动**：会构建服务端镜像并生成前端静态文件，耗时较长。完成后检查容器状态，确认服务端健康检查通过、网页容器已开始提供页面。
 - **数据目录**：数据库、工作区、上传文件、OnlyOffice 数据与浏览器缓存都在 `config/data/` 下（在线更新的发布目录默认也是 `config/data/releases`）。升级或迁移前先备份数据库与整个 `config/data/`。
+- **数据库镜像**：默认使用 `postgres:16`；需要使用本地镜像或镜像源时，通过 `POSTGRES_IMAGE` 覆盖，例如启动命令前加 `POSTGRES_IMAGE=postgres:16-amd64`。
 
 ## 访问
 
