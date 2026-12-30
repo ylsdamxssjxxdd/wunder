@@ -2,7 +2,7 @@
 title: 云端版部署
 nav_title: 部署
 summary: 云端版随服务端通过 Docker Compose 部署：启动命令、访问入口、端口与部署后的初始化顺序。
-updated_at: 2026-12-15
+updated_at: 2026-12-30
 ---
 
 # 云端版部署
@@ -45,6 +45,20 @@ docker compose -f docker-compose-arm.yml up -d
 
 - 云端版的构建产物由独立的网页服务容器只读下发，不由服务端进程托管。
 - 单机小规模部署可以把存储后端切成 SQLite（`WUNDER_STORAGE_BACKEND=sqlite`），省掉 PostgreSQL 容器，代价是并发写入与备份方式不同。
+
+## 容器网络
+
+Compose 默认显式使用 `172.30.240.0/24` 作为容器 bridge 网段，避免 Docker 自动分配的网段与现有局域网路由重叠。该网段与现有网络冲突时，在 `.env` 中改成其他空闲网段，例如 `WUNDER_DOCKER_SUBNET=172.31.240.0/24`；网关由 Docker 自动分配。
+
+已有部署修改网络配置后，先停止并删除旧容器网络，再重建，确保旧的冲突路由被移除：
+
+```bash
+docker compose -f docker-compose-x86.yml down
+docker compose -f docker-compose-x86.yml up -d
+# ARM64 将文件名换成 docker-compose-arm.yml
+```
+
+配置、数据库与工作区保留在 `config/data/`，不受上述重建影响。
 
 ## 部署后初始化
 

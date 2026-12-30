@@ -2,7 +2,7 @@
 title: Cloud Deployment
 nav_title: Deployment
 summary: Deploy the Cloud together with the Server via Docker Compose: startup commands, access URLs, ports and the post-deploy setup order.
-updated_at: 2026-12-15
+updated_at: 2026-12-30
 ---
 
 # Cloud Deployment
@@ -45,6 +45,20 @@ docker compose -f docker-compose-arm.yml up -d
 
 - The Cloud build output is served read-only by a dedicated web container; the Server process does not host it.
 - A small single-host deployment can switch the storage backend to SQLite (`WUNDER_STORAGE_BACKEND=sqlite`) and drop the PostgreSQL container, at the cost of different concurrent-write and backup behaviour.
+
+## Container network
+
+Compose explicitly uses `172.30.240.0/24` for its bridge network, preventing Docker's automatic allocation from overlapping existing LAN routes. If this subnet also conflicts with your network, set another free subnet in `.env`, for example `WUNDER_DOCKER_SUBNET=172.31.240.0/24`; Docker assigns the gateway automatically.
+
+For an existing deployment, remove the old container network before recreating it so that stale conflicting routes are deleted:
+
+```bash
+docker compose -f docker-compose-x86.yml down
+docker compose -f docker-compose-x86.yml up -d
+# On ARM64, use docker-compose-arm.yml instead
+```
+
+Configuration, databases and workspaces remain under `config/data/` throughout this recreation.
 
 ## Post-deploy setup
 

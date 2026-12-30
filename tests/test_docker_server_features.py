@@ -35,6 +35,18 @@ class DockerServerFeatureTests(unittest.TestCase):
                 self.assertIn("host-metrics", features, compose_file)
                 self.assertIn("web-fetch", features, compose_file)
 
+    def test_compose_pins_internal_network_subnet(self) -> None:
+        expected = """networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${WUNDER_DOCKER_SUBNET:-172.30.240.0/24}
+"""
+        for compose_file in ("docker-compose-x86.yml", "docker-compose-arm.yml"):
+            with self.subTest(compose_file=compose_file):
+                self.assertIn(expected, read_repo_file(compose_file))
+
     def test_browser_seed_fills_new_revision_beside_stale_cache(self) -> None:
         entry = read_repo_file("scripts/docker-rust-entry.sh")
         match = re.search(r"ensure_playwright_browsers\(\) \{.*?\n\}", entry, re.DOTALL)

@@ -303,3 +303,10 @@ services:
       - ./frontend/public/config.json:/etc/wunder/config.json:ro${NGINX_BIND_OPTS:-}
     ports:
       - "${NGINX_PORT:-18001}:80"
+
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${WUNDER_DOCKER_SUBNET:-172.30.240.0/24}
