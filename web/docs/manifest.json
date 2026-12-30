@@ -1,6 +1,6 @@
 {
   "generator": "wunder-static-docs-v1",
-  "generated_at": "2026-12-22T12:18:34.471289+00:00",
+  "generated_at": "2026-12-30T07:25:40.039464+00:00",
   "site": {
     "name": "使用说明书",
     "description": "wunder 使用说明书：从安装、连接模型到交付文件，按设备查操作步骤和常见问题。 / Help for wunder Desktop, Android, Cloud, CLI and Admin.",
@@ -2003,7 +2003,7 @@
       "language": "zh-CN",
       "title": "云端版部署",
       "summary": "云端版随服务端通过 Docker Compose 部署：启动命令、访问入口、端口与部署后的初始化顺序。",
-      "updated_at": "2026-12-15",
+      "updated_at": "2026-12-30",
       "read_when": [],
       "source_docs": [],
       "tab": "使用入门",
@@ -2035,6 +2035,11 @@
         },
         {
           "id": "section-5",
+          "level": 2,
+          "text": "容器网络"
+        },
+        {
+          "id": "section-6",
           "level": 2,
           "text": "部署后初始化"
         }
@@ -5785,7 +5790,7 @@
       "language": "en",
       "title": "Cloud Deployment",
       "summary": "Deploy the Cloud together with the Server via Docker Compose: startup commands, access URLs, ports and the post-deploy setup order.",
-      "updated_at": "2026-12-15",
+      "updated_at": "2026-12-30",
       "read_when": [],
       "source_docs": [],
       "tab": "Get started",
@@ -5817,6 +5822,11 @@
         },
         {
           "id": "section-5",
+          "level": 2,
+          "text": "Container network"
+        },
+        {
+          "id": "section-6",
           "level": 2,
           "text": "Post-deploy setup"
         }

@@ -56,7 +56,7 @@ const ARCHIVE_EXTENSIONS = new Set(["zip", "rar", "7z", "tar", "gz", "bz2"]);
 const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "flac", "aac", "ogg", "m4a"]);
 const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "avi", "mkv", "webm"]);
 const MAX_TEXT_PREVIEW_SIZE = 512 * 1024;
-const MAX_WORKSPACE_UPLOAD_BYTES = 1024 * 1024 * 1024;
+const MAX_WORKSPACE_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024;
 const WORKSPACE_DRAG_KEY = "application/x-wunder-workspace-entry";
 const WORKSPACE_SEARCH_DEBOUNCE_MS = 300;
 // 目录用量统计：同一用户的连续操作不重复打点，避免面板内请求刷屏

@@ -592,6 +592,7 @@ docker compose -f docker-compose-arm.yml up -d
 - **Requirements**: Docker and Docker Compose; at least 4 GB of free memory, with more headroom when OnlyOffice, draw.io and browser automation run at the same time; timezone defaults to `Asia/Shanghai` — edit the `TZ` value of the services in the compose file for another timezone.
 - **First start**: builds the Server image and generates the frontend static files, which takes a while. Afterwards check the containers: the Server health check should pass and the web container should be serving pages.
 - **Data directory**: the database, workspaces, uploads, OnlyOffice data and browser caches live under `config/data/` (the online-update release directory defaults to `config/data/releases` as well). Back up the database and the whole `config/data/` before upgrading or migrating.
+- **Database image**: defaults to `postgres:16`. Set `POSTGRES_IMAGE` to use a local image or a registry mirror, for example `POSTGRES_IMAGE=postgres:16-amd64` before the startup command.
 
 ## Access
 
@@ -613,6 +614,20 @@ docker compose -f docker-compose-arm.yml up -d
 
 - The Cloud build output is served read-only by a dedicated web container; the Server process does not host it.
 - A small single-host deployment can switch the storage backend to SQLite (`WUNDER_STORAGE_BACKEND=sqlite`) and drop the PostgreSQL container, at the cost of different concurrent-write and backup behaviour.
+
+## Container network
+
+Compose explicitly uses `172.30.240.0/24` for its bridge network, preventing Docker's automatic allocation from overlapping existing LAN routes. If this subnet also conflicts with your network, set another free subnet in `.env`, for example `WUNDER_DOCKER_SUBNET=172.31.240.0/24`; Docker assigns the gateway automatically.
+
+For an existing deployment, remove the old container network before recreating it so that stale conflicting routes are deleted:
+
+```bash
+docker compose -f docker-compose-x86.yml down
+docker compose -f docker-compose-x86.yml up -d
+# On ARM64, use docker-compose-arm.yml instead
+```
+
+Configuration, databases and workspaces remain under `config/data/` throughout this recreation.
 
 ## Post-deploy setup
 
@@ -730,7 +745,7 @@ The Cloud runs in a browser, and each account maps to one Cloud workspace and on
 ## Workspace and files
 
 - Each Cloud account has one fixed Cloud workspace; file tools read and write only inside that folder. Files are not cleaned up automatically: uploads and generated files stay on the Server.
-- **Upload**: choose the upload button in the working directory toolbar to pick files (uploaded to the current folder), or drag files and folders onto the working directory. Each workspace file can be up to 1 GB (streamed upload without buffering in page memory); chat attachments can total up to 200 MB per upload, and a chat attachment that must be saved long-term into the workspace is capped at 10 MB each.
+- **Upload**: choose the upload button in the working directory toolbar to pick files (uploaded to the current folder), or drag files and folders onto the working directory. Each workspace file can be up to 4 GB (streamed upload without buffering in page memory); chat attachments can total up to 200 MB per upload, and a chat attachment that must be saved long-term into the workspace is capped at 10 MB each.
 - **Search and clear**: the magnifier searches by file name; the broom clears the entire working directory and deletes all files and subfolders permanently; refresh reloads the tree.
 - **Multi-select**: Ctrl / ⌘ click toggles one item, Shift click selects a range; the context menu then downloads or deletes the selection in bulk.
 - **Context menu**: files offer Refresh, Preview, Download, New folder, New file, Move up one level, Rename, Quote in chat, Properties and Delete; folders also offer Open and Download as zip; empty space offers refresh, new items, download the current folder as zip or clear.

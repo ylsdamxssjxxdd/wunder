@@ -6,7 +6,7 @@ import { resolveApiBase } from '@/config/runtime';
 import { saveObjectUrlAsDownload } from '@/utils/downloadBlob';
 
 /** Single-file workspace upload limit (kept aligned with the backend). */
-export const MAX_WORKSPACE_UPLOAD_BYTES = 1024 * 1024 * 1024;
+export const MAX_WORKSPACE_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024;
 
 type RequestConfig = {
   headers?: Record<string, string>;

@@ -32,12 +32,16 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 use zip::write::FileOptions;
 
-const MAX_WORKSPACE_UPLOAD_BYTES: usize = 1024 * 1024 * 1024;
-/// Multipart framing overhead sits on top of the 1 GiB per-file limit.
-const MAX_WORKSPACE_MULTIPART_BODY_BYTES: usize = MAX_WORKSPACE_UPLOAD_BYTES + 1024 * 1024;
+const MAX_WORKSPACE_UPLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Multipart framing overhead sits on top of the per-file limit.
+const MAX_WORKSPACE_MULTIPART_BODY_BYTES: u64 = MAX_WORKSPACE_UPLOAD_BYTES + 1024 * 1024;
 const MAX_PATH_DECODE_PASSES: usize = 3;
 const WORKSPACE_PUBLIC_PREFIX: &str = "/workspaces/";
 const DEFAULT_USAGE_RECENT_LIMIT: usize = 8;
+
+fn workspace_multipart_body_limit() -> usize {
+    usize::try_from(MAX_WORKSPACE_MULTIPART_BODY_BYTES).unwrap_or(usize::MAX)
+}
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -52,7 +56,7 @@ pub fn router() -> Router<Arc<AppState>> {
             "/wunder/workspace/upload",
             post(workspace_upload)
                 .put(workspace_upload_stream)
-                .layer(DefaultBodyLimit::max(MAX_WORKSPACE_MULTIPART_BODY_BYTES)),
+                .layer(DefaultBodyLimit::max(workspace_multipart_body_limit())),
         )
         .route(
             "/wunder/workspace/download/ticket",
@@ -412,7 +416,7 @@ async fn workspace_upload(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
     {
-        if length > MAX_WORKSPACE_MULTIPART_BODY_BYTES as u64 {
+        if length > MAX_WORKSPACE_MULTIPART_BODY_BYTES {
             return Err(error_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 i18n::t("workspace.error.upload_too_large"),
@@ -628,7 +632,7 @@ struct WorkspaceUploadStreamQuery {
 
 /// Raw-body workspace upload (cloud frontend): streams the request body
 /// straight into a hidden temp file beside the destination and renames it
-/// atomically, so a 1 GiB file never passes through multipart parsing, a
+/// atomically, so a large file never passes through multipart parsing, a
 /// browser Blob, or a second temp-filesystem copy.
 async fn workspace_upload_stream(
     State(state): State<Arc<AppState>>,
@@ -644,7 +648,7 @@ async fn workspace_upload_stream(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok());
-    if declared.is_some_and(|length| length > MAX_WORKSPACE_UPLOAD_BYTES as u64) {
+    if declared.is_some_and(|length| length > MAX_WORKSPACE_UPLOAD_BYTES) {
         return Err(error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
             i18n::t("workspace.error.upload_too_large"),
@@ -722,7 +726,7 @@ async fn workspace_upload_stream(
         request.into_body(),
         &temp_path,
         declared,
-        MAX_WORKSPACE_UPLOAD_BYTES as u64,
+        MAX_WORKSPACE_UPLOAD_BYTES,
     )
     .await
     {
@@ -2012,7 +2016,7 @@ fn create_temp_archive_file() -> Result<PathBuf, io::Error> {
 async fn save_multipart_file(
     mut field: axum::extract::multipart::Field<'_>,
     target: &Path,
-    max_bytes: usize,
+    max_bytes: u64,
 ) -> Result<(), Response> {
     if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent)
@@ -2022,13 +2026,13 @@ async fn save_multipart_file(
     let mut file = tokio::fs::File::create(target)
         .await
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?;
-    let mut written = 0usize;
+    let mut written = 0u64;
     while let Some(chunk) = field
         .chunk()
         .await
         .map_err(|err| error_response(StatusCode::BAD_REQUEST, err.to_string()))?
     {
-        written = written.saturating_add(chunk.len());
+        written = written.saturating_add(chunk.len() as u64);
         if written > max_bytes {
             return Err(error_response(
                 StatusCode::PAYLOAD_TOO_LARGE,

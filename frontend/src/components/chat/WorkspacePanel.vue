@@ -3085,7 +3085,7 @@ const uploadWorkspaceFiles = async (
   if (!ensureWritableFileSystem()) return;
   const { refreshTree = true, relativePaths = [] } = options;
   const fileList = Array.from(files);
-  // 单文件上限 1 GB（与后端 MAX_WORKSPACE_UPLOAD_BYTES 对齐），不再按批次总大小拦截。
+  // 单文件上限 4 GB（与后端 MAX_WORKSPACE_UPLOAD_BYTES 对齐），不再按批次总大小拦截。
   const oversized = fileList.find((file) => Number(file?.size) > MAX_WORKSPACE_UPLOAD_BYTES);
   if (oversized) {
     throw new Error(

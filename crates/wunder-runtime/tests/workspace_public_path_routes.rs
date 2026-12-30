@@ -529,7 +529,23 @@ async fn raw_upload_enforces_auth_and_declared_size_limit() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Declared Content-Length beyond 1 GiB is rejected before reading the body.
+    // The former 1 GiB declaration passes the early size guard. The synthetic
+    // short body then fails the declared-length integrity check instead.
+    let (status, _headers, _bytes) = send_raw_request(
+        &context.app,
+        Method::PUT,
+        "/wunder/workspace/upload?path=&name=former-limit.bin",
+        Some(&token),
+        &[
+            ("content-type", "application/octet-stream"),
+            ("content-length", "1073741825"),
+        ],
+        b"short".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Declared Content-Length beyond 4 GiB is rejected before reading the body.
     let (status, _headers, _bytes) = send_raw_request(
         &context.app,
         Method::PUT,
@@ -537,7 +553,7 @@ async fn raw_upload_enforces_auth_and_declared_size_limit() {
         Some(&token),
         &[
             ("content-type", "application/octet-stream"),
-            ("content-length", "1073741825"),
+            ("content-length", "4294967297"),
         ],
         b"x".to_vec(),
     )

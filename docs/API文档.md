@@ -1988,14 +1988,15 @@ wunder 是一个**泛用型人工智能操作系统**（wunder = 模型 + 拘束
 
 ### 4.1.15 `/wunder/workspace/upload`
 
-- 方法：`POST`
-- 入参：`multipart/form-data`
+- 方法：`POST` / `PUT`
+- `POST` 入参：`multipart/form-data`
   - `user_id`：用户唯一标识
   - `agent_id`：智能体应用 id（可选）
   - `path`：相对路径（目录）
   - `files`：上传文件列表
   - `relative_paths`：文件相对路径列表（可选，保留目录结构）
-- 限制：单次 multipart 请求上限 1GB。
+- `PUT` 入参：`application/octet-stream` 原始文件请求体；`path`、`name`、`relative_path`（可选）通过 Query 传递，`user_id`、`agent_id` 语义与 `POST` 一致。
+- 限制：单文件上限 4GB；multipart 单次请求总量上限 4GB，另允许少量协议封装开销。原始 PUT 与 multipart 均流式落盘。
 - 返回（JSON）：
   - `ok`：是否成功
   - `message`：提示信息
