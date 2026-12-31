@@ -377,6 +377,13 @@ function installMessengerControllerStateRefs(ctx: MessengerControllerContext): v
 
   ctx.agentComposerViewRef = ref<{
       appendTextToComposer?: (value: string) => void;
+      applyLaunchAttachments?: (attachments: Array<{
+          type?: string;
+          name?: string;
+          content?: string;
+          mime_type?: string;
+          preview_url?: string;
+      }>) => void;
       focusComposerInputAtEnd?: () => void;
   } | null>(null);
 
@@ -10226,6 +10233,25 @@ function installMessengerControllerLifecycleRouteBootstrap(ctx: MessengerControl
       return routeRestorePromise;
   };
 
+  ctx.applyEmbeddedLaunchAttachments = async (attachments: Array<{
+      type: string;
+      name: string;
+      content: string;
+      mime_type?: string;
+      preview_url?: string;
+  }>) => {
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+          await nextTick();
+          const view = ctx.agentComposerViewRef.value;
+          if (view?.applyLaunchAttachments) {
+              view.applyLaunchAttachments(attachments);
+              return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error('Composer is not ready for launch attachments');
+  };
+  ctx.applyLaunchAttachments = ctx.applyEmbeddedLaunchAttachments;
   ctx.bootstrap = async () => {
       ctx.bootLoading.value = true;
       const embeddedLaunch = readEmbeddedLaunch(ctx.route.query);

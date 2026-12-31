@@ -2407,8 +2407,41 @@ watch(
   { immediate: true }
 );
 
+const applyLaunchAttachments = (incoming: Array<{
+  type?: string;
+  name?: string;
+  content?: string;
+  mime_type?: string;
+  preview_url?: string;
+}>) => {
+  if (!Array.isArray(incoming)) return;
+  const additions: ComposerDraftAttachment[] = [];
+  for (const item of incoming) {
+    const name = String(item?.name || '').trim();
+    const content = String(item?.content || '');
+    if (!name || !content.trim()) continue;
+    const mimeType = String(item?.mime_type || '').trim();
+    const type = String(item?.type || '').trim() || (mimeType.startsWith('image/') ? 'image' : 'file');
+    const previewUrl = String(item?.preview_url || '').trim();
+    if (attachments.value.some((existing) => existing.name === name && existing.content === content)) continue;
+    additions.push({
+      id: buildAttachmentId(),
+      type,
+      name,
+      content,
+      ...(mimeType ? { mime_type: mimeType } : {}),
+      ...(previewUrl ? { preview_url: previewUrl } : {})
+    });
+  }
+  if (!additions.length) return;
+  attachments.value = [...attachments.value, ...additions];
+  flushPersistDraftState();
+  focusComposerInputAtEnd();
+};
+
 defineExpose({
   appendTextToComposer,
+  applyLaunchAttachments,
   focusComposerInputAtEnd
 });
 </script>
