@@ -5,6 +5,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 const STREAM_START: u32 = 16;
 const STREAM_END: u32 = 115;
 const FINISH: u32 = 130;
+const HANDOFF: u32 = 140;
 const LAST_FRAME: u32 = 160;
 
 #[derive(Clone, Copy)]
@@ -22,8 +23,9 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
         .set_size(slint::LogicalSize::new(1200.0, 800.0));
     crate::show_main_window(app)?;
 
+    let history_rows = crate::demo::near_limit_rows(4, 8, false);
     let mut timeline = crate::timeline::Timeline::new();
-    timeline.set_history(crate::demo::near_limit_rows(4, 8, false));
+    timeline.set_history(history_rows.clone());
     timeline.begin_turn("final-scroll-fixture", "Fixture input");
     timeline.set_turn_status("正在思考…", 1);
     timeline.append_reasoning_item(
@@ -42,6 +44,7 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
 
     let timeline = Rc::new(RefCell::new(timeline));
     let samples = Rc::new(RefCell::new(Vec::<Sample>::new()));
+    let history_rows_cb = history_rows;
     let timer = Rc::new(slint::Timer::default());
     let timer_weak = Rc::downgrade(&timer);
     let weak = app.as_weak();
@@ -89,6 +92,27 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
                 }
                 timeline.flush();
                 app.set_stream_updates(app.get_stream_updates().wrapping_add(1));
+            }
+            if frame == HANDOFF {
+                // A settled turn is handed over to the durable snapshot under
+                // different row ids. This is the step that used to rebuild the
+                // whole model while the viewport was following its tail.
+                let mut durable = history_rows_cb.clone();
+                let user_index = durable.len();
+                durable.push(crate::demo::fixture_row(
+                    crate::timeline::KIND_USER,
+                    user_index,
+                    "Fixture input",
+                ));
+                let answer = timeline_cb.borrow().last_answer();
+                durable.push(crate::demo::fixture_row(
+                    crate::timeline::KIND_BODY,
+                    user_index + 1,
+                    &answer,
+                ));
+                let mut borrow = timeline_cb.borrow_mut();
+                borrow.publish_history(durable);
+                crate::native_chat::publish_timeline_passive(&app, &borrow);
             }
             if frame == FINISH {
                 let mut timeline = timeline_cb.borrow_mut();
@@ -160,6 +184,14 @@ pub fn run(app: &MainWindow, directory: PathBuf) -> Result<(), Box<dyn std::erro
             } else if (sample.scroll_y - sample.tail_y).abs() > 1.0 {
                 Some(format!(
                     "frame {} left the tail: y={:.1}, tail={:.1}",
+                    sample.frame, sample.scroll_y, sample.tail_y
+                ))
+            } else if sample.scroll_y > -100.0 || sample.tail_y > -100.0 {
+                // A model reset briefly removes the transcript rows: the
+                // viewport and its tail both collapse to zero for a frame,
+                // which the gap check alone cannot see.
+                Some(format!(
+                    "frame {} collapsed to the top: y={:.1}, tail={:.1}",
                     sample.frame, sample.scroll_y, sample.tail_y
                 ))
             } else {

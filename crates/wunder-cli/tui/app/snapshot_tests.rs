@@ -6176,6 +6176,61 @@ fn gap_text(app: &mut TuiApp, width: u16, height: u16) -> Option<String> {
     Some(rows[usize::from(area.y)].trim().to_string())
 }
 
+/// While the reader is parked on older rows, content arriving at the tail owns its own
+/// space: the visible window must stay on the same rows instead of sliding toward the tail
+/// one row per appended line.
+#[tokio::test]
+async fn a_scrolled_up_transcript_keeps_its_rows_while_the_tail_grows() {
+    let root = TempRoot::new("scroll_stable");
+    let mut app = fixture_app(root.path()).await;
+    let cards = (1..=60)
+        .map(|index| format!("item-{index:02}"))
+        .collect::<Vec<_>>();
+    raw_single_line_cards(&mut app, &cards);
+    let _ = draw_rows(&mut app, 80, 24);
+    app.scroll_transcript_up(8);
+    let before = draw_rows(&mut app, 80, 24);
+    let visible_before = before
+        .iter()
+        .filter(|row| row.contains("item-"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(!visible_before.is_empty(), "the scrolled window shows rows");
+    assert!(
+        !visible_before.iter().any(|row| row.contains("item-60")),
+        "the reader is away from the tail: {visible_before:?}"
+    );
+
+    for index in 61..=68 {
+        app.push_log(LogKind::Assistant, format!("item-{index:02}"));
+    }
+    let after = draw_rows(&mut app, 80, 24);
+    let visible_after = after
+        .iter()
+        .filter(|row| row.contains("item-"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        visible_after, visible_before,
+        "new tail rows must not pull the scrolled window toward them"
+    );
+
+    if let Some(entry) = app.logs.last_mut() {
+        entry.text.push_str("\nstreamed line one\nstreamed line two");
+    }
+    app.invalidate_transcript_metrics();
+    let streamed = draw_rows(&mut app, 80, 24);
+    let visible_streamed = streamed
+        .iter()
+        .filter(|row| row.contains("item-"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        visible_streamed, visible_before,
+        "lines streamed into the tail card must leave the scrolled window where it was"
+    );
+}
+
 /// Take the reader off the tail for real: anchor the tail count on a frame the reader
 /// actually saw at the bottom, scroll away, then let the tail gain rows behind them.
 fn detach_from_tail(app: &mut TuiApp, rows: usize) {

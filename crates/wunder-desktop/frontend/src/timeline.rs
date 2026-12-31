@@ -2243,11 +2243,18 @@ impl Timeline {
                 self.model.set_row_data(index, row);
             }
         } else {
-            // A full swap would otherwise rebuild every row's block model with
-            // empty images and reparse styling. Rows whose identity and text
-            // survived keep their decoded blocks, so a topology change never
-            // blinks a picture back to its label.
+            // A topology change (a settled turn handed over from its live ids
+            // to the durable snapshot, or a reload with different rows) still
+            // must not `set_vec` while the transcript is bound: Slint tears
+            // the rows down, ScrollView measures a zero-height column for a
+            // frame and clamps content-y to the top. On a slow layout pass the
+            // follow flag sees that jump as a reader gesture and stays at the
+            // top. Reconcile the existing VecModel row by row instead: the
+            // unchanged prefix keeps its cells and decoded blocks, and the
+            // tail is patched, pushed or truncated in place.
             //
+            // Rows whose identity and text survived keep their decoded blocks,
+            // so a topology change never blinks a picture back to its label.
             // User bubbles are the exception: their live echo paints the
             // composer's `data:` URLs while the snapshot carries the stored
             // path a click opens, so only the decoded pixels move over.
@@ -2265,23 +2272,63 @@ impl Timeline {
                     )
                 })
                 .collect();
-            if !previous.is_empty() {
-                for row in rows.iter_mut() {
-                    if row.blocks.row_count() == 0 {
-                        continue;
-                    }
-                    let Some((kind, blocks)) = previous.get(&(row.id.clone(), row.text.clone()))
-                    else {
-                        continue;
-                    };
-                    if row.kind == KIND_USER || *kind == KIND_USER {
-                        row.blocks = settled_user_blocks(blocks, &row.blocks);
-                    } else {
-                        row.blocks = blocks.clone();
-                    }
+            let preserve = |row: &mut TimelineRow| {
+                if row.blocks.row_count() == 0 {
+                    return;
                 }
+                let Some((kind, blocks)) = previous.get(&(row.id.clone(), row.text.clone()))
+                else {
+                    return;
+                };
+                if row.kind == KIND_USER || *kind == KIND_USER {
+                    row.blocks = settled_user_blocks(blocks, &row.blocks);
+                } else {
+                    row.blocks = blocks.clone();
+                }
+            };
+            let old_count = self.model.row_count();
+            let target_len = rows.len();
+            for (index, mut row) in rows.into_iter().enumerate() {
+                if index >= old_count {
+                    preserve(&mut row);
+                    self.model.push(row);
+                    continue;
+                }
+                let Some(old) = self.model.row_data(index) else {
+                    preserve(&mut row);
+                    self.model.push(row);
+                    continue;
+                };
+                if old.id == row.id {
+                    // Same row at the same slot: keep the exact merge rules of
+                    // the same-topology path above.
+                    if old.text == row.text && old.status_kind == row.status_kind {
+                        if row.kind == KIND_USER {
+                            row.blocks = settled_user_blocks(&old.blocks, &row.blocks);
+                        } else {
+                            row.blocks = old.blocks.clone();
+                        }
+                    }
+                    if old.detail == row.detail {
+                        row.sections = old.sections.clone();
+                        row.patch = old.patch.clone();
+                    }
+                    if old.stats.iter().eq(row.stats.iter()) {
+                        row.stats = old.stats.clone();
+                    }
+                } else {
+                    preserve(&mut row);
+                }
+                if old == row {
+                    continue;
+                }
+                self.model.set_row_data(index, row);
             }
-            self.model.set_vec(rows);
+            // Shrinking logs drop from the tail, never from the middle.
+            while self.model.row_count() > target_len {
+                let last = self.model.row_count() - 1;
+                self.model.remove(last);
+            }
         }
         self.sync_turn_marks();
     }

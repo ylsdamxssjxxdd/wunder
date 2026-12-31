@@ -3535,6 +3535,12 @@ impl TuiApp {
         for index in 0..self.logs.len() {
             line_counts.push(self.entry_visual_line_count(index, width));
         }
+        let total_lines = line_counts.iter().copied().sum::<usize>();
+        self.stabilize_transcript_scroll(
+            self.transcript_viewport_width.max(1),
+            viewport_height,
+            total_lines,
+        );
         let window = compute_transcript_window_spec(
             line_counts.as_slice(),
             viewport_height,
@@ -3701,6 +3707,38 @@ impl TuiApp {
     /// return-to-latest control meaningless.
     pub(crate) fn is_at_transcript_tail(&self) -> bool {
         self.transcript_offset_from_bottom == 0
+    }
+
+    /// Keep the reader's place while the transcript grows or shrinks underneath them.
+    ///
+    /// The offset is measured from the tail, so a row appended while the reader is scrolled
+    /// up would otherwise pull the whole visible window one row toward the newest content.
+    /// Re-anchor the offset on the same content line instead: the delta the tail gained (or
+    /// lost) belongs to the offset too. A width change is a different wrap, not new content,
+    /// so it re-anchors silently from the new baseline on the next frame.
+    fn stabilize_transcript_scroll(
+        &mut self,
+        width: u16,
+        viewport_height: u16,
+        total_lines: usize,
+    ) {
+        let Some((baseline_width, baseline_total)) = self.tail_line_baseline else {
+            return;
+        };
+        if baseline_width != width || self.transcript_offset_from_bottom == 0 {
+            return;
+        }
+        if total_lines >= baseline_total {
+            self.transcript_offset_from_bottom = self
+                .transcript_offset_from_bottom
+                .saturating_add(total_lines - baseline_total);
+        } else {
+            self.transcript_offset_from_bottom = self
+                .transcript_offset_from_bottom
+                .saturating_sub(baseline_total - total_lines);
+        }
+        let max_scroll = total_lines.saturating_sub(usize::from(viewport_height.max(1)));
+        self.transcript_offset_from_bottom = self.transcript_offset_from_bottom.min(max_scroll);
     }
 
     /// Rows the tail gained since the reader left it. Updated from the line total a frame
@@ -6250,6 +6288,8 @@ impl TuiApp {
         self.reasoning_in_progress = false;
         self.transcript_offset_from_bottom = 0;
         self.transcript_selected = None;
+        self.tail_line_baseline = None;
+        self.unseen_tail_lines = 0;
     }
 
     async fn resume_to_session(&mut self, target: &str) -> Result<()> {
@@ -6505,6 +6545,10 @@ impl TuiApp {
         } else {
             self.restore_transcript_from_history(history.unwrap_or_default())
         };
+        // The restored offset belongs to another document: its row baseline must not be
+        // compared against the thread that was just on screen.
+        self.tail_line_baseline = None;
+        self.unseen_tail_lines = 0;
         while let Some(request) = self.thread_registry.take_pending_approval(session_id) {
             self.approval_queue.push_back(request);
         }
