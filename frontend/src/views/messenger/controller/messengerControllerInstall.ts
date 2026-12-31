@@ -79,6 +79,7 @@ import { buildDefaultAgentOverviewSource } from '@/views/messenger/agentOverview
 import { TERMINAL_SESSION_RUNTIME_STATUS_SET, WAITING_SESSION_RUNTIME_STATUS_SET, hasAgentTerminalSettlementEvidence, isWaitingMessengerRuntimeStatus, resolveAgentRuntimeStateFromSignals, resolveAgentRuntimeTerminalStateFromSessionStatus, shouldNotifyAgentTaskCompletion, shouldPreserveMissingAgentRuntimeState, shouldSettleAgentRuntimeFromTerminalSession, shouldSettleAgentSessionsFromRuntimeState } from '@/views/messenger/agentRuntimeState';
 import { resolveAgentSelectionAfterRemoval } from '@/views/messenger/agentSelection';
 import { scheduleMessengerBootstrapBackgroundTasks, settleMessengerBootstrapTasks, shouldUseNonBlockingDesktopMessageBootstrap, splitMessengerBootstrapTasks } from '@/views/messenger/bootstrap';
+import { installEmbeddedLaunchMessageListener, readEmbeddedLaunch, runEmbeddedLaunch, withoutEmbeddedLaunchQuery } from '@/views/messenger/embeddedLaunch';
 import { buildAgentApprovalOptions, normalizeAgentApprovalMode, useComposerApprovalMode } from '@/views/messenger/composerApprovalMode';
 import type { AgentApprovalMode } from '@/views/messenger/composerApprovalMode';
 import { resolveFileContainerLifecycleText } from '@/views/messenger/fileWorkspacePresentation';
@@ -10111,6 +10112,8 @@ type WorldScreenshotCaptureOption = {
 type StartNewSessionOutcome = 'noop' | 'already_current' | 'opened';
 
 function installMessengerControllerLifecycleRouteBootstrap(ctx: MessengerControllerContext): void {
+  const stopEmbeddedLaunchMessageListener = installEmbeddedLaunchMessageListener();
+  onBeforeUnmount(stopEmbeddedLaunchMessageListener);
   let routeRestorePromise: Promise<void> | null = null;
   let routeRestoreSignature = '';
   const buildRouteRestoreSignature = (): string => {
@@ -10126,6 +10129,9 @@ function installMessengerControllerLifecycleRouteBootstrap(ctx: MessengerControl
   };
   const runRouteRestore = async (signature: string): Promise<void> => {
       const query = ctx.route.query;
+      if (readEmbeddedLaunch(query)) {
+          return;
+      }
       const querySection = resolveSectionFromRoute(ctx.route.path, query.section);
       const queryAgentId = String(query?.agent_id || '').trim();
       const queryConversationId = String(query?.conversation_id || '').trim();
@@ -10222,10 +10228,17 @@ function installMessengerControllerLifecycleRouteBootstrap(ctx: MessengerControl
 
   ctx.bootstrap = async () => {
       ctx.bootLoading.value = true;
+      const embeddedLaunch = readEmbeddedLaunch(ctx.route.query);
+      if (embeddedLaunch) {
+          void ctx.router.replace({
+              path: ctx.route.path,
+              query: withoutEmbeddedLaunchQuery(ctx.route.query)
+          }).catch(() => undefined);
+      }
       const initialSection = false
           ? ('messages' as MessengerSection)
           : resolveSectionFromRoute(ctx.route.path, ctx.route.query.section);
-      const useNonBlockingDesktopBootstrap = shouldUseNonBlockingDesktopMessageBootstrap(
+      const useNonBlockingDesktopBootstrap = !embeddedLaunch && shouldUseNonBlockingDesktopMessageBootstrap(
           false,
           initialSection
       );
@@ -10338,6 +10351,17 @@ function installMessengerControllerLifecycleRouteBootstrap(ctx: MessengerControl
       }
       await settleMessengerBootstrapTasks(critical);
       ctx.ensureSectionSelection();
+      if (embeddedLaunch) {
+          try {
+              await runEmbeddedLaunch(ctx, embeddedLaunch);
+          }
+          catch (error) {
+              showApiError(error, ctx.t('common.requestFailed'));
+          }
+          ctx.bootLoading.value = false;
+          scheduleMessengerBootstrapBackgroundTasks(background);
+          return;
+      }
       ctx.bootLoading.value = false;
       if (!false) {
           void ctx.restoreConversationFromRoute();

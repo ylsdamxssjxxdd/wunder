@@ -51,6 +51,7 @@
     "test:agent-settings-snapshot": "node scripts/run-regression-tests.mjs agent-settings-snapshot-regression.test.ts",
     "test:chat-session-list-load-cache": "node scripts/run-regression-tests.mjs chat-session-list-load-cache-regression.test.ts",
     "test:messenger-bootstrap-priority": "node scripts/run-regression-tests.mjs messenger-bootstrap-priority-regression.test.ts",
+    "test:embedded-launch": "node scripts/run-regression-tests.mjs embedded-launch-regression.test.ts",
     "test:interlink-workspace-order": "node scripts/run-regression-tests.mjs interlink-workspace-order-regression.test.ts",
     "test:message-viewport-runtime": "node scripts/run-regression-tests.mjs message-viewport-runtime-regression.test.ts",
     "test:reasoning-clock": "node scripts/run-regression-tests.mjs reasoning-clock-regression.test.ts",
