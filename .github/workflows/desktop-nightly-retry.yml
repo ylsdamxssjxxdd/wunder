@@ -1,0 +1,46 @@
+name: Desktop Release Retry
+
+# GitHub-hosted macOS arm64 runners sometimes fail to be acquired at all:
+# "The job was not acquired by Runner of type hosted even after multiple
+# attempts". That fails the whole Desktop Release run (and shows a run-level
+# "Internal server error. Correlation ID: ..." annotation) and skips its
+# release job. The other platform legs succeed, so re-run only the failed leg
+# (GitHub also re-runs the dependent release job) instead of redoing hours of
+# builds. Anything that is not that single arm64 leg stays red on purpose.
+on:
+  workflow_run:
+    workflows: ["Desktop Release"]
+    types:
+      - completed
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run failed jobs when only the macOS arm64 runner failed to start
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          # Jobs that ended failed or cancelled, including the matrix leg name.
+          only_arm64="$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs?filter=latest" \
+            --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name]
+                  | length == 1 and (.[0] | startswith("build-macos (arm64"))')"
+          if [ "$only_arm64" != "true" ]; then
+            echo "failed run is not a lone macOS arm64 runner outage; leaving it for a developer"
+            exit 0
+          fi
+          echo "retrying failed macOS arm64 jobs of run ${RUN_ID} (attempt ${RUN_ATTEMPT})"
+          gh run rerun "${RUN_ID}" --failed --repo "${REPO}"
