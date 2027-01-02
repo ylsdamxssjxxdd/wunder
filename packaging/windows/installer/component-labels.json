@@ -9,7 +9,7 @@
   "powershell": "PowerShell {version}（命令执行默认 shell）",
   "ffmpeg": "FFmpeg {version}",
   "7zip": "7-Zip {version}",
-  "browser": "内置浏览器 Chromium {version}",
+  "browser": "内置浏览器 Supermium {version}",
   "fonts": "字体（视频与公文）",
   "approxSize": "（约 {size} MB）"
 }
