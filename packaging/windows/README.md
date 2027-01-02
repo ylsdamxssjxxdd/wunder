@@ -207,7 +207,7 @@ opt/
   ffmpeg/         （Win10+ 同时包含 ffprobe.exe）
   7zip/           （Win7 25.01 / Win10+ 26.06，7z.exe + 7z.dll；可用 `-SkipSevenZip` 跳过）
   powershell/     （Win7 7.1.7 / Win10+ 7.7.0，pwsh.exe；可用 `-SkipPowerShell` 跳过）
-  browser/        （仅 Win7：Supermium 150；Win10+ 不内置，使用系统 Edge/Chrome；可用 `-SkipBrowser` 跳过）
+  browser/        （仅 Win7：Supermium 150，布局为 browser/chrome-win/chrome.exe；Win10+ 不内置，使用系统 Edge/Chrome；可用 `-SkipBrowser` 跳过）
 README-<target>-supplement.txt
 wunder-<target>-supplement.json
 ```
@@ -220,7 +220,7 @@ wunder-<target>-supplement.json
 
 以下投喂方式针对 Win7 包：
 
-- 布局：浏览器解到补充包的 `opt/browser/`，并使用 Playwright 1.40 的浏览器注册表布局 `opt/browser/chromium-1091/chrome-win/chrome.exe`（`chromium-1091` 由内置 Playwright 的 `browsers.json` 决定，构建脚本会校验 revision 与清单 `browser.expectedExe` 一致；Supermium 解出的 `Supermium/` 目录内容，包括其 `150.0.7871.323/` 版本目录，会整体落到 `chrome-win/` 下）；旧的 `opt/browser/chrome-win/chrome.exe` 仍是运行时回退探测位置。若投喂的压缩包或目录顶层只有一层包裹目录（如 `Supermium/` 或 `chrome-win/`），脚本会保留其结构并重排到清单要求的注册表路径；若解开后找不到 `chrome.exe`，会在解包结果中递归定位并重排，仍找不到则报错退出。ia32 档还会校验 `chrome.exe` 的 PE 架构必须是 32 位。
+- 布局：浏览器解到补充包的 `opt/browser/chrome-win/`，入口为 `opt/browser/chrome-win/chrome.exe`（Supermium 解出的 `Supermium/` 全部内容，包括其 `150.0.7871.323/` 版本目录，整体落到 `chrome-win/` 下），不再使用带 Playwright 版本号的 `chromium-1091` 目录。运行时通过 `WUNDER_BROWSER_BIN` 和补充包 Python 的 Playwright 适配器指向该可执行文件，桌面版 `browser_*` 工具与普通 `playwright.chromium.launch()` 都会自动使用它。若投喂的压缩包或目录顶层只有一层包裹目录（如 `Supermium/` 或 `chrome-win/`），脚本会保留其结构并重排到 `chrome-win/`；若解开后找不到 `chrome.exe`，会在解包结果中递归定位并重排，仍找不到则报错退出。ia32 档还会校验 `chrome.exe` 的 PE 架构必须是 32 位。
 - 浏览器来源优先级：`-BrowserArchivePath` 显式路径、清单 `browser.archivePath`、仓库中已有的 Supermium 缓存；都找不到时，构建脚本自动下载清单中固定版本的 `supermium_150_32_nonsetup.zip` 并校验 SHA-256，再用 `Expand-Archive` 解包。只有遇到旧式 mini_installer（`.exe`/7z SFX）才需要 7-Zip；没有 7-Zip 时可显式传入已解开的浏览器目录。
 - 投喂方式（二选一）：
   - 命令行参数（优先级更高）：
@@ -233,7 +233,7 @@ wunder-<target>-supplement.json
   - `-BrowserArchivePath` 既接受 `.zip` 压缩包，也接受已解开的浏览器目录；`-SkipBrowser` 可跳过内置浏览器。
 - 获取途径：Supermium 官方 GitHub Releases（`win32ss/supermium`，如 `v150-r4` 的 `supermium_150_32_nonsetup.zip`），解压后的 `Supermium/` 目录或原始 zip 可直接投喂。浏览器二进制是否允许再分发由投喂者自行确认，本仓库不替使用者做合规结论。
 - CI 构建：`.github/workflows/desktop-supplements.yml` 的 build-win7-ia32 已默认投喂 Supermium 150.0.7871.323 win32（win32ss/supermium 发布页 `v150-r4` 的 `supermium_150_32_nonsetup.zip`，pin 死 URL 并强制 SHA256 校验，浏览器 pin 以字面量并入 win7 缓存键，变更即触发重建）；本地默认构建也使用同一份清单 URL/SHA-256 自动准备浏览器。
-- wunder 启动的补充包 Python 会用 `WUNDER_BROWSER_BIN` 补齐 Playwright 的默认 Chromium 路径。Win7 优先使用补充包里的 Supermium 150，Win10/11 没有适配的内置浏览器时依次探测系统 Edge、Chrome。旧版平铺目录同样可用。脚本显式传入的 `executable_path`、`channel` 以及非空 `PLAYWRIGHT_BROWSERS_PATH` 保留原行为。
+- wunder 启动的补充包 Python 会用 `WUNDER_BROWSER_BIN` 补齐 Playwright 的默认 Chromium 路径。Win7 优先使用补充包里的 Supermium 150，Win10/11 没有适配的内置浏览器时依次探测系统 Edge、Chrome。旧版 `chromium-<revision>` 注册表布局仍兼容识别。脚本显式传入的 `executable_path`、`channel` 以及非空 `PLAYWRIGHT_BROWSERS_PATH` 保留原行为。
 
 ## 使用方式
 

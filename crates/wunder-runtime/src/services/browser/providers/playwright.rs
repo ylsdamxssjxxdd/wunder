@@ -41,6 +41,7 @@ const OP_NETWORK: &str = "network";
 const OP_PRESS_KEY: &str = "press";
 const OP_WAIT_FOR: &str = "wait";
 const OP_SCREENSHOT: &str = "screenshot";
+const OP_EVALUATE: &str = "evaluate";
 const OP_BATCH: &str = "batch";
 
 /// Native tool names, in a stable order.
@@ -127,19 +128,20 @@ pub fn playwright_tool_specs() -> Vec<ToolSpec> {
         "c": {"type":"integer","minimum":0,"maximum":20000,"description":"Viewport coordinate in CSS pixels."},
         "w": {"type":"integer","minimum":240,"maximum":3840,"description":"Logical viewport width in CSS pixels."},
         "t": {"type":"integer","minimum":240,"maximum":3840,"description":"Logical viewport height in CSS pixels."},
-        "e": {"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":16,"description":"Workspace files to upload: relative paths, or absolute paths inside the workspace."}
+        "e": {"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":16,"description":"Workspace files to upload: relative paths, or absolute paths inside the workspace."},
+        "j": {"type":"string","minLength":1,"description":"JavaScript expression or arrow function evaluated in the page (action=evaluate), e.g. 'navigator.userAgent' or '() => ({ width: innerWidth })'. The result must be JSON-serializable."}
     });
     vec![ToolSpec {
         name: TOOL_BROWSER.to_string(),
         title: None,
-        description: "Built-in browser automation, already bundled — no install. Usual flow: navigate -> observe_refs -> click/type -> observe_text or screenshot, re-observing after changes. click/hover take one of ref, selector or visible text; type needs text (overwrites); select needs value (an option value or its visible label); press needs key. drag: from_ref+to_ref, or from_x/from_y/to_x/to_y for canvas orbit; scroll scrolls by delta_x/delta_y and also dispatches a wheel event at x/y so canvas pages receive it; console reads the tab's console output and uncaught errors; network lists recent requests (Playwright also records responses and failures); resize sets a logical CSS viewport (width/height are CSS pixels, the same unit as scroll deltas and click coordinates — screenshot images are rasterized at the device pixel ratio and may be scaled, so convert through the reported CSS viewport instead of subtracting scroll deltas from image pixels); file_upload takes workspace files (relative or absolute inside the workspace) and either a ref/selector or a pending file chooser; dialog answers an alert/confirm/prompt (prompt_text fills prompt): a page dialog blocks the renderer, so a click that opens one cannot wait for a second call — with no dialog open, dialog ARMS the answer for the next one (accept=true/false), and a dialog opened by an action without an armed answer is dismissed and reported in that action's result; arm first, then repeat the action to accept it. timeout_ms defaults to 5s; wait needs wait_ms or a selector/text/url/load_state condition. navigate takes an absolute url, or path (workspace-relative or workspace-absolute) to preview a file through the internal wunder.preview origin with no server; a relative path passed as url is opened as a preview when that file exists, otherwise it errors with the url/path split. tabs_* manage tabs; target_id picks one. screenshot attaches a PNG plus a frame summary (blank/colors/luma). Observations default to 12000 chars.".to_string(),
+        description: "Built-in browser automation, already bundled — no install. Usual flow: navigate -> observe_refs -> click/type -> observe_text or screenshot, re-observing after changes. click/hover take one of ref, selector or visible text; type needs text (overwrites); select needs value (an option value or its visible label); press needs key. drag: from_ref+to_ref, or from_x/from_y/to_x/to_y for canvas orbit; scroll scrolls by delta_x/delta_y and also dispatches a wheel event at x/y so canvas pages receive it; console reads the tab's console output and uncaught errors; network lists recent requests (Playwright also records responses and failures); evaluate runs JavaScript in the page and returns the JSON-serializable result (e.g. read navigator.userAgent, computed styles, feature support or page state in one call instead of writing it into the DOM); resize sets a logical CSS viewport (width/height are CSS pixels, the same unit as scroll deltas and click coordinates — screenshot images are rasterized at the device pixel ratio and may be scaled, so convert through the reported CSS viewport instead of subtracting scroll deltas from image pixels); file_upload takes workspace files (relative or absolute inside the workspace) and either a ref/selector or a pending file chooser; dialog answers an alert/confirm/prompt (prompt_text fills prompt): a page dialog blocks the renderer, so a click that opens one cannot wait for a second call — with no dialog open, dialog ARMS the answer for the next one (accept=true/false), and a dialog opened by an action without an armed answer is dismissed and reported in that action's result; arm first, then repeat the action to accept it. timeout_ms defaults to 5s; wait needs wait_ms or a selector/text/url/load_state condition. navigate takes an absolute url, or path (workspace-relative or workspace-absolute) to preview a file through the internal wunder.preview origin with no server; a relative path passed as url is opened as a preview when that file exists, otherwise it errors with the url/path split. tabs_* manage tabs; target_id picks one. screenshot attaches a PNG plus a frame summary (blank/colors/luma). Observations default to 12000 chars.".to_string(),
         input_schema: json!({
             "type":"object",
             "$defs": defs,
             "properties": {
                 "action": {
                     "type":"string",
-                    "enum":["navigate","back","tabs_list","tabs_new","tabs_select","tabs_close","observe_refs","observe_text","screenshot","click","type","hover","select","drag","scroll","press","wait","console","resize","file_upload","dialog","network"],
+                    "enum":["navigate","back","tabs_list","tabs_new","tabs_select","tabs_close","observe_refs","observe_text","screenshot","click","type","hover","select","drag","scroll","press","wait","console","resize","file_upload","dialog","network","evaluate"],
                     "description":"One browser action per call; tabs_* actions manage tabs, observe_*/console/network read the page, resize/file_upload/dialog control browser state, the rest interact with it."
                 },
                 "url": reference("u"),
@@ -178,7 +180,8 @@ pub fn playwright_tool_specs() -> Vec<ToolSpec> {
                 "height": reference("t"),
                 "files": reference("e"),
                 "accept": reference("f"),
-                "prompt_text": reference("x")
+                "prompt_text": reference("x"),
+                "script": reference("j")
             },
             "required": ["action"],
             "additionalProperties": false
@@ -229,6 +232,7 @@ async fn dispatch(context: &ToolContext<'_>, tool: &str, args: &Value) -> Result
         "file_upload" => dispatch_operation(context, OP_FILE_UPLOAD, args).await,
         "dialog" => dispatch_operation(context, OP_DIALOG, args).await,
         "network" => dispatch_operation(context, OP_NETWORK, args).await,
+        "evaluate" => dispatch_operation(context, OP_EVALUATE, args).await,
         "press" => dispatch_operation(context, OP_PRESS_KEY, args).await,
         "wait" => dispatch_operation(context, OP_WAIT_FOR, args).await,
         "batch" => dispatch_operation(context, OP_BATCH, args).await,
@@ -591,6 +595,31 @@ async fn dispatch_operation(
                 .to_string();
             Ok(ProviderOutcome::text(text).with_structured(data))
         }
+        OP_EVALUATE => {
+            let script = required_str(args, "script")?;
+            let request = json!({"kind": "evaluate", "script": script});
+            let mut data = service
+                .execute(&scope, "act", &act_args(request, target.as_deref()))
+                .await?;
+            // Keep the model-facing payload bounded even if the page returns a
+            // huge object; the expression should return only what it needs.
+            let mut summary = data
+                .get("result")
+                .and_then(|value| serde_json::to_string(value).ok())
+                .unwrap_or_else(|| "null".to_string());
+            const MAX_EVALUATE_CHARS: usize = 12_000;
+            if summary.chars().count() > MAX_EVALUATE_CHARS {
+                let mut truncated: String = summary.chars().take(MAX_EVALUATE_CHARS).collect();
+                truncated.push_str("…(truncated)");
+                if let Some(object) = data.as_object_mut() {
+                    object.insert("result".to_string(), json!(truncated));
+                    object.insert("result_truncated".to_string(), json!(true));
+                }
+                summary = truncated;
+            }
+            Ok(ProviderOutcome::text(format!("Evaluated JavaScript: {summary}"))
+                .with_structured(data))
+        }
         OP_BATCH => {
             let steps = args
                 .get("steps")
@@ -807,7 +836,7 @@ mod tests {
         let actions = schema["properties"]["action"]["enum"]
             .as_array()
             .expect("action enum");
-        assert_eq!(actions.len(), 22);
+        assert_eq!(actions.len(), 23);
         assert!(actions.iter().any(|action| action == "navigate"));
         assert!(actions.iter().any(|action| action == "scroll"));
         assert!(actions.iter().any(|action| action == "console"));
@@ -815,6 +844,7 @@ mod tests {
         assert!(actions.iter().any(|action| action == "file_upload"));
         assert!(actions.iter().any(|action| action == "dialog"));
         assert!(actions.iter().any(|action| action == "network"));
+        assert!(actions.iter().any(|action| action == "evaluate"));
         assert!(!actions.iter().any(|action| action == "batch"));
         assert_eq!(
             schema["properties"]["target_id"]["$ref"],

@@ -1300,7 +1300,9 @@ impl Orchestrator {
             }
         }
         let mut early_tool_callback = early_tool_callback;
-        let mut early_action_executed = false;
+        // 提前动作在回调的 future 里执行，闭包按值捕获会把这面旗标写进副本，
+        // 重试判断永远读到 false；共享一个原子旗标才能让外层看见。
+        let early_action_executed = Arc::new(AtomicBool::new(false));
         let mut attempt = 0u32;
         let mut last_err: anyhow::Error;
         let call_started_at = Instant::now();
@@ -1350,6 +1352,7 @@ impl Orchestrator {
                 };
                 let fut = async {
                     if let Some(callback) = early_tool_callback.as_deref_mut() {
+                        let action_executed = Arc::clone(&early_action_executed);
                         client
                             .stream_complete_with_callback_with_tools_and_actions(
                                 &chat_messages.messages,
@@ -1357,10 +1360,11 @@ impl Orchestrator {
                                 on_delta,
                                 |payload| {
                                     let future = callback(payload);
+                                    let action_executed = Arc::clone(&action_executed);
                                     async move {
                                         let result = future.await;
                                         if result.is_ok() {
-                                            early_action_executed = true;
+                                            action_executed.store(true, AtomicOrdering::Relaxed);
                                         }
                                         result
                                     }
@@ -1563,7 +1567,8 @@ impl Orchestrator {
                     }
                     let failure_kind = classify_llm_error(&err);
                     let max_attempts = resolve_llm_max_attempts(failure_kind);
-                    let should_retry = !early_action_executed && attempt < max_attempts;
+                    let should_retry = !early_action_executed.load(AtomicOrdering::Relaxed)
+                        && attempt < max_attempts;
                     let retry_delay = resolve_llm_retry_delay(attempt, failure_kind);
                     let http_status = err.chain().find_map(|source| {
                         source

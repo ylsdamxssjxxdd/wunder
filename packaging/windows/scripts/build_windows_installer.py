@@ -20,7 +20,7 @@ TASK_NAMES = {"7zip": "sevenzip"}
 COMPONENT_ENTRIES = {
     "python": "python.exe", "node": "node.exe", "git": "cmd/git.exe",
     "bash": "bin/bash.exe", "rg": "rg.exe", "ffmpeg": "bin/ffmpeg.exe",
-    "7zip": "7z.exe", "powershell": "pwsh.exe", "browser": "chromium-1091/chrome-win/chrome.exe",
+    "7zip": "7z.exe", "powershell": "pwsh.exe", "browser": "chrome-win/chrome.exe",
 }
 ARCH_SETTINGS = {
     "win7-x86": {

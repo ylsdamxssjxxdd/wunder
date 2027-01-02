@@ -47,7 +47,7 @@ jobs:
           # 便携 PowerShell 7 pin：7.1.7 是最后一个能在 Win7 上启动的 pwsh（7.2 起需要 .NET 6 / Win8.1+），
           # 同时是最后一个提供自包含 win-x86 zip 的版本；清单里的 SHA256 变更即触发重建。
           pwsh_pin='powershell-7.1.7-win-x86.zip-sha256-D10F8EE270E94ABD45892DC56765EA5FA6BF84A2D8E5B37EC40B78D195A8F65F'
-          echo "win7_key=wunder-supplement-win7-ia32-v6-${win7_hash}-${browser_pin}-${pwsh_pin}" >> "$GITHUB_OUTPUT"
+          echo "win7_key=wunder-supplement-win7-ia32-v7-${win7_hash}-${browser_pin}-${pwsh_pin}" >> "$GITHUB_OUTPUT"
           # Win10 包的输入全部由清单与 requirements 固定；Playwright 只保留驱动，
           # 不再下载浏览器，清单一变更即触发重建。
           win10_hash="${{ hashFiles('packaging/windows/scripts/build_windows_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win10-supplement-manifest.json', 'packaging/python/requirements-win10-common.txt', 'config/matplotlibrc') }}"
@@ -189,17 +189,17 @@ jobs:
           if ("$sevenZipVersion" -notmatch '7-Zip') { throw "7z smoke reported '$sevenZipVersion'" }
           Write-Host "portable 7-Zip smoke ok: $sevenZipVersion"
           # 内置浏览器门禁：清单声明 bundled、Supermium 版本正确、chrome.exe 位于
-          # Playwright 1.40 的注册表布局且是 32 位 PE。
+          # 平铺的 opt/browser/chrome-win 且是 32 位 PE。
           if ($meta.browser.bundled -ne $true) { throw 'supplement metadata says the browser is not bundled' }
           if ($meta.browser.version -ne '150.0.7871.323') { throw "unexpected bundled browser version: $($meta.browser.version)" }
-          if ($meta.browser.expectedExe -ne 'opt/browser/chromium-1091/chrome-win/chrome.exe') { throw "unexpected browser path: $($meta.browser.expectedExe)" }
-          $browserExe = Join-Path $work 'opt\browser\chromium-1091\chrome-win\chrome.exe'
-          if (-not (Test-Path -LiteralPath $browserExe -PathType Leaf)) { throw 'opt/browser/chromium-1091/chrome-win/chrome.exe missing from the pack' }
+          if ($meta.browser.expectedExe -ne 'opt/browser/chrome-win/chrome.exe') { throw "unexpected browser path: $($meta.browser.expectedExe)" }
+          $browserExe = Join-Path $work 'opt\browser\chrome-win\chrome.exe'
+          if (-not (Test-Path -LiteralPath $browserExe -PathType Leaf)) { throw 'opt/browser/chrome-win/chrome.exe missing from the pack' }
           $browserBytes = [IO.File]::ReadAllBytes($browserExe)
           $browserPe = [BitConverter]::ToInt32($browserBytes, 0x3c)
           $browserMachine = [BitConverter]::ToUInt16($browserBytes, $browserPe + 4)
           if ($browserMachine -ne 0x014c) { throw ('chrome.exe is not an i386 PE (machine=0x{0:x4})' -f $browserMachine) }
-          Write-Host 'bundled Supermium 150 smoke ok: i386 PE in Playwright registry layout'
+          Write-Host 'bundled Supermium 150 smoke ok: i386 PE in opt/browser/chrome-win'
       - uses: actions/upload-artifact@v4
         with:
           name: supplement-win7-ia32

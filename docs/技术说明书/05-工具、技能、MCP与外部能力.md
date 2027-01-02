@@ -259,7 +259,7 @@ wunder 不再默认暴露 MCP。管理员在管理端「系统 → 同步接口�
 | 能力 | 边界 | 出处 |
 | --- | --- | --- |
 | 命令会话 | `services/tools/command_sessions/`（broker / tracker / terminal_pty / desktop）；winpty 库定位 `desktop.rs:59`；**win7 下 GBK 解码** `:1231` | 长驻会话与一次性 `执行命令` 是两套通道 |
-| 浏览器 | 域名白名单 + 私网与 `file://` 阻断 | `services/browser/` |
+| 浏览器 | 域名白名单 + 私网阻断；本地 `file://` 默认放开，可配置 `deny_file_scheme: true` 收紧 | `services/browser/` |
 | 桌面工具 | 需 desktop 模式 + 显式开关；vision 不可用时整类过滤 | `capabilities.rs` |
 | 文件工具 | 路径围栏 `is_within_root`（`wunder-core/src/path_utils.rs:47-53`） | 被工具层广泛调用（`file_tool.rs:1436`、`edit_tool.rs:203`） |
 | 云端执行 | 读/写/执行类工具一律在沙盒内执行，无沙盒端点直接失败、**不回落宿主** | `crates/wunder-runtime/src/sandbox/` |

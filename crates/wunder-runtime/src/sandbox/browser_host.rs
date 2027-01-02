@@ -66,7 +66,7 @@ impl Default for BridgeSpec {
             executable_path: None,
             attach_endpoint: None,
             allow_private_network: false,
-            deny_file_scheme: true,
+            deny_file_scheme: false,
             hostname_allowlist: Vec::new(),
             launch_args: Vec::new(),
         }
@@ -492,7 +492,7 @@ mod tests {
         let spec = BridgeSpec::default();
         assert!(spec.headless);
         assert_eq!(spec.mode, "launch");
-        assert!(spec.deny_file_scheme);
+        assert!(!spec.deny_file_scheme);
         assert!(!spec.allow_private_network);
         assert!(spec.idle_timeout_secs > 0);
     }

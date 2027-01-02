@@ -2114,7 +2114,7 @@ fn default_browser_max_download_bytes() -> usize {
 }
 
 fn default_browser_deny_file_scheme() -> bool {
-    true
+    false
 }
 
 fn default_browser_docker_use_no_sandbox() -> bool {

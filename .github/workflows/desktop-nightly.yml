@@ -204,7 +204,7 @@ jobs:
               throw "supplement ripgrep is $($meta.rg.version), expected $rgPin; rebuild the Desktop Supplements release"
             }
             # 内置浏览器门禁：Win7 包内置 Supermium，版本与路径必须与清单一致，
-            # 且 chrome.exe 位于 Playwright 1.40 的注册表布局中。
+            # 且 chrome.exe 位于平铺的 opt/browser/chrome-win 下。
             $browserPin = $win7Manifest.browser.version
             if ($meta.browser.bundled -ne $true) {
               throw 'supplement does not bundle the Win7 browser; rebuild the Desktop Supplements release'
@@ -212,10 +212,10 @@ jobs:
             if ($meta.browser.version -ne $browserPin) {
               throw "supplement browser is $($meta.browser.version), expected $browserPin; rebuild the Desktop Supplements release"
             }
-            $browserEntry = $zip.GetEntry('opt/browser/chromium-1091/chrome-win/chrome.exe')
-            if (-not $browserEntry) { $browserEntry = $zip.GetEntry('opt\browser\chromium-1091\chrome-win\chrome.exe') }
+            $browserEntry = $zip.GetEntry('opt/browser/chrome-win/chrome.exe')
+            if (-not $browserEntry) { $browserEntry = $zip.GetEntry('opt\browser\chrome-win\chrome.exe') }
             if (-not $browserEntry) {
-              throw 'supplement does not contain opt/browser/chromium-1091/chrome-win/chrome.exe; rebuild the Desktop Supplements release'
+              throw 'supplement does not contain opt/browser/chrome-win/chrome.exe; rebuild the Desktop Supplements release'
             }
             # 便携 PowerShell 7 是命令工具的默认 shell，版本必须与清单一致：
             # 换了版本就意味着目标机上的语法能力变了，工具下发的提示也要跟着改。

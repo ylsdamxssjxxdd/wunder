@@ -46,6 +46,11 @@ pub fn apply_local_tool_defaults(config: &mut Config) {
     // Browser tools are auto-registered from the active provider's native
     // surface, so the switch is the only thing that has to agree between forms.
     config.tools.browser.enabled = true;
+    // Local forms are single-user trusts: give the model JavaScript evaluation
+    // by default, and force file:// navigation open even if an older persisted
+    // wunder.yaml still carries deny_file_scheme: true.
+    config.browser.security.allow_evaluate = true;
+    config.browser.security.deny_file_scheme = false;
 }
 
 fn ensure_builtin_tool(enabled: &mut Vec<String>, required: &str) {
@@ -94,6 +99,8 @@ mod tests {
             .enabled
             .iter()
             .any(|name| name == "计划面板"));
+        assert!(config.browser.security.allow_evaluate);
+        assert!(!config.browser.security.deny_file_scheme);
     }
 
     #[test]

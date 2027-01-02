@@ -307,7 +307,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 | `opt/rg` | Windows 7: 14.1.0; Windows 10+: 16.0.0; Linux: 14.1.1 | Content search and CLI search |
 | `opt/ffmpeg` | Windows 7 and Linux: static 4.4.1 (no `ffprobe`); Windows 10+: static 6.1.1 (includes `ffprobe`) | Frame/audio extraction and transcoding |
 | `opt/7zip` | Windows 7 and Linux: 25.01; Windows 10+: 26.06 | Archive creation and extraction, including `.7z` / `.rar` |
-| `opt/browser` | Windows 7: bundled Supermium 150 (Chromium 150); Windows 10+: system Edge/Chrome; Linux amd64: Chrome for Testing 130, arm64: Chromium 130 | Offline browser kernel; stored in Playwright registry layout and pointed to by `PLAYWRIGHT_BROWSERS_PATH` |
+| `opt/browser` | Windows 7: bundled Supermium 150 (Chromium 150) in a flat `chrome-win/` tree; Windows 10+: system Edge/Chrome; Linux amd64: Chrome for Testing 130, arm64: Chromium 130 (Playwright registry layout) | Offline browser kernel; Windows 7 points to it via `WUNDER_BROWSER_BIN`, Linux via `PLAYWRIGHT_BROWSERS_PATH` |
 | `opt/powershell` | Windows 7: PowerShell 7.1.7; Windows 10+: 7.7.0 | Default shell for Windows command execution |
 
 ## Changing paths and importing a supplement
@@ -2048,7 +2048,7 @@ The browser is bundled with the application and needs no extra install. The mode
 
 ## When it is available
 
-Both the browser tool and the browser runtime switches must be enabled. wunder Desktop and wunder CLI bundle the runtime; wunder Android uses the system WebView; wunder Server and wunder Cloud are configured by an administrator. Once enabled, browser capability appears automatically without adding it to a built-in tool allowlist. Only `http://` and `https://` are allowed; `file://` and private-network addresses are blocked by default.
+Both the browser tool and the browser runtime switches must be enabled. wunder Desktop and wunder CLI bundle the runtime; wunder Android uses the system WebView; wunder Server and wunder Cloud are configured by an administrator. Once enabled, browser capability appears automatically without adding it to a built-in tool allowlist. Local `file://` files (including paths outside the workspace) are allowed by default, while private-network addresses remain blocked; set `browser.security.deny_file_scheme: true` to restrict navigation to `http://` and `https://` only.
 
 ## Typical requests
 
@@ -2111,7 +2111,7 @@ Every action is strictly validated; cross-action fields are rejected with a hint
 ## Limits and platform differences
 
 - Observations default to 12000 characters and allow up to 40000 per request; batches allow 10 steps; one upload takes up to 16 files; screenshots for model viewing are capped at 1280 by 2000 and reject files over 8 MiB.
-- Browser sessions, tabs, download sizes and timeouts are bounded by runtime configuration; only http/https is allowed, and private networks and `file://` are blocked by default.
+- Browser sessions, tabs, download sizes and timeouts are bounded by runtime configuration; local `file://` files are allowed by default and private networks are blocked by default.
 - wunder Android uses system WebView: `network` has no response status or body, while `console` and `file_upload` match desktop/cloud semantics; dialog timing differs from Playwright. wunder Desktop and wunder Cloud use the bundled Playwright provider for full capability.
 
 ## When something goes wrong

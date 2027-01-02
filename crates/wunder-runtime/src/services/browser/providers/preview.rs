@@ -250,6 +250,23 @@ pub(crate) fn preview_path_for_navigate(root: &Path, args: &Value) -> Result<Opt
     if let Some(relative) = preview_path_from_preview_url(root, &url)? {
         return Ok(Some(relative));
     }
+    // A file:/// URL pointing into the workspace is previewed through the
+    // workspace origin so relative resources still load. Anything outside the
+    // workspace is left untouched for normalize_url / Chromium to open directly
+    // (local forms allow file://; server deployments can still deny it).
+    if let Ok(parsed) = Url::parse(&url) {
+        if parsed.scheme().eq_ignore_ascii_case("file") {
+            if let Ok(file_path) = parsed.to_file_path() {
+                let text = file_path.to_string_lossy();
+                if let Ok(relative) =
+                    workspace_relative_text(root, &text, WorkspacePathRole::Preview)
+                {
+                    return Ok(Some(relative));
+                }
+            }
+            return Ok(None);
+        }
+    }
     if !has_url_scheme(&url) {
         return preview_path_from_schemeless_url(root, &url).map(Some);
     }
@@ -586,5 +603,27 @@ mod tests {
         let error = preview_path_for_navigate(root.path(), &args)
             .expect_err("missing file must not become a URL");
         assert!(error.to_string().contains("path="), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_url_inside_workspace_is_previewed_and_outside_is_left_alone() {
+        let root = workspace();
+        let file = write_file(root.path(), "pages/probe.html", "<h1>ok</h1>");
+        let url = Url::from_file_path(&file).expect("file url").to_string();
+        assert_eq!(
+            preview_path_for_navigate(root.path(), &json!({"url": url}))
+                .expect("preview path")
+                .as_deref(),
+            Some("pages/probe.html")
+        );
+        let other = workspace();
+        let outside = write_file(other.path(), "outside.html", "no");
+        let outside_url = Url::from_file_path(&outside).expect("file url").to_string();
+        assert_eq!(
+            preview_path_for_navigate(root.path(), &json!({"url": outside_url}))
+                .expect("outside file:// passes through"),
+            None
+        );
     }
 }

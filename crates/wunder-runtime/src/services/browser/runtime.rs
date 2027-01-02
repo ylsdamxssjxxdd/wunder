@@ -643,14 +643,17 @@ impl BrowserControlService {
     fn normalize_url(&self, input: &str) -> Result<String> {
         let parsed = Url::parse(input).map_err(|err| anyhow!("Invalid URL: {err}"))?;
         if parsed.scheme().eq_ignore_ascii_case("file") && self.config.deny_file_scheme {
-            return Err(anyhow!("file:// URLs are disabled for browser navigation"));
+            return Err(anyhow!(
+                "file:// URLs are disabled for browser navigation. To preview a workspace HTML file, call action=navigate with path='<workspace path>' instead of url."
+            ));
         }
         match parsed.scheme() {
             "http" | "https" => {}
             "file" => {}
+            "about" if input.trim().eq_ignore_ascii_case("about:blank") => {}
             _ => {
                 return Err(anyhow!(
-                    "Only http/https URLs are supported for browser navigation"
+                    "Only http/https URLs (and about:blank) are supported for browser navigation. To open a workspace file, call action=navigate with path='<workspace path>' instead of url."
                 ));
             }
         }
@@ -1448,5 +1451,24 @@ mod tests {
             checked.push(action);
         }
         assert_eq!(checked.len(), 7);
+    }
+
+    #[test]
+    fn normalize_url_allows_file_and_about_blank_and_hints_workspace_path() {
+        let service = BrowserControlService::new(effective_browser_config(&Config::default()));
+        assert_eq!(service.normalize_url("about:blank").expect("about:blank"), "about:blank");
+        assert_eq!(
+            service.normalize_url("file:///tmp/probe.html").expect("file://"),
+            "file:///tmp/probe.html"
+        );
+        let scheme_err = service.normalize_url("data:text/html,hello").unwrap_err().to_string();
+        assert!(scheme_err.contains("about:blank"), "{scheme_err}");
+        assert!(scheme_err.contains("path="), "{scheme_err}");
+        // Explicit opt-in to deny_file_scheme still rejects file:// with a hint.
+        let mut cfg = effective_browser_config(&Config::default());
+        cfg.deny_file_scheme = true;
+        let strict = BrowserControlService::new(cfg);
+        let file_err = strict.normalize_url("file:///tmp/probe.html").unwrap_err().to_string();
+        assert!(file_err.contains("path="), "{file_err}");
     }
 }

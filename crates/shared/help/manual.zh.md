@@ -307,7 +307,7 @@ wunder 桌面版是本地 AI 工作台，个人用户的默认入口。装在自
 | `opt/rg` | Windows 7 为 14.1.0；Windows 10+ 为 16.0.0；Linux 为 14.1.1 | 搜索内容与命令行检索 |
 | `opt/ffmpeg` | Windows 7 与 Linux 为静态 4.4.1（不含 `ffprobe`）；Windows 10+ 为静态 6.1.1（含 `ffprobe`） | 抽帧、抽音轨、转码 |
 | `opt/7zip` | Windows 7 与 Linux 为 25.01；Windows 10+ 为 26.06 | 压缩包打包与解压，含 `.7z` / `.rar` |
-| `opt/browser` | Windows 7 内置 Supermium 150（Chromium 150）；Windows 10+ 使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 130，arm64 为 Chromium 130 | 浏览器工具的离线内核；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向 |
+| `opt/browser` | Windows 7 内置 Supermium 150（Chromium 150，平铺在 `chrome-win/`）；Windows 10+ 使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 130，arm64 为 Chromium 130（Playwright 注册表布局） | 浏览器工具的离线内核；Windows 7 由 `WUNDER_BROWSER_BIN` 指向，Linux 由 `PLAYWRIGHT_BROWSERS_PATH` 指向 |
 | `opt/powershell` | Windows 7 为 PowerShell 7.1.7；Windows 10+ 为 7.7.0 | Windows 命令执行的默认 shell |
 
 ## 更改路径与导入补充包
@@ -2064,7 +2064,7 @@ max_context = 128000
 
 ## 启用条件
 
-需要同时打开浏览器工具和浏览器运行时两个开关。桌面版与命令行自带浏览器运行时；安卓版使用系统 WebView；服务端与云端版由管理员配置。启用后浏览器能力会自动出现，不需要再加入内置工具白名单。只允许访问 `http://` 和 `https://`，`file://` 和内网地址默认被拦截。
+需要同时打开浏览器工具和浏览器运行时两个开关。桌面版与命令行自带浏览器运行时；安卓版使用系统 WebView；服务端与云端版由管理员配置。启用后浏览器能力会自动出现，不需要再加入内置工具白名单。默认允许访问本地 `file://` 文件（含工作区之外的路径），内网地址默认仍被拦截；如需只放行 `http://` 和 `https://`，可将 `browser.security.deny_file_scheme` 设为 `true`。
 
 ## 典型请求
 
@@ -2127,7 +2127,7 @@ max_context = 128000
 ## 限额与平台差异
 
 - 观察文本默认 12000 字，单次最多请求 40000 字；批处理最多 10 步；一次文件上传最多 16 个文件；截图给模型查看的长边不超过 1280、高度不超过 2000，文件超过 8 MiB 拒绝。
-- 浏览器会话数、标签页数、下载大小和超时由运行时配置限制；只允许 http/https，内网和 `file://` 默认拦截。
+- 浏览器会话数、标签页数、下载大小和超时由运行时配置限制；本地 `file://` 默认放开，内网地址默认拦截。
 - 安卓版使用系统 WebView，`network` 没有响应状态与响应体，`console`、`file_upload` 与桌面/云端语义一致；弹窗处理时机与 Playwright 不同。桌面版与云端版由内置 Playwright 提供完整能力。
 
 ## 出错时

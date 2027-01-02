@@ -223,7 +223,7 @@ browser:
   security:
     allow_private_network: true
     hostname_allowlist: []
-    allow_evaluate: false # Advanced JavaScript evaluation requires explicit opt-in.
+    allow_evaluate: false # Server/cloud opt-in; local desktop/CLI forms enable JavaScript evaluation automatically.
 
 cron: # 定时任务配置
   enabled: true

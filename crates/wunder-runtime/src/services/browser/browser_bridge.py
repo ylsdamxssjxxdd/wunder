@@ -44,9 +44,9 @@ from urllib.parse import quote, unquote, urlparse
 # x64 driver node with a 32-bit Node 16 build; Node 16 otherwise refuses to
 # start on Windows 7 unless this platform gate is skipped.
 os.environ.setdefault("NODE_SKIP_PLATFORM_CHECK", "1")
-# The Win7 pack registers 32-bit Supermium under the Playwright revision
-# directory. Playwright applies a host-dependency gate on x64 Windows that
-# would otherwise reject the Win7 browser before launch.
+# The Win7 pack ships 32-bit Supermium under opt/browser/chrome-win.
+# Playwright applies a host-dependency gate on x64 Windows that would
+# otherwise reject the Win7 browser before launch.
 if sys.platform == "win32":
     os.environ.setdefault("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS", "1")
 
@@ -555,8 +555,8 @@ READABLE_JS = """(opts) => {
 
 
 # 工作区预览域名。页面资源由 bridge 自己从工作区读出并直接喂给浏览器
-# （context.route），既不发网络请求也不占用端口，所以 file:// 被禁用、容器里
-# 端口被别人占用时，仍然可以预览交付的 HTML。
+# （context.route），既不发网络请求也不占用端口，所以即使禁止 file:// 或
+# 容器里端口被占用，仍然可以预览交付的 HTML。
 # 路由必须挂在 context 上：page.route 只覆盖装它的那个标签页，之后新建的标签页
 # 会退回真实 DNS 解析，对不存在的域名报 ERR_NAME_NOT_RESOLVED。
 PREVIEW_HOST = "wunder.preview"
@@ -1050,7 +1050,7 @@ class BridgeSession:
         mark = time.monotonic()
         self.pw = sync_playwright().start()
         self.startup_ms["driver_ms"] = _elapsed_ms(mark)
-        launch_args = with_software_gpu_defaults(
+        self._launch_args = with_software_gpu_defaults(
             [item for item in args.launch_arg if item], args.headless
         )
         # Launch strategy mirrors deepseek-harness `browser-use`: either launch a
@@ -1069,27 +1069,59 @@ class BridgeSession:
         self.channel = channel
         self.executable_path = executable_path
         self.attach_endpoint = attach_endpoint
-        self._attached = self.mode == "attach" and bool(attach_endpoint)
+        self._attach_mode = self.mode == "attach" and bool(attach_endpoint)
+        self._attached = self._attach_mode
+        self._owns_context = True
+        self.browser = None
+        self.context = None
+        self.startup_ms["launch_ms"] = 0
+        # 当前正在执行的命令动作与起始时刻；用于识别「命令间隙冒出来的遗留弹框」。
+        self.current_action = ""
+        self.command_started_at = 0.0
+        # 工作区预览目录在重启后保留，重新绑定路由继续生效。
+        self.preview_root = None
+        self.preview_route_installed = False
+        self._context_closed = False
+        self.target_counter = 0
+        self.active_target_id = None
+        self.pages = OrderedDict()
+        self.pages_by_key = {}
+        self.refs = {}
+        self.page_generations = {}
+        self.page_identities = {}
+        self.page_states = {}
+        self.console_logs = {}
+        self.network_logs = {}
+        self.dialogs = {}
+        self.file_choosers = {}
+        self.dialog_answers = {}
+        self.dialog_events = {}
+        self._start_browser()
+        self._bind_pages()
+        self.startup_ms["total_ms"] = _elapsed_ms(started)
+
+    def _start_browser(self):
+        """Launch or attach the browser and create the owned context."""
         mark = time.monotonic()
-        if self._attached:
-            self.browser = self.pw.chromium.connect_over_cdp(attach_endpoint)
+        if self._attach_mode:
+            self.browser = self.pw.chromium.connect_over_cdp(self.attach_endpoint)
             if self.browser.contexts:
                 # Reuse the caller's browsing context: keeps tabs and session.
                 self.context = self.browser.contexts[0]
                 self._owns_context = False
             else:
-                self.context = self._new_context(args)
+                self.context = self._new_context(self.args)
                 self._owns_context = True
         elif self.mode == "cdp":
-            if not executable_path:
+            if not self.executable_path:
                 raise RuntimeError(
                     "cdp mode requires --executable-path pointing at a local browser executable"
                 )
-            self.browser = self._launch_via_cdp(args, launch_args)
+            self.browser = self._launch_via_cdp(self.args, self._launch_args)
             try:
                 # A fresh context keeps the UA override and viewport identical
                 # to the managed launch path; the spawned default tab is unused.
-                self.context = self._new_context(args)
+                self.context = self._new_context(self.args)
             except Exception:
                 self._stop_spawned_browser()
                 raise
@@ -1099,18 +1131,20 @@ class BridgeSession:
             self._attached = True
         else:
             launch_kwargs = {
-                "headless": args.headless,
-                "args": launch_args or None,
+                "headless": self.args.headless,
+                "args": self._launch_args or None,
             }
-            if channel:
-                launch_kwargs["channel"] = channel
-            if executable_path:
-                launch_kwargs["executable_path"] = executable_path
+            if self.channel:
+                launch_kwargs["channel"] = self.channel
+            if self.executable_path:
+                launch_kwargs["executable_path"] = self.executable_path
             self.browser = self.pw.chromium.launch(**launch_kwargs)
-            self.context = self._new_context(args)
+            self.context = self._new_context(self.args)
             self._owns_context = True
         self.startup_ms["launch_ms"] = _elapsed_ms(mark)
-        self.startup_ms["total_ms"] = _elapsed_ms(started)
+
+    def _bind_pages(self):
+        """Create per-tab state for a freshly launched browser context."""
         self.pages = OrderedDict()
         self.pages_by_key = {}
         self.refs = {}
@@ -1128,30 +1162,56 @@ class BridgeSession:
         # 所以「事后补答」只会把整条命令拖到超时。
         self.dialog_answers = {}
         self.dialog_events = {}
-        # 当前正在执行的命令动作与起始时刻；用于识别「命令间隙冒出来的遗留弹框」。
-        self.current_action = ""
-        self.command_started_at = 0.0
-        self.preview_root = None
-        self.preview_route_installed = False
-        # Cursor signatures bind a window to this one bridge process.  They are
-        # deliberately not persisted: a restarted browser cannot promise the
-        # same DOM, so callers must observe the page again.
-        self._page_cursor_secret = os.urandom(32)
-        self.target_counter = 0
         self.active_target_id = None
+        self._context_closed = False
+        # Cursor signatures bind a window to this one browser process. A
+        # restarted browser cannot promise the same DOM, so callers must
+        # observe the page again.
+        self._page_cursor_secret = os.urandom(32)
+        self.preview_route_installed = False
         try:
-            if policy.restrictive:
+            self.context.on("close", lambda *_: setattr(self, "_context_closed", True))
+        except Exception:
+            pass
+        try:
+            if self.policy.restrictive:
                 # Interception costs a round trip per request, so it is only
                 # installed when the policy can actually refuse something.
                 self.context.route("**/*", self._handle_route)
         except Exception:
             pass
+        if self.preview_root:
+            self._install_preview(None, self.preview_root)
         for page in list(self.context.pages):
             self._register(page)
         if not self.pages:
             self._new_page()
         else:
             self.active_target_id = next(iter(self.pages))
+
+    def _browser_is_alive(self):
+        try:
+            browser = getattr(self, "browser", None)
+            if browser is None or not browser.is_connected():
+                return False
+            return not getattr(self, "_context_closed", False)
+        except Exception:
+            return False
+
+    def _restart_browser(self):
+        """Relaunch the browser after it exited or its context closed."""
+        old_browser = getattr(self, "browser", None)
+        if old_browser is not None and not getattr(self, "_attached", False):
+            try:
+                old_browser.close()
+            except Exception:
+                pass
+        try:
+            self._stop_spawned_browser()
+        except Exception:
+            pass
+        self._start_browser()
+        self._bind_pages()
 
     def _new_context(self, args):
         options = {
@@ -1553,10 +1613,10 @@ class BridgeSession:
     def _install_preview(self, page, root):
         """Serve the workspace over `http://wunder.preview/` for every tab.
 
-        Self-contained HTML still needs an origin to run in: file:// is refused
-        in sandboxed runtimes and a hand-started HTTP server collides with other
-        workspaces in a shared container. Fulfilling the request from the
-        workspace keeps preview deterministic and port-free.
+        Self-contained HTML still needs an origin to run in: a hand-started
+        HTTP server collides with other workspaces in a shared container, and
+        file:// lacks a stable origin for relative resources. Fulfilling the
+        request from the workspace keeps preview deterministic and port-free.
 
         The route is installed on the context, not on one page: a page-scoped
         route only covers the tab that installed it, so a tab opened later
@@ -1578,7 +1638,8 @@ class BridgeSession:
             # route so the current tab still previews, and retry the
             # context-level install on the next call.
             try:
-                page.route("http://%s/**" % PREVIEW_HOST, handler)
+                if page is not None:
+                    page.route("http://%s/**" % PREVIEW_HOST, handler)
             except Exception:
                 pass
 
@@ -1602,6 +1663,10 @@ class BridgeSession:
         try:
             live = list(self.context.pages)
         except Exception:
+            # A dead browser must surface as an error so handle() can relaunch
+            # it instead of reporting an empty tab list.
+            if not self._browser_is_alive():
+                raise
             return
         limit = max(int(self.args.max_tabs), 1)
         live_ids = set()
@@ -1736,37 +1801,55 @@ class BridgeSession:
         # 一次），它们属于上一条命令，清掉以免混进这一条的结果里。
         for events in self.dialog_events.values():
             events.clear()
-        try:
-            result = self._handle(raw)
-        except ValueError as exc:
-            result = validation_failure(exc)
-        except Exception as exc:
-            action = str(raw.get("action", "")).strip().lower()
-            request = raw.get("request") if isinstance(raw.get("request"), dict) else raw
-            kind = str(request.get("kind", "")).strip().lower()
-            operation = kind or action
-            phase = (
-                "navigation"
-                if operation in ("navigate", "open", "open_tab", "back")
-                else "interaction"
-                if operation in ("click", "type", "fill", "press", "hover", "select", "drag", "scroll", "wait")
-                else "command"
-            )
-            public_message = (
-                "Browser input failed (%s)" % type(exc).__name__
-                if operation in ("type", "fill")
-                else str(exc)
-            )
-            result = {
-                "success": False,
-                "error": public_message,
-                "data": failure_details(
-                    exc,
-                    request.get("url") or raw.get("url"),
-                    phase=phase,
-                    public_message=public_message,
-                ),
-            }
+        restarted = False
+        if not self._browser_is_alive():
+            try:
+                self._restart_browser()
+                restarted = True
+            except Exception as exc:
+                return {
+                    "success": False,
+                    "error": "Browser session had closed and could not restart: %s" % exc,
+                    "data": {
+                        "session_restarted": False,
+                        "code": "TOOL_BROWSER_CLOSED",
+                    },
+                }
+        result = self._execute_handle(raw)
+        # The browser can also die between the check above and the command
+        # itself. Retrying once after a relaunch is safe: the command never
+        # reached a live page.
+        if (
+            not restarted
+            and not result.get("success")
+            and self._is_closed_browser_result(result)
+            and not self._browser_is_alive()
+        ):
+            try:
+                self._restart_browser()
+                restarted = True
+                result = self._execute_handle(raw)
+            except Exception as exc:
+                result = {
+                    "success": False,
+                    "error": "Browser session closed and could not restart: %s" % exc,
+                    "data": {
+                        "session_restarted": False,
+                        "code": "TOOL_BROWSER_CLOSED",
+                    },
+                }
+        if restarted and result.get("success"):
+            data = result.setdefault("data", {})
+            if isinstance(data, dict):
+                data["session_restarted"] = True
+                notice = (
+                    "The browser had closed and was restarted automatically; "
+                    "previous tabs and page state were lost."
+                )
+                existing = data.get("notice")
+                data["notice"] = (
+                    ("%s %s" % (existing, notice)).strip() if existing else notice
+                )
         if raw.get("include_snapshot") and result.get("success"):
             data = result.setdefault("data", {})
             try:
@@ -1798,6 +1881,57 @@ class BridgeSession:
             for key in list(self.dialog_answers):
                 self.dialog_answers[key] = None
         return result
+
+    @staticmethod
+    def _is_closed_browser_result(result):
+        if not isinstance(result, dict) or result.get("success"):
+            return False
+        text = str(result.get("error") or "")
+        return any(
+            marker in text
+            for marker in (
+                "Target page, context or browser has been closed",
+                "Target closed",
+                "Browser has been closed",
+                "browser has been closed",
+                "has been closed",
+                "Connection closed",
+                "browser has disconnected",
+            )
+        )
+
+    def _execute_handle(self, raw):
+        try:
+            return self._handle(raw)
+        except ValueError as exc:
+            return validation_failure(exc)
+        except Exception as exc:
+            action = str(raw.get("action", "")).strip().lower()
+            request = raw.get("request") if isinstance(raw.get("request"), dict) else raw
+            kind = str(request.get("kind", "")).strip().lower()
+            operation = kind or action
+            phase = (
+                "navigation"
+                if operation in ("navigate", "open", "open_tab", "back")
+                else "interaction"
+                if operation in ("click", "type", "fill", "press", "hover", "select", "drag", "scroll", "wait")
+                else "command"
+            )
+            public_message = (
+                "Browser input failed (%s)" % type(exc).__name__
+                if operation in ("type", "fill")
+                else str(exc)
+            )
+            return {
+                "success": False,
+                "error": public_message,
+                "data": failure_details(
+                    exc,
+                    request.get("url") or raw.get("url"),
+                    phase=phase,
+                    public_message=public_message,
+                ),
+            }
 
     def _handle(self, raw):
         self._sync_pages()

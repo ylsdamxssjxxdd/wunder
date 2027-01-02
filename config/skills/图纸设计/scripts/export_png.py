@@ -16,7 +16,8 @@ FALLBACK_SETTLE_MS = 4_000
 
 # The supplement unpacks into WUNDER_HOME as opt/python and opt/browser, so a
 # launcher without a Playwright-managed Chromium still resolves one. Mirrors the
-# discovery in the engine's browser bridge.
+# discovery in the engine's browser bridge. Win7 packs stage Supermium in the
+# flat opt/browser/chrome-win tree; Linux packs use the registry layout.
 BROWSER_LAYOUTS = (
     ("chrome-win", "chrome.exe"),
     ("chrome-win64", "chrome.exe"),
@@ -43,7 +44,7 @@ def resolve_bundled_browser() -> pathlib.Path | None:
             candidate = browser_dir.joinpath(*layout)
             if candidate.is_file():
                 return candidate
-        # Win7 packs stage Chrome 109 in Playwright's revision layout.
+        # Older packs staged the browser in Playwright's revision layout.
         for registry in sorted(browser_dir.glob("chromium-*")):
             for layout in BROWSER_LAYOUTS:
                 candidate = registry.joinpath(*layout)
@@ -56,8 +57,8 @@ def use_bundled_playwright_browsers() -> bool:
     """Point Playwright at a browser registry shipped next to the interpreter."""
     if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
         return True
-    # The runtime sets this on Windows 10/11 when a Win7 pack's 32-bit Chrome
-    # 109 is still lying around; that tree must not become the registry.
+    # The runtime sets this on Windows 10/11 when a Win7 pack's 32-bit
+    # Supermium is still lying around; that tree must not become the registry.
     if os.environ.get("WUNDER_BUNDLED_BROWSER", "1") == "0":
         return False
     exe_dir = pathlib.Path(sys.executable).resolve().parent

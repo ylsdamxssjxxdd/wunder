@@ -25,8 +25,8 @@
       "sha256": "02d294ba574970bff7808e53d440ed13cbd18e4f7d2abf6cd2429505469458b5"
     },
     "dest": "opt\\browser",
-    "expectedExe": "chromium-1091/chrome-win/chrome.exe",
-    "note": "Supermium 150（基于 Chromium 150 的 Windows 7 可用构建，内核与性能均优于 Chrome 109）按 Playwright 1.40 的浏览器注册表布局放在 chromium-1091/chrome-win 下，桌面版和普通 playwright.chromium.launch() 都会自动解析到这里；构建脚本会校验内置 Playwright 的 chromium revision，升级 Playwright 时必须同步复核。下载包为 Supermium 官方 non-setup zip，解出 Supermium/ 目录后取其中的 chrome.exe 所在目录投喂；显式 archivePath 优先，其次使用本地缓存，找不到时按 download 自动下载并解包；浏览器再分发合规性由投喂者自行确认"
+    "expectedExe": "chrome-win/chrome.exe",
+    "note": "Supermium 150（基于 Chromium 150 的 Windows 7 可用构建，内核与性能均优于 Chrome 109）整体放到 opt/browser/chrome-win/（chrome.exe 在该目录下，150.0.7871.323/ 等文件同级保留），不再使用带 Playwright 版本号的 chromium-1091 目录；运行时通过 WUNDER_BROWSER_BIN 和内置 Python 的 Playwright 适配器指向它，桌面版 browser_* 工具和普通 playwright.chromium.launch() 都会自动使用；构建脚本按清单 expectedExe 生成目录结构。下载包为 Supermium 官方 non-setup zip，解出 Supermium/ 目录或其 zip 直接投喂；显式 archivePath 优先，其次使用本地缓存，找不到时按 download 自动下载并解包；浏览器再分发合规性由投喂者自行确认"
   },
   "python": {
     "version": "3.8.10",
@@ -90,8 +90,8 @@
       "The Playwright Python driver is pinned in requirements-win7-common.txt (a win32 wheel exists for CPython 3.8); Playwright's own Chromium build is not downloaded because it requires Windows 10+, and a Win7-compatible Supermium 150 build is staged instead.",
       "Playwright 1.40's win32 wheel bundles an x64 Node runtime. The ia32 supplement installs the pinned Node 16.20.2 win-x86 runtime over driver/node.exe and validates the PE machine type before packaging.",
       "Node 16 is the minimum runtime supported by the Playwright 1.40 driver and is outside Node's official Windows 7 support matrix; the bridge sets NODE_SKIP_PLATFORM_CHECK=1 and Win7 compatibility must be verified on a real ia32 image.",
-      "Playwright Chromium itself is not downloaded for Win7 because its supported browser build requires Windows 10+; the supplement instead stages the pinned Supermium 150 win32 browser under opt/browser in the Playwright browser-registry layout (chromium-<revision>/chrome-win), and redistribution compliance remains the feeder's responsibility.",
-      "The bundled browser is auto-detected: runtime sets PLAYWRIGHT_BROWSERS_PATH to the supplement registry, so both the browser_* tools and plain playwright.chromium.launch() use Supermium 150 without manual executable_path/channel configuration.",
+      "Playwright Chromium itself is not downloaded for Win7 because its supported browser build requires Windows 10+; the supplement instead stages the pinned Supermium 150 win32 browser under opt/browser/chrome-win (flat layout, no revision directory), and redistribution compliance remains the feeder's responsibility.",
+      "The bundled browser is auto-detected: on Windows the runtime publishes WUNDER_BROWSER_BIN and the embedded Python adapter injects it into playwright.chromium.launch(), so both the browser_* tools and plain Playwright scripts use Supermium 150 without manual executable_path/channel configuration.",
       "The Win7 ia32 pack ships Supermium 150 so Windows 7 gets a modern Chromium engine; Windows 10+ packs keep using the system Edge/Chrome."
     ],
     "archives": {

@@ -33,6 +33,7 @@ pub(crate) const BROWSER_ACTIONS: &[&str] = &[
     "file_upload",
     "dialog",
     "network",
+    "evaluate",
     "batch",
 ];
 
@@ -61,6 +62,7 @@ pub(crate) fn validate_browser_action(args: &Value) -> Result<String> {
             "text",
             "key",
             "prompt_text",
+            "script",
         ],
     )?;
     validate_optional_boolean(
@@ -142,6 +144,9 @@ pub(crate) fn validate_browser_action(args: &Value) -> Result<String> {
             require_optional_element_target(args, &action)?;
         }
         "network" => {} // 无必填字段，clear 可选。
+        "evaluate" => {
+            required_str(args, "script")?;
+        }
         "batch" => validate_batch_steps(
             args.get("steps")
                 .ok_or_else(|| anyhow!("browser action batch requires steps"))?,
@@ -230,6 +235,7 @@ pub(crate) fn browser_action_allowed_fields(action: &str) -> Option<&'static [&'
         ],
         "dialog" => &["action", "target_id", "accept", "prompt_text"],
         "network" => &["action", "target_id", "clear"],
+        "evaluate" => &["action", "target_id", "script"],
         "press" => &[
             "action",
             "target_id",
@@ -792,5 +798,16 @@ mod tests {
             validate_browser_action(&json!({"action":"select","selector":"#s","label":"蓝色"}))
                 .expect_err("unknown select field must be rejected");
         assert!(error.to_string().contains("label"), "{error}");
+    }
+
+    #[test]
+    fn evaluate_requires_script_and_rejects_cross_action_fields() {
+        assert_eq!(
+            validate_browser_action(&json!({"action":"evaluate","script":"navigator.userAgent"}))
+                .expect("evaluate"),
+            "evaluate"
+        );
+        assert!(validate_browser_action(&json!({"action":"evaluate"})).is_err());
+        assert!(validate_browser_action(&json!({"action":"evaluate","script":"1","selector":"a"})).is_err());
     }
 }

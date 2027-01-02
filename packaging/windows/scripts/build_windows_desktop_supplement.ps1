@@ -734,10 +734,11 @@ function Expand-GzipFile {
 
 function Install-BundledBrowser {
   # Stages a hand-prepared browser payload (.zip or directory) into the given
-  # destination (opt/browser) and normalizes the layout so $ExpectedExe (by
-  # default chromium-<revision>/chrome-win/chrome.exe) exists. The registry
-  # layout lets both the desktop probe and a plain playwright.chromium.launch()
-  # resolve the bundled browser; opt/browser/chrome.exe stays a fallback.
+  # destination (opt/browser) and normalizes the layout so $ExpectedExe exists.
+  # The Win7 pack uses the flat layout chrome-win/chrome.exe (no revision
+  # directory); the runtime points WUNDER_BROWSER_BIN at it and the embedded
+  # Python Playwright adapter injects it into chromium.launch(). Modern packs
+  # that install Playwright Chromium keep the revision registry layout.
   param(
     [string]$Source,
     [string]$Destination,
@@ -1502,8 +1503,8 @@ if (-not [string]::IsNullOrWhiteSpace($playwrightBrowserInstalledRel)) {
   $browserVersion = $playwrightBrowserVersion
   $browserSourceLeaf = 'playwright install chromium'
 } elseif ($browserEnabled) {
-  if ($browserExeRel -ne $playwrightBrowserExeRel) {
-    Fail "browser.expectedExe must be '$playwrightBrowserExeRel' so the pinned Playwright driver resolves the bundled browser (got '$browserExeRel')"
+  if (($browserExeRel -ne $playwrightBrowserExeRel) -and ($browserExeRel -ne 'chrome-win/chrome.exe')) {
+    Fail "browser.expectedExe must be '$playwrightBrowserExeRel' (Playwright registry layout) or 'chrome-win/chrome.exe' (standalone Win7 payload) (got '$browserExeRel')"
   }
   $browserSrc = $BrowserArchivePath
   if ([string]::IsNullOrWhiteSpace($browserSrc)) { $browserSrc = [string](Get-PropertyValue -Object $browserMeta -Name 'archivePath' -Default '') }
@@ -1600,7 +1601,7 @@ foreach ($mod in $validate) {
 # ---------------------------------------------------------------------------
 # Metadata + archive
 # ---------------------------------------------------------------------------
-$browserNote = if ($browserBundled) { "bundled $browserName $browserVersion at opt/browser/$browserExeRel (Playwright registry layout); the browser_* tools and plain playwright.chromium.launch() resolve it automatically" } elseif ($browserInstalled) { 'Playwright Chromium in opt/python/ms-playwright' } else { 'not bundled; the browser_* tools use the system Edge/Chrome (or an existing local Playwright browser)' }
+$browserNote = if ($browserBundled) { "bundled $browserName $browserVersion at opt/browser/$browserExeRel; the browser_* tools and plain playwright.chromium.launch() resolve it automatically" } elseif ($browserInstalled) { 'Playwright Chromium in opt/python/ms-playwright' } else { 'not bundled; the browser_* tools use the system Edge/Chrome (or an existing local Playwright browser)' }
 $readmeText = @'
 Wunder Desktop Windows supplement (__ARCH__, profile: __PROFILE__)
 
