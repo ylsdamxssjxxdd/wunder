@@ -437,8 +437,14 @@ export component MobileWindow inherits Window {
     out property <length> editor-visual-caret-y: composer.editor-visual-caret-y;
     out property <length> editor-content-x: composer.editor-content-x;
     out property <length> editor-content-y: composer.editor-content-y;
+    out property <length> editor-x: composer.editor-x;
+    out property <length> editor-y: composer.editor-y;
     public function focus-editor() {
         composer.focus-editor();
+    }
+    // 宿主自检用：把编辑器可见区拉到指定位置，复现「跟随之外的写入」。
+    public function set-editor-origin(y: length) {
+        composer.set-editor-content-y(y);
     }
     // 加号面板：触摸端没有桌面那套悬停级联，点加号在键盘上方弹一张小面板，
     // 四个入口——预设问题 / 上传文件 / 拍照 / 录像。第二页是预设问题列表。

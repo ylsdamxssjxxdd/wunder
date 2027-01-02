@@ -578,6 +578,22 @@ fn run_transcript_probe(
     failure
 }
 
+/// 一段「从文档整段粘贴」的正文：多段落 + 一条没有空格的长链接 + 结尾换行。
+/// 真实粘贴里这四种形态都会出现，换行、高度与光标跟随必须同时成立。
+fn paste_fixture() -> String {
+    let mut text = String::new();
+    for index in 0..10 {
+        text.push_str(&format!(
+            "第{index}段：整段粘贴进来的正文必须按输入框的可视宽度自动换行，段落之间的空行也属于正文。\n"
+        ));
+        text.push_str("这一段把输入内容撑得比可视区更高，光标停在末尾时必须能看见最后一个字。\n\n");
+    }
+    text.push_str(
+        "https://example.invalid/archive/2026/01/a-long-unbroken-token-without-any-spaces-inside-it\n",
+    );
+    text
+}
+
 fn run_composer_probe(
     ui: &wunder_android::MobileWindow,
     dir: std::path::PathBuf,
@@ -619,15 +635,42 @@ fn run_composer_probe(
             let caret_y = ui.get_editor_visual_caret_y();
             let content_x = ui.get_editor_content_x();
             let content_y = ui.get_editor_content_y();
+            let editor_y = ui.get_editor_y();
+            let keyboard = ui
+                .window()
+                .virtual_keyboard(i_slint_core::InternalToken)
+                .map(|(origin, size)| format!("{:.0}+{:.0}", origin.y, size.height))
+                .unwrap_or_else(|| "none".into());
             log_cb.borrow_mut().push(format!(
-                "{label}: visible={visible_w:.1}x{visible_h:.1} input_w={input_w:.1} preferred_h={preferred_h:.1} caret={caret_x:.1},{caret_y:.1} content={content_x:.1},{content_y:.1}"
+                "{label}: visible={visible_w:.1}x{visible_h:.1} input_w={input_w:.1} preferred_h={preferred_h:.1} caret={caret_x:.1},{caret_y:.1} content={content_x:.1},{content_y:.1} editor_y={editor_y:.1} ime_rect={keyboard}"
             ));
             if (input_w - visible_w).abs() > 0.5 {
                 *failure_cb.borrow_mut() = Some(format!(
                     "{label}: wrapped input width {input_w:.1} != viewport {visible_w:.1}"
                 ));
             }
-            if matches!(label, "committed" | "composition") && preferred_h <= visible_h + 1.0 {
+            // 横向也不能越过可视宽：不能断行的长片段必须在可视宽度内折行，
+            // 否则后半段永远在框外（`content-width` 不给横向滚动）。
+            if caret_x > visible_w + 0.5 {
+                *failure_cb.borrow_mut() = Some(format!(
+                    "{label}: caret x {caret_x:.1} beyond wrapped width {visible_w:.1} (line did not wrap)"
+                ));
+            }
+            if matches!(
+                label,
+                "committed"
+                    | "composition"
+                    | "pasted"
+                    | "pasted-typing"
+                    | "pasted-twice"
+                    | "kbd-paste"
+                    | "kbd-typing"
+                    | "kbd-cleared"
+                    | "token-only"
+                    | "origin-reset"
+                    | "origin-typing"
+            ) && preferred_h <= visible_h + 1.0
+            {
                 *failure_cb.borrow_mut() = Some(format!(
                     "{label}: fixture did not overflow (preferred_h={preferred_h:.1}, visible_h={visible_h:.1})"
                 ));
@@ -637,6 +680,8 @@ fn run_composer_probe(
                     "composition: logical caret {caret_y:.1} does not track visual tail at {preferred_h:.1}"
                 ));
             }
+            // 内容溢出可视区时，光标所在的那一行必须在可视区内。可见区被内置
+            // 滚动、键盘遮挡或外部回填改写后没有自愈，就会在这里失败。
             let visible_caret_y = caret_y + content_y;
             if preferred_h > visible_h + 1.0
                 && (visible_caret_y < -0.5 || visible_caret_y > visible_h - 18.0)
@@ -684,6 +729,175 @@ fn run_composer_probe(
             }
             110 => {
                 record("keyboard-restored");
+            }
+            // 粘贴前先真实点按一次输入区：安卓上聚焦、弹键盘、以及 Flickable 解绑
+            // content-y 都发生在触摸路径里，`focus-editor()` 不会经过这条路径。
+            112 => {
+                let x = ui.get_editor_x() + 18.0;
+                let y = ui.get_editor_y() + 20.0;
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(x, y),
+                });
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                    position: slint::LogicalPosition::new(x, y),
+                    button: slint::platform::PointerEventButton::Left,
+                });
+            }
+            114 => {
+                let x = ui.get_editor_x() + 18.0;
+                let y = ui.get_editor_y() + 20.0;
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                    position: slint::LogicalPosition::new(x, y),
+                    button: slint::platform::PointerEventButton::Left,
+                });
+            }
+            // 粘贴：安卓输入法与自定义菜单都把整段文本一次性写进编辑器。
+            // 这里按 `callback_update_text` 的原始约定发一帧整段替换的提交事件，
+            // 光标落在正文末尾，用来复现「粘贴一大段后输入区不换行、尾部看不见」。
+            120 => {
+                ui.set_draft("".into());
+            }
+            130 => {
+                let pasted = paste_fixture();
+                let mut key_event = i_slint_core::input::KeyEvent::default();
+                key_event.text = pasted.as_str().into();
+                let event = InternalKeyEvent {
+                    event_type: KeyEventType::CommitComposition,
+                    replacement_range: Some(i32::MIN..i32::MAX),
+                    cursor_position: Some(pasted.len() as i32),
+                    anchor_position: Some(pasted.len() as i32),
+                    key_event,
+                    ..Default::default()
+                };
+                ui.window().dispatch_event(slint::platform::WindowEvent::internal(event));
+            }
+            150 => {
+                record("pasted");
+                // 粘贴之后继续键入，光标与新增文字都必须留在可视区里。
+                ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                    text: "粘贴之后继续输入".into(),
+                });
+            }
+            170 => {
+                record("pasted-typing");
+                // 连续第二次粘贴：真实使用里边粘贴边补内容很常见。
+                let extra = paste_fixture();
+                let mut key_event = i_slint_core::input::KeyEvent::default();
+                key_event.text = extra.as_str().into();
+                let event = InternalKeyEvent {
+                    event_type: KeyEventType::CommitComposition,
+                    replacement_range: Some(i32::MIN..i32::MAX),
+                    cursor_position: Some(extra.len() as i32),
+                    anchor_position: Some(extra.len() as i32),
+                    key_event,
+                    ..Default::default()
+                };
+                ui.window().dispatch_event(slint::platform::WindowEvent::internal(event));
+            }
+            190 => {
+                record("pasted-twice");
+                if let Ok(frame) = ui.window().take_snapshot() {
+                    let path = dir_cb.join("composer-paste.ppm");
+                    let _ = write_ppm(path.to_str().unwrap(), frame.as_slice(), frame.width(), frame.height());
+                }
+            }
+            // 安卓真实链路里输入法与 Slint 各自维护「键盘占多高」：`set_insets`
+            // 把键盘矩形写给 Slint，壳层再用 16ms 定时把 `ime-height` 逐步跟过去。
+            // 起键动画期间两边不同步，键盘矩形会压到输入卡上，编辑器内层
+            // Flickable 的「除掉键盘后的高度」随之缩到 0 甚至负数。这里照这个
+            // 时序注入遮挡矩形，再粘贴一大段，检查尾部光标是否仍可见。
+            200 => {
+                let editor_y = ui.get_editor_y();
+                ui.window().set_virtual_keyboard(
+                    slint::LogicalPosition::new(0.0, editor_y + 10.0),
+                    slint::LogicalSize::new(412.0, 400.0),
+                    i_slint_core::InternalToken,
+                );
+            }
+            205 => {
+                record("kbd-covered");
+                let pasted = paste_fixture();
+                let mut key_event = i_slint_core::input::KeyEvent::default();
+                key_event.text = pasted.as_str().into();
+                let event = InternalKeyEvent {
+                    event_type: KeyEventType::CommitComposition,
+                    replacement_range: Some(i32::MIN..i32::MAX),
+                    cursor_position: Some(pasted.len() as i32),
+                    anchor_position: Some(pasted.len() as i32),
+                    key_event,
+                    ..Default::default()
+                };
+                ui.window().dispatch_event(slint::platform::WindowEvent::internal(event));
+            }
+            220 => {
+                record("kbd-paste");
+                ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                    text: "遮挡期间继续输入".into(),
+                });
+            }
+            235 => {
+                record("kbd-typing");
+                // 键盘落定：壳层把 ime-height 追平，遮挡矩形随之撤掉。
+                ui.window().set_virtual_keyboard(
+                    slint::LogicalPosition::new(0.0, 0.0),
+                    slint::LogicalSize::new(0.0, 0.0),
+                    i_slint_core::InternalToken,
+                );
+            }
+            255 => {
+                record("kbd-cleared");
+                if let Ok(frame) = ui.window().take_snapshot() {
+                    let path = dir_cb.join("composer-keyboard.ppm");
+                    let _ = write_ppm(path.to_str().unwrap(), frame.as_slice(), frame.width(), frame.height());
+                }
+            }
+            // 整段粘贴里最容易出现的形态：一长串没有空格的内容（链接、base64、
+            // 压缩过的 JSON）。如果排版只肯在词边界断行，这一段会横向冲出输入框，
+            // 后面的文字全在框外——用户看到的正是「不换行、多的内容看不到」。
+            260 => {
+                let token = format!("{}段超长无空格内容", "abcdefghij".repeat(60));
+                let mut key_event = i_slint_core::input::KeyEvent::default();
+                key_event.text = token.as_str().into();
+                let event = InternalKeyEvent {
+                    event_type: KeyEventType::CommitComposition,
+                    replacement_range: Some(i32::MIN..i32::MAX),
+                    cursor_position: Some(token.len() as i32),
+                    anchor_position: Some(token.len() as i32),
+                    key_event,
+                    ..Default::default()
+                };
+                ui.window().dispatch_event(slint::platform::WindowEvent::internal(event));
+            }
+            275 => {
+                record("token-only");
+                if let Ok(frame) = ui.window().take_snapshot() {
+                    let path = dir_cb.join("composer-token.ppm");
+                    let _ = write_ppm(path.to_str().unwrap(), frame.as_slice(), frame.width(), frame.height());
+                }
+            }
+            // 粘贴一大段之后，编辑器可见区可能被跟随以外的写入挪走：内核内置的
+            // 「把光标滚进可见区」用的是除掉键盘遮挡之后的高度，起键动画期间那个
+            // 高度会退化成 0；键盘落定、外部回填草稿也会各改一次。光标自身的坐标
+            // 没有变化时，按「光标/视口/文本高度变化」触发的跟随不会重跑，错误的
+            // 可见区就永久留在那里——用户看到的是粘贴内容开头几行，尾部与光标全在
+            // 框外，继续输入也看不到。这里直接注入一次这种写入。
+            300 => {
+                ui.invoke_set_editor_origin(0.0);
+            }
+            315 => {
+                record("origin-reset");
+            }
+            330 => {
+                ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                    text: "可见区被挪走之后继续输入".into(),
+                });
+            }
+            350 => {
+                record("origin-typing");
+                if let Ok(frame) = ui.window().take_snapshot() {
+                    let path = dir_cb.join("composer-origin.ppm");
+                    let _ = write_ppm(path.to_str().unwrap(), frame.as_slice(), frame.width(), frame.height());
+                }
                 timer_stop.stop();
                 let _ = slint::quit_event_loop();
             }

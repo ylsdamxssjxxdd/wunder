@@ -1861,6 +1861,11 @@ export component Composer inherits Rectangle {
     public function set-editor-caret(offset: int) {
         editor.set-selection-offsets(offset, offset);
     }
+    // 宿主自检用：直接把编辑器的可见区挪到某个位置，等价于内核内置滚动、
+    // 键盘遮挡矩形或外部回填草稿改写 content-y 的那一类写入。
+    public function set-editor-content-y(y: length) {
+        editor.content-y = y;
+    }
     function submit() {
         root.send();
         root.focus-editor();
@@ -2046,6 +2051,9 @@ export component Composer inherits Rectangle {
                 font-size: root.mobile ? Theme.font-xl : 14px;
                 font-family: root.mobile ? "" : Theme.font-ui;
                 wrap: word-wrap;
+                // 触摸端没有拖动平移，可见区被程序改写后必须自己拉回光标；
+                // 桌面端留着滚轮，翻长草稿不会被抢回光标处。
+                pins-caret-in-view: root.mobile;
                 paste-image() => { return root.paste-image(); }
                 edited => {
                     // A real edit restarts the flyout walk from the first row
