@@ -10,7 +10,7 @@
 - `opt/ffmpeg`：随包附带的静态 ffmpeg（`opt/ffmpeg/bin` 已由桌面运行时自动接入 `PATH`；Win10+ 同时带 `ffprobe`）
 - `opt/7zip`：随包附带的 7-Zip 命令行版（`7z.exe` + `7z.dll`），压缩包归档工具（含 `.7z`/`.rar` 解压）由它提供；Win7 为 25.01，Win10+ 为 26.06；可用 `-SkipSevenZip` 跳过
 - `opt/powershell`：随包附带的便携 PowerShell（`pwsh.exe`），是 `执行命令` 工具的默认 shell；Win7 为 7.1.7，Win10+ 为 7.7.0；可用 `-SkipPowerShell` 跳过，详见「版本选择」
-- `opt/browser`：仅 Win7 包内置 Chrome 109 win32，供 `browser_*` 工具离线开箱使用；Win10/11 包不再内置浏览器，运行时自动回退到系统 Edge（其次 Chrome）；可用 `-SkipBrowser` 跳过，详见「内置浏览器」
+- `opt/browser`：仅 Win7 包内置 Supermium 150 win32（基于 Chromium 150，可在 Windows 7 上运行），供 `browser_*` 工具离线开箱使用；Win10/11 包不再内置浏览器，运行时自动回退到系统 Edge（其次 Chrome）；可用 `-SkipBrowser` 跳过，详见「内置浏览器」
 
 补充包设计目标：**统一安装到 `WUNDER_HOME/opt`，桌面版与命令行共用一份运行环境**。
 
@@ -99,7 +99,7 @@ Linux x86_64 与 ARM64 直接运行原生 `makensis`，不需要 Wine 或 QEMU�
 - Python：`3.8.10 embeddable package`
   - Python 官方从 `3.9` 开始要求 Windows `8.1+`，因此 Win7 路线固定使用 `3.8`。
   - 当前脚本使用官方可下载的 embeddable 压缩包，便于安装到共享用户目录。
-- Playwright 驱动：Win7 包固定使用已验证的 `playwright==1.40.0` 与 Chrome 109 补充包组合。官方 `win32` wheel 内仍带 x64 的 `driver/node.exe`，构建脚本会下载固定 SHA256 的 Node 16.20.2 `win-x86`，替换该文件后再做 i386 PE 门禁。Node 16 不在 Node 官方的 Windows 7 支持矩阵内，桥接会设置 `NODE_SKIP_PLATFORM_CHECK=1`，仍需在真实 ia32 Win7 上验收。
+- Playwright 驱动：Win7 包固定使用 `playwright==1.40.0`，配合 Supermium 150（Chromium 150 win32）补充包。官方 `win32` wheel 内仍带 x64 的 `driver/node.exe`，构建脚本会下载固定 SHA256 的 Node 16.20.2 `win-x86`，替换该文件后再做 i386 PE 门禁。Node 16 不在 Node 官方的 Windows 7 支持矩阵内，桥接会设置 `NODE_SKIP_PLATFORM_CHECK=1`，仍需在真实 ia32 Win7 上验收。
 - Git：`MinGit 2.46.2`
   - Git for Windows FAQ 将 `2.46.2` 标为最后支持 Windows `7 / 8 / 8.1` 的版本。
   - `MinGit` 适合嵌入第三方桌面应用，体积比完整安装包更小（不含 Git Bash 与 POSIX 工具链，`git.exe` 位于 `cmd/`）。
@@ -207,33 +207,33 @@ opt/
   ffmpeg/         （Win10+ 同时包含 ffprobe.exe）
   7zip/           （Win7 25.01 / Win10+ 26.06，7z.exe + 7z.dll；可用 `-SkipSevenZip` 跳过）
   powershell/     （Win7 7.1.7 / Win10+ 7.7.0，pwsh.exe；可用 `-SkipPowerShell` 跳过）
-  browser/        （仅 Win7：Chrome 109；Win10+ 不内置，使用系统 Edge/Chrome；可用 `-SkipBrowser` 跳过）
+  browser/        （仅 Win7：Supermium 150；Win10+ 不内置，使用系统 Edge/Chrome；可用 `-SkipBrowser` 跳过）
 README-<target>-supplement.txt
 wunder-<target>-supplement.json
 ```
 
 ## 内置浏览器
 
-**Win10/11 x64**：清单把 `python.installBrowser` 设为 `false`，补充包不再下载或携带 Chromium。运行时在 launch 模式下探测系统 Edge、系统 Chrome，并把命中的可执行文件写入 `executable_path`；因此 Win10/11 自带的 Edge 即可开箱使用，安装后的磁盘占用不再包含约 740 MB 的浏览器，安装包约缩小 250 MB。若目标机器精简掉了 Edge/Chrome，可后续单独提供浏览器包，或由用户自行安装 Chrome。如果共享目录里仍留有 Win7 的 32 位 Chrome 109，现代版会跳过它并探测系统 Edge/Chrome。
+**Win10/11 x64**：清单把 `python.installBrowser` 设为 `false`，补充包不再下载或携带 Chromium。运行时在 launch 模式下探测系统 Edge、系统 Chrome，并把命中的可执行文件写入 `executable_path`；因此 Win10/11 自带的 Edge 即可开箱使用，安装后的磁盘占用不再包含约 740 MB 的浏览器，安装包约缩小 250 MB。若目标机器精简掉了 Edge/Chrome，可后续单独提供浏览器包，或由用户自行安装 Chrome。如果共享目录里仍留有 Win7 的 32 位 Supermium 150，现代版会跳过它并探测系统 Edge/Chrome。
 
-**Win7 x86**：Win7 最高只支持到 Chrome 109（`109.0.5414.x`，最后一个支持 Windows 7 的 Chrome 版本）。补充包默认自动准备 Chrome 109 win32 浏览器，导入后桌面版的 `browser_*` 工具和普通 `playwright.chromium.launch()` 脚本都开箱可用。
+**Win7 x86**：原生 Chrome 在 Windows 7 上止步于 Chrome 109（已停止安全更新）。补充包改用 Supermium 150（`150.0.7871.323`，基于 Chromium 150 的 Windows 7 兼容分支，内核与网页兼容性/性能均优于 Chrome 109）。补充包默认自动准备 Supermium 150 win32 浏览器，导入后桌面版的 `browser_*` 工具和普通 `playwright.chromium.launch()` 脚本都开箱可用。
 
 以下投喂方式针对 Win7 包：
 
-- 布局：浏览器解到补充包的 `opt/browser/`，并使用 Playwright 1.40 的浏览器注册表布局 `opt/browser/chromium-1091/chrome-win/chrome.exe`（`chromium-1091` 由内置 Playwright 的 `browsers.json` 决定，构建脚本会校验 revision 与清单 `browser.expectedExe` 一致）；旧的 `opt/browser/chrome-win/chrome.exe` 仍是运行时回退探测位置。若投喂的压缩包顶层只有一层包裹目录（如 `chrome-win/` 或 `chrome-win32/`），脚本会保留其结构并重排到清单要求的注册表路径；若解开后找不到 `chrome.exe`，会在解包结果中递归定位并重排，仍找不到则报错退出。ia32 档还会校验 `chrome.exe` 的 PE 架构必须是 32 位。
-- 浏览器来源优先级：`-BrowserArchivePath` 显式路径、清单 `browser.archivePath`、仓库中已有的 Chrome 109 缓存；都找不到时，构建脚本自动下载清单中固定版本并校验 SHA-256，再用 7-Zip 解包。若本机没有 7-Zip，请安装 7-Zip 或显式传入已解开的浏览器目录。
+- 布局：浏览器解到补充包的 `opt/browser/`，并使用 Playwright 1.40 的浏览器注册表布局 `opt/browser/chromium-1091/chrome-win/chrome.exe`（`chromium-1091` 由内置 Playwright 的 `browsers.json` 决定，构建脚本会校验 revision 与清单 `browser.expectedExe` 一致；Supermium 解出的 `Supermium/` 目录内容，包括其 `150.0.7871.323/` 版本目录，会整体落到 `chrome-win/` 下）；旧的 `opt/browser/chrome-win/chrome.exe` 仍是运行时回退探测位置。若投喂的压缩包或目录顶层只有一层包裹目录（如 `Supermium/` 或 `chrome-win/`），脚本会保留其结构并重排到清单要求的注册表路径；若解开后找不到 `chrome.exe`，会在解包结果中递归定位并重排，仍找不到则报错退出。ia32 档还会校验 `chrome.exe` 的 PE 架构必须是 32 位。
+- 浏览器来源优先级：`-BrowserArchivePath` 显式路径、清单 `browser.archivePath`、仓库中已有的 Supermium 缓存；都找不到时，构建脚本自动下载清单中固定版本的 `supermium_150_32_nonsetup.zip` 并校验 SHA-256，再用 `Expand-Archive` 解包。只有遇到旧式 mini_installer（`.exe`/7z SFX）才需要 7-Zip；没有 7-Zip 时可显式传入已解开的浏览器目录。
 - 投喂方式（二选一）：
   - 命令行参数（优先级更高）：
     ```powershell
     powershell -ExecutionPolicy Bypass -File packaging/windows/scripts/build_windows_desktop_supplement.ps1 `
       -Target win7 -Arch ia32 `
-      -BrowserArchivePath <本地目录>\chrome-109-win32.zip
+      -BrowserArchivePath <本地目录>\supermium_150_32_nonsetup.zip
     ```
   - 或在 `packaging/windows/scripts/win7-supplement-manifest.json` 的顶层 `browser.archivePath` 填入压缩包路径。
   - `-BrowserArchivePath` 既接受 `.zip` 压缩包，也接受已解开的浏览器目录；`-SkipBrowser` 可跳过内置浏览器。
-- 获取途径：Chrome 官方旧版离线安装包（win32 的 109.0.5414.x）或可信镜像；解出安装包内的 `chrome.7z`/`chrome-win` 目录即可投喂。浏览器二进制是否允许再分发由投喂者自行确认，本仓库不替使用者做合规结论。
-- CI 构建：`.github/workflows/desktop-supplements.yml` 的 build-win7-ia32 已默认投喂 Chromium 109.0.5414.120 win32（Hibbiki/chromium-win32 发布页 `v109.0.5414.120-r1070088` 的 `mini_installer.sync.exe`，pin 死 URL 并强制 SHA256 校验，浏览器 pin 以字面量并入 win7 缓存键，变更即触发重建）；本地默认构建也使用同一份清单 URL/SHA-256 自动准备浏览器。
-- wunder 启动的补充包 Python 会用 `WUNDER_BROWSER_BIN` 补齐 Playwright 的默认 Chromium 路径。Win7 优先使用补充包里的 Chrome 109，Win10/11 没有适配的内置浏览器时依次探测系统 Edge、Chrome。旧版平铺目录同样可用。脚本显式传入的 `executable_path`、`channel` 以及非空 `PLAYWRIGHT_BROWSERS_PATH` 保留原行为。
+- 获取途径：Supermium 官方 GitHub Releases（`win32ss/supermium`，如 `v150-r4` 的 `supermium_150_32_nonsetup.zip`），解压后的 `Supermium/` 目录或原始 zip 可直接投喂。浏览器二进制是否允许再分发由投喂者自行确认，本仓库不替使用者做合规结论。
+- CI 构建：`.github/workflows/desktop-supplements.yml` 的 build-win7-ia32 已默认投喂 Supermium 150.0.7871.323 win32（win32ss/supermium 发布页 `v150-r4` 的 `supermium_150_32_nonsetup.zip`，pin 死 URL 并强制 SHA256 校验，浏览器 pin 以字面量并入 win7 缓存键，变更即触发重建）；本地默认构建也使用同一份清单 URL/SHA-256 自动准备浏览器。
+- wunder 启动的补充包 Python 会用 `WUNDER_BROWSER_BIN` 补齐 Playwright 的默认 Chromium 路径。Win7 优先使用补充包里的 Supermium 150，Win10/11 没有适配的内置浏览器时依次探测系统 Edge、Chrome。旧版平铺目录同样可用。脚本显式传入的 `executable_path`、`channel` 以及非空 `PLAYWRIGHT_BROWSERS_PATH` 保留原行为。
 
 ## 使用方式
 

@@ -20,7 +20,7 @@ TASK_NAMES = {"7zip": "sevenzip"}
 COMPONENT_ENTRIES = {
     "python": "python.exe", "node": "node.exe", "git": "cmd/git.exe",
     "bash": "bin/bash.exe", "rg": "rg.exe", "ffmpeg": "bin/ffmpeg.exe",
-    "7zip": "7z.exe", "powershell": "pwsh.exe", "browser": "chrome-win/chrome.exe",
+    "7zip": "7z.exe", "powershell": "pwsh.exe", "browser": "chromium-1091/chrome-win/chrome.exe",
 }
 ARCH_SETTINGS = {
     "win7-x86": {
@@ -337,7 +337,7 @@ def write_generated_files(stage_root, labels, core, supplement_root, version, av
     page_names = {
         "desktop": "桌面版", "cli": "命令行", "python": "Python", "node": "Node.js",
         "git": "Git", "bash": "Bash", "rg": "ripgrep", "ffmpeg": "FFmpeg",
-        "7zip": "7-Zip", "powershell": "PowerShell", "browser": "Chromium",
+        "7zip": "7-Zip", "powershell": "PowerShell", "browser": "Supermium",
     }
     page_sizes = dict(
         (name, int(math.ceil(identities[name][3] / 1048576.0))) for name in names)

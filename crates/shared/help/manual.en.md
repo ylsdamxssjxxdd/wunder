@@ -307,7 +307,7 @@ Desktop and CLI share one `opt/`, so installing Desktop also provides the CLI ru
 | `opt/rg` | Windows 7: 14.1.0; Windows 10+: 16.0.0; Linux: 14.1.1 | Content search and CLI search |
 | `opt/ffmpeg` | Windows 7 and Linux: static 4.4.1 (no `ffprobe`); Windows 10+: static 6.1.1 (includes `ffprobe`) | Frame/audio extraction and transcoding |
 | `opt/7zip` | Windows 7 and Linux: 25.01; Windows 10+: 26.06 | Archive creation and extraction, including `.7z` / `.rar` |
-| `opt/browser` | Windows 7: bundled Chrome 109; Windows 10+: system Edge/Chrome; Linux amd64: Chrome for Testing 130, arm64: Chromium 130 | Offline browser kernel; stored in Playwright registry layout and pointed to by `PLAYWRIGHT_BROWSERS_PATH` |
+| `opt/browser` | Windows 7: bundled Supermium 150 (Chromium 150); Windows 10+: system Edge/Chrome; Linux amd64: Chrome for Testing 130, arm64: Chromium 130 | Offline browser kernel; stored in Playwright registry layout and pointed to by `PLAYWRIGHT_BROWSERS_PATH` |
 | `opt/powershell` | Windows 7: PowerShell 7.1.7; Windows 10+: 7.7.0 | Default shell for Windows command execution |
 
 ## Changing paths and importing a supplement

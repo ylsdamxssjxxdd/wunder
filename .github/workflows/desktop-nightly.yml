@@ -173,7 +173,7 @@ jobs:
             --pattern 'wunder-supplement-win7-ia32-common.zip' --dir $dir --clobber
           if ($LASTEXITCODE -ne 0) { throw 'failed to download the supplement release asset' }
           Get-ChildItem -LiteralPath $dir | Format-Table Name, Length
-      - name: Verify Windows supplement matches the Playwright and ripgrep pins
+      - name: Verify Windows supplement matches the Playwright, ripgrep, and browser pins
         shell: pwsh
         run: |
           $supplement = Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'supplement') -Filter 'wunder-supplement-win7-ia32-common.zip' | Select-Object -First 1
@@ -198,9 +198,24 @@ jobs:
             if ($meta.python.playwrightDriverNode.machine -ne 'i386') {
               throw "supplement Playwright driver is not i386: $($meta.python.playwrightDriverNode.machine)"
             }
-            $rgPin = (Get-Content -LiteralPath 'packaging/windows/scripts/win7-supplement-manifest.json' -Raw -Encoding UTF8 | ConvertFrom-Json).rg.version
+            $win7Manifest = Get-Content -LiteralPath 'packaging/windows/scripts/win7-supplement-manifest.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+            $rgPin = $win7Manifest.rg.version
             if ($meta.rg.version -ne $rgPin) {
               throw "supplement ripgrep is $($meta.rg.version), expected $rgPin; rebuild the Desktop Supplements release"
+            }
+            # 内置浏览器门禁：Win7 包内置 Supermium，版本与路径必须与清单一致，
+            # 且 chrome.exe 位于 Playwright 1.40 的注册表布局中。
+            $browserPin = $win7Manifest.browser.version
+            if ($meta.browser.bundled -ne $true) {
+              throw 'supplement does not bundle the Win7 browser; rebuild the Desktop Supplements release'
+            }
+            if ($meta.browser.version -ne $browserPin) {
+              throw "supplement browser is $($meta.browser.version), expected $browserPin; rebuild the Desktop Supplements release"
+            }
+            $browserEntry = $zip.GetEntry('opt/browser/chromium-1091/chrome-win/chrome.exe')
+            if (-not $browserEntry) { $browserEntry = $zip.GetEntry('opt\browser\chromium-1091\chrome-win\chrome.exe') }
+            if (-not $browserEntry) {
+              throw 'supplement does not contain opt/browser/chromium-1091/chrome-win/chrome.exe; rebuild the Desktop Supplements release'
             }
             # 便携 PowerShell 7 是命令工具的默认 shell，版本必须与清单一致：
             # 换了版本就意味着目标机上的语法能力变了，工具下发的提示也要跟着改。
@@ -266,7 +281,7 @@ jobs:
           } finally {
             $zip.Dispose()
           }
-          Write-Host "supplement Playwright $pin with i386 driver and ripgrep $rgPin verified; $peCount PE files all i386, no retired node/remotion tree"
+          Write-Host "supplement Playwright $pin with i386 driver, ripgrep $rgPin and browser $browserPin verified; $peCount PE files all i386, no retired node/remotion tree"
       - name: Install NSIS compiler
         shell: pwsh
         run: |
@@ -936,7 +951,7 @@ jobs:
           gh release create nightly \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Wunder Desktop Installers（Windows 7 x86 / Windows 10+ x64 / Ubuntu 18.04 x86_64 / Ubuntu 18.04 ARM64 / Android arm64 / macOS arm64+x64）" \
-            --notes "从本页下载对应产物：Windows 7 32 位 setup、Windows 10/11 64 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64/x64 的桌面 .app 与命令行归档。安装包自带运行环境（Win10 x64 包内置 Python 3.13、Node 26、PowerShell 7.7 等现代组件，浏览器使用系统 Edge/Chrome；Win7 包内置 Chrome 109）；macOS arm64 的 .app 已内置补充包（Chromium 与 ripgrep），x64 版不含 Chromium、使用系统 Chrome；均未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
+            --notes "从本页下载对应产物：Windows 7 32 位 setup、Windows 10/11 64 位 setup、Ubuntu 18.04 x86_64 与 ARM64 的 .run、Android arm64 APK，以及 macOS arm64/x64 的桌面 .app 与命令行归档。安装包自带运行环境（Win10 x64 包内置 Python 3.13、Node 26、PowerShell 7.7 等现代组件，浏览器使用系统 Edge/Chrome；Win7 包内置 Supermium 150（Chromium 150））；macOS arm64 的 .app 已内置补充包（Chromium 与 ripgrep），x64 版不含 Chromium、使用系统 Chrome；均未做公证，解压后执行 xattr -dr com.apple.quarantine wunder-desktop.app 再打开；${android_note}" \
             --prerelease --latest=false --target "${GITHUB_SHA}"
           find installer-assets macos-assets android-assets -type f -maxdepth 2 -print0 | while IFS= read -r -d '' asset; do
             gh release upload nightly "$asset" --repo "${GITHUB_REPOSITORY}" --clobber

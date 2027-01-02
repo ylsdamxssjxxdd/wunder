@@ -32,7 +32,7 @@ updated_at: 2026-12-15
 | `opt/rg` | Windows 7 为 14.1.0；Windows 10+ 为 16.0.0；Linux 为 14.1.1 | 搜索内容与命令行检索 |
 | `opt/ffmpeg` | Windows 7 与 Linux 为静态 4.4.1（不含 `ffprobe`）；Windows 10+ 为静态 6.1.1（含 `ffprobe`） | 抽帧、抽音轨、转码 |
 | `opt/7zip` | Windows 7 与 Linux 为 25.01；Windows 10+ 为 26.06 | 压缩包打包与解压，含 `.7z` / `.rar` |
-| `opt/browser` | Windows 7 内置 Chrome 109；Windows 10+ 使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 130，arm64 为 Chromium 130 | 浏览器工具的离线内核；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向 |
+| `opt/browser` | Windows 7 内置 Supermium 150（Chromium 150）；Windows 10+ 使用系统 Edge/Chrome；Linux amd64 为 Chrome for Testing 130，arm64 为 Chromium 130 | 浏览器工具的离线内核；按 Playwright 注册表布局存放并由 `PLAYWRIGHT_BROWSERS_PATH` 指向 |
 | `opt/powershell` | Windows 7 为 PowerShell 7.1.7；Windows 10+ 为 7.7.0 | Windows 命令执行的默认 shell |
 
 ## 更改路径与导入补充包

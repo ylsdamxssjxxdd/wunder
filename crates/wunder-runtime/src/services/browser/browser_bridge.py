@@ -44,9 +44,9 @@ from urllib.parse import quote, unquote, urlparse
 # x64 driver node with a 32-bit Node 16 build; Node 16 otherwise refuses to
 # start on Windows 7 unless this platform gate is skipped.
 os.environ.setdefault("NODE_SKIP_PLATFORM_CHECK", "1")
-# The Win7 pack registers Chrome 109 under the Playwright revision directory.
-# That build predates the host-dependency gate Playwright applies on x64
-# Windows, which would otherwise reject it before launch.
+# The Win7 pack registers 32-bit Supermium under the Playwright revision
+# directory. Playwright applies a host-dependency gate on x64 Windows that
+# would otherwise reject the Win7 browser before launch.
 if sys.platform == "win32":
     os.environ.setdefault("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS", "1")
 
@@ -901,8 +901,9 @@ def with_software_gpu_defaults(launch_args, headless):
 def build_cdp_command(executable_path, port, profile_dir, headless, extra_args=None):
     """Argv for the CDP fallback browser.
 
-    Chrome 109 only understands the legacy --headless switch, so the
-    --headless=new form is deliberately never emitted here.
+    Older Win7-usable Chromium builds only understand the legacy --headless
+    switch, so the --headless=new form is deliberately never emitted here;
+    current builds such as the bundled Supermium 150 accept --headless too.
     """
     command = [
         executable_path,

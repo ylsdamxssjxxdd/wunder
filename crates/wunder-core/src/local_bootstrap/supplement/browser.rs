@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 /// Whether the running form may drive this bundled browser executable.
 ///
-/// The Windows 7 line ships a 32-bit Chrome 109 under `opt/browser` because it
-/// is the last build that runs there. Windows 10/11 local forms run an x64
-/// toolchain and use the system Edge/Chrome instead, but a Win7 supplement
-/// imported into the same WUNDER_HOME stays behind on upgrade. The PE machine
-/// word separates the two without a marker file: the Win7 archive is i386,
-/// while modern Chromium archives are x64/arm64.
+/// The Windows 7 line ships a 32-bit Supermium 150 (Chromium 150) under
+/// `opt/browser` so Windows 7 gets a modern engine. Windows 10/11 local forms
+/// run an x64 toolchain and use the system Edge/Chrome instead, but a Win7
+/// supplement imported into the same WUNDER_HOME stays behind on upgrade. The
+/// PE machine word separates the two without a marker file: the Win7 archive is
+/// i386, while modern Chromium archives are x64/arm64.
 ///
 /// On Linux AArch64 the system page size also decides: Chromium before
 /// revision 1129 (Chromium 128) aborts PartitionAlloc when the kernel reports
@@ -202,7 +202,7 @@ fn linux_system_browser_paths() -> Vec<PathBuf> {
 
 /// Directory names a Playwright registry entry may use for the browser tree.
 ///
-/// Chrome 109-era packs used the archive naming (`chrome-win`/`chrome-linux`);
+/// Playwright 1.40-era packs used the archive naming (`chrome-win`/`chrome-linux`);
 /// Playwright 1.49+ resolves Chrome-for-Testing naming (`chrome-win64`,
 /// `chrome-linux64`, `chrome-linux-arm64`) from its `browsers.json`. Both are
 /// accepted so one runtime covers the Win7 pack and modern Windows packs.
@@ -305,8 +305,8 @@ fn linked_browser_registry(root: &Path, revision: Option<&str>) -> Option<PathBu
     let revision = revision?;
     let bundled = bundled_browser_dir(root)?;
     let entry = format!("chromium-{revision}");
-    // Link every platform name the two driver generations resolve: Chrome 109
-    // asks for `chrome-win`/`chrome-linux`, modern Chromium for
+    // Link every platform name the two driver generations resolve: Playwright
+    // 1.40 asks for `chrome-win`/`chrome-linux`, modern Chromium for
     // `chrome-win64`/`chrome-linux64`. Preflight the whole set first so a
     // conflict cannot leave a partial view that a later boot would trust.
     let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -343,7 +343,7 @@ fn linked_browser_registry(root: &Path, revision: Option<&str>) -> Option<PathBu
 
 /// Directory holding the bundled browser executable, in either the flat pack
 /// layout or an older registry entry whose platform folder keeps the archive
-/// naming (`chromium-1091/chrome-linux64`).
+/// naming (`chromium-<revision>/chrome-linux64`).
 fn bundled_browser_dir(root: &Path) -> Option<PathBuf> {
     let roots = [root.to_path_buf()];
     let dir = bundled_browser_bin(&roots)?.parent()?.to_path_buf();

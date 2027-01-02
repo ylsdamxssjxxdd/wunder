@@ -8,7 +8,7 @@ The manifest selected by -Target defines every component pin:
   win7  -> win7-supplement-manifest.json  (32-bit Windows 7 component set)
   win10 -> win10-supplement-manifest.json (64-bit Windows 10/11 modern set)
 The script downloads the pinned archives, stages the opt/ tree, installs the
-Playwright Chromium when the manifest asks for it, and produces
+manifest-pinned browser payload when enabled, and produces
 wunder-supplement-<target>-<arch>[-<profile>].zip. With the default build root
 the zip lands in target\installer\payload\<target>-<arch>\ (found by
 build.bat pack); an explicit -BuildRoot keeps dist\ inside that root.
@@ -45,7 +45,7 @@ Redownload cached archives instead of reusing them.
 
 .PARAMETER PythonArchivePath / NodeArchivePath / GitArchivePath / BashArchivePath / RgArchivePath / FfmpegArchivePath / FfprobeArchivePath / SevenZipArchivePath / BrowserArchivePath / PowerShellArchivePath
 Use hand-prepared local archives instead of downloading. BrowserArchivePath
-overrides the automatic Chrome 109 cache/download flow and also accepts an
+overrides the automatic browser cache/download flow and also accepts an
 unpacked browser directory staged into opt/browser. BashArchivePath accepts the
 pinned PortableGit archive or an already unpacked PortableGit tree, which is the
 escape hatch for a build host without 7-Zip.
@@ -693,7 +693,7 @@ function Resolve-SevenZipExecutable {
   foreach ($candidate in $candidates) {
     if (Test-Path -LiteralPath $candidate -PathType Leaf) { return (Resolve-Path -LiteralPath $candidate).Path }
   }
-  Fail '7-Zip is required to unpack the automatically downloaded Chrome 109 archive; install 7-Zip or provide -BrowserArchivePath.'
+  Fail '7-Zip is required to unpack the automatically downloaded browser installer archive; install 7-Zip or provide -BrowserArchivePath.'
 }
 
 function Invoke-SevenZipExtract {
@@ -1164,8 +1164,8 @@ $playwrightChromiumRevision = [string]$playwrightChromium.revision
 if ([string]::IsNullOrWhiteSpace($playwrightChromiumRevision)) {
   Fail "Playwright browsers.json has no chromium revision: $playwrightBrowsersJson"
 }
-# Chrome 109 / Playwright 1.40 resolve chrome-win; Playwright 1.49+ on win-x64
-# resolves the Chrome-for-Testing directory name chrome-win64.
+# Playwright 1.40 (used by the Win7 pack) resolves chrome-win; Playwright
+# 1.49+ on win-x64 resolves the Chrome-for-Testing name chrome-win64.
 $playwrightBrowserPlatformDir = if ($Target -eq 'win10') { 'chrome-win64' } else { 'chrome-win' }
 $playwrightBrowserExeRel = "chromium-$playwrightChromiumRevision/$playwrightBrowserPlatformDir/chrome.exe"
 
@@ -1486,11 +1486,12 @@ if (-not $SkipSevenZip) {
 
 # ---------------------------------------------------------------------------
 # Bundled browser: Playwright-installed Chromium (modern packs) or an explicit
-# Chrome 109 payload (Win7 pack; explicit source, cache, or manifest download)
+# Supermium/Chromium payload (Win7 pack; explicit source, cache, or manifest download)
 # ---------------------------------------------------------------------------
 $browserMeta = Get-PropertyValue -Object $manifest -Name 'browser'
 $browserEnabled = [bool](Get-PropertyValue -Object $browserMeta -Name 'enabled' -Default $false) -and (-not $SkipBrowser)
 $browserVersion = [string](Get-PropertyValue -Object $browserMeta -Name 'version' -Default '')
+$browserName = [string](Get-PropertyValue -Object $browserMeta -Name 'name' -Default 'Chromium')
 $browserExeRel = [string](Get-PropertyValue -Object $browserMeta -Name 'expectedExe' -Default 'chrome-win/chrome.exe')
 $browserDestRel = [string](Get-PropertyValue -Object $browserMeta -Name 'dest' -Default 'opt\browser')
 $browserBundled = $false
@@ -1508,8 +1509,8 @@ if (-not [string]::IsNullOrWhiteSpace($playwrightBrowserInstalledRel)) {
   if ([string]::IsNullOrWhiteSpace($browserSrc)) { $browserSrc = [string](Get-PropertyValue -Object $browserMeta -Name 'archivePath' -Default '') }
   if ([string]::IsNullOrWhiteSpace($browserSrc)) {
     $preparedCandidates = @(
-      (Join-Path $repoRoot 'temp_dir\win7-gnu-lab\browser-109\chrome-bin-out\Chrome-bin'),
-      (Join-Path $repoRoot 'temp_dir\win7-gnu-lab\browser-109\ci-sim\browser-src\unpacked\Chrome-bin')
+      (Join-Path $repoRoot 'temp_dir\win7-gnu-lab\browser-supermium\Supermium'),
+      (Join-Path $repoRoot 'temp_dir\win7-gnu-lab\browser-supermium\ci-sim\browser-src\unpacked\Supermium')
     )
     $browserSrc = @($preparedCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1)[0]
     if (-not [string]::IsNullOrWhiteSpace($browserSrc)) { Write-Step "using prepared browser $browserSrc" }
@@ -1523,17 +1524,25 @@ if (-not [string]::IsNullOrWhiteSpace($playwrightBrowserInstalledRel)) {
     $browserInstaller = Join-Path $downDir $browserArchiveName
     Get-DownloadedFile -Url $browserArchiveUrl -Destination $browserInstaller -Force:$RefreshDownloads | Out-Null
     Assert-FileSha256 -Path $browserInstaller -Expected $browserArchiveSha
-    $sevenZip = Resolve-SevenZipExecutable -RepoRoot $repoRoot
     $browserExtractRoot = Join-Path $buildRootEffective 'browser-source'
-    $outerExtractRoot = Join-Path $browserExtractRoot 'installer'
     $innerExtractRoot = Join-Path $browserExtractRoot 'unpacked'
-    Invoke-SevenZipExtract -Executable $sevenZip -Archive $browserInstaller -Destination $outerExtractRoot -Force7z
-    $innerArchive = @(Get-ChildItem -LiteralPath $outerExtractRoot -Recurse -File -Filter 'chrome.7z' | Select-Object -First 1)[0]
-    if ($null -eq $innerArchive) { Fail "chrome.7z not found after extracting browser installer: $browserInstaller" }
-    Invoke-SevenZipExtract -Executable $sevenZip -Archive $innerArchive.FullName -Destination $innerExtractRoot
-    $browserSrc = Join-Path $innerExtractRoot 'Chrome-bin'
-    if (-not (Test-Path -LiteralPath (Join-Path $browserSrc 'chrome.exe') -PathType Leaf)) {
-      Fail "chrome.exe not found after extracting browser installer: $browserInstaller"
+    if ($browserArchiveName -match '\.zip$') {
+      $browserExe = $null
+      Expand-ZipInto -Archive $browserInstaller -Destination $innerExtractRoot
+      $browserExe = @(Get-ChildItem -LiteralPath $innerExtractRoot -Recurse -File -Filter 'chrome.exe' | Select-Object -First 1)[0]
+      if ($null -eq $browserExe) { Fail "chrome.exe not found after extracting browser archive: $browserInstaller" }
+      $browserSrc = $browserExe.Directory.FullName
+    } else {
+      $sevenZip = Resolve-SevenZipExecutable -RepoRoot $repoRoot
+      $outerExtractRoot = Join-Path $browserExtractRoot 'installer'
+      Invoke-SevenZipExtract -Executable $sevenZip -Archive $browserInstaller -Destination $outerExtractRoot -Force7z
+      $innerArchive = @(Get-ChildItem -LiteralPath $outerExtractRoot -Recurse -File -Filter 'chrome.7z' | Select-Object -First 1)[0]
+      if ($null -eq $innerArchive) { Fail "chrome.7z not found after extracting browser installer: $browserInstaller" }
+      Invoke-SevenZipExtract -Executable $sevenZip -Archive $innerArchive.FullName -Destination $innerExtractRoot
+      $browserSrc = Join-Path $innerExtractRoot 'Chrome-bin'
+      if (-not (Test-Path -LiteralPath (Join-Path $browserSrc 'chrome.exe') -PathType Leaf)) {
+        Fail "chrome.exe not found after extracting browser installer: $browserInstaller"
+      }
     }
     Write-Step "downloaded and unpacked browser $browserVersion"
   }
@@ -1591,7 +1600,7 @@ foreach ($mod in $validate) {
 # ---------------------------------------------------------------------------
 # Metadata + archive
 # ---------------------------------------------------------------------------
-$browserNote = if ($browserBundled) { "bundled Chromium $browserVersion at opt/browser/$browserExeRel (Playwright registry layout); the browser_* tools and plain playwright.chromium.launch() resolve it automatically" } elseif ($browserInstalled) { 'Playwright Chromium in opt/python/ms-playwright' } else { 'not bundled; the browser_* tools use the system Edge/Chrome (or an existing local Playwright browser)' }
+$browserNote = if ($browserBundled) { "bundled $browserName $browserVersion at opt/browser/$browserExeRel (Playwright registry layout); the browser_* tools and plain playwright.chromium.launch() resolve it automatically" } elseif ($browserInstalled) { 'Playwright Chromium in opt/python/ms-playwright' } else { 'not bundled; the browser_* tools use the system Edge/Chrome (or an existing local Playwright browser)' }
 $readmeText = @'
 Wunder Desktop Windows supplement (__ARCH__, profile: __PROFILE__)
 
@@ -1604,7 +1613,7 @@ Contents:
   opt/powershell  PowerShell __PSVER__ portable (pwsh.exe; command tool default shell, __PSSTATE__)
   opt/ffmpeg   ffmpeg __FFVER__ (when bundled; includes ffprobe when bundled)
   opt/7zip     7-Zip __SZVER__ console (7z.exe + 7z.dll, when bundled)
-  opt/browser  Chromium __BROWSERVER__ at __BROWSEREXE__ (when bundled)
+  opt/browser  __BROWSERNAME__ __BROWSERVER__ at __BROWSEREXE__ (when bundled)
 
 Use Import supplement in the wunder Desktop settings to install into WUNDER_HOME.
 For manual installation, close processes using this runtime and unpack into
@@ -1631,7 +1640,7 @@ $shellNote = if ($Target -eq 'win7') {
   'Windows 10/11 already carries the .NET and UCRT prerequisites for the portable PowerShell.'
 }
 $nodeNote = if ($nodeBundled) { 'opt/node/node.exe, whose directory is prepended to PATH' } else { 'the Playwright driver (opt/python/Lib/site-packages/playwright/driver/node.exe), whose directory is prepended to PATH' }
-$readmeText = $readmeText.Replace('__ARCH__', $archLabel).Replace('__PROFILE__', $PythonProfile).Replace('__PYVER__', $pyVer).Replace('__NODEVER__', $nodeVersion).Replace('__GITVER__', $gitVersion).Replace('__BASHVER__', $bashVersion).Replace('__BASHSTATE__', $bashState).Replace('__RGVER__', $rgVersion).Replace('__FFVER__', $ffVersion).Replace('__SZVER__', $szVersion).Replace('__PSVER__', $psVersion).Replace('__PSSTATE__', $psState).Replace('__SHELLNOTE__', $shellNote).Replace('__NODENOTE__', $nodeNote).Replace('__BROWSERVER__', $browserVersion).Replace('__BROWSEREXE__', $browserExeRel).Replace('__BROWSER__', $browserNote)
+$readmeText = $readmeText.Replace('__ARCH__', $archLabel).Replace('__PROFILE__', $PythonProfile).Replace('__PYVER__', $pyVer).Replace('__NODEVER__', $nodeVersion).Replace('__GITVER__', $gitVersion).Replace('__BASHVER__', $bashVersion).Replace('__BASHSTATE__', $bashState).Replace('__RGVER__', $rgVersion).Replace('__FFVER__', $ffVersion).Replace('__SZVER__', $szVersion).Replace('__PSVER__', $psVersion).Replace('__PSSTATE__', $psState).Replace('__SHELLNOTE__', $shellNote).Replace('__NODENOTE__', $nodeNote).Replace('__BROWSERNAME__', $browserName).Replace('__BROWSERVER__', $browserVersion).Replace('__BROWSEREXE__', $browserExeRel).Replace('__BROWSER__', $browserNote)
 Write-Utf8NoBom -Path (Join-Path $packRoot "README-$Target-supplement.txt") -Content $readmeText
 
 $machineLabel = if ($Arch -eq 'ia32') { 'i386' } else { 'x86_64' }

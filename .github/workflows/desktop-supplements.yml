@@ -43,11 +43,11 @@ jobs:
           win7_hash="${{ hashFiles('packaging/windows/scripts/build_windows_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win7-supplement-manifest.json', 'packaging/python/requirements-win7-common.txt', 'config/matplotlibrc') }}"
           linux_hash="${{ hashFiles('packaging/linux/scripts/build_linux_supplement.sh', 'packaging/linux/scripts/linux-supplement-manifest.json', 'packaging/gitea/sync-linux-supplements.py', 'packaging/linux/scripts/verify_linux_python.py', 'packaging/python/requirements-linux-common.txt', 'packaging/docker/Dockerfile.ubuntu18-supplement', 'packaging/docker/Dockerfile.rust-builder-kylin-x86', 'config/matplotlibrc') }}"
           # 浏览器 pin（版本+SHA256 字面量）参与 win7 缓存键：来源变更即触发重建
-          browser_pin='chromium-109.0.5414.120-r1070088-hibbiki-mini_installer.sync.exe-sha256-C1AABD6EEF38D759BBD92CA9516353D88C463A1E8389A875B4D12D53DB467F98'
+          browser_pin='supermium-150.0.7871.323-win32-nonsetup.zip-sha256-02d294ba574970bff7808e53d440ed13cbd18e4f7d2abf6cd2429505469458b5'
           # 便携 PowerShell 7 pin：7.1.7 是最后一个能在 Win7 上启动的 pwsh（7.2 起需要 .NET 6 / Win8.1+），
           # 同时是最后一个提供自包含 win-x86 zip 的版本；清单里的 SHA256 变更即触发重建。
           pwsh_pin='powershell-7.1.7-win-x86.zip-sha256-D10F8EE270E94ABD45892DC56765EA5FA6BF84A2D8E5B37EC40B78D195A8F65F'
-          echo "win7_key=wunder-supplement-win7-ia32-v5-${win7_hash}-${browser_pin}-${pwsh_pin}" >> "$GITHUB_OUTPUT"
+          echo "win7_key=wunder-supplement-win7-ia32-v6-${win7_hash}-${browser_pin}-${pwsh_pin}" >> "$GITHUB_OUTPUT"
           # Win10 包的输入全部由清单与 requirements 固定；Playwright 只保留驱动，
           # 不再下载浏览器，清单一变更即触发重建。
           win10_hash="${{ hashFiles('packaging/windows/scripts/build_windows_desktop_supplement.ps1', 'packaging/windows/scripts/prune-supplement-stage.py', 'packaging/windows/scripts/win10-supplement-manifest.json', 'packaging/python/requirements-win10-common.txt', 'config/matplotlibrc') }}"
@@ -85,20 +85,20 @@ jobs:
           $cached = ($null -ne $zip) -and ('true' -eq '${{ steps.cache.outputs.cache-hit }}')
           if ($zip) { Write-Host "cached pack: $($zip.Name)" } else { Write-Host 'no cached pack' }
           "cached=$cached" >> $env:GITHUB_OUTPUT
-      - name: Fetch Chromium 109 win32
+      - name: Fetch Supermium 150 win32
         if: steps.pack.outputs.cached != 'true' || github.event.inputs.force_rebuild == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # Hibbiki/chromium-win32 v109.0.5414.120-r1070088（Chromium 5414 分支最后快照，末代支持 Win7 的 32 位构建）
-          $url = 'https://github.com/Hibbiki/chromium-win32/releases/download/v109.0.5414.120-r1070088/mini_installer.sync.exe'
-          $expectedHash = 'C1AABD6EEF38D759BBD92CA9516353D88C463A1E8389A875B4D12D53DB467F98'
+          # Supermium v150-r4 官方 non-setup zip：基于 Chromium 150 的 Windows 7 可用构建，取代末代 Chrome 109
+          $url = 'https://github.com/win32ss/supermium/releases/download/v150-r4/supermium_150_32_nonsetup.zip'
+          $expectedHash = '02d294ba574970bff7808e53d440ed13cbd18e4f7d2abf6cd2429505469458b5'
           New-Item -ItemType Directory -Force -Path browser-src | Out-Null
-          $installer = Join-Path (Get-Location) 'browser-src\mini_installer.sync.exe'
+          $archive = Join-Path (Get-Location) 'browser-src\supermium_150_32_nonsetup.zip'
           $downloaded = $false
           for ($attempt = 1; $attempt -le 3; $attempt++) {
             try {
-              Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+              Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
               $downloaded = $true
               break
             } catch {
@@ -107,15 +107,10 @@ jobs:
             }
           }
           if (-not $downloaded) { throw "failed to download $url" }
-          $actualHash = (Get-FileHash -Path $installer -Algorithm SHA256).Hash
+          $actualHash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash
           if ($actualHash -ne $expectedHash) { throw "browser SHA256 mismatch: got $actualHash, expected $expectedHash" }
-          # mini_installer 内嵌两层 7z（外层需 -t7z 强制按 7z 解析，内层为 BCJ2 压缩，7-Zip 原生支持）
-          $7z = 'C:\Program Files\7-Zip\7z.exe'
-          & $7z x -t7z $installer '-obrowser-src\installer' -y
-          if ($LASTEXITCODE -ne 0) { throw "7z outer extract failed ($LASTEXITCODE)" }
-          & $7z x (Join-Path (Get-Location) 'browser-src\installer\chrome.7z') '-obrowser-src\unpacked' -y
-          if ($LASTEXITCODE -ne 0) { throw "7z inner extract failed ($LASTEXITCODE)" }
-          if (-not (Test-Path -LiteralPath 'browser-src\unpacked\Chrome-bin\chrome.exe')) { throw 'chrome.exe missing after extraction' }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path (Get-Location) 'browser-src\unpacked') -Force
+          if (-not (Test-Path -LiteralPath 'browser-src\unpacked\Supermium\chrome.exe')) { throw 'Supermium/chrome.exe missing after extraction' }
       - name: Build Win7 ia32 supplement
         if: steps.pack.outputs.cached != 'true' || github.event.inputs.force_rebuild == 'true'
         shell: pwsh
@@ -126,7 +121,7 @@ jobs:
             -Arch ia32 `
             -PythonProfile common `
             -BuildRoot (Join-Path (Get-Location) 'supplement-build') `
-            -BrowserArchivePath (Join-Path (Get-Location) 'browser-src\unpacked\Chrome-bin') `
+            -BrowserArchivePath (Join-Path (Get-Location) 'browser-src\unpacked\Supermium') `
             -PythonPackageIndexUrl https://pypi.org/simple
           # 脚本以 throw 报错（内置 PE 架构门禁），下一步再断言产物存在；这里不读
           # $LASTEXITCODE：子进程改为 .NET Process 后它仍不代表脚本的执行结果。
@@ -193,6 +188,18 @@ jobs:
           $sevenZipVersion = ($sevenZipOutput | Where-Object { "$_" -match '7-Zip' } | Select-Object -First 1)
           if ("$sevenZipVersion" -notmatch '7-Zip') { throw "7z smoke reported '$sevenZipVersion'" }
           Write-Host "portable 7-Zip smoke ok: $sevenZipVersion"
+          # 内置浏览器门禁：清单声明 bundled、Supermium 版本正确、chrome.exe 位于
+          # Playwright 1.40 的注册表布局且是 32 位 PE。
+          if ($meta.browser.bundled -ne $true) { throw 'supplement metadata says the browser is not bundled' }
+          if ($meta.browser.version -ne '150.0.7871.323') { throw "unexpected bundled browser version: $($meta.browser.version)" }
+          if ($meta.browser.expectedExe -ne 'opt/browser/chromium-1091/chrome-win/chrome.exe') { throw "unexpected browser path: $($meta.browser.expectedExe)" }
+          $browserExe = Join-Path $work 'opt\browser\chromium-1091\chrome-win\chrome.exe'
+          if (-not (Test-Path -LiteralPath $browserExe -PathType Leaf)) { throw 'opt/browser/chromium-1091/chrome-win/chrome.exe missing from the pack' }
+          $browserBytes = [IO.File]::ReadAllBytes($browserExe)
+          $browserPe = [BitConverter]::ToInt32($browserBytes, 0x3c)
+          $browserMachine = [BitConverter]::ToUInt16($browserBytes, $browserPe + 4)
+          if ($browserMachine -ne 0x014c) { throw ('chrome.exe is not an i386 PE (machine=0x{0:x4})' -f $browserMachine) }
+          Write-Host 'bundled Supermium 150 smoke ok: i386 PE in Playwright registry layout'
       - uses: actions/upload-artifact@v4
         with:
           name: supplement-win7-ia32

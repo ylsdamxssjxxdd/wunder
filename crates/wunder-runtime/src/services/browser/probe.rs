@@ -169,7 +169,7 @@ fn playwright_chromium_executables(browsers_path: Option<&str>) -> Vec<PathBuf> 
             }
         }
     }
-    // Cache entries from a Win7 install are 32-bit Chrome 109 builds; a
+    // Cache entries from a Win7 install are 32-bit Supermium builds; a
     // modern Windows form must not launch them as its Playwright Chromium.
     executables.retain(|path| supplement::bundled_browser_compatible(path));
     executables
